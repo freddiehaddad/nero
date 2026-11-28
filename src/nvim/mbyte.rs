@@ -3028,13 +3028,17 @@ fn enc_alias_search(bytes: &[u8]) -> Option<usize> {
     None
 }
 
+/// Find the canonical name for encoding `enc`.
+///
+/// Unknown names are returned lower-cased with `_` replaced by `-`, keeping
+/// any "8bit-" or "2byte-" prefix.
 pub fn enc_canonize(enc: &[u8]) -> std::ffi::CString {
     let enc_bytes = crate::memory::bytes_until_nul(enc);
     if enc_bytes == b"default" {
         return exc_state().fenc_default.get().clone().unwrap_or_default();
     }
 
-    let mut r_vec: Vec<u8> = enc_bytes
+    let lowered: Vec<u8> = enc_bytes
         .iter()
         .map(|&b| {
             if b == b'_' {
@@ -3044,37 +3048,32 @@ pub fn enc_canonize(enc: &[u8]) -> std::ffi::CString {
             }
         })
         .collect();
+    let (prefix, name) = lowered.split_at(lowered.len() - enc_skip(&lowered).len());
 
-    if r_vec.starts_with(b"2byte-") {
-        r_vec.drain(..6);
-    } else if r_vec.starts_with(b"8bit-") {
-        r_vec.drain(..5);
+    let mut name = name.to_vec();
+    if name.starts_with(b"microsoft-cp") {
+        name.drain(..10);
     }
 
-    if r_vec.starts_with(b"microsoft-cp") {
-        r_vec.drain(..10);
+    if name.starts_with(b"iso8859") {
+        name.insert(3, b'-');
     }
 
-    if r_vec.starts_with(b"iso8859") {
-        r_vec.insert(3, b'-');
+    if name.starts_with(b"iso-8859") && name.get(8).is_some_and(u8::is_ascii_digit) {
+        name.insert(8, b'-');
     }
 
-    if r_vec.starts_with(b"iso-8859") && r_vec.get(8).is_some_and(u8::is_ascii_digit) {
-        r_vec.insert(8, b'-');
+    if name.starts_with(b"latin-") {
+        name.remove(5);
     }
 
-    if r_vec.starts_with(b"latin-") {
-        r_vec.remove(5);
+    if enc_canon_search(&name).is_some() {
+        return crate::memory::vec_to_cstring(name);
     }
-
-    let r_cstr = crate::memory::bytes_to_cstring(&r_vec);
-    if enc_canon_search(r_cstr.as_bytes()).is_some() {
-        return r_cstr;
-    }
-    if let Some(i) = enc_alias_search(r_cstr.as_bytes()) {
+    if let Some(i) = enc_alias_search(&name) {
         return ENC_CANON_TABLE[i].name.to_owned();
     }
-    r_cstr
+    crate::memory::vec_to_cstring([prefix, &name].concat())
 }
 
 pub fn enc_locale() -> Option<std::ffi::CString> {
