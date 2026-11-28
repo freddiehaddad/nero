@@ -4964,7 +4964,11 @@ fn frame_has_win(frp: &Frame, wp: Option<&WinInfoInfo>) -> bool {
     false
 }
 
-fn is_bottom_win(wp: &WinInfoInfo) -> bool {
+/// Checks if no window is below `wp` in its tabpage. False for a float.
+pub fn win_is_bottom(wp: &WinInfoInfo) -> bool {
+    if wp.w_floating.get() {
+        return false; // Not in the frame tree (`w_frame` is null).
+    }
     let mut fr = wp.frame();
     while let Some(parent) = fr.parent_opt() {
         if parent.fr_layout.get() == FR_COL && !fr.fr_next.get().is_null() {
@@ -4988,7 +4992,7 @@ pub fn frame_new_height(topfrp: &Frame, mut height: i32, topfirst: bool, wfh: bo
         height = (rows_avail() as i32).min(height);
     }
     if let Some(wp) = topfrp.win_opt() {
-        if is_bottom_win(&wp) {
+        if win_is_bottom(&wp) {
             wp.w_hsep_height.set(0);
         }
         win_new_height(
@@ -8243,7 +8247,7 @@ fn resize_frame_for_winbar(fr: &Frame) -> bool {
 fn last_status_rec(fr: &Frame, statusline: bool, is_stl_global: bool) {
     if fr.fr_layout.get() == FR_LEAF {
         let wp = fr.win();
-        let is_last = is_bottom_win(&wp);
+        let is_last = win_is_bottom(&wp);
 
         if is_last {
             if wp.w_status_height.get() != 0 && (!statusline || is_stl_global) {
