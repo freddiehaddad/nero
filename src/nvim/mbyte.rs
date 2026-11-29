@@ -1307,15 +1307,82 @@ pub fn mb_get_class(bytes: &[u8]) -> i32 {
 pub fn mb_get_class_tab(bytes: &[u8], chartab: &[u64; 4]) -> i32 {
     let b0 = bytes.first().copied().unwrap_or(0);
     if UTF8LEN_TAB[b0 as usize] == 1 {
-        if b0 == 0 || ascii_iswhite(i32::from(b0)) {
-            return 0;
-        }
-        if vim_iswordc_tab(i32::from(b0), chartab) {
-            return 2;
-        }
-        return 1;
+        return byte_class(b0, chartab);
     }
     utf_class_tab(utf_slice2char(bytes), chartab)
+}
+
+/// The class of a character that is a single byte.
+#[inline]
+fn byte_class(b: u8, chartab: &[u64; 4]) -> i32 {
+    if b == 0 || ascii_iswhite(i32::from(b)) {
+        0
+    } else if vim_iswordc_tab(i32::from(b), chartab) {
+        2
+    } else {
+        1
+    }
+}
+
+/// Classifies characters like [`mb_get_class()`] and [`vim_iswordp()`] with
+/// one buffer's 'iskeyword', which is looked up only once.
+///
+/// [`vim_iswordp()`]: crate::charset::vim_iswordp
+#[derive(Clone, Copy, Debug)]
+pub struct CharClasses {
+    chartab: [u64; 4],
+}
+
+/// A character with its composing characters, classified by
+/// [`CharClasses`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClassifiedChar {
+    /// The length in bytes ([`utfc_slice2len()`]).
+    pub len: usize,
+    /// The class ([`mb_get_class()`]).
+    pub class: i32,
+    /// The first code point.
+    c: i32,
+}
+
+impl CharClasses {
+    pub fn new(chartab: [u64; 4]) -> Self {
+        Self { chartab }
+    }
+
+    /// The classes for the current buffer.
+    pub fn of_curbuf() -> Self {
+        Self::new(curbuf().b_chartab.get())
+    }
+
+    /// The character at the start of `bytes`, or `None` at the end of
+    /// `bytes` or at a NUL byte. Each code point is decoded once.
+    #[inline]
+    pub fn char_at(&self, bytes: &[u8]) -> Option<ClassifiedChar> {
+        let mut chars = cluster_indices(bytes);
+        let (_, c) = chars.next()?;
+        let class = if UTF8LEN_TAB[usize::from(bytes[0])] == 1 {
+            byte_class(bytes[0], &self.chartab)
+        } else {
+            utf_class_tab(c, &self.chartab)
+        };
+        Some(ClassifiedChar {
+            len: chars.offset,
+            class,
+            c,
+        })
+    }
+
+    /// Whether `ch` is a word character.
+    #[inline]
+    pub fn is_word(&self, ch: ClassifiedChar) -> bool {
+        // Above 0xFF, a code point is a word character if its class is.
+        if ch.c >= 0x100 {
+            ch.class >= 2
+        } else {
+            vim_iswordc_tab(ch.c, &self.chartab)
+        }
+    }
 }
 
 #[inline]
@@ -4059,6 +4126,76 @@ mod tests {
         assert_eq!(collect(b"\xffa"), [(0, 0xff), (1, 0x61)]);
         assert_eq!(collect(b"a\0b"), [(0, 0x61)]);
         assert!(collect(b"").is_empty());
+    }
+
+    #[test]
+    fn char_classes_agree_with_mb_get_class_and_vim_iswordp() {
+        let _editor = crate::main_init::test_editor();
+        let pieces: &[&[u8]] = &[
+            b"a",
+            b"_",
+            b"-",
+            b" ",
+            b"\t",
+            b"\0",
+            b"\r\n",
+            b"\xa0",
+            "\u{a0}".as_bytes(),
+            "\u{e9}".as_bytes(),
+            "e\u{301}".as_bytes(),
+            "\u{301}".as_bytes(),
+            "\u{65e5}\u{672c}".as_bytes(),
+            "\u{3b1}\u{3b2}".as_bytes(),
+            "\u{3002}".as_bytes(),
+            "\u{2028}".as_bytes(),
+            "\u{1f600}".as_bytes(),
+            "\u{1f44d}\u{1f3fd}".as_bytes(),
+            "\u{928}\u{92e}\u{938}\u{94d}\u{924}\u{947}".as_bytes(),
+            b"\xff",
+            b"\x81",
+            b"\xc3",
+            b"\xe2\x82",
+            b"\xc0\x80",
+        ];
+        let default = curbuf().b_chartab.get();
+        assert!(crate::charset::vim_iswordc_tab(i32::from(b'a'), &default));
+        // A space and U+00A0 are words but have class 0.
+        let mut with_blanks = default;
+        for c in [b' ', 0xa0] {
+            with_blanks[usize::from(c >> 6)] |= 1 << (c & 0x3f);
+        }
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut random = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        for chartab in [default, with_blanks] {
+            curbuf().b_chartab.set(chartab);
+            let classes = CharClasses::of_curbuf();
+            for _ in 0..2000 {
+                let text: Vec<u8> = (0..1 + random(8))
+                    .flat_map(|_| pieces[random(pieces.len())])
+                    .copied()
+                    .collect();
+                for start in 0..=text.len() {
+                    let rest = &text[start..];
+                    let expected = (utfc_slice2len(rest) > 0).then(|| {
+                        (
+                            utfc_slice2len(rest),
+                            mb_get_class(rest),
+                            crate::charset::vim_iswordp(rest),
+                        )
+                    });
+                    let actual = classes
+                        .char_at(rest)
+                        .map(|ch| (ch.len, ch.class, classes.is_word(ch)));
+                    assert_eq!(actual, expected, "{rest:x?}");
+                }
+            }
+        }
+        curbuf().b_chartab.set(default);
     }
 
     #[test]

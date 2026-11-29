@@ -72,9 +72,9 @@ use crate::keycodes::{
 };
 use crate::lua::executor::nlua_expand_pat;
 use crate::mbyte::{
-    mb_get_class, mb_islower, mb_isupper, mb_ptr2char_adv, mb_string2cells, mb_tolower, mb_toupper,
-    ptr2cells, utf_char2bytes, utf_char2len, utf_ptr2char, utf_ptr2len, utf_slice2char,
-    utfc_ptr2len,
+    CharClasses, mb_get_class, mb_islower, mb_isupper, mb_ptr2char_adv, mb_string2cells,
+    mb_tolower, mb_toupper, ptr2cells, utf_char2bytes, utf_char2len, utf_ptr2char, utf_ptr2len,
+    utf_slice2char, utfc_ptr2len,
 };
 use crate::memline::{dec, ml_delete, ml_get, ml_get_len};
 use crate::message::{
@@ -2470,32 +2470,33 @@ fn ins_compl_files(
 
 /// The rest of `s` from the start of its next word, or from a NUL or NL.
 pub fn find_word_start(s: &[u8]) -> &[u8] {
+    let classes = CharClasses::of_curbuf();
     let mut idx = 0;
-    while let Some(&c) = s.get(idx)
-        && c != b'\0'
-        && c != b'\n'
-        && mb_get_class(&s[idx..]) <= 1
+    while s.get(idx) != Some(&b'\n')
+        && let Some(ch) = classes.char_at(&s[idx..])
+        && ch.class <= 1
     {
-        idx += crate::mbyte::utfc_slice2len(&s[idx..]).max(1);
+        idx += ch.len;
     }
-    &s[idx.min(s.len())..]
+    &s[idx..]
 }
 
 /// The rest of `s` after the word it starts with, or all of `s` if it does
 /// not start with a word.
 pub fn find_word_end(s: &[u8]) -> &[u8] {
-    let start_class = mb_get_class(s);
+    let classes = CharClasses::of_curbuf();
     let mut idx = 0;
-    if start_class > 1 {
-        // A NUL has class 0, so the class change also ends the word at a NUL.
-        while idx < s.len() {
-            idx += crate::mbyte::utfc_slice2len(&s[idx..]).max(1);
-            if mb_get_class(&s[idx.min(s.len())..]) != start_class {
-                break;
-            }
+    if let Some(first) = classes.char_at(s)
+        && first.class > 1
+    {
+        idx = first.len;
+        while let Some(ch) = classes.char_at(&s[idx..])
+            && ch.class == first.class
+        {
+            idx += ch.len;
         }
     }
-    &s[idx.min(s.len())..]
+    &s[idx..]
 }
 
 pub fn find_line_end(s: &[u8]) -> &[u8] {
