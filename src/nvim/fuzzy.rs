@@ -16,7 +16,7 @@ use crate::eval::typval::{
 };
 use crate::eval::vars::tv_list_locked;
 use crate::globals::*;
-use crate::insexpand::{ctrl_x_mode_whole_line, find_line_end};
+use crate::insexpand::ctrl_x_mode_whole_line;
 use crate::mbyte::{CharClasses, cluster_indices, mb_islower, mb_isupper, mb_tolower, mb_toupper};
 use crate::message::semsg;
 use crate::option_vars::*;
@@ -888,13 +888,20 @@ pub struct FuzzyWordMatch {
 /// [`find_word_start()`]: crate::insexpand::find_word_start
 /// [`find_word_end()`]: crate::insexpand::find_word_end
 pub fn fuzzy_match_str_in_line(line: &[u8], pat: &[u8]) -> Option<FuzzyWordMatch> {
-    let line_end = line.len() - find_line_end(line).len();
     let classes = CharClasses::of_curbuf();
     let char_at = |off: usize| classes.char_at(&line[off..]);
     let mut off = 0;
     let mut ch = char_at(off);
+    // The offset of a byte other than CR or NL at or after `off` and before
+    // any NUL, as words start only before the trailing CR and NL characters.
+    // It is found lazily, so that each byte is looked at once.
+    let mut content = None;
 
-    while off < line_end {
+    while let Some(next) = content
+        .filter(|&next| next >= off)
+        .or_else(|| next_content_byte(line, off))
+    {
+        content = Some(next);
         // Skip to the next word or NL; a NUL ends the line.
         let first = loop {
             let c = ch?;
@@ -933,6 +940,17 @@ pub fn fuzzy_match_str_in_line(line: &[u8], pat: &[u8]) -> Option<FuzzyWordMatch
     }
 
     None
+}
+
+/// The offset of the first byte at or after `from` in `line` that is not a
+/// CR or NL, or `None` if only those are left before a NUL or the end of
+/// `line`.
+fn next_content_byte(line: &[u8], from: usize) -> Option<usize> {
+    line[from..]
+        .iter()
+        .take_while(|&&b| b != b'\0')
+        .position(|&b| b != b'\r' && b != b'\n')
+        .map(|i| from + i)
 }
 
 /// A fuzzy completion match in a buffer.
@@ -1219,6 +1237,7 @@ mod tests {
     /// `find_word_start()`, `find_word_end()` and `vim_iswordp()`.
     fn fuzzy_match_str_in_line_by_steps(line: &[u8], pat: &[u8]) -> Option<FuzzyWordMatch> {
         use crate::charset::vim_iswordp;
+        use crate::insexpand::find_line_end;
         use crate::mbyte::{mb_get_class, utfc_slice2len};
 
         let at = |off: usize| line.get(off).copied().unwrap_or(b'\0');
@@ -1275,19 +1294,21 @@ mod tests {
             "\u{1f600}".as_bytes(),
             "\u{3b1}\u{3b2}".as_bytes(),
         ];
-        let patterns: [&[u8]; 6] = [
+        let patterns: [&[u8]; 8] = [
             b"fb",
             b"oz",
             b"t",
+            b"\r",
+            b"\n",
             "\u{672c}".as_bytes(),
             "e\u{301}".as_bytes(),
             "\u{3b2}".as_bytes(),
         ];
         let default = curbuf().b_chartab.get();
         assert!(crate::charset::vim_iswordc_tab(i32::from(b'a'), &default));
-        // A space, U+00A0 and a NL (a NUL in the file) are words too.
+        // A space, U+00A0, a CR and a NL (a NUL in the file) are words too.
         let mut with_blanks = default;
-        for c in [b' ', b'\n', 0xa0] {
+        for c in [b' ', b'\r', b'\n', 0xa0] {
             with_blanks[usize::from(c >> 6)] |= 1 << (c & 0x3f);
         }
         let mut seed = 0x2545_f491_4f6c_dd1du64;
