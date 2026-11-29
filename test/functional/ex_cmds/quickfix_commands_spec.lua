@@ -255,6 +255,30 @@ describe('quickfix', function()
     eq({ [3] = 1 }, cols(1))
     eq({ [3] = 9000 }, cols(9000))
   end)
+
+  it(':vimgrep /f folds case outside ASCII the same way in large buffers', function()
+    -- The C locale does not change case mapping, which uses built-in tables.
+    clear({ env = { LANG = 'C', LC_ALL = 'C' } })
+    command('enew! | file Xtest_vgr_case | setlocal buftype=nofile noswapfile')
+    local function texts(pat, len)
+      local lines = {}
+      for _ = 1, len do
+        vim.list_extend(lines, { 'éa', 'Éa', '𐐀a', '𐐨a' })
+      end
+      api.nvim_buf_set_lines(0, 0, -1, false, lines)
+      command('silent vimgrep /' .. pat .. '/fj %')
+      local result = {}
+      for _, entry in ipairs(fn.getqflist()) do
+        result[entry.text] = (result[entry.text] or 0) + 1
+      end
+      return result
+    end
+    -- Large buffers are scanned in parallel.
+    for _, len in ipairs({ 1, 2250 }) do
+      eq({ ['éa'] = len, ['Éa'] = len }, texts('éa', len))
+      eq({ ['𐐀a'] = len, ['𐐨a'] = len }, texts('𐐨a', len))
+    end
+  end)
 end)
 
 it(':vimgrep can specify Unicode pattern without delimiters', function()

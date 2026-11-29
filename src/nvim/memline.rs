@@ -4261,7 +4261,7 @@ pub fn ml_try_vimgrep_lines(
     if is_fuzzy {
         // Fuzzy matching tests keyword characters with the current buffer's 'iskeyword', as
         // matchfuzzy() does, whichever buffer is searched.
-        let chartab = curbuf().b_chartab.get();
+        let env = crate::fuzzy::FuzzyEnv::current();
         let ml_chunks = buf.b_ml.ml_chunks.borrow();
         let chunks: Vec<(Linenr, &LineChunk)> = ml_chunks.iter().collect();
         let pat_len = spat_bytes.len().min(crate::fuzzy::FUZZY_MATCH_MAX_LEN);
@@ -4276,13 +4276,14 @@ pub fn ml_try_vimgrep_lines(
                     let str_bytes = entry.text().to_bytes();
                     let linelen = str_bytes.len() as Colnr;
                     let mut col: Colnr = 0;
-                    while crate::fuzzy::fuzzy_match(
-                        &str_bytes[(col as usize).min(str_bytes.len())..],
-                        spat_bytes,
-                        false,
-                        &mut matches,
-                    )
-                    .is_some()
+                    while env
+                        .fuzzy_match(
+                            &str_bytes[(col as usize).min(str_bytes.len())..],
+                            spat_bytes,
+                            false,
+                            &mut matches,
+                        )
+                        .is_some()
                     {
                         out.push(VgrFastMatch {
                             lnum,
@@ -4312,36 +4313,24 @@ pub fn ml_try_vimgrep_lines(
                 .map_or(4, |n| n.get().min(8))
                 .min(chunks.len());
             let group_len = chunks.len().div_ceil(nthreads).max(1);
-            let mut all = std::thread::scope(|s| {
-                let mut handles = Vec::with_capacity(nthreads);
-                for worker_slice in chunks.chunks(group_len) {
-                    handles.push(s.spawn(move || {
-                        crate::fuzzy::init_worker_fuzzy_chartab(chartab);
-                        scan_fuzzy(worker_slice, tomatch)
-                    }));
-                }
+            let scan_fuzzy = &scan_fuzzy;
+            return Some(std::thread::scope(|s| {
+                let handles: Vec<_> = chunks
+                    .chunks(group_len)
+                    .map(|worker_slice| s.spawn(move || scan_fuzzy(worker_slice, tomatch)))
+                    .collect();
                 let mut combined = Vec::new();
                 for h in handles {
-                    if let Ok(mut part) = h.join() {
-                        let rem = tomatch.saturating_sub(combined.len());
-                        if part.len() > rem {
-                            part.truncate(rem);
-                        }
-                        combined.append(&mut part);
-                        if combined.len() >= tomatch {
-                            break;
-                        }
-                    }
+                    let mut part = h
+                        .join()
+                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+                    part.truncate(tomatch.saturating_sub(combined.len()));
+                    combined.append(&mut part);
                 }
                 combined
-            });
-            all.truncate(tomatch);
-            return Some(all);
+            }));
         }
-        crate::fuzzy::init_worker_fuzzy_chartab(chartab);
-        let res = scan_fuzzy(&chunks, tomatch);
-        crate::fuzzy::clear_worker_fuzzy_chartab();
-        return Some(res);
+        return Some(scan_fuzzy(&chunks, tomatch));
     }
 
     let env = MatchEnv::new(buf.b_chartab.get());
