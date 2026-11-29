@@ -2389,19 +2389,17 @@ fn ins_compl_files(
         {
             let line_bytes = crate::memory::bytes_until_nul(buf_slice);
             if cot_fuzzy() && leader_len > 0 {
-                let line = &line_bytes[..line_bytes.len() - find_line_end(line_bytes).len()];
                 let mut off = 0;
-                while let Some(m) = fuzzy_match_str_in_line(&line[off..], leader_slice) {
-                    let word = &line[off + m.start..];
-                    let end_tail = if ctrl_x_mode_line_or_eval() {
-                        find_line_end(word)
+                while let Some(m) = fuzzy_match_str_in_line(&line_bytes[off..], leader_slice) {
+                    let start = off + m.start;
+                    let end = if ctrl_x_mode_line_or_eval() {
+                        line_bytes.len() - find_line_end(&line_bytes[start..]).len()
                     } else {
-                        find_word_end(word)
+                        off + m.end
                     };
-                    let match_len = word.len() - end_tail.len();
                     let add_r = ins_compl_add_infercase(
-                        &word[..match_len],
-                        match_len as i32,
+                        &line_bytes[start..end],
+                        (end - start) as i32,
                         opt_vars().p_ic.get(),
                         Some(file_cstr.as_c_str()),
                         *dir,
@@ -2411,7 +2409,7 @@ fn ins_compl_files(
                     if add_r == Some(false) {
                         break;
                     }
-                    off += m.start + match_len;
+                    off = end;
                     if INSEXPAND.with(|s| s.compl_get_longest.get())
                         && ctrl_x_mode_normal()
                         && let Some(next_i) = compl_next_idx(0)

@@ -2,7 +2,7 @@
 #![forbid(unsafe_code)]
 
 use crate::buffer::{FileBuf, VAR_FIXED};
-use crate::charset::{ascii_isalnum, ascii_iswhite, vim_iswordp};
+use crate::charset::{ascii_isalnum, ascii_iswhite};
 use crate::cursor::{CursorPos, equalpos};
 use crate::errors::{E_INVARG_NVAL, E_INVARG2, E_INVARGVAL, E_LISTARG};
 use crate::eval::callback_call;
@@ -17,9 +17,7 @@ use crate::eval::typval::{
 use crate::eval::vars::tv_list_locked;
 use crate::globals::*;
 use crate::insexpand::{ctrl_x_mode_whole_line, find_line_end};
-use crate::mbyte::{
-    cluster_indices, mb_islower, mb_isupper, mb_tolower, mb_toupper, utf_slice2len,
-};
+use crate::mbyte::{CharClasses, cluster_indices, mb_islower, mb_isupper, mb_tolower, mb_toupper};
 use crate::message::semsg;
 use crate::option_vars::*;
 use crate::search::FORWARD;
@@ -880,27 +878,58 @@ pub struct FuzzyWordMatch {
 
 /// The first word of `line` that fuzzy-matches `pat`
 /// (`fuzzy_match_str_in_line`).
+///
+/// Words start before the trailing CR and NL characters of the line and
+/// end where the character class changes, so `foo日本` holds the words
+/// `foo` and `日本`. Characters are stepped over with their composing
+/// characters, like [`find_word_start()`] and [`find_word_end()`] do, and
+/// each one is classified once.
+///
+/// [`find_word_start()`]: crate::insexpand::find_word_start
+/// [`find_word_end()`]: crate::insexpand::find_word_end
 pub fn fuzzy_match_str_in_line(line: &[u8], pat: &[u8]) -> Option<FuzzyWordMatch> {
-    let line = &line[..line.len() - find_line_end(line).len()];
+    let line_end = line.len() - find_line_end(line).len();
+    let classes = CharClasses::of_curbuf();
+    let char_at = |off: usize| classes.char_at(&line[off..]);
     let mut off = 0;
+    let mut ch = char_at(off);
 
-    while off < line.len() {
-        let mut start = off;
-        while start < line.len() && !vim_iswordp(&line[start..]) {
-            start += utf_slice2len(&line[start..]).max(1);
-        }
-        if start >= line.len() {
-            break;
-        }
-        let mut end = start;
-        while end < line.len() && vim_iswordp(&line[end..]) {
-            end += utf_slice2len(&line[end..]).max(1);
+    while off < line_end {
+        // Skip to the next word or NL; a NUL ends the line.
+        let first = loop {
+            let c = ch?;
+            if line[off] == b'\n' || c.class > 1 {
+                break c;
+            }
+            off += c.len;
+            ch = char_at(off);
+        };
+        let start = off;
+        if first.class > 1 {
+            off += first.len;
+            ch = char_at(off);
+            while let Some(c) = ch
+                && c.class == first.class
+            {
+                off += c.len;
+                ch = char_at(off);
+            }
         }
 
-        if let Some(score) = fuzzy_score(&line[start..end], pat, true) {
-            return Some(FuzzyWordMatch { start, end, score });
+        if let Some(score) = fuzzy_score(&line[start..off], pat, true) {
+            return Some(FuzzyWordMatch {
+                start,
+                end: off,
+                score,
+            });
         }
-        off = end;
+
+        while let Some(c) = ch
+            && !classes.is_word(c)
+        {
+            off += c.len;
+            ch = char_at(off);
+        }
     }
 
     None
@@ -1184,5 +1213,107 @@ mod tests {
             first_str.as_bytes(),
             b"src/nvim/item_0000/target_handler.rs"
         );
+    }
+
+    /// `fuzzy_match_str_in_line()` as upstream composes it from
+    /// `find_word_start()`, `find_word_end()` and `vim_iswordp()`.
+    fn fuzzy_match_str_in_line_by_steps(line: &[u8], pat: &[u8]) -> Option<FuzzyWordMatch> {
+        use crate::charset::vim_iswordp;
+        use crate::mbyte::{mb_get_class, utfc_slice2len};
+
+        let at = |off: usize| line.get(off).copied().unwrap_or(b'\0');
+        let step = |off: usize| off + utfc_slice2len(&line[off..]).max(1);
+        let line_end = line.len() - find_line_end(line).len();
+        let mut off = 0;
+        while off < line_end {
+            let mut start = off;
+            while at(start) != b'\0' && at(start) != b'\n' && mb_get_class(&line[start..]) <= 1 {
+                start = step(start);
+            }
+            if at(start) == b'\0' {
+                break;
+            }
+            let class = mb_get_class(&line[start..]);
+            let mut end = start;
+            if class > 1 {
+                end = step(end);
+                while mb_get_class(&line[end..]) == class {
+                    end = step(end);
+                }
+            }
+            if let Some(score) = fuzzy_score(&line[start..end], pat, true) {
+                return Some(FuzzyWordMatch { start, end, score });
+            }
+            off = end;
+            while at(off) != b'\0' && !vim_iswordp(&line[off..]) {
+                off = step(off);
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn fuzzy_match_str_in_line_agrees_with_word_steps() {
+        let _editor = crate::main_init::test_editor();
+        let pieces: &[&[u8]] = &[
+            b"foo",
+            b"Bar",
+            b"b_z",
+            b" ",
+            b"\t",
+            b"-",
+            b"\0",
+            b"\n",
+            b"\r",
+            b"\xa0",
+            b"\xff",
+            "\u{a0}".as_bytes(),
+            "e\u{301}t".as_bytes(),
+            "\u{301}".as_bytes(),
+            "\u{65e5}\u{672c}".as_bytes(),
+            "\u{3002}".as_bytes(),
+            "\u{1f600}".as_bytes(),
+            "\u{3b1}\u{3b2}".as_bytes(),
+        ];
+        let patterns: [&[u8]; 6] = [
+            b"fb",
+            b"oz",
+            b"t",
+            "\u{672c}".as_bytes(),
+            "e\u{301}".as_bytes(),
+            "\u{3b2}".as_bytes(),
+        ];
+        let default = curbuf().b_chartab.get();
+        assert!(crate::charset::vim_iswordc_tab(i32::from(b'a'), &default));
+        // A space, U+00A0 and a NL (a NUL in the file) are words too.
+        let mut with_blanks = default;
+        for c in [b' ', b'\n', 0xa0] {
+            with_blanks[usize::from(c >> 6)] |= 1 << (c & 0x3f);
+        }
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut random = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        for chartab in [default, with_blanks] {
+            curbuf().b_chartab.set(chartab);
+            for _ in 0..3000 {
+                let mut line: Vec<u8> = (0..1 + random(10))
+                    .flat_map(|_| pieces[random(pieces.len())])
+                    .copied()
+                    .collect();
+                line.extend_from_slice([&b""[..], b"\n", b"\r\n"][random(3)]);
+                for pat in patterns {
+                    assert_eq!(
+                        fuzzy_match_str_in_line(&line, pat),
+                        fuzzy_match_str_in_line_by_steps(&line, pat),
+                        "{pat:x?} in {line:x?}",
+                    );
+                }
+            }
+        }
+        curbuf().b_chartab.set(default);
     }
 }

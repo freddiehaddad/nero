@@ -1112,6 +1112,27 @@ describe('completion', function()
       command('set dictionary=' .. dict)
       eq({ 'beta' }, words({ '' }, 'be<C-x><C-k>'))
     end)
+
+    it('ends words where the character class changes', function()
+      eq({ 'foo' }, words({ 'foo日本' }, 'fo<C-n>'))
+      eq({ '日本' }, words({ 'α日本β', 'foo日本' }, '日本<C-n>'))
+      eq({}, words({ 'α日本β' }, 'αβ<C-n>'))
+    end)
+
+    it('skips a composing character between words', function()
+      eq({ 'yz' }, words({ 'x-\204\129yz' }, 'yz<C-n>'))
+    end)
+
+    it('ends dictionary words where the character class changes', function()
+      local dict = 'Xclass.dict'
+      t.write_file(dict, 'α日本β\n', true)
+      finally(function()
+        os.remove(dict)
+      end)
+      command('set dictionary=' .. dict)
+      eq({ '日本' }, words({ '' }, '日本<C-x><C-k>'))
+      eq({}, words({ '' }, 'αβ<C-x><C-k>'))
+    end)
   end)
 
   it('cmdline completion for :*cd family shows dirs only', function()
