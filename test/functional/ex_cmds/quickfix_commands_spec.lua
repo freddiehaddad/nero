@@ -212,6 +212,25 @@ describe('quickfix', function()
       end)
     end
   )
+
+  it(':vimgrep /f counts a character and its composing characters as one', function()
+    command('enew! | file Xtest_vgr_composing | setlocal buftype=nofile noswapfile')
+    local function cols(pat, nlines)
+      -- U+0301 COMBINING ACUTE ACCENT after the first "e".
+      api.nvim_buf_set_lines(0, 0, -1, false, fn['repeat']({ 'e\204\129te getLine' }, nlines))
+      command('silent vimgrep ' .. pat .. 'j %')
+      local result = {}
+      for _, entry in ipairs(fn.getqflist()) do
+        result[entry.col] = (result[entry.col] or 0) + 1
+      end
+      return result
+    end
+    eq({ [5] = 1 }, cols('/gl/f', 1))
+    eq({ [2] = 1, [4] = 1, [9] = 1 }, cols('/te/fg', 1))
+    -- Large buffers are scanned in parallel.
+    eq({ [5] = 9000 }, cols('/gl/f', 9000))
+    eq({ [2] = 9000, [4] = 9000, [9] = 9000 }, cols('/te/fg', 9000))
+  end)
 end)
 
 it(':vimgrep can specify Unicode pattern without delimiters', function()

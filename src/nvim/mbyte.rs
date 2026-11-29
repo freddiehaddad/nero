@@ -1667,6 +1667,234 @@ pub fn utfc_slice2len(bytes: &[u8]) -> usize {
     len
 }
 
+/// Iterates over the characters of `text` the way `MB_PTR_ADV()` steps
+/// through them. A character includes its composing characters. Each item
+/// is the character's byte offset and its first code point. Iteration stops
+/// at the end of `text` or at a NUL byte.
+#[derive(Clone, Debug)]
+pub struct ClusterIndices<'a> {
+    text: &'a [u8],
+    offset: usize,
+}
+
+/// Returns an iterator over the characters of `text`; see [`ClusterIndices`].
+pub fn cluster_indices(text: &[u8]) -> ClusterIndices<'_> {
+    ClusterIndices { text, offset: 0 }
+}
+
+impl Iterator for ClusterIndices<'_> {
+    type Item = (usize, i32);
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        let start = self.offset;
+        let rest = &self.text[start..];
+        let &b0 = rest.first().filter(|&&b| b != 0)?;
+        if b0 < 0x80 && rest.get(1).is_none_or(|&b1| b1 < 0x80) {
+            self.offset += 1;
+            return Some((start, i32::from(b0)));
+        }
+        self.offset += utfc_slice2len(rest);
+        Some((start, utf_slice2char(rest)))
+    }
+}
+
+impl std::iter::FusedIterator for ClusterIndices<'_> {}
+
+impl ClusterIndices<'_> {
+    /// Returns the next character whose first code point is `a` or `b`, like
+    /// `self.find(|&(_, c)| c == a || c == b)`.
+    ///
+    /// Only bytes where an encoding of `a` or `b` can start are decoded, eight
+    /// bytes at a time. Every ASCII byte starts a character, so other matches
+    /// are confirmed by stepping to them from the last ASCII byte before them.
+    pub fn find_char(&mut self, a: i32, b: i32) -> Option<(usize, i32)> {
+        let ascii = |c: i32| u8::try_from(c).ok().filter(u8::is_ascii);
+        match (ascii(a), ascii(b)) {
+            (Some(x), Some(y)) => match BytePattern::either(x, y) {
+                Some(both) => self.find_char_from(a, b, CharStarts([both])),
+                None => self.find_char_from(a, b, CharStarts([x, y].map(BytePattern::exact))),
+            },
+            _ => {
+                // The lead byte of the shortest encoding, and the code point
+                // itself, which a byte that is not valid UTF-8 decodes to.
+                let starts = |c: i32| {
+                    let mut buf = [0; 6];
+                    utf_char2slice(c, &mut buf);
+                    [buf[0], u8::try_from(c).unwrap_or(buf[0])].map(BytePattern::exact)
+                };
+                let ([lead_a, raw_a], [lead_b, raw_b]) = (starts(a), starts(b));
+                self.find_char_from(a, b, CharStarts([lead_a, raw_a, lead_b, raw_b]))
+            }
+        }
+    }
+
+    #[inline(always)]
+    fn find_char_from<const N: usize>(
+        &mut self,
+        a: i32,
+        b: i32,
+        starts: CharStarts<N>,
+    ) -> Option<(usize, i32)> {
+        let is_target = |c: i32| c == a || c == b;
+        let text = self.text;
+        let mut from = self.offset;
+        loop {
+            let found = starts.position(text, from, |i| match text[i] {
+                0 => true,
+                byte @ 1..0x80 => is_target(i32::from(byte)),
+                _ => is_target(utf_slice2char(&text[i..])),
+            });
+            let Some(i) = found else {
+                self.offset = text.len();
+                return None;
+            };
+            if text[i] < 0x80 {
+                // NUL ends the text; any other ASCII byte found is `a` or `b`.
+                self.offset = i;
+                return self.next();
+            }
+            if let Some(ascii) = text[self.offset..=i].iter().rposition(|&byte| byte < 0x80) {
+                self.offset += ascii;
+            }
+            while self.offset <= i {
+                let item = self.next()?;
+                if is_target(item.1) {
+                    return Some(item);
+                }
+            }
+            from = self.offset;
+        }
+    }
+}
+
+const HIGH_BITS: u64 = u64::from_le_bytes([0x80; 8]);
+
+const fn splat(byte: u8) -> u64 {
+    u64::from_le_bytes([byte; 8])
+}
+
+/// Sets the high bit of each zero byte of `word`. A borrow can also set it
+/// in bytes after a zero byte, but never before the first one.
+#[inline(always)]
+const fn zero_bytes(word: u64) -> u64 {
+    word.wrapping_sub(splat(1)) & !word & HIGH_BITS
+}
+
+/// A test `byte & mask == value` for each byte of a `u64`.
+#[derive(Clone, Copy, Debug)]
+struct BytePattern {
+    mask: u64,
+    value: u64,
+}
+
+impl BytePattern {
+    const fn new(mask: u8, value: u8) -> Self {
+        Self {
+            mask: splat(mask),
+            value: splat(value & mask),
+        }
+    }
+
+    const fn exact(byte: u8) -> Self {
+        Self::new(0xFF, byte)
+    }
+
+    /// Matches only `x` and `y`, if they differ in at most one bit.
+    fn either(x: u8, y: u8) -> Option<Self> {
+        let diff = x ^ y;
+        (diff & diff.wrapping_sub(1) == 0).then(|| Self::new(!diff, x))
+    }
+
+    /// Sets the high bit of the bytes of `word` that match, like [`zero_bytes`].
+    #[inline(always)]
+    const fn matches(self, word: u64) -> u64 {
+        zero_bytes((word & self.mask) ^ self.value)
+    }
+}
+
+/// Sets the high bit of the bytes of `word` that can start an overlong
+/// encoding, given the byte after `word`, like [`zero_bytes`]: C0 and C1, F8
+/// to FF, and E0 and F0 before a continuation byte too low for the shortest
+/// encoding (80 to 9F after E0, 80 to 8F after F0).
+#[inline(always)]
+const fn overlong_starts(word: u64, next: u8) -> u64 {
+    const C0_C1: BytePattern = BytePattern::new(0xFE, 0xC0);
+    const F8_TO_FF: BytePattern = BytePattern::new(0xF8, 0xF8);
+    let following = (word >> 8) | (next as u64) << 56;
+    // Bit 4 tells E0 from F0, and adds bit 4 to the continuation byte mask.
+    let e0_f0 = (word & splat(0xEF)) ^ splat(0xE0);
+    let low = (following & (splat(0xE0) | (word & splat(0x10)))) ^ splat(0x80);
+    C0_C1.matches(word) | F8_TO_FF.matches(word) | zero_bytes(e0_f0 | low)
+}
+
+/// The bytes where [`utf_slice2char`] can decode either of two code points:
+/// NUL, which ends the text, overlong encodings, and the given patterns.
+#[derive(Clone, Copy, Debug)]
+struct CharStarts<const N: usize>([BytePattern; N]);
+
+impl<const N: usize> CharStarts<N> {
+    /// Sets the high bit of the bytes of `word` that can start a code point,
+    /// given the byte after `word`, like [`zero_bytes`].
+    #[inline(always)]
+    fn candidates(&self, word: u64, next: u8) -> u64 {
+        let mut found = zero_bytes(word);
+        for pattern in self.0 {
+            found |= pattern.matches(word);
+        }
+        if word & HIGH_BITS != 0 {
+            found |= overlong_starts(word, next);
+        }
+        found
+    }
+
+    /// Returns the first index from `from` on where a code point can start
+    /// and `accept` returns true, searching eight bytes at a time.
+    #[inline(always)]
+    fn position(
+        &self,
+        text: &[u8],
+        from: usize,
+        mut accept: impl FnMut(usize) -> bool,
+    ) -> Option<usize> {
+        let mut first_accepted = |base: usize, mut found: u64| {
+            while found != 0 {
+                let i = base + (found.trailing_zeros() / 8) as usize;
+                if accept(i) {
+                    return Some(i);
+                }
+                found &= found - 1;
+            }
+            None
+        };
+        let mut pos = from;
+        while let Some((word, &[next, ..])) = text[pos..].split_first_chunk::<8>() {
+            let found = self.candidates(u64::from_le_bytes(*word), next);
+            if found != 0
+                && let Some(i) = first_accepted(pos, found)
+            {
+                return Some(i);
+            }
+            pos += 8;
+        }
+        if pos == text.len() {
+            return None;
+        }
+        // Search the last eight bytes, or the whole text padded with NULs,
+        // ignoring the bytes before `pos` and the padding.
+        let (base, word) = match text.last_chunk::<8>() {
+            Some(last) => (text.len() - 8, *last),
+            None => {
+                let mut padded = [0; 8];
+                padded[..text.len()].copy_from_slice(text);
+                (0, padded)
+            }
+        };
+        let lanes = (!0 << (8 * (pos - base))) & (!0 >> (8 * (8 - (text.len() - base))));
+        first_accepted(base, self.candidates(u64::from_le_bytes(word), 0) & lanes)
+    }
+}
+
 pub fn mb_copy_slice_char(src: &[u8], dst: &mut [u8]) -> usize {
     let l = utfc_slice2len(src).min(src.len());
     dst[..l].copy_from_slice(&src[..l]);
@@ -3723,6 +3951,126 @@ mod tests {
         assert_eq!(utf_ptr2cells(b""), 1);
         assert_eq!(utf_ptr2cells(b"\0abc"), 1);
         assert_eq!(ptr2cells(b"\0abc"), opt_vars().dy_escape_width.get());
+    }
+
+    #[test]
+    fn cluster_indices_steps_over_composing_characters() {
+        let _editor = crate::main_init::test_editor();
+        let collect = |text: &[u8]| cluster_indices(text).collect::<Vec<_>>();
+        assert_eq!(collect(b"ab"), [(0, 0x61), (1, 0x62)]);
+        assert_eq!(collect("e\u{301}x".as_bytes()), [(0, 0x65), (3, 0x78)]);
+        assert_eq!(collect("a\u{301}".as_bytes()), [(0, 0x61)]);
+        assert_eq!(
+            collect("\u{1f44d}\u{1f3fd}x".as_bytes()),
+            [(0, 0x1f44d), (8, 0x78)]
+        );
+        assert_eq!(collect(b"\xffa"), [(0, 0xff), (1, 0x61)]);
+        assert_eq!(collect(b"a\0b"), [(0, 0x61)]);
+        assert!(collect(b"").is_empty());
+    }
+
+    #[test]
+    fn cluster_indices_find_char_agrees_with_find() {
+        let _editor = crate::main_init::test_editor();
+        let pieces: &[&[u8]] = &[
+            b"a",
+            b"A",
+            b" ",
+            b"\0",
+            b"\xc1\x81",
+            b"\xe0\x81\x81",
+            b"\xf0\x80\x81\x81",
+            b"\xf8\x80\x80\x81\x81",
+            b"\xfc\x80\x80\x80\x81\x81",
+            b"\xc0\x80",
+            b"\xe0\x83\xa9",
+            b"\xe0\x8e\xbb",
+            "e\u{301}".as_bytes(),
+            "\u{301}".as_bytes(),
+            "\u{e9}\u{c9}".as_bytes(),
+            "\u{3bb}\u{3b1} \u{39b}".as_bytes(),
+            "\u{600}".as_bytes(),
+            "\u{1f44d}\u{200d}\u{1f468}".as_bytes(),
+            "\u{1f44d}\u{1f3fd}".as_bytes(),
+            "\u{1f1fa}\u{1f1f8}\u{1f1ef}".as_bytes(),
+            "\u{131}I".as_bytes(),
+            b"\xff",
+            b"\x81",
+            b"\xc3",
+            b"\xe2\x82",
+            b"\xcc",
+            b"\xfd\xbf\xbf\xbf\xbf\xbf",
+            b"src/nvim/fuzzy.rs",
+            b"xxxxxxxxxxxxxxxxxXxxxxxx",
+            b"\xe0\x9f\xbf",
+            b"\xe0\xa0\x80",
+            b"\xf0\x8f\xbf\xbf",
+            b"\xf0\x90\x80\x80",
+            b"\xf8\x87\xbf\xbf\xbf",
+            b"\xf8\x88\x80\x80\x80",
+            b"\xfc\x83\xbf\xbf\xbf\xbf",
+            b"\xfc\x84\x80\x80\x80\x80",
+            "\u{905}".as_bytes(),
+        ];
+        let targets = [
+            (0x61, 0x41),
+            (0, 0),
+            (0xe9, 0xc9),
+            (0x3bb, 0x39b),
+            (0x301, 0x301),
+            (0x600, 0x600),
+            (0x200d, 0x200d),
+            (0x1f468, 0x1f468),
+            (0x1f3fd, 0x1f3fd),
+            (0x1f1f8, 0x1f1f8),
+            (0x131, 0x49),
+            (0xff, 0xff),
+            (0x81, 0x81),
+            (0xc3, 0xc3),
+            (0xe2, 0xe2),
+            (0x7fff_ffff, 0x7fff_ffff),
+            (-1, -200),
+            (0x78, 0x58),
+            (0x7a, 0x2f),
+            (0x7ff, 0x7ff),
+            (0x800, 0x800),
+            (0xffff, 0xffff),
+            (0x10000, 0x10000),
+            (0x1f_ffff, 0x1f_ffff),
+            (0x20_0000, 0x20_0000),
+            (0x3ff_ffff, 0x3ff_ffff),
+            (0x400_0000, 0x400_0000),
+            (0x905, 0x905),
+        ];
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut random = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        for _ in 0..2000 {
+            let count = 1 + random(10);
+            let text: Vec<u8> = (0..count)
+                .flat_map(|_| pieces[random(pieces.len())])
+                .copied()
+                .collect();
+            for start in 0..text.len() {
+                for (a, b) in targets {
+                    let mut fast = cluster_indices(&text[start..]);
+                    let mut slow = fast.clone();
+                    loop {
+                        let found = fast.find_char(a, b);
+                        let expected = slow.find(|&(_, c)| c == a || c == b);
+                        assert_eq!(found, expected, "{text:x?} from {start}, {a:#x} {b:#x}");
+                        assert_eq!(fast.offset, slow.offset, "{text:x?} from {start}");
+                        if found.is_none() {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

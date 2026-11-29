@@ -1068,6 +1068,18 @@ describe('completion', function()
     eq('edit', fn.getcompletion('restart ed', 'cmdline')[1])
   end)
 
+  it('fuzzy cmdline completion counts composing characters with their base', function()
+    source([[
+      set wildoptions=fuzzy
+      func Candidates(...)
+        return "e\u0301x\nax"
+      endfunc
+      command -nargs=1 -complete=custom,Candidates Xcomplete echo
+    ]])
+    -- "x" is the second character of both candidates, so they keep their order.
+    eq({ 'e\204\129x', 'ax' }, fn.getcompletion('Xcomplete x', 'cmdline'))
+  end)
+
   it('cmdline completion for :*cd family shows dirs only', function()
     local dir = 'Xtest-cd-compl/'
     local subdir1 = dir .. 'subdir1/'
