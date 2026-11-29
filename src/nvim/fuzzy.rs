@@ -16,7 +16,7 @@ use crate::eval::typval::{
 };
 use crate::eval::vars::tv_list_locked;
 use crate::globals::*;
-use crate::insexpand::ctrl_x_mode_whole_line;
+use crate::insexpand::{ctrl_x_mode_whole_line, find_line_end};
 use crate::mbyte::{
     cluster_indices, mb_islower, mb_isupper, mb_tolower, mb_toupper, utf_slice2len,
 };
@@ -879,10 +879,7 @@ pub fn fuzzy_match_str_in_line(
         return false;
     };
     let str_begin = *line;
-    let line_end_idx = str_begin
-        .iter()
-        .position(|&b| b == 0 || b == b'\n' || b == b'\r')
-        .unwrap_or(str_begin.len());
+    let line_end_idx = str_begin.len() - find_line_end(str_begin).len();
     let str_bounded = &str_begin[..line_end_idx];
     let mut cur_off = 0usize;
     let mut found = false;

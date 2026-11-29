@@ -1080,6 +1080,40 @@ describe('completion', function()
     eq({ 'e\204\129x', 'ax' }, fn.getcompletion('Xcomplete x', 'cmdline'))
   end)
 
+  describe('fuzzy Insert-mode completion', function()
+    before_each(function()
+      source([[
+        set complete=. completeopt=menuone,fuzzy,noselect
+        inoremap <F5> <Cmd>let g:words = complete_info(['items']).items->map('v:val.word')<CR>
+      ]])
+    end)
+
+    --- Words offered after typing `keys` on a new line below `lines`.
+    local function words(lines, keys)
+      command('%delete _')
+      fn.setline(1, lines)
+      exec_lua(function(k)
+        vim.api.nvim_feedkeys(vim.keycode('Go' .. k .. '<F5><C-e><Esc>'), 'tx', false)
+      end, keys)
+      return eval('g:words')
+    end
+
+    it('finds words after a CR or NUL inside a line', function()
+      eq({ 'bar' }, words({ 'foo\rbar' }, 'ba<C-n>'))
+      eq({ 'bar' }, words({ 'foo\nbar' }, 'ba<C-n>'))
+    end)
+
+    it('completes from a dictionary with CR line endings', function()
+      local dict = 'Xcr.dict'
+      t.write_file(dict, 'alpha\rbeta\rgamma\r', true)
+      finally(function()
+        os.remove(dict)
+      end)
+      command('set dictionary=' .. dict)
+      eq({ 'beta' }, words({ '' }, 'be<C-x><C-k>'))
+    end)
+  end)
+
   it('cmdline completion for :*cd family shows dirs only', function()
     local dir = 'Xtest-cd-compl/'
     local subdir1 = dir .. 'subdir1/'
