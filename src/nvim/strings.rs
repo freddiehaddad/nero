@@ -606,7 +606,7 @@ pub fn tv_str<'a>(
         *idxp += 1;
         if tv.var_type() == VarType::VarString {
             *tofree = None;
-            tv.value.string_cstr()
+            Some(tv.value.string_cstr_or_empty())
         } else if tv.var_type() == VarType::VarNumber {
             *tofree = tv_get_string_chk(tv).map(std::borrow::Cow::into_owned);
             tofree.as_deref()

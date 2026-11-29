@@ -66,6 +66,13 @@ describe('printf()', function()
       pcall_err(command, 'call printf("%b", 3.1415926535)')
     )
   end)
+  it('formats a null string as an empty string', function()
+    eq('[]', eval([[printf('[%s]', v:_null_string)]]))
+    eq('[]', eval([[printf('[%S]', v:_null_string)]]))
+    eq('[   ]', eval([[printf('[%3s]', v:_null_string)]]))
+    eq('[  |]', eval([[printf('[%-2s|%.1s]', v:_null_string, v:_null_string)]]))
+    eq('[]', eval([[printf('[%s]', $NVIM_TEST_PRINTF_UNSET)]]))
+  end)
   it('works with %p correctly', function()
     local null_ret = nil
     local seen_rets = {}
