@@ -4274,7 +4274,6 @@ pub fn ml_try_vimgrep_lines(
         }
         let scan_fuzzy = |slice: &[(Linenr, &LineChunk)], limit: usize| -> Vec<VgrFastMatch> {
             let mut out = Vec::new();
-            let mut score: i32 = 0;
             let mut matches = [0u32; crate::fuzzy::FUZZY_MATCH_MAX_LEN];
             'outer: for &(first_lnum, ch) in slice {
                 for (lnum, entry) in (first_lnum..).zip(ch.lines()) {
@@ -4285,9 +4284,10 @@ pub fn ml_try_vimgrep_lines(
                         &str_bytes[(col as usize).min(str_bytes.len())..],
                         spat_bytes,
                         false,
-                        &mut score,
                         &mut matches,
-                    ) {
+                    )
+                    .is_some()
+                    {
                         out.push(VgrFastMatch {
                             lnum,
                             end_lnum: 0,

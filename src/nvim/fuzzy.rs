@@ -397,18 +397,20 @@ fn mb_charlen_slice(bytes: &[u8]) -> usize {
     count
 }
 
-pub fn fuzzy_match_slice(
+/// Fuzzy match `pat_bytes` in `str_bytes` (`fuzzy_match`).
+///
+/// Returns the match score, or `None` if the pattern does not match. The position of each
+/// matched pattern character is stored in `matches`, whose length limits how many are kept.
+pub fn fuzzy_match(
     str_bytes: &[u8],
     pat_bytes: &[u8],
     matchseq: bool,
-    out_score: &mut i32,
     matches: &mut [u32],
-) -> bool {
+) -> Option<i32> {
     let max_matches = matches.len() as i32;
     let mut complete = false;
     let mut num_matches: i32 = 0;
-
-    *out_score = 0;
+    let mut total_score: i32 = 0;
 
     let mut p_idx = 0usize;
 
@@ -441,39 +443,26 @@ pub fn fuzzy_match_slice(
             pat_chars = max_matches;
         }
         if num_matches > max_matches - pat_chars {
-            num_matches = 0;
-            *out_score = FUZZY_SCORE_NONE;
-            break;
+            return None;
         }
 
-        let mut score = FUZZY_SCORE_NONE;
-        if has_match(pat_slice, str_bytes) {
-            let fzy_score =
-                match_positions(pat_slice, str_bytes, &mut matches[num_matches as usize..]);
-            if fzy_score != SCORE_MIN {
-                score = if fzy_score == SCORE_MAX {
-                    i32::MAX
-                } else if fzy_score < 0.0 {
-                    (fzy_score * SCORE_SCALE - 0.5).ceil() as i32
-                } else {
-                    (fzy_score * SCORE_SCALE + 0.5).floor() as i32
-                };
-            }
+        if !has_match(pat_slice, str_bytes) {
+            return None;
         }
-
-        if score == FUZZY_SCORE_NONE {
-            num_matches = 0;
-            *out_score = FUZZY_SCORE_NONE;
-            break;
+        let fzy_score = match_positions(pat_slice, str_bytes, &mut matches[num_matches as usize..]);
+        if fzy_score == SCORE_MIN {
+            return None;
         }
-
-        if score > 0 && *out_score > i32::MAX - score {
-            *out_score = i32::MAX;
-        } else if score < 0 && *out_score < i32::MIN + 1 - score {
-            *out_score = i32::MIN + 1;
+        let score = if fzy_score == SCORE_MAX {
+            i32::MAX
+        } else if fzy_score < 0.0 {
+            (fzy_score * SCORE_SCALE - 0.5).ceil() as i32
         } else {
-            *out_score += score;
-        }
+            (fzy_score * SCORE_SCALE + 0.5).floor() as i32
+        };
+
+        // Saturate short of FUZZY_SCORE_NONE, which callers use for "no match".
+        total_score = total_score.saturating_add(score).max(FUZZY_SCORE_NONE + 1);
 
         num_matches += pat_chars;
 
@@ -484,18 +473,7 @@ pub fn fuzzy_match_slice(
         p_idx += 1;
     }
 
-    num_matches != 0
-}
-
-/// Fuzzy match `pat_bytes` in `str_bytes` (`fuzzy_match`).
-pub fn fuzzy_match(
-    str_bytes: &[u8],
-    pat_bytes: &[u8],
-    matchseq: bool,
-    out_score: &mut i32,
-    matches: &mut [u32],
-) -> bool {
-    fuzzy_match_slice(str_bytes, pat_bytes, matchseq, out_score, matches)
+    (num_matches != 0).then_some(total_score)
 }
 
 fn fuzzy_has_all_words(str_bytes: &[u8], pat_bytes: &[u8], matchseq: bool) -> bool {
@@ -631,14 +609,9 @@ fn fuzzy_match_in_list(
                         let mut out = Vec::with_capacity(slice.len());
                         let mut loc_matches = [0u32; FUZZY_MATCH_MAX_LEN];
                         for &item_bytes in slice {
-                            let mut score: i32 = 0;
-                            if fuzzy_match_slice(
-                                item_bytes,
-                                pat_bytes,
-                                matchseq,
-                                &mut score,
-                                &mut loc_matches,
-                            ) {
+                            if let Some(score) =
+                                fuzzy_match(item_bytes, pat_bytes, matchseq, &mut loc_matches)
+                            {
                                 let exact_match = item_bytes
                                     .get(loc_matches[0] as usize..)
                                     .is_some_and(|s| s.starts_with(pat_bytes));
@@ -680,8 +653,7 @@ fn fuzzy_match_in_list(
             }
         } else {
             for (li, item_bytes) in matched_candidates {
-                let mut score: i32 = 0;
-                if fuzzy_match_slice(&item_bytes, pat_bytes, matchseq, &mut score, &mut matches) {
+                if let Some(score) = fuzzy_match(&item_bytes, pat_bytes, matchseq, &mut matches) {
                     let exact_match = item_bytes
                         .get(matches[0] as usize..)
                         .is_some_and(|s| s.starts_with(pat_bytes));
@@ -753,22 +725,18 @@ fn fuzzy_match_in_list(
                 }
             }
 
-            let mut score: i32 = 0;
-            let matched = if let Some(item_cstr) = itemstr {
+            let matched = itemstr.and_then(|item_cstr| {
                 let item_bytes = item_cstr.to_bytes();
-                fuzzy_match_slice(item_bytes, pat_bytes, matchseq, &mut score, &mut matches).then(
-                    || {
-                        item_bytes
-                            .get(matches[0] as usize..)
-                            .is_some_and(|s| s.starts_with(pat_bytes))
-                    },
-                )
-            } else {
-                None
-            };
+                fuzzy_match(item_bytes, pat_bytes, matchseq, &mut matches).map(|score| {
+                    let exact_match = item_bytes
+                        .get(matches[0] as usize..)
+                        .is_some_and(|s| s.starts_with(pat_bytes));
+                    (score, exact_match)
+                })
+            });
             drop(li_tv_opt);
 
-            if let Some(exact_match) = matched {
+            if let Some((score, exact_match)) = matched {
                 let mut matchpos: Vec<i64> = Vec::new();
                 if retmatchpos && pat_nonwhite_count > 0 {
                     matchpos.reserve_exact(pat_nonwhite_count);
@@ -950,10 +918,8 @@ pub fn fuzzy_match_str(str_bytes: Option<&[u8]>, pat_bytes: Option<&[u8]>) -> i3
         return 0;
     };
 
-    let mut score = FUZZY_SCORE_NONE;
     let mut matchpos = [0u32; FUZZY_MATCH_MAX_LEN];
-    fuzzy_match(str_bytes, pat_bytes, true, &mut score, &mut matchpos);
-    score
+    fuzzy_match(str_bytes, pat_bytes, true, &mut matchpos).unwrap_or(FUZZY_SCORE_NONE)
 }
 
 /// Fuzzy match positions of `pat` in `str` (`fuzzy_match_str_with_pos`).
@@ -965,13 +931,8 @@ pub fn fuzzy_match_str_with_pos(
         return None;
     };
 
-    let mut score = FUZZY_SCORE_NONE;
     let mut matches = [0u32; FUZZY_MATCH_MAX_LEN];
-    if !fuzzy_match(str_bytes, pat_bytes, false, &mut score, &mut matches)
-        || score == FUZZY_SCORE_NONE
-    {
-        return None;
-    }
+    fuzzy_match(str_bytes, pat_bytes, false, &mut matches)?;
 
     let mut match_positions = Vec::with_capacity(10);
     let mut j = 0usize;
@@ -1023,10 +984,8 @@ pub fn fuzzy_match_str_in_line(
         let word_slice = &str_bounded[start_off..end_off];
 
         let mut matchpos = [0u32; FUZZY_MATCH_MAX_LEN];
-        *score = FUZZY_SCORE_NONE;
-        fuzzy_match_slice(word_slice, pat_bytes, true, score, &mut matchpos);
-
-        if *score != FUZZY_SCORE_NONE {
+        if let Some(word_score) = fuzzy_match(word_slice, pat_bytes, true, &mut matchpos) {
+            *score = word_score;
             *len = word_slice.len() as i32;
             found = true;
             *line = &str_begin[start_off..];
@@ -1035,6 +994,7 @@ pub fn fuzzy_match_str_in_line(
             }
             break;
         }
+        *score = FUZZY_SCORE_NONE;
 
         cur_off = end_off;
         while cur_off < str_bounded.len() {
@@ -1218,22 +1178,15 @@ mod tests {
     }
 
     #[test]
-    fn fuzzy_match_slice_positions_and_tiebreak() {
+    fn fuzzy_match_positions_and_tiebreak() {
         let _editor = crate::main_init::test_editor();
-        let mut score = 0;
         let mut pos = [0u32; FUZZY_MATCH_MAX_LEN];
-        assert!(fuzzy_match_slice(
-            b"src/nvim/drawline.rs",
-            b"nvim draw",
-            false,
-            &mut score,
-            &mut pos
-        ));
+        assert!(fuzzy_match(b"src/nvim/drawline.rs", b"nvim draw", false, &mut pos).is_some());
         assert_eq!(&pos[..8], &[4, 5, 6, 7, 9, 10, 11, 12]);
     }
 
     #[test]
-    fn fuzzy_match_slice_parallel_threads_deterministic() {
+    fn fuzzy_match_parallel_threads_deterministic() {
         let _editor = crate::main_init::test_editor();
 
         let candidates: Vec<String> = (0..400)
@@ -1244,16 +1197,9 @@ mod tests {
         let expected: Vec<(i32, [u32; 8])> = candidates
             .iter()
             .map(|c| {
-                let mut sc = 0;
                 let mut pos = [0u32; FUZZY_MATCH_MAX_LEN];
                 assert!(fuzzy_has_all_words(c.as_bytes(), pat, false));
-                assert!(fuzzy_match_slice(
-                    c.as_bytes(),
-                    pat,
-                    false,
-                    &mut sc,
-                    &mut pos
-                ));
+                let sc = fuzzy_match(c.as_bytes(), pat, false, &mut pos).unwrap();
                 let mut p8 = [0u32; 8];
                 p8.copy_from_slice(&pos[..8]);
                 (sc, p8)
@@ -1269,15 +1215,8 @@ mod tests {
                     chunk
                         .iter()
                         .map(|c| {
-                            let mut sc = 0;
                             let mut pos = [0u32; FUZZY_MATCH_MAX_LEN];
-                            assert!(fuzzy_match_slice(
-                                c.as_bytes(),
-                                pat,
-                                false,
-                                &mut sc,
-                                &mut pos
-                            ));
+                            let sc = fuzzy_match(c.as_bytes(), pat, false, &mut pos).unwrap();
                             let mut p8 = [0u32; 8];
                             p8.copy_from_slice(&pos[..8]);
                             (sc, p8)
