@@ -2389,46 +2389,35 @@ fn ins_compl_files(
         {
             let line_bytes = crate::memory::bytes_until_nul(buf_slice);
             if cot_fuzzy() && leader_len > 0 {
-                let end_tail = find_line_end(line_bytes);
-                let mut rem_slice = &line_bytes[..line_bytes.len() - end_tail.len()];
-                while !rem_slice.is_empty() {
-                    let mut score: i32 = 0;
-                    let mut len: i32 = 0;
-                    let matched = fuzzy_match_str_in_line(
-                        &mut rem_slice,
-                        Some(leader_slice),
-                        &mut len,
-                        None,
-                        &mut score,
+                let line = &line_bytes[..line_bytes.len() - find_line_end(line_bytes).len()];
+                let mut off = 0;
+                while let Some(m) = fuzzy_match_str_in_line(&line[off..], leader_slice) {
+                    let word = &line[off + m.start..];
+                    let end_tail = if ctrl_x_mode_line_or_eval() {
+                        find_line_end(word)
+                    } else {
+                        find_word_end(word)
+                    };
+                    let match_len = word.len() - end_tail.len();
+                    let add_r = ins_compl_add_infercase(
+                        &word[..match_len],
+                        match_len as i32,
+                        opt_vars().p_ic.get(),
+                        Some(file_cstr.as_c_str()),
+                        *dir,
+                        false,
+                        m.score,
                     );
-                    if matched {
-                        let end_tail = if ctrl_x_mode_line_or_eval() {
-                            find_line_end(rem_slice)
-                        } else {
-                            find_word_end(rem_slice)
-                        };
-                        let match_len = (rem_slice.len() - end_tail.len()) as i32;
-                        let add_r = ins_compl_add_infercase(
-                            &rem_slice[..match_len as usize],
-                            match_len,
-                            opt_vars().p_ic.get(),
-                            Some(file_cstr.as_c_str()),
-                            *dir,
-                            false,
-                            score,
-                        );
-                        if add_r == Some(false) {
-                            break;
-                        }
-                        rem_slice = &rem_slice[(match_len as usize).min(rem_slice.len())..];
-                        if INSEXPAND.with(|s| s.compl_get_longest.get())
-                            && ctrl_x_mode_normal()
-                            && let Some(next_i) = compl_next_idx(0)
-                            && score == compl_meta_at(next_i).cp_score
-                        {
-                            INSEXPAND
-                                .with(|s| s.compl_num_bests.set(s.compl_num_bests.get() + (1)));
-                        }
+                    if add_r == Some(false) {
+                        break;
+                    }
+                    off += m.start + match_len;
+                    if INSEXPAND.with(|s| s.compl_get_longest.get())
+                        && ctrl_x_mode_normal()
+                        && let Some(next_i) = compl_next_idx(0)
+                        && m.score == compl_meta_at(next_i).cp_score
+                    {
+                        INSEXPAND.with(|s| s.compl_num_bests.set(s.compl_num_bests.get() + (1)));
                     }
                 }
             } else {
@@ -4724,7 +4713,6 @@ fn ins_compl_get_next_word_or_line<'a>(
 
 fn get_next_default_completion(st: &mut InsComplNextState, start_pos: &mut CursorPos) -> bool {
     let ins_buf_ref = st.ins_buf.clone();
-    let mut matched_slice: Option<std::borrow::Cow<'_, [u8]>> = None;
     let mut len: i32 = 0;
     let in_fuzzy_collect =
         !compl_status_adding() && cot_fuzzy() && INSEXPAND.with(|s| s.compl_length.get()) > 0;
@@ -4754,19 +4742,22 @@ fn get_next_default_completion(st: &mut InsComplNextState, start_pos: &mut Curso
             .msg_silent
             .set(msg_state().msg_silent.get() + (1));
 
+        let mut fuzzy_match = None;
         if in_fuzzy_collect {
-            let mut matched_line = crate::option_vars::RcSlice::default();
-            found_new_match = search_for_fuzzy_match(
+            fuzzy_match = search_for_fuzzy_match(
                 &ins_buf_ref,
-                &mut *st.cur_match_pos_ptr(),
-                Some(leader_slice),
+                st.cur_match_pos(),
+                leader_slice,
                 INSEXPAND.with(|s| s.compl_direction.get()),
-                start_pos,
-                &mut len,
-                &mut matched_line,
-                &mut score,
+                *start_pos,
             );
-            matched_slice = Some(std::borrow::Cow::Owned(matched_line.to_vec()));
+            if let Some(m) = &fuzzy_match {
+                *st.cur_match_pos_ptr() = m.pos;
+                if let Some(word_score) = m.score {
+                    score = word_score;
+                }
+            }
+            found_new_match = fuzzy_match.is_some();
         } else if ctrl_x_mode_whole_line()
             || ctrl_x_mode_eval()
             || (INSEXPAND.with(|s| s.compl_cont_status.get()) & CONT_SOL) != 0
@@ -4836,18 +4827,22 @@ fn get_next_default_completion(st: &mut InsComplNextState, start_pos: &mut Curso
             continue;
         }
 
-        if !in_fuzzy_collect {
-            matched_slice = ins_compl_get_next_word_or_line(
+        let word_or_line;
+        let m_slice: &[u8] = if let Some(m) = &fuzzy_match {
+            len = m.text.len() as i32;
+            &m.line[m.text.start..]
+        } else {
+            let Some(found) = ins_compl_get_next_word_or_line(
                 &ins_buf_ref,
                 &mut *st.cur_match_pos_ptr(),
                 &mut len,
                 &mut cont_s_ipos,
-            );
-        }
-        let Some(ref m_slice) = matched_slice else {
-            continue;
+            ) else {
+                continue;
+            };
+            word_or_line = found;
+            &word_or_line
         };
-        let m_slice: &[u8] = m_slice.as_ref();
         if ins_compl_has_preinsert()
             && crate::memory::bytes_until_nul(m_slice) == ins_compl_leader_str().as_bytes()
         {
