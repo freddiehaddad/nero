@@ -231,6 +231,30 @@ describe('quickfix', function()
     eq({ [5] = 9000 }, cols('/gl/f', 9000))
     eq({ [2] = 9000, [4] = 9000, [9] = 9000 }, cols('/te/fg', 9000))
   end)
+
+  it(":vimgrep /f tests keyword characters with the current buffer's 'iskeyword'", function()
+    local file = file_base .. '_vgr_iskeyword'
+    finally(function()
+      os.remove(file)
+    end)
+    local function cols(nlines)
+      -- "#" after "." scores a word bonus only when it is a keyword character.
+      write_file(file, ('#.#\n'):rep(nlines))
+      command('silent vimgrep /#/fj ' .. file)
+      local result = {}
+      for _, entry in ipairs(fn.getqflist()) do
+        result[entry.col] = (result[entry.col] or 0) + 1
+      end
+      return result
+    end
+    command('setlocal iskeyword+=#')
+    eq({ [1] = 1 }, cols(1))
+    -- Large buffers are scanned in parallel.
+    eq({ [1] = 9000 }, cols(9000))
+    command('set iskeyword+=# | setlocal iskeyword-=#')
+    eq({ [3] = 1 }, cols(1))
+    eq({ [3] = 9000 }, cols(9000))
+  end)
 end)
 
 it(':vimgrep can specify Unicode pattern without delimiters', function()

@@ -4263,9 +4263,11 @@ pub fn ml_try_vimgrep_lines(
     if total_lines == 0 {
         return Some(Vec::new());
     }
-    let b_chartab = buf.b_chartab.get();
 
     if is_fuzzy {
+        // Fuzzy matching tests keyword characters with the current buffer's 'iskeyword', as
+        // matchfuzzy() does, whichever buffer is searched.
+        let chartab = curbuf().b_chartab.get();
         let ml_chunks = buf.b_ml.ml_chunks.borrow();
         let chunks: Vec<(Linenr, &LineChunk)> = ml_chunks.iter().collect();
         let pat_len = spat_bytes.len().min(crate::fuzzy::FUZZY_MATCH_MAX_LEN);
@@ -4320,7 +4322,7 @@ pub fn ml_try_vimgrep_lines(
                 let mut handles = Vec::with_capacity(nthreads);
                 for worker_slice in chunks.chunks(group_len) {
                     handles.push(s.spawn(move || {
-                        crate::fuzzy::init_worker_fuzzy_chartab(b_chartab);
+                        crate::fuzzy::init_worker_fuzzy_chartab(chartab);
                         scan_fuzzy(worker_slice, tomatch)
                     }));
                 }
@@ -4342,12 +4344,13 @@ pub fn ml_try_vimgrep_lines(
             all.truncate(tomatch);
             return Some(all);
         }
-        crate::fuzzy::init_worker_fuzzy_chartab(b_chartab);
+        crate::fuzzy::init_worker_fuzzy_chartab(chartab);
         let res = scan_fuzzy(&chunks, tomatch);
         crate::fuzzy::clear_worker_fuzzy_chartab();
         return Some(res);
     }
 
+    let b_chartab = buf.b_chartab.get();
     let rmm_ic = regmatch.rmm_ic;
     let rmm_maxcol = regmatch.rmm_maxcol;
 
