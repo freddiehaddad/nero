@@ -251,7 +251,9 @@ fn match_row(
     }
 }
 
-fn match_positions(needle: &[u8], haystack: &[u8], positions: &mut [u32]) -> f64 {
+/// Returns the fzy score of `needle` in `haystack`. With `positions`, the position of each
+/// character of `needle` is stored in it.
+fn match_positions(needle: &[u8], haystack: &[u8], positions: Option<&mut [u32]>) -> f64 {
     if needle.is_empty() || haystack.is_empty() {
         return SCORE_MIN;
     }
@@ -279,7 +281,7 @@ fn match_positions(needle: &[u8], haystack: &[u8], positions: &mut [u32]) -> f64
         if m > MATCH_MAX_LEN || n > m || n == 0 {
             return SCORE_MIN;
         } else if n == m && match_st.lower_needle[..n] == match_st.lower_haystack[..n] {
-            for (i, slot) in positions.iter_mut().take(n).enumerate() {
+            for (i, slot) in positions.into_iter().flatten().take(n).enumerate() {
                 *slot = i as u32;
             }
             return SCORE_MAX;
@@ -311,24 +313,26 @@ fn match_positions(needle: &[u8], haystack: &[u8], positions: &mut [u32]) -> f64
             );
         }
 
-        let mut match_required = false;
-        let mut j = (m as isize) - 1;
-        for i in (0..n).rev() {
-            while j >= 0 {
-                let ju = j as usize;
-                let dij = d_table[i * m + ju];
-                let mij = m_table[i * m + ju];
-                if dij != SCORE_MIN && (match_required || dij == mij) {
-                    match_required = i > 0
-                        && ju > 0
-                        && mij == d_table[(i - 1) * m + (ju - 1)] + SCORE_MATCH_CONSECUTIVE;
-                    if let Some(slot) = positions.get_mut(i) {
-                        *slot = ju as u32;
+        if let Some(positions) = positions {
+            let mut match_required = false;
+            let mut j = (m as isize) - 1;
+            for i in (0..n).rev() {
+                while j >= 0 {
+                    let ju = j as usize;
+                    let dij = d_table[i * m + ju];
+                    let mij = m_table[i * m + ju];
+                    if dij != SCORE_MIN && (match_required || dij == mij) {
+                        match_required = i > 0
+                            && ju > 0
+                            && mij == d_table[(i - 1) * m + (ju - 1)] + SCORE_MATCH_CONSECUTIVE;
+                        if let Some(slot) = positions.get_mut(i) {
+                            *slot = ju as u32;
+                        }
+                        j -= 1;
+                        break;
                     }
                     j -= 1;
-                    break;
                 }
-                j -= 1;
             }
         }
 
@@ -374,13 +378,33 @@ pub fn fuzzy_match(
     matchseq: bool,
     matches: &mut [u32],
 ) -> Option<i32> {
-    let max_matches = matches.len();
+    score_words(str_bytes, pat_bytes, matchseq, Some(matches))
+}
+
+/// Returns the score [`fuzzy_match`] gives with room for [`FUZZY_MATCH_MAX_LEN`] positions,
+/// without finding the positions.
+fn fuzzy_score(str_bytes: &[u8], pat_bytes: &[u8], matchseq: bool) -> Option<i32> {
+    score_words(str_bytes, pat_bytes, matchseq, None)
+}
+
+/// Scores the words of `pat_bytes` matched one after another in `str_bytes`. With
+/// `positions`, the position of each matched pattern character is stored in it, and its
+/// length limits how many are kept; otherwise the limit is [`FUZZY_MATCH_MAX_LEN`].
+fn score_words(
+    str_bytes: &[u8],
+    pat_bytes: &[u8],
+    matchseq: bool,
+    mut positions: Option<&mut [u32]>,
+) -> Option<i32> {
+    let max_matches = positions
+        .as_deref()
+        .map_or(FUZZY_MATCH_MAX_LEN, <[u32]>::len);
     let mut num_matches = 0;
     let mut total_score: i32 = 0;
 
     for word in pattern_words(pat_bytes, matchseq) {
-        // match_positions() stores a position for every character of the word, so bail out
-        // if they won't fit.
+        // Every character of the word takes one of the positions, so bail out if they
+        // won't fit.
         let word_chars = cluster_indices(word).count().min(max_matches);
         if num_matches > max_matches - word_chars {
             return None;
@@ -389,7 +413,8 @@ pub fn fuzzy_match(
         if !has_match(word, str_bytes) {
             return None;
         }
-        let fzy_score = match_positions(word, str_bytes, &mut matches[num_matches..]);
+        let word_positions = positions.as_deref_mut().map(|p| &mut p[num_matches..]);
+        let fzy_score = match_positions(word, str_bytes, word_positions);
         if fzy_score == SCORE_MIN {
             return None;
         }
@@ -825,8 +850,7 @@ pub fn fuzzy_match_str(str_bytes: Option<&[u8]>, pat_bytes: Option<&[u8]>) -> i3
         return 0;
     };
 
-    let mut matchpos = [0u32; FUZZY_MATCH_MAX_LEN];
-    fuzzy_match(str_bytes, pat_bytes, true, &mut matchpos).unwrap_or(FUZZY_SCORE_NONE)
+    fuzzy_score(str_bytes, pat_bytes, true).unwrap_or(FUZZY_SCORE_NONE)
 }
 
 /// Fuzzy match positions of `pat` in `str` (`fuzzy_match_str_with_pos`).
@@ -877,8 +901,7 @@ pub fn fuzzy_match_str_in_line(
         }
         let word_slice = &str_bounded[start_off..end_off];
 
-        let mut matchpos = [0u32; FUZZY_MATCH_MAX_LEN];
-        if let Some(word_score) = fuzzy_match(word_slice, pat_bytes, true, &mut matchpos) {
+        if let Some(word_score) = fuzzy_score(word_slice, pat_bytes, true) {
             *score = word_score;
             *len = word_slice.len() as i32;
             found = true;
@@ -1077,6 +1100,32 @@ mod tests {
         let mut pos = [0u32; FUZZY_MATCH_MAX_LEN];
         assert!(fuzzy_match(b"src/nvim/drawline.rs", b"nvim draw", false, &mut pos).is_some());
         assert_eq!(&pos[..8], &[4, 5, 6, 7, 9, 10, 11, 12]);
+    }
+
+    #[test]
+    fn fuzzy_score_is_the_score_of_fuzzy_match() {
+        let _editor = crate::main_init::test_editor();
+        let long_word = "a".repeat(600);
+        let long_words = format!("{long_word} {long_word}");
+        let long_text = "a".repeat(1024);
+        let cases: [(&str, &str, bool); 8] = [
+            ("src/nvim/drawline.rs", "nvim draw", false),
+            ("src/nvim/drawline.rs", "nvim draw", true),
+            ("foo_bar", "foo_bar", true),
+            ("FooBar baz", "fb", true),
+            ("e\u{301}te\u{301}", "e\u{301}t", true),
+            ("abc", "xyz", true),
+            (&long_text, &long_word, false),
+            (&long_text, &long_words, false),
+        ];
+        for (text, pat, matchseq) in cases {
+            let mut pos = [0u32; FUZZY_MATCH_MAX_LEN];
+            assert_eq!(
+                fuzzy_score(text.as_bytes(), pat.as_bytes(), matchseq),
+                fuzzy_match(text.as_bytes(), pat.as_bytes(), matchseq, &mut pos),
+                "{pat:?} in {text:?}",
+            );
+        }
     }
 
     #[test]
