@@ -73,6 +73,16 @@ describe('printf()', function()
     eq('[  |]', eval([[printf('[%-2s|%.1s]', v:_null_string, v:_null_string)]]))
     eq('[]', eval([[printf('[%s]', $NVIM_TEST_PRINTF_UNSET)]]))
   end)
+  it('ends the text at a NUL from %c', function()
+    eq('a', eval([[printf('a%cb', 0)]]))
+    eq('    ', eval([[printf('%5c|', 256)]]))
+    eq('', eval([[printf('%-3c|', 512)]]))
+    eq(string.rep('x', 30), eval([[printf('%s%c%s', repeat('x', 30), 0, 'y')]]))
+    eq(
+      'Vim(call):E766: Insufficient arguments for printf()',
+      pcall_err(command, [[call printf('%c%d', 0)]])
+    )
+  end)
   it('works with %p correctly', function()
     local null_ret = nil
     local seen_rets = {}
