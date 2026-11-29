@@ -183,6 +183,7 @@ std::thread_local! {
 
 #[inline]
 fn charset_st<R>(f: impl FnOnce(&CharsetModuleState) -> R) -> R {
+    crate::parallel::debug_assert_editor_thread();
     CHARSET_STATE.with(f)
 }
 

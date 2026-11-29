@@ -28,6 +28,7 @@ use crate::option::{copy_option_part, option_next_keyval};
 use crate::option_vars::*;
 use crate::os::fs::{CFile, MAXPATHL};
 use crate::os::input::{line_breakcheck, os_breakcheck};
+use crate::parallel;
 use crate::profile::{Proftime, profile_passed_limit, profile_setlimit};
 use crate::spell::{
     MAXWLEN, SpellCase, WF_ALLCAP, WF_BANNED, WF_CAPMASK, WF_KEEPCAP, WF_NEEDCOMP, WF_ONECAP,
@@ -2458,124 +2459,104 @@ fn add_sound_suggest(su: &mut Suginfo, goodword: &[u8], score: i32, lp: &Langp) 
             edit_score: i32,
         }
 
-        let nthreads = std::thread::available_parallelism()
-            .map_or(4, |n| n.get().min(8))
-            .min(orgnrs.len());
-        let group_len = orgnrs.len().div_ceil(nthreads).max(1);
-        let scored_cands: Vec<ScoredCand> = std::thread::scope(|s| {
-            let mut handles = Vec::with_capacity(nthreads);
-            for slice in orgnrs.chunks(group_len) {
-                handles.push(s.spawn(move || {
-                    let bc = utf_ptr2char(badword);
-                    let bc_isupper = case.is_upper(bc);
-                    let bc_fold = case.to_fold(bc);
-                    let mut out = Vec::new();
-                    let mut theword: [u8; MAXWLEN] = [0; MAXWLEN];
-                    for &orgnr in slice {
-                        let mut n: Idx = 0;
-                        let mut wordcount: i32 = 0;
-                        let mut wlen: usize = 0;
-                        let mut i: i32 = 1;
-                        'badword: {
-                            while wlen < MAXWLEN - 3 {
-                                i = 1;
-                                if wordcount == orgnr && byts[(n + 1) as usize] == 0 {
-                                    break;
-                                }
-                                if byts[(n + 1) as usize] == 0 {
-                                    wordcount += 1;
-                                }
-                                while byts[(n + i) as usize] == 0 {
-                                    if i > i32::from(byts[n as usize]) {
-                                        theword[wlen..wlen + 4].copy_from_slice(b"BAD\0");
-                                        wlen += 3;
-                                        break 'badword;
-                                    }
-                                    i += 1;
-                                }
-                                while i < i32::from(byts[n as usize]) {
-                                    let wc = idxs[idxs[(n + i) as usize] as usize];
-                                    if wordcount + wc > orgnr {
-                                        break;
-                                    }
-                                    wordcount += wc;
-                                    i += 1;
-                                }
-                                theword[wlen] = byts[(n + i) as usize];
-                                n = idxs[(n + i) as usize];
-                                wlen += 1;
-                            }
+        let scored_cands: Vec<ScoredCand> = parallel::map_chunks(&orgnrs, |slice| {
+            let bc = utf_ptr2char(badword);
+            let bc_isupper = case.is_upper(bc);
+            let bc_fold = case.to_fold(bc);
+            let mut out = Vec::new();
+            let mut theword: [u8; MAXWLEN] = [0; MAXWLEN];
+            for &orgnr in slice {
+                let mut n: Idx = 0;
+                let mut wordcount: i32 = 0;
+                let mut wlen: usize = 0;
+                let mut i: i32 = 1;
+                'badword: {
+                    while wlen < MAXWLEN - 3 {
+                        i = 1;
+                        if wordcount == orgnr && byts[(n + 1) as usize] == 0 {
+                            break;
                         }
-                        theword[wlen] = 0;
-                        while i <= i32::from(byts[n as usize]) && byts[(n + i) as usize] == 0 {
-                            let mut cword: [u8; MAXWLEN] = [0; MAXWLEN];
-                            let mut flags = idxs[(n + i) as usize];
-                            if (flags & WF_NOSUGGEST) != 0 {
-                                i += 1;
-                                continue;
-                            }
-                            let p_slice: &[u8] = if (flags & WF_KEEPCAP) != 0 {
-                                find_keepcap_word_slices(case, kbyts, kidxs, &theword, &mut cword);
-                                &cword
-                            } else {
-                                flags |= badflags;
-                                if (flags & WF_CAPMASK) != 0 {
-                                    case.make_case_word(&theword, &mut cword, flags);
-                                    &cword
-                                } else {
-                                    &theword
-                                }
-                            };
-                            let mut base_goodscore = if (flags & WF_REGION) != 0
-                                && (((flags as u32) >> 16) & lp_region) == 0
-                            {
-                                SCORE_REGION
-                            } else {
-                                0
-                            };
-                            let gc = utf_ptr2char(p_slice);
-                            if case.is_upper(gc) && !bc_isupper && bc_fold != case.to_fold(gc) {
-                                base_goodscore += SCORE_ICASE / 2;
-                            }
-                            let init_limit = maxscore(init_sfmaxscore - base_goodscore, score);
-                            let edit_score = if init_limit > SCORE_LIMITMAX {
-                                spell_edit_score_map(case, Some(map_view), badword, p_slice)
-                            } else {
-                                spell_edit_score_limit_w(
-                                    case,
-                                    Some(map_view),
-                                    badword,
-                                    p_slice,
-                                    init_limit,
-                                )
-                            };
-                            if base_goodscore + edit_score < SCORE_MAXMAX {
-                                let clean = crate::memory::bytes_until_nul(p_slice);
-                                let mut word = [0u8; MAXWLEN];
-                                let clen = clean.len().min(MAXWLEN - 1);
-                                word[..clen].copy_from_slice(&clean[..clen]);
-                                out.push(ScoredCand {
-                                    word,
-                                    word_len: clen,
-                                    base_goodscore,
-                                    init_limit,
-                                    edit_score,
-                                });
+                        if byts[(n + 1) as usize] == 0 {
+                            wordcount += 1;
+                        }
+                        while byts[(n + i) as usize] == 0 {
+                            if i > i32::from(byts[n as usize]) {
+                                theword[wlen..wlen + 4].copy_from_slice(b"BAD\0");
+                                wlen += 3;
+                                break 'badword;
                             }
                             i += 1;
                         }
+                        while i < i32::from(byts[n as usize]) {
+                            let wc = idxs[idxs[(n + i) as usize] as usize];
+                            if wordcount + wc > orgnr {
+                                break;
+                            }
+                            wordcount += wc;
+                            i += 1;
+                        }
+                        theword[wlen] = byts[(n + i) as usize];
+                        n = idxs[(n + i) as usize];
+                        wlen += 1;
                     }
-                    out
-                }));
+                }
+                theword[wlen] = 0;
+                while i <= i32::from(byts[n as usize]) && byts[(n + i) as usize] == 0 {
+                    let mut cword: [u8; MAXWLEN] = [0; MAXWLEN];
+                    let mut flags = idxs[(n + i) as usize];
+                    if (flags & WF_NOSUGGEST) != 0 {
+                        i += 1;
+                        continue;
+                    }
+                    let p_slice: &[u8] = if (flags & WF_KEEPCAP) != 0 {
+                        find_keepcap_word_slices(case, kbyts, kidxs, &theword, &mut cword);
+                        &cword
+                    } else {
+                        flags |= badflags;
+                        if (flags & WF_CAPMASK) != 0 {
+                            case.make_case_word(&theword, &mut cword, flags);
+                            &cword
+                        } else {
+                            &theword
+                        }
+                    };
+                    let mut base_goodscore =
+                        if (flags & WF_REGION) != 0 && (((flags as u32) >> 16) & lp_region) == 0 {
+                            SCORE_REGION
+                        } else {
+                            0
+                        };
+                    let gc = utf_ptr2char(p_slice);
+                    if case.is_upper(gc) && !bc_isupper && bc_fold != case.to_fold(gc) {
+                        base_goodscore += SCORE_ICASE / 2;
+                    }
+                    let init_limit = maxscore(init_sfmaxscore - base_goodscore, score);
+                    let edit_score = if init_limit > SCORE_LIMITMAX {
+                        spell_edit_score_map(case, Some(map_view), badword, p_slice)
+                    } else {
+                        spell_edit_score_limit_w(case, Some(map_view), badword, p_slice, init_limit)
+                    };
+                    if base_goodscore + edit_score < SCORE_MAXMAX {
+                        let clean = crate::memory::bytes_until_nul(p_slice);
+                        let mut word = [0u8; MAXWLEN];
+                        let clen = clean.len().min(MAXWLEN - 1);
+                        word[..clen].copy_from_slice(&clean[..clen]);
+                        out.push(ScoredCand {
+                            word,
+                            word_len: clen,
+                            base_goodscore,
+                            init_limit,
+                            edit_score,
+                        });
+                    }
+                    i += 1;
+                }
             }
-            handles
-                .into_iter()
-                .flat_map(|h| {
-                    h.join()
-                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-                })
-                .collect()
-        });
+            out
+        })
+        .into_iter()
+        .flatten()
+        .collect();
 
         for cand in scored_cands {
             let p_slice = &cand.word[..=cand.word_len];

@@ -20,6 +20,7 @@ use crate::insexpand::ctrl_x_mode_whole_line;
 use crate::mbyte::{CaseMap, CharClasses, cluster_indices};
 use crate::message::semsg;
 use crate::option_vars::*;
+use crate::parallel;
 use crate::search::FORWARD;
 use std::ffi::{CStr, CString};
 use std::ops::Range;
@@ -542,47 +543,35 @@ fn fuzzy_match_in_list(
                 .iter()
                 .map(|(_, b)| b.as_slice())
                 .collect();
-            let nthreads = std::thread::available_parallelism()
-                .map_or(4, |n| n.get().min(8))
-                .min(texts.len());
-            let group_len = texts.len().div_ceil(nthreads).max(1);
             let env = &env;
-            let scored: Vec<Option<(i32, Vec<i64>, bool)>> = std::thread::scope(|s| {
-                let mut handles = Vec::with_capacity(nthreads);
-                for slice in texts.chunks(group_len) {
-                    handles.push(s.spawn(move || {
-                        let mut out = Vec::with_capacity(slice.len());
-                        let mut loc_matches = [0u32; FUZZY_MATCH_MAX_LEN];
-                        for &item_bytes in slice {
-                            if let Some(score) =
-                                env.fuzzy_match(item_bytes, pat_bytes, matchseq, &mut loc_matches)
-                            {
-                                let exact_match = item_bytes
-                                    .get(loc_matches[0] as usize..)
-                                    .is_some_and(|s| s.starts_with(pat_bytes));
-                                let mut matchpos = Vec::new();
-                                if retmatchpos && pat_nonwhite_count > 0 {
-                                    matchpos.reserve_exact(pat_nonwhite_count);
-                                    for &m in &loc_matches[..pat_nonwhite_count] {
-                                        matchpos.push(i64::from(m));
-                                    }
+            let scored: Vec<Option<(i32, Vec<i64>, bool)>> =
+                parallel::map_chunks(&texts, |slice| {
+                    let mut out = Vec::with_capacity(slice.len());
+                    let mut loc_matches = [0u32; FUZZY_MATCH_MAX_LEN];
+                    for &item_bytes in slice {
+                        if let Some(score) =
+                            env.fuzzy_match(item_bytes, pat_bytes, matchseq, &mut loc_matches)
+                        {
+                            let exact_match = item_bytes
+                                .get(loc_matches[0] as usize..)
+                                .is_some_and(|s| s.starts_with(pat_bytes));
+                            let mut matchpos = Vec::new();
+                            if retmatchpos && pat_nonwhite_count > 0 {
+                                matchpos.reserve_exact(pat_nonwhite_count);
+                                for &m in &loc_matches[..pat_nonwhite_count] {
+                                    matchpos.push(i64::from(m));
                                 }
-                                out.push(Some((score, matchpos, exact_match)));
-                            } else {
-                                out.push(None);
                             }
+                            out.push(Some((score, matchpos, exact_match)));
+                        } else {
+                            out.push(None);
                         }
-                        out
-                    }));
-                }
-                handles
-                    .into_iter()
-                    .flat_map(|h| {
-                        h.join()
-                            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-                    })
-                    .collect()
-            });
+                    }
+                    out
+                })
+                .into_iter()
+                .flatten()
+                .collect();
 
             for ((li, _), res) in matched_candidates.into_iter().zip(scored) {
                 if let Some((score, matchpos, exact_match)) = res {
@@ -1187,28 +1176,21 @@ mod tests {
             .collect();
 
         let env = FuzzyEnv::current();
-        let env = &env;
-        let parallel_res: Vec<(i32, [u32; 8])> = std::thread::scope(|s| {
-            let mut handles = Vec::new();
-            for chunk in candidates.chunks(100) {
-                handles.push(s.spawn(move || {
-                    chunk
-                        .iter()
-                        .map(|c| {
-                            let mut pos = [0u32; FUZZY_MATCH_MAX_LEN];
-                            let sc = env.fuzzy_match(c.as_bytes(), pat, false, &mut pos).unwrap();
-                            let mut p8 = [0u32; 8];
-                            p8.copy_from_slice(&pos[..8]);
-                            (sc, p8)
-                        })
-                        .collect::<Vec<_>>()
-                }));
-            }
-            handles
-                .into_iter()
-                .flat_map(|h| h.join().unwrap())
-                .collect()
-        });
+        let parallel_res: Vec<(i32, [u32; 8])> = parallel::map_chunks(&candidates, |chunk| {
+            chunk
+                .iter()
+                .map(|c| {
+                    let mut pos = [0u32; FUZZY_MATCH_MAX_LEN];
+                    let sc = env.fuzzy_match(c.as_bytes(), pat, false, &mut pos).unwrap();
+                    let mut p8 = [0u32; 8];
+                    p8.copy_from_slice(&pos[..8]);
+                    (sc, p8)
+                })
+                .collect::<Vec<_>>()
+        })
+        .into_iter()
+        .flatten()
+        .collect();
 
         assert_eq!(parallel_res, expected);
     }

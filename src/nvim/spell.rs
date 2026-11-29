@@ -225,11 +225,13 @@ thread_local! {
 
 #[inline]
 pub(crate) fn with_spell_priv<R>(f: impl FnOnce(&SpellPrivateState) -> R) -> R {
+    crate::parallel::debug_assert_editor_thread();
     SPELL_PRIV_STATE.with(f)
 }
 
 #[inline]
 pub(crate) fn with_spell_ext<R>(f: impl FnOnce(&SpellExtState) -> R) -> R {
+    crate::parallel::debug_assert_editor_thread();
     SPELL_EXT_STATE.with(f)
 }
 
@@ -245,7 +247,7 @@ impl SpellCase {
     /// The current spell tables and 'casemap'.
     pub(crate) fn current() -> Self {
         Self {
-            tab: SPELL_PRIV_STATE.with(|s| s.spelltab.get()),
+            tab: with_spell_priv(|s| s.spelltab.get()),
             casemap: CaseMap::current(),
         }
     }
@@ -1665,10 +1667,10 @@ pub fn parse_spelllang(wp: &WinInfoInfo) -> Option<&'static std::ffi::CStr> {
         br_buf_free_count: 0,
     };
     set_bufref(&mut bufref, wp.w_buffer.get().opt());
-    if SPELL_PRIV_STATE.with(|s| s.parse_spelllang_recursive.get()) {
+    if with_spell_priv(|s| s.parse_spelllang_recursive.get()) {
         return None;
     }
-    SPELL_PRIV_STATE.with(|s| s.parse_spelllang_recursive.set(true));
+    with_spell_priv(|s| s.parse_spelllang_recursive.set(true));
     let mut ga: Vec<Langp> = Vec::with_capacity(2);
     clear_midword(wp);
     let w_s = wp.w_s_ptr();
@@ -1971,7 +1973,7 @@ pub fn parse_spelllang(wp: &WinInfoInfo) -> Option<&'static std::ffi::CStr> {
         *w_s.b_langp.borrow_mut() = ga;
         redraw_later(Some(wp), UPD_NOT_VALID);
     }
-    SPELL_PRIV_STATE.with(|s| s.parse_spelllang_recursive.set(false));
+    with_spell_priv(|s| s.parse_spelllang_recursive.set(false));
     ret_msg
 }
 fn clear_midword(wp: &WinInfoInfo) {
@@ -2130,7 +2132,7 @@ pub fn clear_spell_chartab(sp: &mut Spelltab) {
     }
 }
 pub fn init_spell_chartab() {
-    SPELL_PRIV_STATE.with(|st| {
+    with_spell_priv(|st| {
         st.did_set_spelltab.set(false);
         let mut tab = st.spelltab.get();
         clear_spell_chartab(&mut tab);
@@ -2181,7 +2183,7 @@ pub fn spell_iswordp_slice(bytes: &[u8], wp: &WinInfoInfo) -> bool {
     if c > 255 {
         return spell_mb_isword_class(mb_get_class(s_bytes), wp);
     }
-    c >= 0 && SPELL_PRIV_STATE.with(|s| s.spelltab.get()).st_isw[c as usize]
+    c >= 0 && with_spell_priv(|s| s.spelltab.get()).st_isw[c as usize]
 }
 pub fn spell_iswordp_nmw(bytes: &[u8], wp: &WinInfoInfo) -> bool {
     spell_iswordp_nmw_slice(bytes, wp)
@@ -2195,7 +2197,7 @@ pub fn spell_iswordp_nmw_slice(bytes: &[u8], wp: &WinInfoInfo) -> bool {
     if c > 255 {
         return spell_mb_isword_class(mb_get_class(p_bytes), wp);
     }
-    c >= 0 && SPELL_PRIV_STATE.with(|s| s.spelltab.get()).st_isw[c as usize]
+    c >= 0 && with_spell_priv(|s| s.spelltab.get()).st_isw[c as usize]
 }
 fn spell_mb_isword_class(cl: i32, wp: &WinInfoInfo) -> bool {
     let w_s = wp.w_s_ptr();
@@ -2219,7 +2221,7 @@ fn spell_iswordp_w(p: &[i32], wp: &WinInfoInfo) -> bool {
     if cs > 255 {
         return spell_mb_isword_class(utf_class(cs), wp);
     }
-    cs >= 0 && SPELL_PRIV_STATE.with(|s| s.spelltab.get()).st_isw[cs as usize]
+    cs >= 0 && with_spell_priv(|s| s.spelltab.get()).st_isw[cs as usize]
 }
 pub fn spell_casefold(wp: &WinInfoInfo, str_: &[u8], out: &mut [u8]) -> bool {
     let slice = crate::memory::bytes_until_nul(str_);
@@ -3155,7 +3157,7 @@ pub fn spell_word_start(startcol: i32) -> i32 {
     col
 }
 pub fn spell_expand_check_cap(col: Colnr) {
-    SPELL_PRIV_STATE.with(|s| {
+    with_spell_priv(|s| {
         s.spell_expand_need_cap
             .set(check_need_cap(&curwin(), curwin().w_cursor.get().lnum, col))
     });
@@ -3164,7 +3166,7 @@ pub fn expand_spelling(_lnum: Linenr, pat: &std::ffi::CStr, matches: &mut Vec<st
     *matches = spell_suggest_list(
         pat,
         100,
-        SPELL_PRIV_STATE.with(|s| s.spell_expand_need_cap.get()),
+        with_spell_priv(|s| s.spell_expand_need_cap.get()),
         true,
     );
 }

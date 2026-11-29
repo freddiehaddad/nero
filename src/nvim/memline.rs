@@ -51,6 +51,7 @@ use crate::os::input::{line_breakcheck, os_char_avail};
 use crate::os::proc::os_proc_running;
 use crate::os::time::{Timestamp, os_ctime_r, os_time, time_t};
 use crate::os::users::os_get_username;
+use crate::parallel;
 #[cfg(unix)]
 use crate::path::path_is_absolute;
 use crate::path::{
@@ -3147,32 +3148,19 @@ fn ml_sync_swap_blocks(buf: &FileBuf) {
         let mut prebuilt: Vec<Option<Vec<(crate::memfile::Bhdr, PointerEntry)>>> =
             if dirty_count >= 8 {
                 let chunk_refs: Vec<(Linenr, &LineChunk)> = chunks.iter().collect();
-                let nthreads = std::thread::available_parallelism()
-                    .map_or(4, |n| n.get().min(8))
-                    .min(chunk_refs.len());
-                let group_len = chunk_refs.len().div_ceil(nthreads).max(1);
-                std::thread::scope(|s| {
-                    let mut handles = Vec::with_capacity(nthreads);
-                    for slice in chunk_refs.chunks(group_len) {
-                        handles.push(s.spawn(move || {
-                            slice
-                                .iter()
-                                .map(|&(first_lnum, ch)| {
-                                    ch.swap_blocks.is_empty().then(|| {
-                                        serialize_chunk_blocks(first_lnum, ch.lines(), page_size)
-                                    })
-                                })
-                                .collect::<Vec<_>>()
-                        }));
-                    }
-                    let mut all = Vec::with_capacity(chunk_refs.len());
-                    for h in handles {
-                        if let Ok(mut part) = h.join() {
-                            all.append(&mut part);
-                        }
-                    }
-                    all
+                parallel::map_chunks(&chunk_refs, |group| {
+                    group
+                        .iter()
+                        .map(|&(first_lnum, ch)| {
+                            ch.swap_blocks
+                                .is_empty()
+                                .then(|| serialize_chunk_blocks(first_lnum, ch.lines(), page_size))
+                        })
+                        .collect::<Vec<_>>()
                 })
+                .into_iter()
+                .flatten()
+                .collect()
             } else {
                 Vec::new()
             };
@@ -4173,32 +4161,17 @@ pub fn ml_try_mark_global_lines(
             };
 
         let res = if use_parallel {
-            let nthreads = std::thread::available_parallelism()
-                .map_or(4, |n| n.get().min(8))
-                .min(active_chunks.len());
-            let group_len = active_chunks.len().div_ceil(nthreads).max(1);
-            let scan_slice = &scan_slice;
-            std::thread::scope(|s| {
-                let handles: Vec<_> = active_chunks
-                    .chunks_mut(group_len)
-                    .map(|worker_slice| s.spawn(move || scan_slice(worker_slice)))
-                    .collect();
-                handles
-                    .into_iter()
-                    .map(|h| {
-                        h.join()
-                            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-                    })
-                    .try_fold((0i32, 0), |(total_ndone, min_lowest), part| {
-                        let (n, l) = part?;
-                        let lowest = if l != 0 && (min_lowest == 0 || l < min_lowest) {
-                            l
-                        } else {
-                            min_lowest
-                        };
-                        Ok((total_ndone + n, lowest))
-                    })
-            })
+            parallel::map_chunks_mut(&mut active_chunks, scan_slice)
+                .into_iter()
+                .try_fold((0i32, 0), |(total_ndone, min_lowest), part| {
+                    let (n, l) = part?;
+                    let lowest = if l != 0 && (min_lowest == 0 || l < min_lowest) {
+                        l
+                    } else {
+                        min_lowest
+                    };
+                    Ok((total_ndone + n, lowest))
+                })
         } else {
             scan_slice(&mut active_chunks)
         };
@@ -4309,26 +4282,12 @@ pub fn ml_try_vimgrep_lines(
         };
 
         if chunks.len() >= 4 && total_lines >= 4096 && tomatch >= 512 {
-            let nthreads = std::thread::available_parallelism()
-                .map_or(4, |n| n.get().min(8))
-                .min(chunks.len());
-            let group_len = chunks.len().div_ceil(nthreads).max(1);
-            let scan_fuzzy = &scan_fuzzy;
-            return Some(std::thread::scope(|s| {
-                let handles: Vec<_> = chunks
-                    .chunks(group_len)
-                    .map(|worker_slice| s.spawn(move || scan_fuzzy(worker_slice, tomatch)))
-                    .collect();
-                let mut combined = Vec::new();
-                for h in handles {
-                    let mut part = h
-                        .join()
-                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-                    part.truncate(tomatch.saturating_sub(combined.len()));
-                    combined.append(&mut part);
-                }
-                combined
-            }));
+            let mut combined = Vec::new();
+            for mut part in parallel::map_chunks(&chunks, |group| scan_fuzzy(group, tomatch)) {
+                part.truncate(tomatch.saturating_sub(combined.len()));
+                combined.append(&mut part);
+            }
+            return Some(combined);
         }
         return Some(scan_fuzzy(&chunks, tomatch));
     }
@@ -4429,28 +4388,13 @@ pub fn ml_try_vimgrep_lines(
             };
 
         if use_parallel {
-            let nthreads = std::thread::available_parallelism()
-                .map_or(4, |n| n.get().min(8))
-                .min(chunks.len());
-            let group_len = chunks.len().div_ceil(nthreads).max(1);
-            let scan_nfa = &scan_nfa;
-            std::thread::scope(|s| {
-                let handles: Vec<_> = chunks
-                    .chunks(group_len)
-                    .map(|worker_slice| s.spawn(move || scan_nfa(worker_slice, tomatch)))
-                    .collect();
-                let mut combined = Vec::new();
-                for h in handles {
-                    let mut part = h
-                        .join()
-                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-                        .ok()?;
-                    let rem = tomatch.saturating_sub(combined.len());
-                    part.truncate(rem);
-                    combined.append(&mut part);
-                }
-                Some(combined)
-            })
+            let mut combined = Vec::new();
+            for part in parallel::map_chunks(&chunks, |group| scan_nfa(group, tomatch)) {
+                let mut part = part.ok()?;
+                part.truncate(tomatch.saturating_sub(combined.len()));
+                combined.append(&mut part);
+            }
+            Some(combined)
         } else {
             scan_nfa(&chunks, tomatch).ok()
         }

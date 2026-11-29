@@ -4496,29 +4496,27 @@ mod tests {
         let env = MatchEnv::new(curbuf().b_chartab.get());
 
         with_pure_nfa_prog(&RegprogPtr::from_box(Some(prog)), |nfa| {
-            let results: Vec<Vec<(usize, Colnr, Colnr)>> = std::thread::scope(|s| {
-                let mut handles = Vec::new();
-                for t in 0..4usize {
-                    let env = &env;
-                    handles.push(s.spawn(move || {
-                        let mut matches = Vec::new();
-                        for i in 0..200usize {
-                            let line = if i % 10 == t {
-                                format!("  fn worker_{t}_item_{i}")
-                            } else {
-                                format!("  let non_matching_line = {i};")
-                            };
-                            if let Ok(Some((sc, ec))) =
-                                nfa_match_line_slice(nfa, line.as_bytes(), 0, false, 0, env)
-                            {
-                                matches.push((i, sc, ec));
-                            }
-                        }
-                        matches
-                    }));
+            let worker_matches = |t: usize| {
+                let mut matches = Vec::new();
+                for i in 0..200usize {
+                    let line = if i % 10 == t {
+                        format!("  fn worker_{t}_item_{i}")
+                    } else {
+                        format!("  let non_matching_line = {i};")
+                    };
+                    if let Ok(Some((sc, ec))) =
+                        nfa_match_line_slice(nfa, line.as_bytes(), 0, false, 0, &env)
+                    {
+                        matches.push((i, sc, ec));
+                    }
                 }
-                handles.into_iter().map(|h| h.join().unwrap()).collect()
-            });
+                matches
+            };
+            let results: Vec<Vec<(usize, Colnr, Colnr)>> =
+                crate::parallel::map_ranges(4, |ts| ts.map(&worker_matches).collect::<Vec<_>>())
+                    .into_iter()
+                    .flatten()
+                    .collect();
 
             for (t, worker_matches) in results.into_iter().enumerate() {
                 assert_eq!(worker_matches.len(), 20);
