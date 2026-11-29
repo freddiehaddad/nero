@@ -2468,23 +2468,29 @@ fn ins_compl_files(
     }
 }
 
+/// The rest of `s` from the start of its next word, or from a NUL or NL.
 pub fn find_word_start(s: &[u8]) -> &[u8] {
-    let bytes = crate::memory::bytes_until_nul(s);
-    let mut idx = 0usize;
-    while idx < bytes.len() && bytes[idx] != b'\n' && mb_get_class(&bytes[idx..]) <= 1 {
-        idx += crate::mbyte::utfc_slice2len(&bytes[idx..]).max(1);
+    let mut idx = 0;
+    while let Some(&c) = s.get(idx)
+        && c != b'\0'
+        && c != b'\n'
+        && mb_get_class(&s[idx..]) <= 1
+    {
+        idx += crate::mbyte::utfc_slice2len(&s[idx..]).max(1);
     }
     &s[idx.min(s.len())..]
 }
 
+/// The rest of `s` after the word it starts with, or all of `s` if it does
+/// not start with a word.
 pub fn find_word_end(s: &[u8]) -> &[u8] {
-    let bytes = crate::memory::bytes_until_nul(s);
-    let mut idx = 0usize;
-    let start_class = mb_get_class(bytes);
+    let start_class = mb_get_class(s);
+    let mut idx = 0;
     if start_class > 1 {
-        while idx < bytes.len() {
-            idx += crate::mbyte::utfc_slice2len(&bytes[idx..]).max(1);
-            if mb_get_class(&bytes[idx.min(bytes.len())..]) != start_class {
+        // A NUL has class 0, so the class change also ends the word at a NUL.
+        while idx < s.len() {
+            idx += crate::mbyte::utfc_slice2len(&s[idx..]).max(1);
+            if mb_get_class(&s[idx.min(s.len())..]) != start_class {
                 break;
             }
         }
