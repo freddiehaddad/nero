@@ -33,8 +33,9 @@ use crate::utf8proc::{
     UTF8PROC_BOUNDCLASS_SPACINGMARK, UTF8PROC_CASEFOLD, UTF8PROC_CATEGORY_LU, UTF8PROC_CATEGORY_ME,
     UTF8PROC_CATEGORY_MN, UTF8PROC_CATEGORY_NO, UTF8PROC_INDIC_CONJUNCT_BREAK_CONSONANT,
     UTF8PROC_INDIC_CONJUNCT_BREAK_EXTEND, UTF8PROC_INDIC_CONJUNCT_BREAK_LINKER,
-    utf8proc_decompose_char, utf8proc_get_property, utf8proc_grapheme_break,
-    utf8proc_grapheme_break_stateful, utf8proc_property_t, utf8proc_tolower, utf8proc_toupper,
+    grapheme_break_extended, utf8proc_decompose_char, utf8proc_get_property,
+    utf8proc_grapheme_break, utf8proc_grapheme_break_stateful, utf8proc_property_t,
+    utf8proc_tolower, utf8proc_toupper,
 };
 use crate::window::WinInfoInfo;
 use std::ffi::CStr;
@@ -1104,27 +1105,30 @@ pub fn utf_cluster_cells(bytes: &[u8]) -> i32 {
     utf_cluster_info_len(ci, &mut scratch).cells
 }
 
+/// Returns the code point at the start of `bytes`: the byte itself if it is
+/// not the start of a complete multibyte sequence, or 0 if `bytes` is empty.
 #[inline]
 pub fn utf_slice2char(bytes: &[u8]) -> i32 {
-    let Some(&b0) = bytes.first() else {
-        return 0;
-    };
-    if b0 < 0x80 {
-        return i32::from(b0);
+    match bytes.first() {
+        None => 0,
+        Some(&b0) if b0 < 0x80 => i32::from(b0),
+        Some(&b0) => decode_multibyte(bytes).map_or(i32::from(b0), |(c, _)| c),
     }
-    let len = usize::from(UTF8LEN_TAB[b0 as usize]);
-    if len < 2 {
-        return i32::from(b0);
-    }
-    let Some(s) = bytes.get(..len) else {
-        return i32::from(b0);
-    };
+}
+
+/// Decodes the multibyte sequence at the start of `bytes`, returning its code
+/// point and length, or `None` if `bytes` does not start with a complete
+/// sequence of two to six bytes. Overlong sequences are decoded.
+#[inline]
+fn decode_multibyte(bytes: &[u8]) -> Option<(i32, usize)> {
+    let len = usize::from(UTF8LEN_TAB[usize::from(*bytes.first()?)]);
+    let s = bytes.get(..len).filter(|_| len >= 2)?;
     if !s[1..].iter().all(|&b| (b & 0xC0) == 0x80) {
-        return i32::from(b0);
+        return None;
     }
     let v0 = u32::from(s[0]);
     let v1 = u32::from(s[1]);
-    match len {
+    let c = match len {
         2 => ((v0 << 6) + v1 - ((0xC0 << 6) + 0x80)) as i32,
         3 => {
             let v2 = u32::from(s[2]);
@@ -1158,7 +1162,8 @@ pub fn utf_slice2char(bytes: &[u8]) -> i32 {
                 .wrapping_sub((0x80 << 24) + (0x80 << 18) + (0x80 << 12) + (0x80 << 6) + 0x80))
                 as i32
         }
-    }
+    };
+    Some((c, len))
 }
 
 #[inline]
@@ -1631,38 +1636,118 @@ pub fn utfc_ptr2len(bytes: impl AsMbyteSlice) -> i32 {
     })
 }
 
+/// Returns the length of the character at the start of `bytes`, including its
+/// composing characters, or 0 at the end of `bytes` or at a NUL byte.
 pub fn utfc_slice2len(bytes: &[u8]) -> usize {
-    let Some(&b0) = bytes.first() else {
-        return 0;
-    };
-    if b0 == 0 {
-        return 0;
+    match *bytes {
+        [] | [0, ..] => 0,
+        // An ASCII byte that no code point composes with.
+        [1..0x80] | [1..0x80, 0..0x80, ..] => 1,
+        _ => Cluster::decode(bytes).len,
     }
-    if b0 < 0x80 && bytes.get(1).is_none_or(|&b1| b1 < 0x80) {
-        return 1;
+}
+
+/// A decoded code point with the properties that decide whether the code
+/// point after it composes with it.
+#[derive(Clone, Copy, Debug)]
+struct CodePoint {
+    c: i32,
+    len: usize,
+    boundclass: u32,
+    indic_conjunct_break: u32,
+}
+
+impl CodePoint {
+    #[inline]
+    fn new(c: i32, len: usize) -> Self {
+        let property = utf8proc_get_property(c);
+        Self {
+            c,
+            len,
+            boundclass: property.boundclass(),
+            indic_conjunct_break: property.indic_conjunct_break(),
+        }
     }
 
-    let mut len = utf_slice2len_incomplete(bytes);
-    if (len == 1 && b0 >= 0x80) || len > bytes.len() {
-        return 1;
+    /// Decodes the multibyte sequence at the start of `bytes`, like
+    /// [`decode_multibyte`]. The two- and three-byte sequences that most
+    /// multibyte text consists of are decoded inline.
+    #[inline(always)]
+    fn decode_multibyte(bytes: &[u8]) -> Option<Self> {
+        let payload = |b: u8| i32::from(b & 0x3F);
+        let (c, len) = match *bytes {
+            [b0 @ 0xC0..0xE0, b1 @ 0x80..0xC0, ..] => {
+                ((i32::from(b0 & 0x1F) << 6) | payload(b1), 2)
+            }
+            [b0 @ 0xE0..0xF0, b1 @ 0x80..0xC0, b2 @ 0x80..0xC0, ..] => (
+                (i32::from(b0 & 0x0F) << 12) | (payload(b1) << 6) | payload(b2),
+                3,
+            ),
+            _ => decode_multibyte(bytes)?,
+        };
+        Some(Self::new(c, len))
     }
+}
 
-    let mut prevlen = 0usize;
+/// A character that starts with a multibyte sequence or with an ASCII byte
+/// followed by one.
+struct Cluster {
+    /// The first code point.
+    c: i32,
+    /// The length, including composing characters.
+    len: usize,
+}
+
+impl Cluster {
+    /// Decodes the character at the start of `bytes`, which must start with a
+    /// multibyte sequence or with an ASCII byte followed by one: callers step
+    /// over other characters themselves. Kept out of line so that the callers
+    /// stay small enough to inline and keep their state in registers.
+    #[inline(never)]
+    fn decode(bytes: &[u8]) -> Self {
+        let first = match *bytes {
+            [b0 @ 1..0x80, ..] => Some(CodePoint::new(i32::from(b0), 1)),
+            _ => CodePoint::decode_multibyte(bytes),
+        };
+        match first {
+            Some(first) => Self {
+                c: first.c,
+                len: compose(bytes, first),
+            },
+            // A byte that does not start a complete multibyte sequence is a
+            // character by itself.
+            None => Self {
+                c: i32::from(bytes[0]),
+                len: 1,
+            },
+        }
+    }
+}
+
+/// Returns the length of the character in `bytes` that starts with `first`,
+/// including the code points that compose with it.
+#[inline(always)]
+fn compose(bytes: &[u8], first: CodePoint) -> usize {
+    let mut len = first.len;
+    let mut prev = first;
     let mut state: GraphemeState = GRAPHEME_STATE_INIT;
-    while len < bytes.len() {
-        let next_bytes = &bytes[len..];
-        if next_bytes[0] < 0x80 {
+    while let Some(next) = bytes
+        .get(len..)
+        .filter(|rest| rest.first().is_some_and(|&b| b >= 0x80))
+        .and_then(CodePoint::decode_multibyte)
+    {
+        let joins = !grapheme_break_extended(
+            prev.boundclass,
+            next.boundclass,
+            prev.indic_conjunct_break,
+            next.indic_conjunct_break,
+            Some(&mut state),
+        ) || arabic_combine(prev.c, next.c);
+        if !joins {
             break;
         }
-        let len_next_char = utf_slice2len_incomplete(next_bytes);
-        if len_next_char == 1 || len_next_char > next_bytes.len() {
-            break;
-        }
-        if !utf_composinglike_slice(&bytes[prevlen..], next_bytes, Some(&mut state)) {
-            break;
-        }
-        prevlen = len;
-        len += len_next_char;
+        len += next.len;
+        prev = next;
     }
     len
 }
@@ -1689,13 +1774,20 @@ impl Iterator for ClusterIndices<'_> {
     fn next(&mut self) -> Option<Self::Item> {
         let start = self.offset;
         let rest = &self.text[start..];
-        let &b0 = rest.first().filter(|&&b| b != 0)?;
-        if b0 < 0x80 && rest.get(1).is_none_or(|&b1| b1 < 0x80) {
-            self.offset += 1;
-            return Some((start, i32::from(b0)));
-        }
-        self.offset += utfc_slice2len(rest);
-        Some((start, utf_slice2char(rest)))
+        let c = match *rest {
+            [] | [0, ..] => return None,
+            // An ASCII byte that no code point composes with.
+            [b0 @ 1..0x80] | [b0 @ 1..0x80, 0..0x80, ..] => {
+                self.offset += 1;
+                i32::from(b0)
+            }
+            _ => {
+                let cluster = Cluster::decode(rest);
+                self.offset += cluster.len;
+                cluster.c
+            }
+        };
+        Some((start, c))
     }
 }
 
@@ -3970,6 +4062,107 @@ mod tests {
     }
 
     #[test]
+    fn utfc_slice2len_agrees_with_composinglike_steps() {
+        let _editor = crate::main_init::test_editor();
+        // Upstream's utfc_ptr2len(): extend the character while the next code
+        // point composes with the previous one.
+        let expected_len = |bytes: &[u8]| -> usize {
+            let b0 = match bytes.first() {
+                None | Some(0) => return 0,
+                Some(&b0) => b0,
+            };
+            let mut len = utf_slice2len_incomplete(bytes);
+            if (len == 1 && b0 >= 0x80) || len > bytes.len() {
+                return 1;
+            }
+            let mut prevlen = 0;
+            let mut state = GRAPHEME_STATE_INIT;
+            while let Some(next) = bytes.get(len..).filter(|n| n.first() >= Some(&0x80)) {
+                let next_len = utf_slice2len_incomplete(next);
+                if next_len == 1
+                    || next_len > next.len()
+                    || !utf_composinglike_slice(&bytes[prevlen..], next, Some(&mut state))
+                {
+                    break;
+                }
+                prevlen = len;
+                len += next_len;
+            }
+            len
+        };
+        let expected_char = |bytes: &[u8]| -> i32 {
+            let b0 = bytes[0];
+            let len = usize::from(UTF8LEN_TAB[usize::from(b0)]);
+            match bytes.get(1..len) {
+                Some(tail) if len >= 2 && tail.iter().all(|&b| b & 0xC0 == 0x80) => {
+                    tail.iter().fold(u32::from(b0) & (0x7F >> len), |c, &b| {
+                        c << 6 | u32::from(b & 0x3F)
+                    }) as i32
+                }
+                _ => i32::from(b0),
+            }
+        };
+        let pieces: &[&[u8]] = &[
+            b"a",
+            b" ",
+            b"\0",
+            b"\r\n",
+            "\u{301}".as_bytes(),
+            "\u{938}\u{94d}\u{924}\u{947}".as_bytes(),
+            "\u{928}\u{92e}\u{93e}\u{903}".as_bytes(),
+            "\u{94d}\u{200d}".as_bytes(),
+            "\u{1100}\u{1161}\u{11a8}".as_bytes(),
+            "\u{ac00}\u{11a8}".as_bytes(),
+            "\u{644}\u{627}".as_bytes(),
+            "\u{600}".as_bytes(),
+            "\u{e01}\u{e33}".as_bytes(),
+            "\u{1f44d}\u{200d}\u{1f468}".as_bytes(),
+            "\u{1f44d}\u{1f3fd}".as_bytes(),
+            "\u{2764}\u{fe0f}".as_bytes(),
+            "\u{1f1fa}\u{1f1f8}\u{1f1ef}".as_bytes(),
+            "\u{200d}".as_bytes(),
+            b"\xc0\x80",
+            b"\xe0\x8c\x81",
+            b"\xf8\x80\x80\x81\x81",
+            b"\xfd\xbf\xbf\xbf\xbf\xbf",
+            b"\xff",
+            b"\x81",
+            b"\xe2\x82",
+            b"\xcc",
+        ];
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut random = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        for _ in 0..5000 {
+            let count = 1 + random(8);
+            let text: Vec<u8> = (0..count)
+                .flat_map(|_| pieces[random(pieces.len())])
+                .copied()
+                .collect();
+            for start in 0..text.len() {
+                let rest = &text[start..];
+                assert_eq!(utfc_slice2len(rest), expected_len(rest), "{rest:x?}");
+                assert_eq!(utf_slice2char(rest), expected_char(rest), "{rest:x?}");
+            }
+            let mut expected = Vec::new();
+            let mut offset = 0;
+            while let len @ 1.. = expected_len(&text[offset..]) {
+                expected.push((offset, expected_char(&text[offset..])));
+                offset += len;
+            }
+            assert_eq!(
+                cluster_indices(&text).collect::<Vec<_>>(),
+                expected,
+                "{text:x?}"
+            );
+        }
+    }
+
+    #[test]
     fn cluster_indices_find_char_agrees_with_find() {
         let _editor = crate::main_init::test_editor();
         let pieces: &[&[u8]] = &[
@@ -4011,6 +4204,7 @@ mod tests {
             b"\xfc\x83\xbf\xbf\xbf\xbf",
             b"\xfc\x84\x80\x80\x80\x80",
             "\u{905}".as_bytes(),
+            "\u{928}\u{92e}\u{938}\u{94d}\u{924}\u{947}".as_bytes(),
         ];
         let targets = [
             (0x61, 0x41),
@@ -4041,6 +4235,8 @@ mod tests {
             (0x3ff_ffff, 0x3ff_ffff),
             (0x400_0000, 0x400_0000),
             (0x905, 0x905),
+            (0x928, 0x92e),
+            (0x924, 0x924),
         ];
         let mut seed = 0x9e37_79b9_7f4a_7c15u64;
         let mut random = |n: usize| {
