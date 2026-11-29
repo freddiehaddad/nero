@@ -83,6 +83,16 @@ describe('printf()', function()
       pcall_err(command, [[call printf('%c%d', 0)]])
     )
   end)
+  it('reports an error once under :silent!', function()
+    local function count_errors(cmd, code)
+      local _, count = fn.execute('silent! ' .. cmd):gsub(code, '')
+      return count
+    end
+    eq(1, count_errors([[let g:r = printf('x%dy')]], 'E766:'))
+    eq('x0y', api.nvim_get_var('r'))
+    eq(1, count_errors([[let g:r = printf('%d', 1, 2)]], 'E767:'))
+    eq('1', api.nvim_get_var('r'))
+  end)
   it('works with %p correctly', function()
     local null_ret = nil
     local seen_rets = {}

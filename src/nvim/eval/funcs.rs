@@ -5658,14 +5658,8 @@ pub fn f_printf(argvars: &mut [TypVal], rettv: &mut TypVal, _fptr: EvalFuncData)
     let (arg0, rest_args) = argvars.split_first_mut().unwrap();
     let mut buf = [0u8; NUMBUFLEN];
     let fmt = tv_get_string_buf(arg0, &mut buf);
-    let called_emsg = msg_state().called_emsg.get();
-    let mut text = format_typval(fmt, rest_args);
+    let text = format_typval(fmt, rest_args);
     if msg_state().did_emsg.get() == 0 {
-        if msg_state().called_emsg.get() != called_emsg {
-            // Upstream formats a second time to write the result, which
-            // reports a silenced error again.
-            text = format_typval(fmt, rest_args);
-        }
         rettv.value = crate::eval::typval::TvValue::from_vec(text);
     }
     msg_state()
