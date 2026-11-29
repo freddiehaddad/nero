@@ -27,7 +27,7 @@ use crate::option::{csh_like_shell, fish_like_shell};
 use crate::option_vars::*;
 use crate::plines::linetabsize_col;
 use std::borrow::Cow;
-use std::ffi::{CStr, c_char};
+use std::ffi::{CStr, c_char, c_int, c_long, c_longlong, c_short};
 use std::num::NonZero;
 use std::ptr;
 
@@ -670,36 +670,89 @@ pub fn infinity_str(
     TABLE[idx]
 }
 
-pub fn format_typeof(bytes: &[u8]) -> i32 {
-    let mut idx = 0usize;
-    let mut length_modifier: u8 = 0;
-    let first = bytes.first().copied().unwrap_or(0);
-    if matches!(first, b'h' | b'l' | b'z') {
-        length_modifier = first;
-        idx += 1;
-        if length_modifier == b'l' && bytes.get(idx) == Some(&b'l') {
-            length_modifier = b'L';
-            idx += 1;
+/// The C integer type that the length modifier of a numeric conversion
+/// names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum IntType {
+    /// No modifier.
+    Int,
+    /// `h`.
+    Short,
+    /// `l`, and the conversions `%D`, `%U` and `%O`.
+    Long,
+    /// `ll`.
+    LongLong,
+    /// `z`.
+    Size,
+}
+
+impl IntType {
+    /// Reads the length modifier at the start of `spec`, returning its type
+    /// and length.
+    fn parse(spec: &[u8]) -> (Self, usize) {
+        match spec {
+            [b'l', b'l', ..] => (Self::LongLong, 2),
+            [b'l', ..] => (Self::Long, 1),
+            [b'h', ..] => (Self::Short, 1),
+            [b'z', ..] => (Self::Size, 1),
+            _ => (Self::Int, 0),
         }
     }
+
+    /// The width of this type when it converts a Vimscript number. `long`
+    /// has 32 bits on Windows and 64 bits elsewhere.
+    fn bits(self) -> u32 {
+        match self {
+            Self::Int => c_int::BITS,
+            Self::Short => c_short::BITS,
+            Self::Long => c_long::BITS,
+            Self::LongLong => c_longlong::BITS,
+            Self::Size => usize::BITS,
+        }
+    }
+
+    /// The width of this type when it converts an argument from Rust code.
+    /// Rust code formats an `i64` with `%ld` where upstream uses `PRId64`,
+    /// which is `ld` on Linux and `lld` on Windows, so `long` has 64 bits.
+    fn arg_bits(self) -> u32 {
+        match self {
+            Self::Long => i64::BITS,
+            _ => self.bits(),
+        }
+    }
+}
+
+/// Converts `n` to a signed integer of `bits` bits, as a C cast does.
+fn wrap_signed(n: i64, bits: u32) -> i64 {
+    let shift = i64::BITS - bits;
+    (n << shift) >> shift
+}
+
+/// Converts `n` to an unsigned integer of `bits` bits, as a C cast does.
+fn wrap_unsigned(n: u64, bits: u32) -> u64 {
+    n & (u64::MAX >> (u64::BITS - bits))
+}
+
+pub fn format_typeof(bytes: &[u8]) -> i32 {
+    let (mut int_type, idx) = IntType::parse(bytes);
     let mut fmt_spec = bytes.get(idx).copied().unwrap_or(0);
     match fmt_spec {
         b'i' => fmt_spec = b'd',
         b'*' => {
             fmt_spec = b'd';
-            length_modifier = b'h';
+            int_type = IntType::Short;
         }
         b'D' => {
             fmt_spec = b'd';
-            length_modifier = b'l';
+            int_type = IntType::Long;
         }
         b'U' => {
             fmt_spec = b'u';
-            length_modifier = b'l';
+            int_type = IntType::Long;
         }
         b'O' => {
             fmt_spec = b'o';
-            length_modifier = b'l';
+            int_type = IntType::Long;
         }
         _ => {}
     }
@@ -710,19 +763,17 @@ pub fn format_typeof(bytes: &[u8]) -> i32 {
         b's' | b'S' => TYPE_STRING,
         b'p' => TYPE_POINTER,
         b'b' | b'B' => TYPE_UNSIGNEDLONGLONGINT,
-        b'd' => match length_modifier {
-            0 | b'h' => TYPE_INT,
-            b'l' => TYPE_LONGINT,
-            b'L' => TYPE_LONGLONGINT,
-            b'z' => TYPE_SIGNEDSIZET,
-            _ => TYPE_UNKNOWN,
+        b'd' => match int_type {
+            IntType::Int | IntType::Short => TYPE_INT,
+            IntType::Long => TYPE_LONGINT,
+            IntType::LongLong => TYPE_LONGLONGINT,
+            IntType::Size => TYPE_SIGNEDSIZET,
         },
-        b'u' | b'o' | b'x' | b'X' => match length_modifier {
-            0 | b'h' => TYPE_UNSIGNEDINT,
-            b'l' => TYPE_UNSIGNEDLONGINT,
-            b'L' => TYPE_UNSIGNEDLONGLONGINT,
-            b'z' => TYPE_SIZET,
-            _ => TYPE_UNKNOWN,
+        b'u' | b'o' | b'x' | b'X' => match int_type {
+            IntType::Int | IntType::Short => TYPE_UNSIGNEDINT,
+            IntType::Long => TYPE_UNSIGNEDLONGINT,
+            IntType::LongLong => TYPE_UNSIGNEDLONGLONGINT,
+            IntType::Size => TYPE_SIZET,
         },
         b'f' | b'F' | b'e' | b'E' | b'g' | b'G' => TYPE_FLOAT,
         _ => TYPE_UNKNOWN,
@@ -1788,7 +1839,6 @@ fn vim_vsnprintf_typval_inner<S: FormatSink>(
             let mut alternate_form = false;
             let mut force_sign = false;
             let mut space_for_positive: i32 = 1;
-            let mut length_modifier: u8 = 0;
             // Only numeric conversions use this, so text conversions skip
             // clearing it.
             let mut tmp: [u8; TMP_LEN];
@@ -1945,40 +1995,34 @@ fn vim_vsnprintf_typval_inner<S: FormatSink>(
                 }
             }
 
-            if let Some(&lm) = p.to_bytes().first()
-                && matches!(lm, b'h' | b'l' | b'z')
-            {
-                length_modifier = lm;
-                p = &p[1..];
-                if length_modifier == b'l' && p.to_bytes().first() == Some(&b'l') {
-                    length_modifier = b'L';
-                    p = &p[1..];
-                }
-            }
+            let (mut int_type, modifier_len) = IntType::parse(p.to_bytes());
+            p = &p[modifier_len..];
 
             let mut fmt_spec: u8 = p.to_bytes().first().copied().unwrap_or(0);
             match fmt_spec {
                 b'i' => fmt_spec = b'd',
                 b'D' => {
                     fmt_spec = b'd';
-                    length_modifier = b'l';
+                    int_type = IntType::Long;
                 }
                 b'U' => {
                     fmt_spec = b'u';
-                    length_modifier = b'l';
+                    int_type = IntType::Long;
                 }
                 b'O' => {
                     fmt_spec = b'o';
-                    length_modifier = b'l';
+                    int_type = IntType::Long;
                 }
                 _ => {}
             }
 
+            // A Vimscript number keeps its 64 bits unless a modifier says
+            // otherwise.
             if matches!(fmt_spec, b'd' | b'u' | b'o' | b'x' | b'X')
                 && tvs.is_some()
-                && length_modifier == 0
+                && int_type == IntType::Int
             {
-                length_modifier = b'L';
+                int_type = IntType::LongLong;
             }
 
             if pos_arg != -1 {
@@ -2068,98 +2112,25 @@ fn vim_vsnprintf_typval_inner<S: FormatSink>(
                         };
                         arg_sign = i32::from(uarg != 0);
                     } else if fmt_spec == b'd' {
-                        match length_modifier {
-                            0 => {
-                                let v = if let Some(ref tvs_slice) = tvs {
-                                    tv_nr(tvs_slice, &mut arg_idx) as i32
-                                } else {
-                                    fmt_arg_val(fmt_args, &mut arg_idx).as_i64() as i32
-                                };
-                                arg = i64::from(v);
-                            }
-                            b'h' => {
-                                let v = if let Some(ref tvs_slice) = tvs {
-                                    tv_nr(tvs_slice, &mut arg_idx) as i32
-                                } else {
-                                    fmt_arg_val(fmt_args, &mut arg_idx).as_i64() as i32
-                                };
-                                arg = i64::from(v as i16);
-                            }
-                            b'l' => {
-                                let v = if let Some(ref tvs_slice) = tvs {
-                                    tv_nr(tvs_slice, &mut arg_idx) as i64
-                                } else {
-                                    fmt_arg_val(fmt_args, &mut arg_idx).as_i64()
-                                };
-                                arg = v;
-                            }
-                            b'L' => {
-                                let v = if let Some(ref tvs_slice) = tvs {
-                                    tv_nr(tvs_slice, &mut arg_idx) as i64
-                                } else {
-                                    fmt_arg_val(fmt_args, &mut arg_idx).as_i64()
-                                };
-                                arg = v;
-                            }
-                            b'z' => {
-                                let v = if let Some(ref tvs_slice) = tvs {
-                                    tv_nr(tvs_slice, &mut arg_idx) as isize
-                                } else {
-                                    fmt_arg_val(fmt_args, &mut arg_idx).as_i64() as isize
-                                };
-                                arg = v as i64;
-                            }
-                            _ => {}
-                        }
+                        arg = if let Some(ref tvs_slice) = tvs {
+                            wrap_signed(tv_nr(tvs_slice, &mut arg_idx), int_type.bits())
+                        } else {
+                            let n = fmt_arg_val(fmt_args, &mut arg_idx).as_i64();
+                            wrap_signed(n, int_type.arg_bits())
+                        };
                         if arg > 0 {
                             arg_sign = 1;
                         } else if arg < 0 {
                             arg_sign = -1;
                         }
                     } else {
-                        match length_modifier {
-                            0 => {
-                                let v = if let Some(ref tvs_slice) = tvs {
-                                    tv_nr(tvs_slice, &mut arg_idx) as u32
-                                } else {
-                                    fmt_arg_val(fmt_args, &mut arg_idx).as_u64() as u32
-                                };
-                                uarg = u64::from(v);
-                            }
-                            b'h' => {
-                                let v = if let Some(ref tvs_slice) = tvs {
-                                    tv_nr(tvs_slice, &mut arg_idx) as u32
-                                } else {
-                                    fmt_arg_val(fmt_args, &mut arg_idx).as_u64() as u32
-                                };
-                                uarg = u64::from(v as u16);
-                            }
-                            b'l' => {
-                                let v = if let Some(ref tvs_slice) = tvs {
-                                    tv_nr(tvs_slice, &mut arg_idx) as u64
-                                } else {
-                                    fmt_arg_val(fmt_args, &mut arg_idx).as_u64()
-                                };
-                                uarg = v;
-                            }
-                            b'L' => {
-                                let v = if let Some(ref tvs_slice) = tvs {
-                                    tv_nr(tvs_slice, &mut arg_idx) as u64
-                                } else {
-                                    fmt_arg_val(fmt_args, &mut arg_idx).as_u64()
-                                };
-                                uarg = v;
-                            }
-                            b'z' => {
-                                let v = if let Some(ref tvs_slice) = tvs {
-                                    tv_nr(tvs_slice, &mut arg_idx) as usize
-                                } else {
-                                    fmt_arg_val(fmt_args, &mut arg_idx).as_u64() as usize
-                                };
-                                uarg = v as u64;
-                            }
-                            _ => {}
-                        }
+                        uarg = if let Some(ref tvs_slice) = tvs {
+                            let n = tv_nr(tvs_slice, &mut arg_idx) as u64;
+                            wrap_unsigned(n, int_type.bits())
+                        } else {
+                            let n = fmt_arg_val(fmt_args, &mut arg_idx).as_u64();
+                            wrap_unsigned(n, int_type.arg_bits())
+                        };
                         arg_sign = i32::from(uarg != 0);
                     }
 
@@ -3439,6 +3410,18 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn wrap_keeps_the_low_bits_as_a_c_cast_does() {
+        assert_eq!(wrap_signed(0x1_0000_0001, 32), 1);
+        assert_eq!(wrap_signed(0x8000_0000, 32), -0x8000_0000);
+        assert_eq!(wrap_signed(-0x8000_0001, 32), 0x7fff_ffff);
+        assert_eq!(wrap_signed(0x1_8001, 16), -32767);
+        assert_eq!(wrap_signed(i64::MIN, 64), i64::MIN);
+        assert_eq!(wrap_unsigned(u64::MAX, 32), 0xffff_ffff);
+        assert_eq!(wrap_unsigned(u64::MAX, 16), 0xffff);
+        assert_eq!(wrap_unsigned(u64::MAX, 64), u64::MAX);
     }
 
     #[test]

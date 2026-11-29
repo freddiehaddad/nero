@@ -93,6 +93,42 @@ describe('printf()', function()
     eq(1, count_errors([[let g:r = printf('%d', 1, 2)]], 'E767:'))
     eq('1', api.nvim_get_var('r'))
   end)
+  it('reads the l modifier as a C long', function()
+    -- long has 32 bits on Windows and 64 bits elsewhere.
+    local win = t.is_os('win')
+    eq(
+      win and '1|4294967295|ffffffff|FFFFFFFF|10'
+        or '4294967297|18446744073709551615|ffffffffffffffff|FFFFFFFFFFFFFFFF|40000000010',
+      eval([[printf('%ld|%lu|%lx|%lX|%lo', 0x100000001, -1, -1, -1, 0x100000008)]])
+    )
+    eq(
+      win and '1|4294967295|10' or '4294967297|18446744073709551615|40000000010',
+      eval([[printf('%D|%U|%O', 0x100000001, -1, 0x100000008)]])
+    )
+    eq(
+      win and '2147483647|-2147483648|    7|7    |-0007|0xff|010'
+        or '-2147483649|+2147483648|4294967303|4294967303|-4294967303|0x1000000ff|040000000010',
+      eval(
+        [[printf('%ld|%+ld|%5ld|%-5ld|%05ld|%#lx|%#lo', -0x80000001, 0x80000000, ]]
+          .. [[0x100000007, 0x100000007, -0x100000007, 0x1000000ff, 0x100000008)]]
+      )
+    )
+    eq(
+      win and '2 1' or '8589934594 4294967297',
+      eval([[printf('%2$ld %1$ld', 0x100000001, 0x200000002)]])
+    )
+  end)
+  it('keeps 64 bits without a modifier or with ll', function()
+    eq(
+      '4294967297|18446744073709551615|ffffffffffffffff|4294967297|18446744073709551615',
+      eval([[printf('%d|%u|%x|%lld|%llu', 0x100000001, -1, -1, 0x100000001, -1)]])
+    )
+    eq('-32767|65535', eval([[printf('%hd|%hu', 0x18001, -1)]]))
+    eq(
+      'Vim(echo):E684: List index out of range: 4294967297',
+      pcall_err(command, 'echo [1][0x100000001]')
+    )
+  end)
   it('works with %p correctly', function()
     local null_ret = nil
     local seen_rets = {}
