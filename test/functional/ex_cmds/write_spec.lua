@@ -7,6 +7,7 @@ local eq, eval, clear, write_file, source, insert =
   t.eq, n.eval, n.clear, t.write_file, n.source, n.insert
 local pcall_err = t.pcall_err
 local command = n.command
+local exec_lua = n.exec_lua
 local feed_command = n.feed_command
 local fn = n.fn
 local api = n.api
@@ -74,6 +75,35 @@ describe(':write', function()
     ]])
     eq(eval("['content0']"), eval("readfile('Xtest_bkc_file.txt')"))
     eq(eval("['content1']"), eval("readfile('Xtest_bkc_link.txt')"))
+  end)
+
+  it('&backupcopy=auto copies a device it did not examine #291', function()
+    skip(not is_os('win'), 'NUL is a Windows device')
+    t.mkdir('Xtest_write')
+    command('set nofsync backupskip= backupcopy=auto')
+    command('file Xtest_bkc_file.txt')
+    -- Deciding to rename creates a probe file next to the written file.
+    exec_lua(function()
+      _G.names = {}
+      _G.watcher = assert(vim.uv.new_fs_event())
+      _G.watcher:start(vim.fn.fnamemodify('Xtest_write', ':p'), {}, function(_, name)
+        table.insert(_G.names, name)
+      end)
+    end)
+    command('silent write! Xtest_write/NUL')
+    write_file('Xtest_write/Xsentinel', '')
+    t.retry(nil, nil, function()
+      eq(true, exec_lua('return vim.list_contains(_G.names, "Xsentinel")'))
+    end)
+    eq(
+      {},
+      exec_lua(function()
+        _G.watcher:close()
+        return vim.tbl_filter(function(name)
+          return name ~= 'Xsentinel'
+        end, _G.names)
+      end)
+    )
   end)
 
   it('appends FIFO file', function()

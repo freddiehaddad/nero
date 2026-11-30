@@ -350,9 +350,13 @@ fn buf_write_bytes(ip: &mut BwInfo) -> Option<usize> {
     Some(consumed)
 }
 
-fn check_mtime(buf: &FileBuf, file_info: &FileInfo) -> bool {
+/// Asks before overwriting a file changed since it was read. Missing file
+/// info counts as a change.
+fn check_mtime(buf: &FileBuf, file_info: Option<&FileInfo>) -> bool {
     if buf.b_mtime_read.get() != 0
-        && time_differs(file_info, buf.b_mtime_read.get(), buf.b_mtime_read_ns.get())
+        && file_info.is_none_or(|file_info| {
+            time_differs(file_info, buf.b_mtime_read.get(), buf.b_mtime_read_ns.get())
+        })
     {
         msg_state().msg_scroll.set(1);
         msg_state().msg_silent.set(0);
@@ -754,9 +758,9 @@ fn emit_err(e: &mut BwError, iobuff: &[u8], msg_id: Option<&CStr>) {
 /// What [`get_fileinfo`] found at the write target.
 #[derive(Default)]
 struct WriteTarget {
-    /// The existing file's info; zeroed when not read. Windows reads it only
-    /// when overwriting.
-    file_info: FileInfo,
+    /// The existing file's info, if read. Windows reads it only when
+    /// overwriting.
+    file_info: Option<FileInfo>,
     /// Permissions of an existing regular file.
     perm: Option<i32>,
     /// The target is a writable device.
@@ -786,7 +790,7 @@ fn get_fileinfo_os(fname: Option<&CStr>, _overwriting: bool) -> Result<WriteTarg
     let mode = file_info.stat.st_mode;
     if s_isreg(mode) {
         Ok(WriteTarget {
-            file_info,
+            file_info: Some(file_info),
             perm: Some(mode as i32),
             ..WriteTarget::default()
         })
@@ -799,7 +803,7 @@ fn get_fileinfo_os(fname: Option<&CStr>, _overwriting: bool) -> Result<WriteTarg
         ))
     } else {
         Ok(WriteTarget {
-            file_info,
+            file_info: Some(file_info),
             device: true,
             ..WriteTarget::default()
         })
@@ -827,13 +831,8 @@ fn get_fileinfo_os(fname: Option<&CStr>, overwriting: bool) -> Result<WriteTarge
     if perm.is_some() && os_isdir(fname) {
         return Err(set_err_num(c"E502", gettext(c"is a directory")));
     }
-    let file_info = if overwriting {
-        read_file_info(fname).unwrap_or_default()
-    } else {
-        FileInfo::new()
-    };
     Ok(WriteTarget {
-        file_info,
+        file_info: overwriting.then(|| read_file_info(fname)).flatten(),
         perm,
         ..WriteTarget::default()
     })
@@ -865,7 +864,7 @@ fn get_fileinfo(
     }
 
     // Declining to overwrite a changed file aborts without an error.
-    if overwriting && !forceit && !check_mtime(buf, &target.file_info) {
+    if overwriting && !forceit && !check_mtime(buf, target.file_info.as_ref()) {
         return Err(set_err(None));
     }
     Ok(target)
@@ -914,7 +913,7 @@ pub fn buf_get_backup_name(
 fn buf_write_make_backup(
     fname_cstr: &CStr,
     append: bool,
-    file_info_old: &FileInfo,
+    file_info_old: Option<&FileInfo>,
     acl: VimAcl,
     perm: i32,
     bkc: u32,
@@ -930,12 +929,13 @@ fn buf_write_make_backup(
     if (bkc & K_OPT_BKC_FLAG_YES) != 0 || append {
         *backup_copyp = true;
     } else if (bkc & K_OPT_BKC_FLAG_AUTO) != 0 {
-        if os_fileinfo_hardlinks(file_info_old) > 1
-            || !os_fileinfo_link(fname_cstr, &mut file_info)
-            || !os_fileinfo_id_equal(&file_info, file_info_old)
+        // Only the examined file at "fname", without other links, may be
+        // renamed.
+        if let Some(old) = file_info_old
+            && os_fileinfo_hardlinks(old) <= 1
+            && os_fileinfo_link(fname_cstr, &mut file_info)
+            && os_fileinfo_id_equal(&file_info, old)
         {
-            *backup_copyp = true;
-        } else {
             let fname_bytes = fname_cstr.to_bytes();
             let dirlen = fname_bytes.len() - path_tail(fname_bytes).len();
             assert!(dirlen < MAXPATHL);
@@ -960,15 +960,11 @@ fn buf_write_make_backup(
             } else {
                 #[cfg(not(windows))]
                 {
-                    let _ = os_fchown(
-                        fd,
-                        file_info_old.stat.st_uid as uv_uid_t,
-                        file_info_old.stat.st_gid as uv_gid_t,
-                    );
+                    let _ = os_fchown(fd, old.stat.st_uid as uv_uid_t, old.stat.st_gid as uv_gid_t);
                     let _ = os_fsetperm(fd, perm);
                     if !os_fileinfo(crate::memory::bytes_as_cstr(&tmp_fname), &mut file_info)
-                        || file_info.stat.st_uid != file_info_old.stat.st_uid
-                        || file_info.stat.st_gid != file_info_old.stat.st_gid
+                        || file_info.stat.st_uid != old.stat.st_uid
+                        || file_info.stat.st_gid != old.stat.st_gid
                         || (file_info.stat.st_mode as i32) != perm
                     {
                         *backup_copyp = true;
@@ -977,6 +973,8 @@ fn buf_write_make_backup(
                 os_close(fd);
                 let _ = os_remove(crate::memory::bytes_as_cstr(&tmp_fname));
             }
+        } else {
+            *backup_copyp = true;
         }
     }
 
@@ -985,13 +983,15 @@ fn buf_write_make_backup(
         let file_info_link_ok = os_fileinfo_link(fname_cstr, &mut file_info);
         if (bkc & K_OPT_BKC_FLAG_BREAKSYMLINK) != 0
             && file_info_link_ok
-            && !os_fileinfo_id_equal(&file_info, file_info_old)
+            && file_info_old.is_none_or(|old| !os_fileinfo_id_equal(&file_info, old))
         {
             *backup_copyp = false;
         }
         if (bkc & K_OPT_BKC_FLAG_BREAKHARDLINK) != 0
-            && os_fileinfo_hardlinks(file_info_old) > 1
-            && (!file_info_link_ok || os_fileinfo_id_equal(&file_info, file_info_old))
+            && file_info_old.is_some_and(|old| {
+                os_fileinfo_hardlinks(old) > 1
+                    && (!file_info_link_ok || os_fileinfo_id_equal(&file_info, old))
+            })
         {
             *backup_copyp = false;
         }
@@ -1021,7 +1021,7 @@ fn buf_write_make_backup(
 
                 let mut file_info_new = FileInfo::new();
                 if os_fileinfo(crate::memory::bytes_as_cstr(&bk_vec), &mut file_info_new) {
-                    if os_fileinfo_id_equal(&file_info_new, file_info_old) {
+                    if file_info_old.is_some_and(|old| os_fileinfo_id_equal(&file_info_new, old)) {
                         keep_bk = false;
                     } else if !opt_vars().p_bk.get() {
                         let blen = crate::memory::bytes_until_nul(&bk_vec).len();
@@ -1059,20 +1059,17 @@ fn buf_write_make_backup(
                     let _ = os_setperm(bk_cstr, perm & 0o777);
 
                     #[cfg(not(windows))]
-                    {
-                        if file_info_new.stat.st_gid != file_info_old.stat.st_gid
-                            && os_chown(
-                                bk_cstr,
-                                u32::MAX as uv_uid_t,
-                                file_info_old.stat.st_gid as uv_gid_t,
-                            ) != 0
+                    if let Some(old) = file_info_old {
+                        if file_info_new.stat.st_gid != old.stat.st_gid
+                            && os_chown(bk_cstr, u32::MAX as uv_uid_t, old.stat.st_gid as uv_gid_t)
+                                != 0
                         {
                             let _ = os_setperm(bk_cstr, (perm & 0o707) | ((perm & 0o7) << 3));
                         }
                         let _ = os_file_settime(
                             bk_cstr,
-                            file_info_old.stat.st_atim.tv_sec as f64,
-                            file_info_old.stat.st_mtim.tv_sec as f64,
+                            old.stat.st_atim.tv_sec as f64,
+                            old.stat.st_mtim.tv_sec as f64,
                         );
                     }
 
@@ -1377,7 +1374,7 @@ pub fn buf_write(
                 && !buf_write_make_backup(
                     fname.unwrap_or(c""),
                     append,
-                    &file_info_old,
+                    file_info_old.as_ref(),
                     acl,
                     perm,
                     bkc,
@@ -1398,7 +1395,9 @@ pub fn buf_write(
             if forceit
                 && let Some(perm) = &mut perm
                 && (*perm & 0o200) == 0
-                && file_info_old.stat.st_uid == u64::from(getuid())
+                && file_info_old
+                    .as_ref()
+                    .is_some_and(|old| old.stat.st_uid == u64::from(getuid()))
                 && !crate::strings::vim_haschr(&opt_vars().p_cpo.as_cstr(), K_CPO_FWRITE)
             {
                 *perm |= 0o200;
@@ -1537,9 +1536,14 @@ pub fn buf_write(
                                 #[cfg(not(windows))]
                                 {
                                     let mut file_info = FileInfo::new();
-                                    if (!newfile && os_fileinfo_hardlinks(&file_info_old) > 1)
+                                    if (!newfile
+                                        && file_info_old
+                                            .as_ref()
+                                            .is_some_and(|old| os_fileinfo_hardlinks(old) > 1))
                                         || (os_fileinfo_link(fname.unwrap_or(c""), &mut file_info)
-                                            && !os_fileinfo_id_equal(&file_info, &file_info_old))
+                                            && file_info_old.as_ref().is_none_or(|old| {
+                                                !os_fileinfo_id_equal(&file_info, old)
+                                            }))
                                     {
                                         err = set_err(Some(gettext(
                                             c"E166: Can't open linked file for writing",
@@ -1560,9 +1564,10 @@ pub fn buf_write(
                                                 made_writable = true;
                                             }
                                             *perm |= 0o200;
-                                            if file_info_old.stat.st_uid != u64::from(getuid())
-                                                || file_info_old.stat.st_gid != u64::from(getgid())
-                                            {
+                                            if file_info_old.as_ref().is_none_or(|old| {
+                                                old.stat.st_uid != u64::from(getuid())
+                                                    || old.stat.st_gid != u64::from(getgid())
+                                            }) {
                                                 *perm &= 0o777;
                                             }
                                             if !append {
@@ -1763,16 +1768,17 @@ pub fn buf_write(
 
                     #[cfg(not(windows))]
                     if backup.is_some() && !backup_copy {
-                        let mut file_info = FileInfo::new();
                         let wfname_cstr = wfname.unwrap_or(c"");
-                        if !os_fileinfo(wfname_cstr, &mut file_info)
-                            || file_info.stat.st_uid != file_info_old.stat.st_uid
-                            || file_info.stat.st_gid != file_info_old.stat.st_gid
+                        if let Some(old) = &file_info_old
+                            && read_file_info(wfname_cstr).is_none_or(|written| {
+                                written.stat.st_uid != old.stat.st_uid
+                                    || written.stat.st_gid != old.stat.st_gid
+                            })
                         {
                             let _ = os_fchown(
                                 fd,
-                                file_info_old.stat.st_uid as uv_uid_t,
-                                file_info_old.stat.st_gid as uv_gid_t,
+                                old.stat.st_uid as uv_uid_t,
+                                old.stat.st_gid as uv_gid_t,
                             );
                             if let Some(perm) = perm {
                                 let _ = os_setperm(wfname_cstr, perm);
@@ -2012,11 +2018,11 @@ pub fn buf_write(
                                 let _ = vim_rename(bk, org);
                                 backup = None;
                                 #[cfg(not(windows))]
-                                {
+                                if let Some(old) = &file_info_old {
                                     let _ = os_file_settime(
                                         org,
-                                        file_info_old.stat.st_atim.tv_sec as f64,
-                                        file_info_old.stat.st_mtim.tv_sec as f64,
+                                        old.stat.st_atim.tv_sec as f64,
+                                        old.stat.st_mtim.tv_sec as f64,
                                     );
                                 }
                             }
