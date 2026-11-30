@@ -193,6 +193,39 @@ impl BwInfo {
             Staged::ConvBuf(n) => &self.bw_conv_buf[..n],
         }
     }
+
+    /// Appends as much of a line's text to `bw_buf` as fits, writing NL as NUL
+    /// and, for 'fileformat' "mac", CR as NL. Returns the number of bytes
+    /// appended.
+    fn append_text(&mut self, text: &[u8], mac: bool) -> usize {
+        let start = self.bw_len;
+        let n = text.len().min(self.bw_buf.len() - start);
+        let pairs = self.bw_buf[start..start + n].iter_mut().zip(&text[..n]);
+        if mac {
+            for (out, &c) in pairs {
+                *out = match c {
+                    NL_CHAR => 0,
+                    CAR_CHAR => NL_CHAR,
+                    c => c,
+                };
+            }
+        } else {
+            for (out, &c) in pairs {
+                *out = if c == NL_CHAR { 0 } else { c };
+            }
+        }
+        self.bw_len += n;
+        n
+    }
+
+    fn push(&mut self, byte: u8) {
+        self.bw_buf[self.bw_len] = byte;
+        self.bw_len += 1;
+    }
+
+    fn is_full(&self) -> bool {
+        self.bw_len == self.bw_buf.len()
+    }
 }
 
 /// Converts the first `len` bytes of `bw_buf` into `bw_conv_buf` with iconv.
@@ -1606,24 +1639,17 @@ pub fn buf_write(
                     write_info.bw_len = 0;
                     write_info.bw_flags = wb_flags;
                     fileformat = get_fileformat_force(buf, (eap.is_some()).then(|| eap.unwrap()));
+                    let mac = fileformat == EOL_MAC;
                     lnum = start;
                     while lnum <= end {
                         with_ml_buf_bytes_with_nul(buf, lnum, |line_with_nul| {
                             if write_undo_file {
                                 sha_ctx.update(line_with_nul);
                             }
-                            let line_bytes =
-                                &line_with_nul[..line_with_nul.len().saturating_sub(1)];
-                            for &c in line_bytes {
-                                write_info.bw_buf[write_info.bw_len] = if c == NL_CHAR {
-                                    0
-                                } else if c == CAR_CHAR && fileformat == EOL_MAC {
-                                    NL_CHAR
-                                } else {
-                                    c
-                                };
-                                write_info.bw_len += 1;
-                                if write_info.bw_len != WRITEBUFSIZE {
+                            let mut text = &line_with_nul[..line_with_nul.len().saturating_sub(1)];
+                            while !text.is_empty() {
+                                text = &text[write_info.append_text(text, mac)..];
+                                if !write_info.is_full() {
                                     continue;
                                 }
                                 let Some(written) = buf_write_bytes(&mut write_info) else {
@@ -1646,23 +1672,21 @@ pub fn buf_write(
                             break;
                         }
                         if fileformat == EOL_UNIX {
-                            write_info.bw_buf[write_info.bw_len] = NL_CHAR;
+                            write_info.push(NL_CHAR);
                         } else {
-                            write_info.bw_buf[write_info.bw_len] = CAR_CHAR;
+                            write_info.push(CAR_CHAR);
                             if fileformat == EOL_DOS {
-                                write_info.bw_len += 1;
-                                if write_info.bw_len == WRITEBUFSIZE {
+                                if write_info.is_full() {
                                     let Some(written) = buf_write_bytes(&mut write_info) else {
                                         end = 0;
                                         break;
                                     };
                                     nchars += written as i64;
                                 }
-                                write_info.bw_buf[write_info.bw_len] = NL_CHAR;
+                                write_info.push(NL_CHAR);
                             }
                         }
-                        write_info.bw_len += 1;
-                        if write_info.bw_len == WRITEBUFSIZE {
+                        if write_info.is_full() {
                             let Some(written) = buf_write_bytes(&mut write_info) else {
                                 end = 0;
                                 break;
