@@ -795,7 +795,8 @@ impl PartialEq for PathKey {
             self.0.as_bytes(),
             other.0.as_bytes(),
             MAXPATHL,
-        ) == 0
+        )
+        .is_eq()
     }
 }
 

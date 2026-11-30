@@ -1441,7 +1441,8 @@ fn add_pack_dir_to_rtp(fname_cstr: &std::ffi::CStr, is_pack: bool) -> bool {
                     rtp_ffname.as_bytes(),
                     ffname_owned.as_bytes(),
                     fname_len,
-                ) == 0
+                )
+                .is_eq()
                 {
                     insp_off = Some(entry_off);
                 }

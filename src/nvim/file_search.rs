@@ -959,7 +959,8 @@ fn ff_path_in_stoplist(path: &[u8], stopdirs_v: &[std::ffi::CString]) -> bool {
             bytes,
             &path_slice[..path_len],
             path_len,
-        ) == 0
+        )
+        .is_eq()
             && (bytes.len() <= path_len || vim_ispathsep(i32::from(bytes[path_len])))
         {
             return true;

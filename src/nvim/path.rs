@@ -190,7 +190,7 @@ pub fn path_equal(s1: &[u8], s2: &[u8], cmp: PathCmp) -> bool {
         let is_url = path_with_url(s1) || path_with_url(s2);
         // URL comparison is scheme-agnostic, so a trailing slash is significant.
         return (!is_url || s1.len() == s2.len())
-            && path_cmp(opt_vars().p_fic.get(), s1, s2, MAXPATHL) == 0;
+            && path_cmp(opt_vars().p_fic.get(), s1, s2, MAXPATHL).is_eq();
     };
 
     let s1 = if expand_env {
@@ -211,7 +211,8 @@ pub fn path_equal(s1: &[u8], s2: &[u8], cmp: PathCmp) -> bool {
                 crate::memory::bytes_until_nul(&full1),
                 crate::memory::bytes_until_nul(&full2),
                 MAXPATHL,
-            ) == 0
+            )
+            .is_eq()
         }
         _ => false,
     }
@@ -681,7 +682,8 @@ fn do_path_expand(
                         &path_bytes[len.min(path_bytes.len())..],
                         name_bytes,
                         e_pos - s_idx,
-                    ) == 0);
+                    )
+                    .is_eq());
             if dot_ok && reg_ok {
                 len += format_to_buf!(&mut buf_vec[s_idx..], c"%s", name) as usize;
                 if len + 1 >= buflen {
@@ -726,16 +728,8 @@ fn do_path_expand(
 
     let matches = gap.len() - start_len;
     if matches > 0 && !input_state().got_int.get() {
-        gap[start_len..].sort_by(|a, b| {
-            let cmp = path_cmp(opt_vars().p_fic.get(), a.as_bytes(), b.as_bytes(), MAXPATHL);
-            if cmp < 0 {
-                Ordering::Less
-            } else if cmp > 0 {
-                Ordering::Greater
-            } else {
-                Ordering::Equal
-            }
-        });
+        gap[start_len..]
+            .sort_by(|a, b| path_cmp(opt_vars().p_fic.get(), a.as_bytes(), b.as_bytes(), MAXPATHL));
     }
     matches
 }
@@ -919,7 +913,8 @@ fn uniquefy_paths(gap: &mut Vec<std::ffi::CString>, pattern: &[u8], path_option:
         let dir_end = gettail_dir(path_bytes);
 
         let dir_len = path_bytes.len() - dir_end.len();
-        let is_in_curdir = path_cmp(opt_vars().p_fic.get(), &curdir_arr, path_bytes, dir_len) == 0
+        let is_in_curdir = path_cmp(opt_vars().p_fic.get(), &curdir_arr, path_bytes, dir_len)
+            .is_eq()
             && curdir_arr[dir_len] == 0;
         if is_in_curdir {
             in_curdir[i] = Some(gap[i].clone());
@@ -1771,7 +1766,7 @@ pub fn same_directory(f1: Option<&[u8]>, f2: Option<&[u8]>) -> bool {
     let t2 = path_tail_with_sep(f2_bytes);
     let d1 = ffname_slice.len() - t1.len();
     let d2 = f2_bytes.len() - t2.len();
-    d1 == d2 && path_cmp(opt_vars().p_fic.get(), ffname_slice, f2_bytes, d1) == 0
+    d1 == d2 && path_cmp(opt_vars().p_fic.get(), ffname_slice, f2_bytes, d1).is_eq()
 }
 
 pub fn path_fold_char(ic: bool, p: &[u8], len: &mut i32) -> i32 {
@@ -1792,7 +1787,15 @@ pub fn path_fold_char(ic: bool, p: &[u8], len: &mut i32) -> i32 {
     }
 }
 
-pub fn path_cmp(ic: bool, p: &[u8], q: &[u8], maxlen: usize) -> i32 {
+/// Compares paths like `strncmp()`, up to `maxlen` bytes of `p`, without filesystem calls.
+///
+/// - `/` and `\` are equal on Windows.
+/// - With `ic`, characters are compared with `utf_fold()`.
+/// - A single trailing separator is ignored: `foo` == `foo/`, but `foo/` != `foo//`.
+/// - A separator sorts before any other character: `foo/bar` < `foobar`.
+/// - On Windows, an explicit drive equal to the current drive matches an implicit one:
+///   `C:/foo` == `/foo` when the current drive is `C:`.
+pub fn path_cmp(ic: bool, p: &[u8], q: &[u8], maxlen: usize) -> Ordering {
     let mut p_bytes = crate::memory::bytes_until_nul(p);
     let mut q_bytes = crate::memory::bytes_until_nul(q);
     let mut c1: i32 = NUL as i32;
@@ -1837,17 +1840,17 @@ pub fn path_cmp(ic: bool, p: &[u8], q: &[u8], maxlen: usize) -> i32 {
     }
 
     if (c1 == NUL as i32 && c2 == NUL as i32) || len >= maxlen {
-        return 0;
+        return Ordering::Equal;
     }
 
     if c1 != NUL as i32 && c2 != NUL as i32 {
         if vim_ispathsep(c1) {
-            return -1;
+            return Ordering::Less;
         }
         if vim_ispathsep(c2) {
-            return 1;
+            return Ordering::Greater;
         }
-        return c1 - c2;
+        return c1.cmp(&c2);
     }
 
     let s_bytes = if c1 == NUL as i32 { q_bytes } else { p_bytes };
@@ -1856,9 +1859,13 @@ pub fn path_cmp(ic: bool, p: &[u8], q: &[u8], maxlen: usize) -> i32 {
         && len > 0
         && !vim_ispathsep(prev_c)
     {
-        return 0;
+        return Ordering::Equal;
     }
-    if c1 == NUL as i32 { -1 } else { 1 }
+    if c1 == NUL as i32 {
+        Ordering::Less
+    } else {
+        Ordering::Greater
+    }
 }
 
 pub fn path_try_shorten_fname(full_path: Option<&[u8]>) -> Option<&[u8]> {
@@ -1880,7 +1887,7 @@ pub fn path_shorten_fname<'a>(full_path: Option<&'a [u8]>, dir_name: &[u8]) -> O
 
     let ic = opt_vars().p_fic.get();
 
-    if path_cmp(ic, dir_bytes, full_bytes, len) != 0 {
+    if path_cmp(ic, dir_bytes, full_bytes, len).is_ne() {
         return None;
     }
 
@@ -1979,7 +1986,8 @@ pub fn match_suffix(fname: &[u8]) -> bool {
                     &suf_buf[..setsuflen],
                     &fname_bytes[fnamelen - setsuflen..],
                     setsuflen,
-                ) == 0
+                )
+                .is_eq()
             {
                 break;
             }
@@ -2209,15 +2217,15 @@ mod tests {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         {
-            assert_eq!(path_cmp(false, b"foo/bar", b"foo/bar", 7), 0);
-            assert_eq!(path_cmp(false, b"foobar", b"foo/bar", 7), 1);
-            assert_eq!(path_cmp(false, b"foo/bar", b"foobar", 7), -1);
-            assert_ne!(path_cmp(false, b"foo/bar", b"foo/baz", 7), 0);
-            assert_eq!(path_cmp(false, b"foo/bar", b"foo/baz", 6), 0);
-            assert_eq!(path_cmp(false, b"foo", b"foo/", 4), 0);
-            assert_ne!(path_cmp(false, b"/", b"//", 2), 0);
-            assert_ne!(path_cmp(false, b"foo", b"foo//", 5), 0);
-            assert_ne!(path_cmp(false, b"foo/", b"foo//", 5), 0);
+            assert_eq!(path_cmp(false, b"foo/bar", b"foo/bar", 7), Ordering::Equal);
+            assert_eq!(path_cmp(false, b"foobar", b"foo/bar", 7), Ordering::Greater);
+            assert_eq!(path_cmp(false, b"foo/bar", b"foobar", 7), Ordering::Less);
+            assert_eq!(path_cmp(false, b"foo/bar", b"foo/baz", 7), Ordering::Less);
+            assert_eq!(path_cmp(false, b"foo/bar", b"foo/baz", 6), Ordering::Equal);
+            assert_eq!(path_cmp(false, b"foo", b"foo/", 4), Ordering::Equal);
+            assert_eq!(path_cmp(false, b"/", b"//", 2), Ordering::Less);
+            assert_eq!(path_cmp(false, b"foo", b"foo//", 5), Ordering::Less);
+            assert_eq!(path_cmp(false, b"foo/", b"foo//", 5), Ordering::Less);
 
             let dir = b"some/very/long";
             assert!(path_shorten_fname(None, dir).is_none());
