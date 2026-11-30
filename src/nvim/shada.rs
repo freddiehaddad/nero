@@ -68,8 +68,8 @@ use crate::os::fs::{
 use crate::os::stdpaths::stdpaths_user_state_subpath;
 use crate::os::time::{Timestamp, os_time};
 use crate::path::{
-    K_PATH_CMP_LITERAL, concat_fnames_cstr, path_cmp, path_equal, path_fold_char,
-    path_try_shorten_fname, vim_ispathsep, vim_ispathsep_nocolon,
+    PathCmp, concat_fnames_cstr, path_cmp, path_equal, path_fold_char, path_try_shorten_fname,
+    vim_ispathsep, vim_ispathsep_nocolon,
 };
 use crate::regexp::{K_MARK_BUF_LOCAL, regtilde};
 use crate::register::{
@@ -1242,7 +1242,7 @@ fn find_buffer(
 
     for buf in for_all_buffers_ptr() {
         if buf.b_ffname.get().is_some()
-            && path_equal(key, buf.ffname_cstr().to_bytes(), K_PATH_CMP_LITERAL)
+            && path_equal(key, buf.ffname_cstr().to_bytes(), PathCmp::Literal)
         {
             fname_bufs.insert(key.to_vec(), buf.clone());
             return Some(buf);
@@ -2234,7 +2234,7 @@ fn shada_read_when_writing(
                                     && path_equal(
                                         fname_cstr.to_bytes(),
                                         buf.ffname_cstr().to_bytes(),
-                                        K_PATH_CMP_LITERAL,
+                                        PathCmp::Literal,
                                     )
                                 {
                                     let mut fm = Fmark::new();

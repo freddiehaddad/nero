@@ -187,8 +187,8 @@ use crate::os::lang::ex_language;
 use crate::os::shell::shell_build_argv;
 use crate::os::time::os_hrtime;
 use crate::path::{
-    FullName_save, K_PATH_CMP_LITERAL, path_equal, path_has_wildcard, path_tail,
-    path_try_shorten_fname, to_slash, to_slash_save,
+    FullName_save, PathCmp, path_equal, path_has_wildcard, path_tail, path_try_shorten_fname,
+    to_slash, to_slash_save,
 };
 use crate::plines::plines_m_win_fill;
 use crate::popupmenu::pum_make_popup;
@@ -4972,7 +4972,7 @@ fn is_other_file(fnum: i32, ffname: Option<&CStr>) -> bool {
         return !path_equal(
             ffname.to_bytes(),
             &curbuf().sfname_bytes(),
-            K_PATH_CMP_LITERAL,
+            PathCmp::Literal,
         );
     }
 
@@ -11013,7 +11013,7 @@ pub fn do_chdir(new_dir: Option<&[u8]>, scope: CdScope) -> bool {
 
     let dir_differs = pdir
         .as_ref()
-        .is_none_or(|p| !path_equal(p.as_bytes(), new_dir_owned.as_bytes(), K_PATH_CMP_LITERAL));
+        .is_none_or(|p| !path_equal(p.as_bytes(), new_dir_owned.as_bytes(), PathCmp::Literal));
     if dir_differs {
         if !bcd_active {
             do_autocmd_dirchanged(&new_dir_owned, scope, K_CD_CAUSE_MANUAL, true);

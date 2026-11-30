@@ -40,7 +40,7 @@ pub fn remove_duplicate_strings(fnames: &mut Vec<std::ffi::CString>) {
         if path_equal(
             fnames[i - 1].as_bytes(),
             fnames[i].as_bytes(),
-            K_PATH_CMP_LITERAL,
+            PathCmp::Literal,
         ) {
             fnames.remove(i);
         }
@@ -73,7 +73,20 @@ pub fn concat_cstrings(strings: &[std::ffi::CString], sep: &std::ffi::CStr) -> s
     }
 }
 
-pub type PathCmpFlags = i32;
+/// How [`path_equal`] decides whether two paths name the same file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PathCmp {
+    /// Compare the names, ignoring case if 'fileignorecase' is set. A URL must also have the
+    /// same length.
+    Literal,
+    /// Compare the file IDs of existing files.
+    FileId {
+        /// Expand environment variables in the first path.
+        expand_env: bool,
+        /// Compare the full names if neither file exists.
+        full_name: bool,
+    },
+}
 
 const MAXSUFLEN: usize = 30;
 
@@ -118,10 +131,6 @@ pub const EW_EMPTYOK: i32 = 0x8000;
 pub const EW_NOTENV: i32 = 0x10000;
 pub const EW_CDPATH: i32 = 0x20000;
 pub const EW_NOBREAK: i32 = 0x40000;
-
-pub const K_PATH_CMP_LITERAL: PathCmpFlags = 1 << 0;
-pub const K_PATH_CMP_EXPAND: PathCmpFlags = 1 << 1;
-pub const K_PATH_CMP_FULL: PathCmpFlags = 1 << 2;
 
 struct PathModuleState {
     scandir_count: std::cell::Cell<i32>,
@@ -168,7 +177,7 @@ pub fn to_slash_save(p: Option<&[u8]>) -> Option<std::ffi::CString> {
     }
 }
 
-pub fn path_equal(s1: &[u8], s2: &[u8], flags: PathCmpFlags) -> bool {
+pub fn path_equal(s1: &[u8], s2: &[u8], cmp: PathCmp) -> bool {
     let s1_bytes = crate::memory::bytes_until_nul(s1);
     let s2_bytes = crate::memory::bytes_until_nul(s2);
     let mut expanded_s1 = [0u8; MAXPATHL];
@@ -176,18 +185,20 @@ pub fn path_equal(s1: &[u8], s2: &[u8], flags: PathCmpFlags) -> bool {
     let mut full1 = [0u8; MAXPATHL];
     let mut full2 = [0u8; MAXPATHL];
 
-    debug_assert!((flags & K_PATH_CMP_LITERAL) == 0 || flags == K_PATH_CMP_LITERAL);
-
-    if flags == K_PATH_CMP_LITERAL {
+    let PathCmp::FileId {
+        expand_env,
+        full_name,
+    } = cmp
+    else {
         let is_url = path_with_url(s1_bytes) || path_with_url(s2_bytes);
         return (!is_url || s1_bytes.len() == s2_bytes.len())
             && path_cmp(opt_vars().p_fic.get(), s1_bytes, s2_bytes, MAXPATHL) == 0;
-    }
+    };
 
     crate::memory::copy_bytes_to_c_buf(&mut s2_buf, s2_bytes);
     let s2_cstr = crate::memory::bytes_as_cstr(&s2_buf);
 
-    if (flags & K_PATH_CMP_EXPAND) != 0 {
+    if expand_env {
         let mut s1_buf = [0u8; MAXPATHL];
         crate::memory::copy_bytes_to_c_buf(&mut s1_buf, s1_bytes);
         expand_env_esc(
@@ -197,7 +208,7 @@ pub fn path_equal(s1: &[u8], s2: &[u8], flags: PathCmpFlags) -> bool {
             false,
             None,
         );
-    } else if flags != 0 {
+    } else {
         crate::memory::copy_bytes_to_c_buf(&mut expanded_s1, s1_bytes);
     }
 
@@ -206,7 +217,7 @@ pub fn path_equal(s1: &[u8], s2: &[u8], flags: PathCmpFlags) -> bool {
     if file_id1.is_some() && file_id1 == file_id2 {
         return true;
     }
-    if file_id1.is_none() && file_id2.is_none() && (flags & K_PATH_CMP_FULL) != 0 {
+    if file_id1.is_none() && file_id2.is_none() && full_name {
         vim_full_name(Some(&expanded_s1), &mut full1, false);
         vim_full_name(Some(s2_bytes), &mut full2, false);
         return path_cmp(opt_vars().p_fic.get(), &full1, &full2, MAXPATHL) == 0;
@@ -769,7 +780,7 @@ fn is_unique(maybe_unique: &[u8], gap: &[std::ffi::CString], i: usize) -> bool {
         }
         let offset = other_bytes.len() - candidate_len;
         let rival = &other_bytes[offset..];
-        if path_equal(maybe_unique, rival, K_PATH_CMP_LITERAL)
+        if path_equal(maybe_unique, rival, PathCmp::Literal)
             && (offset == 0 || vim_ispathsep(i32::from(other_bytes[offset - 1])))
         {
             return false;
@@ -2342,39 +2353,57 @@ mod tests {
             assert!(path_equal(
                 f1_c.as_bytes(),
                 f1_c.as_bytes(),
-                K_PATH_CMP_EXPAND
+                PathCmp::FileId {
+                    expand_env: true,
+                    full_name: false
+                }
             ));
             assert!(path_equal(
                 f1_c.as_bytes(),
                 f1_abs_c.as_bytes(),
-                K_PATH_CMP_EXPAND
+                PathCmp::FileId {
+                    expand_env: true,
+                    full_name: false
+                }
             ));
             assert!(!path_equal(
                 f1_c.as_bytes(),
                 f2_c.as_bytes(),
-                K_PATH_CMP_EXPAND
+                PathCmp::FileId {
+                    expand_env: true,
+                    full_name: false
+                }
             ));
             assert!(!path_equal(
                 f1_c.as_bytes(),
                 b"nonexistent_ut_file.txt",
-                K_PATH_CMP_EXPAND
+                PathCmp::FileId {
+                    expand_env: true,
+                    full_name: false
+                }
             ));
             assert!(!path_equal(
                 b"nonexistent_ut_file.txt",
                 b"nonexistent_ut_file.txt",
-                K_PATH_CMP_EXPAND
+                PathCmp::FileId {
+                    expand_env: true,
+                    full_name: false
+                }
             ));
             assert!(path_equal(
                 b"nonexistent_ut_file.txt",
                 b"nonexistent_ut_file.txt",
-                K_PATH_CMP_EXPAND | K_PATH_CMP_FULL
+                PathCmp::FileId {
+                    expand_env: true,
+                    full_name: true
+                }
             ));
 
             let saved_fic = opt_vars().p_fic.get();
             opt_vars().p_fic.set(false);
-            assert!(!path_equal(b"Foo", b"foo", K_PATH_CMP_LITERAL));
+            assert!(!path_equal(b"Foo", b"foo", PathCmp::Literal));
             opt_vars().p_fic.set(true);
-            assert!(path_equal(b"Foo", b"foo", K_PATH_CMP_LITERAL));
+            assert!(path_equal(b"Foo", b"foo", PathCmp::Literal));
             opt_vars().p_fic.set(saved_fic);
 
             // path_full_dir_name

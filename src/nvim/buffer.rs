@@ -96,7 +96,7 @@ use crate::os::fs::{CASE_INSENSITIVE_FILENAME, FileID, os_fileid, os_isdir};
 use crate::os::input::{line_breakcheck, os_breakcheck};
 use crate::os::time::os_time;
 use crate::path::{
-    FullName_save, K_PATH_CMP_LITERAL, after_pathsep, concat_fnames_cstr, fix_fname, get_past_head,
+    FullName_save, PathCmp, after_pathsep, concat_fnames_cstr, fix_fname, get_past_head,
     path_equal, path_fix_case, path_tail, path_tail_with_sep, to_slash,
 };
 use crate::plines::win_get_fill;
@@ -4409,7 +4409,7 @@ fn otherfile_buf(
     if path_equal(
         ffname_cstr.to_bytes(),
         buf_ffname.to_bytes(),
-        K_PATH_CMP_LITERAL,
+        PathCmp::Literal,
     ) {
         return false;
     }

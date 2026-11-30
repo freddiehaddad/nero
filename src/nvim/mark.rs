@@ -35,7 +35,7 @@ use crate::os::env::expand_env;
 use crate::os::fs::os_dirname;
 use crate::os::input::os_breakcheck;
 use crate::os::time::{Timestamp, os_time};
-use crate::path::{K_PATH_CMP_LITERAL, path_equal, path_shorten_fname, vim_ispathsep_nocolon};
+use crate::path::{PathCmp, path_equal, path_shorten_fname, vim_ispathsep_nocolon};
 use crate::plines::linetabsize_disp_eol;
 use crate::quickfix::qf_mark_adjust;
 use crate::strings::gettext;
@@ -967,7 +967,7 @@ fn fmarks_check_one(fm: &mut Xfmark, name: &CStr, buf: &FileBuf) {
         && fm
             .fname
             .as_ref()
-            .is_some_and(|f| path_equal(name.to_bytes(), f.as_bytes(), K_PATH_CMP_LITERAL))
+            .is_some_and(|f| path_equal(name.to_bytes(), f.as_bytes(), PathCmp::Literal))
     {
         fm.fmark.fnum = buf.b_fnum.get();
         fm.fname = None;
