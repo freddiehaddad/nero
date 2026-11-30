@@ -106,7 +106,8 @@ struct BwError {
 struct BwInfo {
     bw_fd: i32,
     bw_buf: Vec<u8>,
-    bw_len: i32,
+    /// Number of bytes at the start of `bw_buf` waiting to be written.
+    bw_len: usize,
     bw_flags: i32,
     bw_first: i32,
     bw_conv_buf: Vec<u8>,
@@ -176,140 +177,147 @@ fn ucs2bytes(mut c: u32, out: &mut [u8], pos: &mut usize, flags: i32) -> bool {
     error
 }
 
-fn buf_write_convert_with_iconv(ip: &mut BwInfo, use_conv_buf: &mut bool, lenp: &mut i32) -> i32 {
-    let len = *lenp as usize;
-    let from_vec;
-    let mut from_rem: &[u8] = if *use_conv_buf {
-        from_vec = ip.bw_conv_buf[..len].to_vec();
-        &from_vec
-    } else {
-        &ip.bw_buf[..len]
-    };
-    let total_to = ip.bw_conv_buf.len();
-    let mut to_rem: &mut [u8] = &mut ip.bw_conv_buf[..];
+/// Where `buf_write_convert` left the bytes to write.
+#[derive(Clone, Copy)]
+enum Staged {
+    /// The first `n` bytes of `bw_buf`.
+    WriteBuf(usize),
+    /// The first `n` bytes of `bw_conv_buf`.
+    ConvBuf(usize),
+}
+
+impl BwInfo {
+    fn staged(&self, staged: Staged) -> &[u8] {
+        match staged {
+            Staged::WriteBuf(n) => &self.bw_buf[..n],
+            Staged::ConvBuf(n) => &self.bw_conv_buf[..n],
+        }
+    }
+}
+
+/// Converts the first `len` bytes of `bw_buf` into `bw_conv_buf` with iconv.
+///
+/// See `buf_write_convert` for the result.
+fn buf_write_convert_with_iconv(ip: &mut BwInfo, len: usize) -> Option<(usize, Staged)> {
+    let conv_buflen = ip.bw_conv_buf.len();
+    let mut from: &[u8] = &ip.bw_buf[..len];
+    let mut to: &mut [u8] = &mut ip.bw_conv_buf[..];
 
     if ip.bw_first != 0 {
-        let _ = call_iconv(ip.bw_iconv_fd, None, &mut to_rem);
+        let _ = call_iconv(ip.bw_iconv_fd, None, &mut to);
         ip.bw_first = 0;
     }
 
-    if call_iconv(ip.bw_iconv_fd, Some(&mut from_rem), &mut to_rem) == usize::MAX
+    if call_iconv(ip.bw_iconv_fd, Some(&mut from), &mut to) == usize::MAX
         && os_errno() != ICONV_EINVAL
     {
         ip.bw_conv_error = 1;
-        return -1;
+        return None;
     }
 
-    *use_conv_buf = true;
-    *lenp = (total_to - to_rem.len()) as i32;
-
-    (len - from_rem.len()) as i32
+    Some((len - from.len(), Staged::ConvBuf(conv_buflen - to.len())))
 }
 
-fn buf_write_convert(ip: &mut BwInfo, use_conv_buf: &mut bool, lenp: &mut i32) -> i32 {
+/// Converts the first `len` bytes of `bw_buf` from UTF-8 to 'fileencoding'.
+///
+/// Returns how many of those bytes were consumed, which is fewer than `len`
+/// when they end with an incomplete character, and where the converted bytes
+/// are. Returns `None` when iconv fails.
+fn buf_write_convert(ip: &mut BwInfo, len: usize) -> Option<(usize, Staged)> {
     let flags = ip.bw_flags;
-    let mut wlen = *lenp;
-    let conv_buflen = ip.bw_conv_buf.len();
+    if (flags & (FIO_UCS4 | FIO_UTF16 | FIO_UCS2 | FIO_LATIN1)) == 0 {
+        // iconv is only opened for an encoding without a built-in conversion.
+        return if ip.bw_iconv_fd == -1 {
+            Some((len, Staged::WriteBuf(len)))
+        } else {
+            buf_write_convert_with_iconv(ip, len)
+        };
+    }
 
-    if (flags & (FIO_UCS4 | FIO_UTF16 | FIO_UCS2 | FIO_LATIN1)) != 0 {
-        let mut p_idx = 0usize;
-        wlen = 0;
-        while wlen < *lenp {
-            let w_usize = wlen as usize;
-            let n = utf_ptr2len_len(
-                crate::memory::bytes_until_nul(&ip.bw_buf[w_usize..]),
-                *lenp - wlen,
-            );
-            if n > *lenp - wlen {
+    // Latin1 can only get shorter, so it is converted in place.
+    let latin1 = (flags & FIO_LATIN1) != 0;
+    let conv_buflen = ip.bw_conv_buf.len();
+    let mut out = 0usize;
+    let mut consumed = 0usize;
+    while consumed < len {
+        let avail = len - consumed;
+        let n = utf_ptr2len_len(
+            crate::memory::bytes_until_nul(&ip.bw_buf[consumed..]),
+            avail as i32,
+        ) as usize;
+        if n > avail {
+            // Keep an incomplete character for the next call.
+            break;
+        }
+        let c: u32 = if n > 1 {
+            utf_ptr2char(&ip.bw_buf[consumed..]) as u32
+        } else {
+            u32::from(ip.bw_buf[consumed])
+        };
+
+        if !latin1 {
+            let need = if (flags & FIO_UCS4) != 0 || ((flags & FIO_UTF16) != 0 && c >= 0x10000) {
+                4
+            } else {
+                2
+            };
+            if out + need > conv_buflen {
                 break;
             }
-            let c: u32 = if n > 1 {
-                utf_ptr2char(&ip.bw_buf[w_usize..]) as u32
-            } else {
-                u32::from(ip.bw_buf[w_usize])
-            };
-
-            if (flags & FIO_LATIN1) == 0 {
-                let mut need: usize = if (flags & FIO_UCS4) != 0 { 4 } else { 2 };
-                if (flags & FIO_UTF16) != 0 && c >= 0x10000 {
-                    need = 4;
-                }
-                if p_idx + need > conv_buflen {
-                    return 0;
-                }
-            }
-
-            let err = if (flags & FIO_LATIN1) != 0 {
-                ucs2bytes(c, &mut ip.bw_buf, &mut p_idx, flags)
-            } else {
-                ucs2bytes(c, &mut ip.bw_conv_buf, &mut p_idx, flags)
-            };
-            if err && ip.bw_conv_error == 0 {
-                ip.bw_conv_error = 1;
-                ip.bw_conv_error_lnum = ip.bw_start_lnum;
-            }
-            if c == NL {
-                ip.bw_start_lnum += 1;
-            }
-            wlen += n;
         }
-        if (flags & FIO_LATIN1) != 0 {
-            *use_conv_buf = false;
-            *lenp = p_idx as i32;
+
+        let err = if latin1 {
+            ucs2bytes(c, &mut ip.bw_buf, &mut out, flags)
         } else {
-            *use_conv_buf = true;
-            *lenp = p_idx as i32;
+            ucs2bytes(c, &mut ip.bw_conv_buf, &mut out, flags)
+        };
+        if err && ip.bw_conv_error == 0 {
+            ip.bw_conv_error = 1;
+            ip.bw_conv_error_lnum = ip.bw_start_lnum;
         }
+        if c == NL {
+            ip.bw_start_lnum += 1;
+        }
+        consumed += n;
     }
 
-    if ip.bw_iconv_fd != -1 {
-        return buf_write_convert_with_iconv(ip, use_conv_buf, lenp);
-    }
-
-    wlen
+    let staged = if latin1 {
+        Staged::WriteBuf(out)
+    } else {
+        Staged::ConvBuf(out)
+    };
+    Some((consumed, staged))
 }
 
-fn buf_write_bytes(ip: &mut BwInfo) -> bool {
-    let mut use_conv_buf = false;
-    let mut len = ip.bw_len;
-    let flags = ip.bw_flags;
-
-    if (flags & FIO_NOCONVERT) == 0 {
-        let converted = buf_write_convert(ip, &mut use_conv_buf, &mut len);
-        if converted < 0 {
-            return false;
-        }
-        let remaining = ip.bw_len - converted;
-        ip.bw_len = remaining;
-
-        if ip.bw_fd >= 0 {
-            let buf_slice = if use_conv_buf {
-                &ip.bw_conv_buf[..len as usize]
-            } else {
-                &ip.bw_buf[..len as usize]
-            };
-            let wlen = write_eintr(ip.bw_fd, buf_slice) as i32;
-            if wlen < len {
-                return false;
-            }
-        }
-
-        if remaining > 0 {
-            let c = converted as usize;
-            let r = remaining as usize;
-            ip.bw_buf.as_mut_slice().copy_within(c..c + r, 0);
-        }
+/// Writes the pending bytes of `bw_buf`, converted to 'fileencoding' unless
+/// `FIO_NOCONVERT` is set, and moves any bytes it could not convert yet to the
+/// start of `bw_buf`.
+///
+/// Returns how many pending bytes were consumed, or `None` on failure.
+fn buf_write_bytes(ip: &mut BwInfo) -> Option<usize> {
+    let len = ip.bw_len;
+    let (consumed, staged) = if (ip.bw_flags & FIO_NOCONVERT) != 0 {
+        (len, Staged::WriteBuf(len))
     } else {
-        ip.bw_len = 0;
-        if ip.bw_fd >= 0 {
-            let wlen = write_eintr(ip.bw_fd, &ip.bw_buf[..len as usize]) as i32;
-            if wlen < len {
-                return false;
-            }
+        buf_write_convert(ip, len)?
+    };
+    if consumed == 0 && len == ip.bw_buf.len() {
+        // A full buffer holds complete characters; converting none of them
+        // would stall the write.
+        ip.bw_conv_error = 1;
+        return None;
+    }
+    ip.bw_len = len - consumed;
+
+    if ip.bw_fd >= 0 {
+        let out = ip.staged(staged);
+        if usize::try_from(write_eintr(ip.bw_fd, out)).ok() != Some(out.len()) {
+            return None;
         }
     }
 
-    true
+    ip.bw_buf.copy_within(consumed..len, 0);
+    Some(consumed)
 }
 
 fn check_mtime(buf: &FileBuf, file_info: &FileInfo) -> bool {
@@ -330,7 +338,7 @@ fn check_mtime(buf: &FileBuf, file_info: &FileInfo) -> bool {
     true
 }
 
-fn make_bom(buf_in: &mut [u8], name: &CStr) -> i32 {
+fn make_bom(buf_in: &mut [u8], name: &CStr) -> usize {
     let flags = get_fio_flags(Some(name));
 
     if flags == FIO_LATIN1 || flags == 0 {
@@ -344,7 +352,7 @@ fn make_bom(buf_in: &mut [u8], name: &CStr) -> i32 {
     }
     let mut pos = 0usize;
     let _ = ucs2bytes(0xfeff, buf_in, &mut pos, flags);
-    pos as i32
+    pos
 }
 
 struct BufWriteNames {
@@ -1147,7 +1155,7 @@ pub fn buf_write(
 
     let mut write_info = BwInfo {
         bw_fd: 0,
-        bw_buf: Vec::new(),
+        bw_buf: vec![0; WRITEBUFSIZE],
         bw_len: 0,
         bw_flags: 0,
         bw_first: 0,
@@ -1290,9 +1298,6 @@ pub fn buf_write(
     let write_tick = buf_get_changedtick(buf);
     msg_state().msg_scroll.set(0);
 
-    write_info.bw_buf = vec![0; WRITEBUFSIZE];
-    let bufsize: i32 = WRITEBUFSIZE as i32;
-
     let mut err = set_err(None);
     let mut perm: i32 = -1;
     let mut newfile = false;
@@ -1423,9 +1428,9 @@ pub fn buf_write(
                     wb_flags = get_fio_flags(fenc_opt);
                     if (wb_flags & (FIO_UCS2 | FIO_UCS4 | FIO_UTF16 | FIO_UTF8)) != 0 {
                         let conv_buflen = if (wb_flags & (FIO_UCS2 | FIO_UTF16 | FIO_UTF8)) != 0 {
-                            (bufsize as usize) * 2
+                            WRITEBUFSIZE * 2
                         } else {
-                            (bufsize as usize) * 4
+                            WRITEBUFSIZE * 4
                         };
                         write_info.bw_conv_buf = vec![0; conv_buflen];
                     }
@@ -1435,7 +1440,7 @@ pub fn buf_write(
                     write_info.bw_iconv_fd =
                         my_iconv_open(fenc.to_bytes(), b"utf-8").map_or(-1, |fd| fd as iconv_t);
                     if write_info.bw_iconv_fd != -1 {
-                        write_info.bw_conv_buf = vec![0; (bufsize as usize) * ICONV_MULT];
+                        write_info.bw_conv_buf = vec![0; WRITEBUFSIZE * ICONV_MULT];
                         write_info.bw_first = 1;
                     } else if crate::eval::typval::Callback::raw_cb_type(&opt_vars().p_ccv)
                         != K_CALLBACK_NONE_CONST
@@ -1580,10 +1585,9 @@ pub fn buf_write(
                         write_info.bw_len = make_bom(&mut write_info.bw_buf, fenc);
                         if write_info.bw_len > 0 {
                             write_info.bw_flags = FIO_NOCONVERT | wb_flags;
-                            if !buf_write_bytes(&mut write_info) {
+                            // Like upstream, the written byte count excludes the BOM.
+                            if buf_write_bytes(&mut write_info).is_none() {
                                 end = 0;
-                            } else {
-                                nchars += i64::from(write_info.bw_len);
                             }
                         }
                     }
@@ -1602,7 +1606,6 @@ pub fn buf_write(
                     write_info.bw_len = 0;
                     write_info.bw_flags = wb_flags;
                     fileformat = get_fileformat_force(buf, (eap.is_some()).then(|| eap.unwrap()));
-                    let mut s_idx = 0usize;
                     lnum = start;
                     while lnum <= end {
                         with_ml_buf_bytes_with_nul(buf, lnum, |line_with_nul| {
@@ -1612,24 +1615,22 @@ pub fn buf_write(
                             let line_bytes =
                                 &line_with_nul[..line_with_nul.len().saturating_sub(1)];
                             for &c in line_bytes {
-                                write_info.bw_buf[s_idx] = if c == NL_CHAR {
+                                write_info.bw_buf[write_info.bw_len] = if c == NL_CHAR {
                                     0
                                 } else if c == CAR_CHAR && fileformat == EOL_MAC {
                                     NL_CHAR
                                 } else {
                                     c
                                 };
-                                s_idx += 1;
                                 write_info.bw_len += 1;
-                                if write_info.bw_len != bufsize {
+                                if write_info.bw_len != WRITEBUFSIZE {
                                     continue;
                                 }
-                                if !buf_write_bytes(&mut write_info) {
+                                let Some(written) = buf_write_bytes(&mut write_info) else {
                                     end = 0;
                                     break;
-                                }
-                                nchars += i64::from(bufsize - write_info.bw_len);
-                                s_idx = write_info.bw_len as usize;
+                                };
+                                nchars += written as i64;
                                 write_info.bw_start_lnum = lnum;
                             }
                         });
@@ -1645,33 +1646,28 @@ pub fn buf_write(
                             break;
                         }
                         if fileformat == EOL_UNIX {
-                            write_info.bw_buf[s_idx] = NL_CHAR;
-                            s_idx += 1;
+                            write_info.bw_buf[write_info.bw_len] = NL_CHAR;
                         } else {
-                            write_info.bw_buf[s_idx] = CAR_CHAR;
-                            s_idx += 1;
+                            write_info.bw_buf[write_info.bw_len] = CAR_CHAR;
                             if fileformat == EOL_DOS {
                                 write_info.bw_len += 1;
-                                if write_info.bw_len == bufsize {
-                                    if !buf_write_bytes(&mut write_info) {
+                                if write_info.bw_len == WRITEBUFSIZE {
+                                    let Some(written) = buf_write_bytes(&mut write_info) else {
                                         end = 0;
                                         break;
-                                    }
-                                    nchars += i64::from(bufsize - write_info.bw_len);
-                                    s_idx = write_info.bw_len as usize;
+                                    };
+                                    nchars += written as i64;
                                 }
-                                write_info.bw_buf[s_idx] = NL_CHAR;
-                                s_idx += 1;
+                                write_info.bw_buf[write_info.bw_len] = NL_CHAR;
                             }
                         }
                         write_info.bw_len += 1;
-                        if write_info.bw_len == bufsize {
-                            if !buf_write_bytes(&mut write_info) {
+                        if write_info.bw_len == WRITEBUFSIZE {
+                            let Some(written) = buf_write_bytes(&mut write_info) else {
                                 end = 0;
                                 break;
-                            }
-                            nchars += i64::from(bufsize - write_info.bw_len);
-                            s_idx = write_info.bw_len as usize;
+                            };
+                            nchars += written as i64;
 
                             os_breakcheck();
                             if input_state().got_int.get() {
@@ -1711,11 +1707,10 @@ pub fn buf_write(
                         lnum += 1;
                     }
                     if write_info.bw_len > 0 && end > 0 {
-                        let remaining = write_info.bw_len;
-                        if !buf_write_bytes(&mut write_info) {
-                            end = 0;
+                        match buf_write_bytes(&mut write_info) {
+                            Some(written) => nchars += written as i64,
+                            None => end = 0,
                         }
-                        nchars += i64::from(remaining - write_info.bw_len);
                     }
 
                     if end != 0 && write_info.bw_len > 0 {
