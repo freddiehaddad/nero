@@ -1775,17 +1775,25 @@ pub fn same_directory(f1: Option<&[u8]>, f2: Option<&[u8]>) -> bool {
 #[inline]
 pub fn path_fold_char(ic: bool, p: &[u8]) -> Option<(i32, usize)> {
     let &b0 = p.first()?;
-    let (c, len) = if vim_ispathsep_nocolon(i32::from(b0)) {
-        (i32::from(PATHSEP), 1)
-    } else if ic {
+    let (c, len) = if ic && !vim_ispathsep_nocolon(i32::from(b0)) {
         (
             utf_fold(crate::mbyte::utf_slice2char(p)),
             crate::mbyte::utfc_slice2len(p),
         )
     } else {
-        (i32::from(b0), 1)
+        (i32::from(fold_sep(b0)), 1)
     };
     (c != i32::from(NUL)).then_some((c, len))
+}
+
+/// Returns [`PATHSEP`] for a separator byte, or the byte itself.
+#[inline]
+fn fold_sep(b: u8) -> u8 {
+    if vim_ispathsep_nocolon(i32::from(b)) {
+        PATHSEP
+    } else {
+        b
+    }
 }
 
 /// Compares paths like `strncmp()`, up to `maxlen` bytes of `p`, without filesystem calls.
@@ -1799,22 +1807,30 @@ pub fn path_fold_char(ic: bool, p: &[u8]) -> Option<(i32, usize)> {
 pub fn path_cmp(ic: bool, p: &[u8], q: &[u8], maxlen: usize) -> Ordering {
     #[cfg(windows)]
     let (p, q) = skip_current_drive(p, q);
-    // Instantiate the loop for each mode so that an exact comparison compares bytes.
     if ic {
-        cmp_path_chars(p, q, maxlen, |s| path_fold_char(true, s))
+        cmp_path_chars(p, q, 0, maxlen, |s| path_fold_char(true, s))
     } else {
-        cmp_path_chars(p, q, maxlen, |s| path_fold_char(false, s))
+        // Every character is one byte, so the equal ones can be skipped without decoding.
+        let n = p.len().min(q.len()).min(maxlen);
+        let equal = p[..n]
+            .iter()
+            .zip(&q[..n])
+            .position(|(&a, &b)| a == 0 || fold_sep(a) != fold_sep(b))
+            .unwrap_or(n);
+        cmp_path_chars(p, q, equal, maxlen, |s| path_fold_char(false, s))
     }
 }
 
-/// Compares the characters of `p` and `q` that `fold` returns, up to `maxlen` bytes of `p`.
+/// Compares the characters of `p` and `q` that `fold` returns, after their first `equal` bytes
+/// and up to `maxlen` bytes of `p`.
 fn cmp_path_chars(
     p: &[u8],
     q: &[u8],
+    equal: usize,
     maxlen: usize,
     fold: impl Fn(&[u8]) -> Option<(i32, usize)>,
 ) -> Ordering {
-    let (mut i, mut j) = (0, 0);
+    let (mut i, mut j) = (equal, equal);
     while i < maxlen {
         match (fold(&p[i..]), fold(&q[j..])) {
             (Some((c1, len1)), Some((c2, len2))) if c1 == c2 => {
@@ -2241,6 +2257,19 @@ mod tests {
             Ordering::Equal
         );
         assert_ne!(path_cmp(false, b"foo", &current, MAXPATHL), Ordering::Equal);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn path_cmp_treats_both_separators_alike() {
+        for ic in [false, true] {
+            assert_eq!(
+                path_cmp(ic, b"a\\b/c", b"a/b\\c\\", MAXPATHL),
+                Ordering::Equal
+            );
+            assert_eq!(path_cmp(ic, b"a\\b", b"ab", MAXPATHL), Ordering::Less);
+            assert_eq!(path_cmp(ic, b"a\\c", b"a/b", MAXPATHL), Ordering::Greater);
+        }
     }
 
     #[test]
