@@ -8438,6 +8438,16 @@ pub fn replace_makeprg(
     arg
 }
 
+/// The offset of the first place in `arg` where `expand_filename` may find a
+/// special string: `%`, `#`, `<`, or a `` `=expr` `` to skip.
+fn find_cmdline_special(arg: &[u8]) -> Option<usize> {
+    arg.iter().enumerate().find_map(|(i, &b)| match b {
+        b'%' | b'#' | b'<' => Some(i),
+        b'`' if arg.get(i + 1) == Some(&b'=') => Some(i),
+        _ => None,
+    })
+}
+
 pub fn expand_filename(
     eap: &mut Exarg,
     errormsgp: &mut Option<std::borrow::Cow<'static, std::ffi::CStr>>,
@@ -8446,24 +8456,19 @@ pub fn expand_filename(
     let mut has_wildcards = path_has_wildcard(eap.arg.wrapping_add(arg_off).as_bytes(), true);
 
     loop {
-        let rem = eap.arg.wrapping_add(arg_off);
-        if rem.is_empty() {
+        let arg = eap.arg.as_bytes();
+        let Some(special) = arg.get(arg_off..).and_then(find_cmdline_special) else {
             break;
-        }
-        if rem.as_bytes().starts_with(b"`=") {
-            arg_off += 2;
-            let after_tick = eap.arg.wrapping_add(arg_off);
-            let mut p_bytes = after_tick.as_bytes();
-            let base_len = p_bytes.len();
+        };
+        arg_off += special;
+        if arg[arg_off] == b'`' {
+            // Skip over `=expr`, wildcards in it are not expanded.
+            let mut p_bytes = &arg[arg_off + 2..];
             skip_expr(&mut p_bytes, None);
-            arg_off += base_len - p_bytes.len();
-            if eap.arg.byte_at(arg_off) == b'`' {
+            arg_off = arg.len() - p_bytes.len();
+            if p_bytes.first() == Some(&b'`') {
                 arg_off += 1;
             }
-            continue;
-        }
-        if !crate::strings::vim_haschr(c"%#<", i32::from(rem.first_byte())) {
-            arg_off += 1;
             continue;
         }
 
