@@ -135,6 +135,63 @@ const fn f1(x: u32, y: u32, z: u32) -> u32 {
     z ^ (x & (y ^ z))
 }
 
+/// Runs round `T` of 64.
+///
+/// `w` holds the last 16 words of the message schedule, word `t` at
+/// `w[t % 16]`; from round 16 on, the round first replaces word `T - 16`
+/// with word `T`, computed from words `T - 2`, `T - 7`, `T - 15` and
+/// `T - 16`.
+///
+/// The working variables rotate one place per round: the round's `a` is
+/// `s[(64 - T) % 8]`, its `b` the next element, and so on. Rotating the roles
+/// instead of the values keeps `s` in registers.
+#[inline(always)]
+fn round<const T: usize>(s: &mut [u32; 8], w: &mut [u32; 16]) {
+    if T >= 16 {
+        w[T % 16] = s1(w[(T + 14) % 16])
+            .wrapping_add(w[(T + 9) % 16])
+            .wrapping_add(s0(w[(T + 1) % 16]))
+            .wrapping_add(w[T % 16]);
+    }
+    let role = |i: usize| (i + 64 - T) % 8;
+    let (a, b, c, d) = (role(0), role(1), role(2), role(3));
+    let (e, f, g, h) = (role(4), role(5), role(6), role(7));
+    let temp1 = s[h]
+        .wrapping_add(s3(s[e]))
+        .wrapping_add(f1(s[e], s[f], s[g]))
+        .wrapping_add(K[T])
+        .wrapping_add(w[T % 16]);
+    let temp2 = s2(s[a]).wrapping_add(f0(s[a], s[b], s[c]));
+    s[d] = s[d].wrapping_add(temp1);
+    s[h] = temp1.wrapping_add(temp2);
+}
+
+/// Runs the listed rounds in order, each with a constant round number.
+macro_rules! rounds {
+    ($s:ident, $w:ident; $($t:literal)*) => {
+        $(round::<$t>(&mut $s, &mut $w);)*
+    };
+}
+
+/// Hashes one block into `state`.
+fn compress(state: &mut [u32; 8], block: &[u8; SHA256_BUFFER_SIZE]) {
+    let mut w = [0u32; 16];
+    for (word, bytes) in w.iter_mut().zip(block.as_chunks::<4>().0) {
+        *word = u32::from_be_bytes(*bytes);
+    }
+
+    let mut s = *state;
+    rounds!(s, w;
+        0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15
+        16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31
+        32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47
+        48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63);
+
+    for (total, word) in state.iter_mut().zip(s) {
+        *total = total.wrapping_add(word);
+    }
+}
+
 impl ContextSha256 {
     #[inline]
     pub const fn new() -> Self {
@@ -143,47 +200,6 @@ impl ContextSha256 {
             state: INITIAL_STATE,
             buffer: [0; SHA256_BUFFER_SIZE],
         }
-    }
-
-    fn process_block(&mut self, data: &[u8; SHA256_BUFFER_SIZE]) {
-        let mut w = [0u32; SHA256_BUFFER_SIZE];
-        for (i, &chunk) in data.as_chunks::<4>().0.iter().enumerate() {
-            w[i] = u32::from_be_bytes(chunk);
-        }
-        for t in 16..SHA256_BUFFER_SIZE {
-            w[t] = s1(w[t - 2])
-                .wrapping_add(w[t - 7])
-                .wrapping_add(s0(w[t - 15]))
-                .wrapping_add(w[t - 16]);
-        }
-
-        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = self.state;
-
-        for t in 0..SHA256_BUFFER_SIZE {
-            let temp1 = h
-                .wrapping_add(s3(e))
-                .wrapping_add(f1(e, f, g))
-                .wrapping_add(K[t])
-                .wrapping_add(w[t]);
-            let temp2 = s2(a).wrapping_add(f0(a, b, c));
-            h = g;
-            g = f;
-            f = e;
-            e = d.wrapping_add(temp1);
-            d = c;
-            c = b;
-            b = a;
-            a = temp1.wrapping_add(temp2);
-        }
-
-        self.state[0] = self.state[0].wrapping_add(a);
-        self.state[1] = self.state[1].wrapping_add(b);
-        self.state[2] = self.state[2].wrapping_add(c);
-        self.state[3] = self.state[3].wrapping_add(d);
-        self.state[4] = self.state[4].wrapping_add(e);
-        self.state[5] = self.state[5].wrapping_add(f);
-        self.state[6] = self.state[6].wrapping_add(g);
-        self.state[7] = self.state[7].wrapping_add(h);
     }
 
     pub fn update(&mut self, mut input: &[u8]) {
@@ -202,15 +218,14 @@ impl ContextSha256 {
         let fill = SHA256_BUFFER_SIZE - left;
 
         if left != 0 && input.len() >= fill {
-            self.buffer[left..left + fill].copy_from_slice(&input[..fill]);
-            let block = self.buffer;
-            self.process_block(&block);
+            self.buffer[left..].copy_from_slice(&input[..fill]);
+            compress(&mut self.state, &self.buffer);
             input = &input[fill..];
             left = 0;
         }
 
         while let Some((block, rest)) = input.split_first_chunk::<SHA256_BUFFER_SIZE>() {
-            self.process_block(block);
+            compress(&mut self.state, block);
             input = rest;
         }
 
