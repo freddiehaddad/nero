@@ -16,7 +16,7 @@ use crate::mbyte::{mb_strcmp_ic, utf_fold, utfc_ptr2len};
 use crate::memory::bytes_to_cstring;
 use crate::option::copy_option_part;
 use crate::option_vars::*;
-use crate::os::env::{expand_env_esc, expand_env_save_opt, os_getenv_cstr, vim_env_iter};
+use crate::os::env::{expand_env_save, expand_env_save_opt, os_getenv_cstr, vim_env_iter};
 use crate::os::fs::{
     FileInfo, MAXPATHL, os_can_exe, os_dirname, os_file_is_readable, os_fileid, os_fileinfo,
     os_fileinfo_id_equal, os_fileinfo_link, os_isdir, os_path_exists, os_realpath,
@@ -177,52 +177,44 @@ pub fn to_slash_save(p: Option<&[u8]>) -> Option<std::ffi::CString> {
     }
 }
 
+/// Check whether `s1` and `s2` name the same file, as `cmp` selects. The paths must not contain
+/// NUL.
 pub fn path_equal(s1: &[u8], s2: &[u8], cmp: PathCmp) -> bool {
-    let s1_bytes = crate::memory::bytes_until_nul(s1);
-    let s2_bytes = crate::memory::bytes_until_nul(s2);
-    let mut expanded_s1 = [0u8; MAXPATHL];
-    let mut s2_buf = [0u8; MAXPATHL];
-    let mut full1 = [0u8; MAXPATHL];
-    let mut full2 = [0u8; MAXPATHL];
+    debug_assert!(!s1.contains(&b'\0') && !s2.contains(&b'\0'));
 
     let PathCmp::FileId {
         expand_env,
         full_name,
     } = cmp
     else {
-        let is_url = path_with_url(s1_bytes) || path_with_url(s2_bytes);
-        return (!is_url || s1_bytes.len() == s2_bytes.len())
-            && path_cmp(opt_vars().p_fic.get(), s1_bytes, s2_bytes, MAXPATHL) == 0;
+        let is_url = path_with_url(s1) || path_with_url(s2);
+        // URL comparison is scheme-agnostic, so a trailing slash is significant.
+        return (!is_url || s1.len() == s2.len())
+            && path_cmp(opt_vars().p_fic.get(), s1, s2, MAXPATHL) == 0;
     };
 
-    crate::memory::copy_bytes_to_c_buf(&mut s2_buf, s2_bytes);
-    let s2_cstr = crate::memory::bytes_as_cstr(&s2_buf);
-
-    if expand_env {
-        let mut s1_buf = [0u8; MAXPATHL];
-        crate::memory::copy_bytes_to_c_buf(&mut s1_buf, s1_bytes);
-        expand_env_esc(
-            crate::memory::bytes_as_cstr(&s1_buf),
-            &mut expanded_s1,
-            None,
-            false,
-            None,
-        );
+    let s1 = if expand_env {
+        expand_env_save(&bytes_to_cstring(s1))
     } else {
-        crate::memory::copy_bytes_to_c_buf(&mut expanded_s1, s1_bytes);
+        bytes_to_cstring(&s1[..s1.len().min(MAXPATHL - 1)])
+    };
+    let s2 = bytes_to_cstring(s2);
+    match (os_fileid(&s1), os_fileid(&s2)) {
+        (Some(id1), Some(id2)) => id1 == id2,
+        (None, None) if full_name => {
+            let mut full1 = [0u8; MAXPATHL];
+            let mut full2 = [0u8; MAXPATHL];
+            vim_full_name(Some(s1.as_bytes()), &mut full1, false);
+            vim_full_name(Some(s2.as_bytes()), &mut full2, false);
+            path_cmp(
+                opt_vars().p_fic.get(),
+                crate::memory::bytes_until_nul(&full1),
+                crate::memory::bytes_until_nul(&full2),
+                MAXPATHL,
+            ) == 0
+        }
+        _ => false,
     }
-
-    let file_id1 = os_fileid(crate::memory::bytes_as_cstr(&expanded_s1));
-    let file_id2 = os_fileid(s2_cstr);
-    if file_id1.is_some() && file_id1 == file_id2 {
-        return true;
-    }
-    if file_id1.is_none() && file_id2.is_none() && full_name {
-        vim_full_name(Some(&expanded_s1), &mut full1, false);
-        vim_full_name(Some(s2_bytes), &mut full2, false);
-        return path_cmp(opt_vars().p_fic.get(), &full1, &full2, MAXPATHL) == 0;
-    }
-    false
 }
 
 pub fn path_tail(fname: &[u8]) -> &[u8] {
@@ -1627,28 +1619,25 @@ pub fn path_is_url(bytes: &[u8]) -> bool {
     bytes.starts_with(b":/")
 }
 
+/// Check whether `fname` is a URL rather than a file path: "deno:/a" and "fugitive:///a" are
+/// URLs; "C:/a" (a drive letter) and "mailto:a" are not.
 pub fn path_with_url(fname: &[u8]) -> bool {
-    let bytes = crate::memory::bytes_until_nul(fname);
-    if !bytes.first().is_some_and(u8::is_ascii_alphabetic) {
+    // The first character must be alpha.
+    if !fname.first().is_some_and(u8::is_ascii_alphabetic) {
         return false;
     }
 
-    if path_has_drive_letter(bytes) {
-        return false;
-    }
+    // The scheme is alpha, digit, '+', '-' and '.', following RFC 3986.
+    let scheme_len = fname
+        .iter()
+        .position(|&b| !(b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.')))
+        .unwrap_or(fname.len());
 
-    let mut i: usize = 1;
-    while i < bytes.len()
-        && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'+' | b'-' | b'.'))
-    {
-        i += 1;
-    }
-
-    if matches!(bytes[i - 1], b'+' | b'-' | b'.') {
-        return false;
-    }
-
-    bytes[i..].starts_with(b":/")
+    // A one-character scheme is a drive letter, and the last character must not be '+', '-'
+    // or '.'. Then ":/" must follow.
+    scheme_len >= 2
+        && !matches!(fname[scheme_len - 1], b'+' | b'-' | b'.')
+        && path_is_url(&fname[scheme_len..])
 }
 
 pub fn path_with_extension(path: &[u8], extension: &[u8]) -> bool {
@@ -2321,6 +2310,13 @@ mod tests {
         assert!(!path_with_url(b"c:/xyz/foo/b5"));
         assert!(!path_with_url(b"C:/xyz/foo/b5"));
         assert!(!path_with_url(b"C:\\xyz\\foo\\b5"));
+        assert!(path_with_url(b"ab:/x"));
+        assert!(!path_with_url(b"a:/x"));
+        assert!(!path_with_url(b"ab:"));
+        assert!(!path_with_url(b"ab"));
+        assert!(!path_with_url(b""));
+        assert!(path_with_url(b"ab:/x\0padding"));
+        assert!(!path_with_url(b"ab\0:/x"));
     }
 
     #[test]
