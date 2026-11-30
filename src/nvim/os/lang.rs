@@ -19,7 +19,7 @@ use crate::path::{path_tail, path_tail_with_sep};
 use crate::profile::time_msg;
 use crate::strings::gettext;
 use std::ffi::{CStr, CString};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::ptr;
 
 pub(crate) const HAVE_LIBINTL: bool = match option_env!("NVIM_HAVE_LIBINTL") {
@@ -262,7 +262,7 @@ struct LangModuleState {
     locale_dir: std::cell::RefCell<[u8; MAXPATHL]>,
     locale_dir_len: std::cell::Cell<usize>,
     catalogs: std::cell::RefCell<Vec<std::rc::Rc<MoCatalog>>>,
-    active_catalog: std::cell::Cell<Option<usize>>,
+    active_catalogs: std::cell::RefCell<Vec<usize>>,
     catalog_valid: std::cell::Cell<bool>,
 }
 
@@ -275,7 +275,7 @@ impl LangModuleState {
             locale_dir: std::cell::RefCell::new([0; MAXPATHL]),
             locale_dir_len: std::cell::Cell::new(0),
             catalogs: std::cell::RefCell::new(Vec::new()),
-            active_catalog: std::cell::Cell::new(None),
+            active_catalogs: std::cell::RefCell::new(Vec::new()),
             catalog_valid: std::cell::Cell::new(false),
         }
     }
@@ -615,63 +615,121 @@ fn locale_candidates(locale: &str) -> Vec<String> {
     out
 }
 
-fn current_message_locale() -> Option<String> {
-    let mut buf = [0u8; 256];
-    for var in [c"LANGUAGE", c"LC_ALL", c"LC_MESSAGES", c"LANG"] {
-        if let Some(p) = os_getenv_buf(var, &mut buf)
-            && !p.to_bytes().is_empty()
-            && let Ok(s) = p.to_str()
-        {
-            return Some(s.to_string());
-        }
-    }
-    #[cfg(not(windows))]
-    let p = get_locale_val(LC_MESSAGES);
-    #[cfg(windows)]
-    let p = get_locale_val(LC_CTYPE);
-    if let Some(p) = p
-        && !p.is_empty()
-        && let Ok(s) = p.to_str()
-    {
-        return Some(s.to_string());
-    }
-    None
+#[cfg(not(windows))]
+fn is_c_locale(locale: &str) -> bool {
+    matches!(locale.split(['.', '@']).next(), Some("C" | "POSIX"))
 }
 
-fn ensure_catalog_loaded() -> Option<std::rc::Rc<MoCatalog>> {
-    LANG_STATE.with(|st| {
-        let mut catalogs = st.catalogs.borrow_mut();
-        if !st.catalog_valid.get() {
-            st.catalog_valid.set(true);
-            st.active_catalog.set(None);
-            let dir_len = st.locale_dir_len.get();
-            if dir_len == 0 {
-                return None;
-            }
-            let locale_dir = st.locale_dir.borrow();
-            let dir_slice = &locale_dir[..dir_len];
-            let dir_str = std::str::from_utf8(dir_slice).ok()?;
-            let base_dir = Path::new(dir_str);
-            let locale = current_message_locale()?;
-            for cand in locale_candidates(&locale) {
-                let mo_path = base_dir.join(&cand).join("LC_MESSAGES").join("nvim.mo");
-                if let Some(idx) = catalogs.iter().position(|c| c.path == mo_path) {
-                    st.active_catalog.set(Some(idx));
-                    break;
-                }
-                if let Ok(bytes) = std::fs::read(&mo_path)
-                    && let Some(cat) = parse_mo_catalog(mo_path, &bytes)
-                {
-                    let idx = catalogs.len();
-                    catalogs.push(std::rc::Rc::new(cat));
-                    st.active_catalog.set(Some(idx));
-                    break;
-                }
-            }
+#[cfg(not(windows))]
+fn message_locale_candidates(message_locale: &str, language: Option<&str>) -> Vec<String> {
+    if is_c_locale(message_locale) {
+        return Vec::new();
+    }
+    locale_candidates(language.filter(|s| !s.is_empty()).unwrap_or(message_locale))
+}
+
+#[cfg(not(windows))]
+fn current_message_locales() -> Vec<String> {
+    let Some(locale) = get_locale_val(LC_MESSAGES).and_then(|p| p.to_str().ok()) else {
+        return Vec::new();
+    };
+    let mut buf = [0u8; 256];
+    let language = os_getenv_buf(c"LANGUAGE", &mut buf)
+        .filter(|p| !p.to_bytes().is_empty())
+        .and_then(|p| p.to_str().ok());
+    message_locale_candidates(locale, language)
+}
+
+#[cfg(windows)]
+fn current_message_locales() -> Vec<String> {
+    let mut buf = [0u8; 256];
+    for var in [c"LANGUAGE", c"LC_ALL", c"LC_MESSAGES", c"LANG"] {
+        if let Some(locale) = os_getenv_buf(var, &mut buf)
+            && !locale.to_bytes().is_empty()
+            && let Ok(locale) = locale.to_str()
+        {
+            return locale_candidates(locale);
         }
-        st.active_catalog
-            .get()
-            .and_then(|idx| catalogs.get(idx).cloned())
+    }
+    get_locale_val(LC_CTYPE)
+        .filter(|locale| !locale.to_bytes().is_empty())
+        .and_then(|locale| locale.to_str().ok())
+        .map(locale_candidates)
+        .unwrap_or_default()
+}
+
+fn ensure_catalogs_loaded(st: &LangModuleState) {
+    if st.catalog_valid.get() {
+        return;
+    }
+    st.catalog_valid.set(true);
+    st.active_catalogs.borrow_mut().clear();
+
+    let base_dir = {
+        let locale_dir = st.locale_dir.borrow();
+        let dir_len = st.locale_dir_len.get();
+        if dir_len == 0 {
+            return;
+        }
+        let Ok(dir_str) = std::str::from_utf8(&locale_dir[..dir_len]) else {
+            return;
+        };
+        PathBuf::from(dir_str)
+    };
+    let candidates = current_message_locales();
+    if candidates.is_empty() {
+        return;
+    }
+
+    let mut catalogs = st.catalogs.borrow_mut();
+    let mut active_catalogs = st.active_catalogs.borrow_mut();
+    for candidate in candidates {
+        let mo_path = base_dir.join(candidate).join("LC_MESSAGES").join("nvim.mo");
+        let idx = if let Some(idx) = catalogs.iter().position(|c| c.path == mo_path) {
+            Some(idx)
+        } else if let Ok(bytes) = std::fs::read(&mo_path)
+            && let Some(catalog) = parse_mo_catalog(mo_path, &bytes)
+        {
+            let idx = catalogs.len();
+            catalogs.push(std::rc::Rc::new(catalog));
+            Some(idx)
+        } else {
+            None
+        };
+        if let Some(idx) = idx
+            && !active_catalogs.contains(&idx)
+        {
+            active_catalogs.push(idx);
+        }
+    }
+}
+
+fn find_gettext<'a>(
+    catalogs: impl IntoIterator<Item = &'a MoCatalog>,
+    key: &[u8],
+) -> Option<&'static CStr> {
+    catalogs.into_iter().find_map(|catalog| {
+        let idx = catalog
+            .entries
+            .binary_search_by(|entry| entry.msgid.as_ref().cmp(key))
+            .ok()?;
+        catalog.entries[idx].forms.first().copied()
+    })
+}
+
+fn find_ngettext<'a>(
+    catalogs: impl IntoIterator<Item = &'a MoCatalog>,
+    key: &[u8],
+    n: u64,
+) -> Option<&'static CStr> {
+    catalogs.into_iter().find_map(|catalog| {
+        let idx = catalog
+            .entries
+            .binary_search_by(|entry| entry.msgid.as_ref().cmp(key))
+            .ok()?;
+        let forms = &catalog.entries[idx].forms;
+        let form_idx = eval_plural_expr(&catalog.plural_expr, n);
+        forms.get(form_idx).or_else(|| forms.first()).copied()
     })
 }
 
@@ -680,13 +738,17 @@ pub(crate) fn c_gettext(msgid: Option<&CStr>) -> Option<&'static CStr> {
     if msgid.to_bytes().is_empty() {
         return None;
     }
-    let cat = ensure_catalog_loaded()?;
-    let key = msgid.to_bytes();
-    let idx = cat
-        .entries
-        .binary_search_by(|e| e.msgid.as_ref().cmp(key))
-        .ok()?;
-    cat.entries[idx].forms.first().copied()
+    LANG_STATE.with(|st| {
+        ensure_catalogs_loaded(st);
+        let active_catalogs = st.active_catalogs.borrow();
+        let catalogs = st.catalogs.borrow();
+        find_gettext(
+            active_catalogs
+                .iter()
+                .filter_map(|idx| catalogs.get(*idx).map(std::rc::Rc::as_ref)),
+            msgid.to_bytes(),
+        )
+    })
 }
 
 pub(crate) fn c_ngettext(msgid1: Option<&CStr>, n: u64) -> Option<&'static CStr> {
@@ -694,15 +756,18 @@ pub(crate) fn c_ngettext(msgid1: Option<&CStr>, n: u64) -> Option<&'static CStr>
     if msgid1.to_bytes().is_empty() {
         return None;
     }
-    let cat = ensure_catalog_loaded()?;
-    let key = msgid1.to_bytes();
-    let idx = cat
-        .entries
-        .binary_search_by(|e| e.msgid.as_ref().cmp(key))
-        .ok()?;
-    let forms = &cat.entries[idx].forms;
-    let form_idx = eval_plural_expr(&cat.plural_expr, n);
-    forms.get(form_idx).or_else(|| forms.first()).copied()
+    LANG_STATE.with(|st| {
+        ensure_catalogs_loaded(st);
+        let active_catalogs = st.active_catalogs.borrow();
+        let catalogs = st.catalogs.borrow();
+        find_ngettext(
+            active_catalogs
+                .iter()
+                .filter_map(|idx| catalogs.get(*idx).map(std::rc::Rc::as_ref)),
+            msgid1.to_bytes(),
+            n,
+        )
+    })
 }
 
 #[inline]
@@ -984,5 +1049,57 @@ mod tests {
 
         let cands = locale_candidates("ja_JP.UTF-8");
         assert!(cands.iter().any(|c| c == "ja"));
+    }
+
+    #[test]
+    #[cfg(not(windows))]
+    fn message_locale_candidates_respect_c_locale_and_language_order() {
+        assert!(message_locale_candidates("C", Some("de")).is_empty());
+        assert!(message_locale_candidates("C.UTF-8", Some("de")).is_empty());
+        assert!(message_locale_candidates("POSIX", Some("de")).is_empty());
+
+        let cands = message_locale_candidates("de_DE.UTF-8", Some("fr:de"));
+        assert_eq!(cands.first().map(String::as_str), Some("fr"));
+        assert!(
+            cands.iter().position(|c| c == "de").unwrap()
+                > cands.iter().position(|c| c == "fr").unwrap()
+        );
+    }
+
+    #[test]
+    fn gettext_falls_back_to_the_next_catalog_when_a_message_is_missing() {
+        let first = MoCatalog {
+            path: PathBuf::new(),
+            plural_expr: Box::default(),
+            entries: Box::default(),
+        };
+        let second = MoCatalog {
+            path: PathBuf::new(),
+            plural_expr: Box::default(),
+            entries: vec![MoEntry {
+                msgid: b"Current language".to_vec().into_boxed_slice(),
+                forms: vec![c"Aktuelle Sprache"].into_boxed_slice(),
+            }]
+            .into_boxed_slice(),
+        };
+
+        assert_eq!(
+            find_gettext([&first, &second], b"Current language"),
+            Some(c"Aktuelle Sprache")
+        );
+
+        let plural = MoCatalog {
+            path: PathBuf::new(),
+            plural_expr: b"(n != 1)".to_vec().into_boxed_slice(),
+            entries: vec![MoEntry {
+                msgid: b"files".to_vec().into_boxed_slice(),
+                forms: vec![c"file", c"files"].into_boxed_slice(),
+            }]
+            .into_boxed_slice(),
+        };
+        assert_eq!(
+            find_ngettext([&first, &plural], b"files", 2),
+            Some(c"files")
+        );
     }
 }

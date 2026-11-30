@@ -2608,6 +2608,44 @@ it('ui/ext_multigrid supports intro screen', function()
   }
 end)
 
+describe('gettext locale selection', function()
+  it('does not use LANGUAGE when the active message locale is C', function()
+    local build_dir = t.paths.test_build_dir
+    local source_catalog = build_dir .. '/src/nvim/po/de.mo'
+    skip(
+      is_os('win') or (not t.translations_enabled() and fn.filereadable(source_catalog) == 0),
+      'N/A: Linux translations are required'
+    )
+
+    local locale_dir = build_dir .. '/share/locale/de/LC_MESSAGES'
+    local catalog = locale_dir .. '/nvim.mo'
+    local created_catalog = fn.filereadable(catalog) == 0
+    if created_catalog then
+      fn.mkdir(locale_dir, 'p')
+      assert(fn.filecopy(source_catalog, catalog))
+    end
+    finally(function()
+      if created_catalog then
+        os.remove(catalog)
+        n.rmdir(vim.fs.dirname(locale_dir))
+      end
+    end)
+
+    for _, env in ipairs({
+      { LC_ALL = 'C.UTF-8', LANG = 'C.UTF-8', LANGUAGE = 'de' },
+      {
+        LC_ALL = 'nero_LOCALE_THAT_DOES_NOT_EXIST',
+        LANG = 'de_DE.UTF-8',
+        LANGUAGE = 'de',
+      },
+    }) do
+      clear({ env = env })
+      command('silent! buffer 99')
+      eq('E86: Buffer 99 does not exist', eval('v:errmsg'))
+    end
+  end)
+end)
+
 describe('ui/msg_puts_printf', function()
   it('output multibyte characters correctly', function()
     skip(not t.translations_enabled(), 'N/A: Nvim not built with ENABLE_TRANSLATIONS')
