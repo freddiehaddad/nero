@@ -751,75 +751,92 @@ fn emit_err(e: &mut BwError, iobuff: &[u8], msg_id: Option<&CStr>) {
     e.msg = None;
 }
 
-#[cfg(not(windows))]
-fn get_fileinfo_os(
-    fname: Option<&CStr>,
-    file_info_old: &mut FileInfo,
-    _overwriting: bool,
-    perm: &mut i32,
-    device: &mut bool,
-    newfile: &mut bool,
-    err: &mut BwError,
-) -> bool {
-    let fname_cstr = fname.unwrap_or(c"");
-    *perm = -1;
-    if !os_fileinfo(fname_cstr, file_info_old) {
-        *newfile = true;
-    } else {
-        *perm = file_info_old.stat.st_mode as i32;
-        if !s_isreg(file_info_old.stat.st_mode) {
-            if s_isdir(file_info_old.stat.st_mode) {
-                *err = set_err_num(c"E502", gettext(c"is a directory"));
-                return false;
-            }
-            if os_nodetype(fname_cstr) != NODE_WRITABLE {
-                *err = set_err_num(c"E503", gettext(c"is not a file or writable device"));
-                return false;
-            }
-            *device = true;
-            *newfile = true;
-            *perm = -1;
-        }
+/// What [`get_fileinfo`] found at the write target.
+#[derive(Default)]
+struct WriteTarget {
+    /// The existing file's info; zeroed when not read. Windows reads it only
+    /// when overwriting.
+    file_info: FileInfo,
+    /// Permissions of an existing regular file.
+    perm: Option<i32>,
+    /// The target is a writable device.
+    device: bool,
+    /// The existing file is not writable.
+    readonly: bool,
+}
+
+impl WriteTarget {
+    /// Whether the write creates the file. Writing to a device counts too.
+    fn is_new(&self) -> bool {
+        self.perm.is_none()
     }
-    true
+}
+
+fn read_file_info(fname: &CStr) -> Option<FileInfo> {
+    let mut file_info = FileInfo::new();
+    os_fileinfo(fname, &mut file_info).then_some(file_info)
+}
+
+#[cfg(not(windows))]
+fn get_fileinfo_os(fname: Option<&CStr>, _overwriting: bool) -> Result<WriteTarget, BwError> {
+    let fname = fname.unwrap_or(c"");
+    let Some(file_info) = read_file_info(fname) else {
+        return Ok(WriteTarget::default());
+    };
+    let mode = file_info.stat.st_mode;
+    if s_isreg(mode) {
+        Ok(WriteTarget {
+            file_info,
+            perm: Some(mode as i32),
+            ..WriteTarget::default()
+        })
+    } else if s_isdir(mode) {
+        Err(set_err_num(c"E502", gettext(c"is a directory")))
+    } else if os_nodetype(fname) != NODE_WRITABLE {
+        Err(set_err_num(
+            c"E503",
+            gettext(c"is not a file or writable device"),
+        ))
+    } else {
+        Ok(WriteTarget {
+            file_info,
+            device: true,
+            ..WriteTarget::default()
+        })
+    }
 }
 
 #[cfg(windows)]
-fn get_fileinfo_os(
-    fname: Option<&CStr>,
-    file_info_old: &mut FileInfo,
-    overwriting: bool,
-    perm: &mut i32,
-    device: &mut bool,
-    newfile: &mut bool,
-    err: &mut BwError,
-) -> bool {
-    let nodetype = match fname {
-        None => NODE_OTHER,
-        Some(f) => os_nodetype(f),
+fn get_fileinfo_os(fname: Option<&CStr>, overwriting: bool) -> Result<WriteTarget, BwError> {
+    let (fname, nodetype) = match fname.map(|f| (f, os_nodetype(f))) {
+        Some((f, nodetype)) if nodetype != NODE_OTHER => (f, nodetype),
+        _ => {
+            return Err(set_err_num(
+                c"E503",
+                gettext(c"is not a file or writable device"),
+            ));
+        }
     };
-    if nodetype == NODE_OTHER {
-        *err = set_err_num(c"E503", gettext(c"is not a file or writable device"));
-        return false;
-    }
     if nodetype == NODE_WRITABLE {
-        *device = true;
-        *newfile = true;
-        *perm = -1;
-    } else {
-        let fname_cstr = fname.unwrap_or(c"");
-        *perm = os_getperm(fname_cstr);
-        if *perm < 0 {
-            *newfile = true;
-        } else if os_isdir(fname_cstr) {
-            *err = set_err_num(c"E502", gettext(c"is a directory"));
-            return false;
-        }
-        if overwriting {
-            let _ = os_fileinfo(fname_cstr, file_info_old);
-        }
+        return Ok(WriteTarget {
+            device: true,
+            ..WriteTarget::default()
+        });
     }
-    true
+    let perm = Some(os_getperm(fname)).filter(|&perm| perm >= 0);
+    if perm.is_some() && os_isdir(fname) {
+        return Err(set_err_num(c"E502", gettext(c"is a directory")));
+    }
+    let file_info = if overwriting {
+        read_file_info(fname).unwrap_or_default()
+    } else {
+        FileInfo::new()
+    };
+    Ok(WriteTarget {
+        file_info,
+        perm,
+        ..WriteTarget::default()
+    })
 }
 
 fn get_fileinfo(
@@ -827,47 +844,31 @@ fn get_fileinfo(
     fname: Option<&CStr>,
     overwriting: bool,
     forceit: bool,
-    file_info_old: &mut FileInfo,
-    perm: &mut i32,
-    device: &mut bool,
-    newfile: &mut bool,
-    readonly: &mut bool,
-    err: &mut BwError,
-) -> bool {
-    if !get_fileinfo_os(
-        fname,
-        file_info_old,
-        overwriting,
-        perm,
-        device,
-        newfile,
-        err,
-    ) {
-        return false;
+) -> Result<WriteTarget, BwError> {
+    let mut target = get_fileinfo_os(fname, overwriting)?;
+    if target.is_new() {
+        return Ok(target);
     }
 
-    *readonly = false;
-
-    if !*device && !*newfile {
-        *readonly = os_file_is_writable(fname.unwrap_or(c"")) == 0;
-
-        if !forceit && *readonly {
+    target.readonly = os_file_is_writable(fname.unwrap_or(c"")) == 0;
+    if !forceit && target.readonly {
+        return Err(
             if crate::strings::vim_haschr(&opt_vars().p_cpo.as_cstr(), K_CPO_FWRITE) {
-                *err = set_err_num(
+                set_err_num(
                     c"E504",
                     gettext(c"is read-only (cannot override: \"W\" in 'cpoptions')"),
-                );
+                )
             } else {
-                *err = set_err_num(c"E505", gettext(c"is read-only (add ! to override)"));
-            }
-            return false;
-        }
-
-        if overwriting && !forceit && !check_mtime(buf, file_info_old) {
-            return false;
-        }
+                set_err_num(c"E505", gettext(c"is read-only (add ! to override)"))
+            },
+        );
     }
-    true
+
+    // Declining to overwrite a changed file aborts without an error.
+    if overwriting && !forceit && !check_mtime(buf, &target.file_info) {
+        return Err(set_err(None));
+    }
+    Ok(target)
 }
 
 pub fn buf_get_backup_name(
@@ -913,7 +914,7 @@ pub fn buf_get_backup_name(
 fn buf_write_make_backup(
     fname_cstr: &CStr,
     append: bool,
-    file_info_old: &mut FileInfo,
+    file_info_old: &FileInfo,
     acl: VimAcl,
     perm: i32,
     bkc: u32,
@@ -1329,31 +1330,27 @@ pub fn buf_write(
     msg_state().msg_scroll.set(0);
 
     let mut err = set_err(None);
-    let mut perm: i32 = -1;
-    let mut newfile = false;
-    let mut device = false;
-    let mut file_readonly = false;
     let mut backup: Option<std::ffi::CString> = None;
     let fenc_tofree: Option<std::ffi::CString>;
-    let mut file_info_old = FileInfo::new();
     let mut acl: VimAcl = ptr::null_mut();
 
     'nofail: {
         'fail: {
-            if !get_fileinfo(
-                buf,
-                fname,
-                overwriting,
-                forceit,
-                &mut file_info_old,
-                &mut perm,
-                &mut device,
-                &mut newfile,
-                &mut file_readonly,
-                &mut err,
-            ) {
-                break 'fail;
-            }
+            let target = match get_fileinfo(buf, fname, overwriting, forceit) {
+                Ok(target) => target,
+                Err(e) => {
+                    err = e;
+                    break 'fail;
+                }
+            };
+            let newfile = target.is_new();
+            #[cfg_attr(windows, allow(unused_mut))]
+            let WriteTarget {
+                file_info: file_info_old,
+                mut perm,
+                device,
+                readonly: file_readonly,
+            } = target;
 
             if !newfile {
                 acl = os_get_acl(fname.unwrap_or(c""));
@@ -1375,12 +1372,12 @@ pub fn buf_write(
 
             if !(append && opt_vars().p_pm.is_empty())
                 && !filtering
-                && perm >= 0
+                && let Some(perm) = perm
                 && dobackup
                 && !buf_write_make_backup(
                     fname.unwrap_or(c""),
                     append,
-                    &mut file_info_old,
+                    &file_info_old,
                     acl,
                     perm,
                     bkc,
@@ -1399,13 +1396,13 @@ pub fn buf_write(
             let mut made_writable = false;
             #[cfg(not(windows))]
             if forceit
-                && perm >= 0
-                && (perm & 0o200) == 0
+                && let Some(perm) = &mut perm
+                && (*perm & 0o200) == 0
                 && file_info_old.stat.st_uid == u64::from(getuid())
                 && !crate::strings::vim_haschr(&opt_vars().p_cpo.as_cstr(), K_CPO_FWRITE)
             {
-                perm |= 0o200;
-                let _ = os_setperm(fname.unwrap_or(c""), perm);
+                *perm |= 0o200;
+                let _ = os_setperm(fname.unwrap_or(c""), *perm);
                 made_writable = true;
             }
 
@@ -1529,7 +1526,7 @@ pub fn buf_write(
                             } else {
                                 O_CREAT | O_TRUNC
                             };
-                        let mode = if perm < 0 { 0o666 } else { perm & 0o777 };
+                        let mode = perm.map_or(0o666, |perm| perm & 0o777);
 
                         loop {
                             fd = os_open(wfname.unwrap_or(c""), fflags, mode);
@@ -1557,16 +1554,16 @@ pub fn buf_write(
                                                 &opt_vars().p_cpo.as_cstr(),
                                                 K_CPO_FWRITE,
                                             )
-                                            && perm >= 0
+                                            && let Some(perm) = &mut perm
                                         {
-                                            if (perm & 0o200) == 0 {
+                                            if (*perm & 0o200) == 0 {
                                                 made_writable = true;
                                             }
-                                            perm |= 0o200;
+                                            *perm |= 0o200;
                                             if file_info_old.stat.st_uid != u64::from(getuid())
                                                 || file_info_old.stat.st_gid != u64::from(getgid())
                                             {
-                                                perm &= 0o777;
+                                                *perm &= 0o777;
                                             }
                                             if !append {
                                                 let _ = os_remove(wfname.unwrap_or(c""));
@@ -1586,7 +1583,7 @@ pub fn buf_write(
                                             &opt_vars().p_cpo.as_cstr(),
                                             K_CPO_FWRITE,
                                         )
-                                        && perm >= 0
+                                        && perm.is_some()
                                     {
                                         if !append {
                                             let _ = os_remove(wfname.unwrap_or(c""));
@@ -1611,7 +1608,7 @@ pub fn buf_write(
                         buf.b_p_bin.get()
                     };
 
-                    if buf.b_p_bomb.get() && !write_bin && (!append || perm < 0) {
+                    if buf.b_p_bomb.get() && !write_bin && (!append || perm.is_none()) {
                         write_info.bw_len = make_bom(&mut write_info.bw_buf, fenc);
                         if write_info.bw_len > 0 {
                             write_info.bw_flags = FIO_NOCONVERT | wb_flags;
@@ -1777,7 +1774,7 @@ pub fn buf_write(
                                 file_info_old.stat.st_uid as uv_uid_t,
                                 file_info_old.stat.st_gid as uv_gid_t,
                             );
-                            if perm >= 0 {
+                            if let Some(perm) = perm {
                                 let _ = os_setperm(wfname_cstr, perm);
                             }
                         }
@@ -1793,10 +1790,10 @@ pub fn buf_write(
                     }
 
                     #[cfg(not(windows))]
-                    if made_writable {
-                        perm &= !0o200;
+                    if made_writable && let Some(perm) = &mut perm {
+                        *perm &= !0o200;
                     }
-                    if perm >= 0 {
+                    if let Some(perm) = perm {
                         let _ = os_setperm(wfname.unwrap_or(c""), perm);
                     }
                     if !backup_copy {
@@ -2031,7 +2028,7 @@ pub fn buf_write(
                             Some(ref org) => os_open(
                                 org,
                                 O_CREAT | O_EXCL | O_NOFOLLOW,
-                                if perm < 0 { 0o666 } else { perm & 0o777 },
+                                perm.map_or(0o666, |perm| perm & 0o777),
                             ),
                         };
                         if empty_fd < 0 {
@@ -2114,8 +2111,8 @@ pub fn buf_write(
                 true,
             );
 
-            if os_fileinfo(fname.unwrap_or(c""), &mut file_info_old) {
-                buf_store_file_info(buf, &mut file_info_old);
+            if let Some(mut file_info) = read_file_info(fname.unwrap_or(c"")) {
+                buf_store_file_info(buf, &mut file_info);
                 buf.b_mtime_read.set(buf.b_mtime.get());
                 buf.b_mtime_read_ns.set(buf.b_mtime_ns.get());
             }
