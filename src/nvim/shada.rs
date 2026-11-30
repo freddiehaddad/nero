@@ -181,7 +181,7 @@ pub struct KeyDictShadaSearchPat {
 pub struct SubReplacementString {
     pub sub: Option<std::ffi::CString>,
     pub timestamp: Timestamp,
-    pub additional_data: Option<AdditionalData>,
+    pub additional_data: Option<Box<AdditionalData>>,
 }
 
 impl SubReplacementString {
@@ -293,7 +293,7 @@ struct ShadaSubString {
 struct BufferListBuffer {
     pos: CursorPos,
     fname: Option<std::ffi::CString>,
-    additional_data: Option<AdditionalData>,
+    additional_data: Option<Box<AdditionalData>>,
 }
 
 #[derive(Clone)]
@@ -451,7 +451,7 @@ struct ShadaEntry {
     can_free_entry: bool,
     timestamp: Timestamp,
     data: ShadaEntryData,
-    additional_data: Option<AdditionalData>,
+    additional_data: Option<Box<AdditionalData>>,
 }
 
 #[derive(Clone)]
@@ -1706,12 +1706,12 @@ fn shada_check_buffer(packer: &mut PackerBuffer) {
 }
 
 #[inline]
-fn additional_data_len(src: &Option<AdditionalData>) -> u32 {
-    src.as_ref().map_or(0, |ad| ad.nitems)
+fn additional_data_len(src: Option<&AdditionalData>) -> u32 {
+    src.map_or(0, |ad| ad.nitems)
 }
 
 #[inline]
-fn dump_additional_data(src: &Option<AdditionalData>, sbuf: &mut PackerBuffer) {
+fn dump_additional_data(src: Option<&AdditionalData>, sbuf: &mut PackerBuffer) {
     if let Some(ad) = src {
         mpack_raw(&ad.bytes, sbuf);
     }
@@ -1736,21 +1736,23 @@ fn shada_pack_entry(
         ShadaEntryType::SDItemHistoryEntry => {
             let hi = entry.data.history_item();
             let is_hist_search = (hi.histtype as i32) == HIST_SEARCH;
-            let arr_size =
-                2 + u32::from(is_hist_search) + additional_data_len(&entry.additional_data);
+            let arr_size = 2
+                + u32::from(is_hist_search)
+                + additional_data_len(entry.additional_data.as_deref());
             mpack_array(&mut sbuf, arr_size);
             mpack_uint(&mut sbuf, u32::from(hi.histtype));
             mpack_bin(cstr_as_string(hi.string.as_deref()), &mut sbuf);
             if is_hist_search {
                 mpack_uint(&mut sbuf, u32::from(hi.sep));
             }
-            dump_additional_data(&entry.additional_data, &mut sbuf);
+            dump_additional_data(entry.additional_data.as_deref(), &mut sbuf);
         }
         ShadaEntryType::SDItemVariable => {
             let gv_name_opt = entry.data.global_var().name.as_deref();
             let mut gv_val = entry.data.global_var().value.clone();
             let is_blob = gv_val.var_type() == VarType::VarBlob;
-            let arr_size = 2 + u32::from(is_blob) + additional_data_len(&entry.additional_data);
+            let arr_size =
+                2 + u32::from(is_blob) + additional_data_len(entry.additional_data.as_deref());
             mpack_array(&mut sbuf, arr_size);
             let varname = cstr_as_string(gv_name_opt);
             mpack_bin(varname.clone(), &mut sbuf);
@@ -1775,16 +1777,16 @@ fn shada_pack_entry(
                 mpack_check_buffer(&mut sbuf);
                 mpack_integer(&mut sbuf, VAR_TYPE_BLOB);
             }
-            dump_additional_data(&entry.additional_data, &mut sbuf);
+            dump_additional_data(entry.additional_data.as_deref(), &mut sbuf);
         }
         ShadaEntryType::SDItemSubString => {
-            let arr_size = 1 + additional_data_len(&entry.additional_data);
+            let arr_size = 1 + additional_data_len(entry.additional_data.as_deref());
             mpack_array(&mut sbuf, arr_size);
             mpack_bin(
                 cstr_as_string(entry.data.sub_string().sub.as_deref()),
                 &mut sbuf,
             );
-            dump_additional_data(&entry.additional_data, &mut sbuf);
+            dump_additional_data(entry.additional_data.as_deref(), &mut sbuf);
         }
         ShadaEntryType::SDItemSearchPattern => {
             let sp = entry.data.search_pattern();
@@ -1799,7 +1801,7 @@ fn shada_pack_entry(
                 + u32::from(sp.highlighted != dsp.highlighted)
                 + u32::from(sp.offset != dsp.offset)
                 + u32::from(sp.search_backward != dsp.search_backward)
-                + additional_data_len(&entry.additional_data);
+                + additional_data_len(entry.additional_data.as_deref());
             mpack_map(&mut sbuf, entry_map_size);
             mpack_str(static_cstr_as_string(c"sp"), &mut sbuf);
             mpack_bin(sp.pat, &mut sbuf);
@@ -1839,7 +1841,7 @@ fn shada_pack_entry(
                 mpack_str(static_cstr_as_string(c"so"), &mut sbuf);
                 mpack_integer(&mut sbuf, sp.offset);
             }
-            dump_additional_data(&entry.additional_data, &mut sbuf);
+            dump_additional_data(entry.additional_data.as_deref(), &mut sbuf);
         }
         ShadaEntryType::SDItemChange
         | ShadaEntryType::SDItemGlobalMark
@@ -1851,7 +1853,7 @@ fn shada_pack_entry(
                 + u32::from(fm.mark.lnum != dfm.mark.lnum)
                 + u32::from(fm.mark.col != dfm.mark.col)
                 + u32::from(fm.name != dfm.name)
-                + additional_data_len(&entry.additional_data);
+                + additional_data_len(entry.additional_data.as_deref());
             mpack_map(&mut sbuf, entry_map_size);
             mpack_str(static_cstr_as_string(c"f"), &mut sbuf);
             mpack_bin(cstr_as_string(fm.fname.as_deref()), &mut sbuf);
@@ -1874,7 +1876,7 @@ fn shada_pack_entry(
                 mpack_str(static_cstr_as_string(c"n"), &mut sbuf);
                 mpack_uint(&mut sbuf, u32::from(fm.name));
             }
-            dump_additional_data(&entry.additional_data, &mut sbuf);
+            dump_additional_data(entry.additional_data.as_deref(), &mut sbuf);
         }
         ShadaEntryType::SDItemRegister => {
             let r = entry.data.reg();
@@ -1883,7 +1885,7 @@ fn shada_pack_entry(
                 + u32::from(r.reg_type != dr.reg_type)
                 + u32::from(r.width != dr.width)
                 + u32::from(r.is_unnamed != dr.is_unnamed)
-                + additional_data_len(&entry.additional_data);
+                + additional_data_len(entry.additional_data.as_deref());
             mpack_map(&mut sbuf, entry_map_size);
             mpack_str(static_cstr_as_string(c"rc"), &mut sbuf);
             mpack_array(&mut sbuf, r.contents.len() as u32);
@@ -1904,7 +1906,7 @@ fn shada_pack_entry(
                 mpack_str(static_cstr_as_string(c"ru"), &mut sbuf);
                 mpack_bool(&mut sbuf, r.is_unnamed);
             }
-            dump_additional_data(&entry.additional_data, &mut sbuf);
+            dump_additional_data(entry.additional_data.as_deref(), &mut sbuf);
         }
         ShadaEntryType::SDItemBufferList => {
             let bl = entry.data.buffer_list();
@@ -1913,7 +1915,7 @@ fn shada_pack_entry(
                 let entry_map_size = 1
                     + u32::from(b.pos.lnum != DEFAULT_POS.lnum)
                     + u32::from(b.pos.col != DEFAULT_POS.col)
-                    + additional_data_len(&b.additional_data);
+                    + additional_data_len(b.additional_data.as_deref());
                 mpack_map(&mut sbuf, entry_map_size);
                 mpack_str(static_cstr_as_string(c"f"), &mut sbuf);
                 mpack_bin(cstr_as_string(b.fname.as_deref()), &mut sbuf);
@@ -1925,7 +1927,7 @@ fn shada_pack_entry(
                     mpack_str(static_cstr_as_string(c"c"), &mut sbuf);
                     mpack_uint64(&mut sbuf, b.pos.col as u64);
                 }
-                dump_additional_data(&b.additional_data, &mut sbuf);
+                dump_additional_data(b.additional_data.as_deref(), &mut sbuf);
             }
         }
         ShadaEntryType::SDItemHeader => {

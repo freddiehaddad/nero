@@ -188,7 +188,7 @@ pub struct SearchPattern {
     pub no_scs: bool,
     pub timestamp: Timestamp,
     pub off: SearchOffset,
-    pub additional_data: Option<AdditionalData>,
+    pub additional_data: Option<Box<AdditionalData>>,
 }
 
 impl SearchPattern {

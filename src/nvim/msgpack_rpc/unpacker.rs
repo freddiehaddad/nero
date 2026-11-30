@@ -22,13 +22,15 @@ const MAX_EXT_LEN: usize = 9;
 const EXT_OBJECT_TYPE_MAX: i32 = (ObjectType::ObjectTypeTabpage as i32) - EXT_OBJECT_TYPE_SHIFT;
 const K_UNPACK_TYPE_STRING_ARRAY: i32 = -1;
 
+/// Unrecognized ShaDa entry items, kept to write back unchanged. Holders box
+/// it because most entries have none.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AdditionalData {
     pub nitems: u32,
     pub bytes: Vec<u8>,
 }
 
-pub type AdditionalDataBuilder = Option<AdditionalData>;
+pub type AdditionalDataBuilder = Option<Box<AdditionalData>>;
 pub type StringArray = Vec<NvimString>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -806,13 +808,13 @@ pub fn unpack_skip(buf: &mut &[u8]) -> i32 {
 
 /// Append raw msgpack key-value bytes to `AdditionalDataBuilder` (`push_additional_data`).
 pub fn push_additional_data(ad: &mut AdditionalDataBuilder, bytes: &[u8]) {
-    let entry = ad.get_or_insert_with(AdditionalData::default);
+    let entry = ad.get_or_insert_with(Box::default);
     entry.nitems += 1;
     entry.bytes.extend_from_slice(bytes);
 }
 
 #[inline]
-pub fn additional_data_take(ad: &mut AdditionalDataBuilder) -> Option<AdditionalData> {
+pub fn additional_data_take(ad: &mut AdditionalDataBuilder) -> Option<Box<AdditionalData>> {
     ad.take()
 }
 

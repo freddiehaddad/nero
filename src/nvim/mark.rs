@@ -75,7 +75,7 @@ pub struct Fmark {
     pub fnum: i32,
     pub timestamp: u64,
     pub view: Fmarkv,
-    pub additional_data: Option<crate::search::AdditionalData>,
+    pub additional_data: Option<Box<crate::search::AdditionalData>>,
 }
 
 impl Fmark {
@@ -111,7 +111,7 @@ pub struct FmarkCell {
     pub fnum: std::cell::Cell<i32>,
     pub timestamp: std::cell::Cell<u64>,
     pub view: std::cell::Cell<Fmarkv>,
-    additional_data: crate::globals::CloneCell<Option<crate::search::AdditionalData>>,
+    additional_data: crate::globals::CloneCell<Option<Box<crate::search::AdditionalData>>>,
 }
 
 impl FmarkCell {

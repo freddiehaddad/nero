@@ -461,7 +461,7 @@ pub struct FileBuf {
     pub b_s: std::rc::Rc<Synblock>,
     pub b_signcols: BufSigncols,
     pub terminal: std::cell::Cell<TermId>,
-    additional_data: crate::globals::CloneCell<Option<crate::search::AdditionalData>>,
+    additional_data: crate::globals::CloneCell<Option<Box<crate::search::AdditionalData>>>,
     b_marktree: std::cell::RefCell<crate::marktree::MarkTree>,
     b_extmark_ns: std::cell::RefCell<crate::memory::FxHashMap<u32, u32>>,
     pub b_conceal_providers: std::cell::Cell<i32>,
@@ -480,12 +480,12 @@ pub struct FileBuf {
 
 impl FileBuf {
     #[inline]
-    pub fn additional_data(&self) -> Option<crate::search::AdditionalData> {
+    pub fn additional_data(&self) -> Option<Box<crate::search::AdditionalData>> {
         self.additional_data.get()
     }
 
     #[inline]
-    pub fn set_additional_data(&self, ad: Option<crate::search::AdditionalData>) {
+    pub fn set_additional_data(&self, ad: Option<Box<crate::search::AdditionalData>>) {
         self.additional_data.set(ad);
     }
 
