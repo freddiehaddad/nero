@@ -1768,7 +1768,7 @@ pub fn buf_write(
                             }
                         }
                         buf_set_file_id(buf);
-                    } else if !buf.file_id_valid.get() {
+                    } else if buf.file_id.get().is_none() {
                         buf_set_file_id(buf);
                     }
 

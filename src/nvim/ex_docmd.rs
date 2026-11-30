@@ -4965,7 +4965,7 @@ fn is_other_file(fnum: i32, ffname: Option<&CStr>) -> bool {
         return false;
     }
 
-    if !curbuf().file_id_valid.get()
+    if curbuf().file_id.get().is_none()
         && curbuf().b_sfname.get().is_some()
         && !curbuf().sfname_bytes().is_empty()
     {

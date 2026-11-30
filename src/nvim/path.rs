@@ -18,9 +18,8 @@ use crate::option::copy_option_part;
 use crate::option_vars::*;
 use crate::os::env::{expand_env_esc, expand_env_save_opt, os_getenv_cstr, vim_env_iter};
 use crate::os::fs::{
-    FileID, FileInfo, MAXPATHL, os_can_exe, os_dirname, os_file_is_readable, os_fileid,
-    os_fileid_equal, os_fileinfo, os_fileinfo_id_equal, os_fileinfo_link, os_isdir, os_path_exists,
-    os_realpath,
+    FileInfo, MAXPATHL, os_can_exe, os_dirname, os_file_is_readable, os_fileid, os_fileinfo,
+    os_fileinfo_id_equal, os_fileinfo_link, os_isdir, os_path_exists, os_realpath,
 };
 use crate::os::input::os_breakcheck;
 use crate::os::shell::get_cmd_output;
@@ -176,14 +175,6 @@ pub fn path_equal(s1: &[u8], s2: &[u8], flags: PathCmpFlags) -> bool {
     let mut s2_buf = [0u8; MAXPATHL];
     let mut full1 = [0u8; MAXPATHL];
     let mut full2 = [0u8; MAXPATHL];
-    let mut file_id1 = FileID {
-        inode: 0,
-        device_id: 0,
-    };
-    let mut file_id2 = FileID {
-        inode: 0,
-        device_id: 0,
-    };
 
     debug_assert!((flags & K_PATH_CMP_LITERAL) == 0 || flags == K_PATH_CMP_LITERAL);
 
@@ -210,12 +201,12 @@ pub fn path_equal(s1: &[u8], s2: &[u8], flags: PathCmpFlags) -> bool {
         crate::memory::copy_bytes_to_c_buf(&mut expanded_s1, s1_bytes);
     }
 
-    let id_ok1 = os_fileid(crate::memory::bytes_as_cstr(&expanded_s1), &mut file_id1);
-    let id_ok2 = os_fileid(s2_cstr, &mut file_id2);
-    if id_ok1 && id_ok2 && os_fileid_equal(&file_id1, &file_id2) {
+    let file_id1 = os_fileid(crate::memory::bytes_as_cstr(&expanded_s1));
+    let file_id2 = os_fileid(s2_cstr);
+    if file_id1.is_some() && file_id1 == file_id2 {
         return true;
     }
-    if !id_ok1 && !id_ok2 && (flags & K_PATH_CMP_FULL) != 0 {
+    if file_id1.is_none() && file_id2.is_none() && (flags & K_PATH_CMP_FULL) != 0 {
         vim_full_name(Some(&expanded_s1), &mut full1, false);
         vim_full_name(Some(s2_bytes), &mut full2, false);
         return path_cmp(opt_vars().p_fic.get(), &full1, &full2, MAXPATHL) == 0;

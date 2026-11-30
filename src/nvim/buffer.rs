@@ -92,7 +92,7 @@ use crate::os::env::{home_replace, home_replace_save};
 use crate::os::fs::os_getperm;
 #[cfg(windows)]
 use crate::os::fs::os_resolve_shortcut;
-use crate::os::fs::{CASE_INSENSITIVE_FILENAME, FileID, os_fileid, os_fileid_equal, os_isdir};
+use crate::os::fs::{CASE_INSENSITIVE_FILENAME, FileID, os_fileid, os_isdir};
 use crate::os::input::{line_breakcheck, os_breakcheck};
 use crate::os::time::os_time;
 use crate::path::{
@@ -230,8 +230,8 @@ pub struct FileBuf {
     pub b_ffname: crate::globals::CloneCell<Option<crate::option_vars::RcCStr>>,
     pub b_sfname: crate::globals::CloneCell<Option<crate::option_vars::RcCStr>>,
     pub b_fname: std::cell::Cell<BufFname>,
-    pub file_id_valid: std::cell::Cell<bool>,
-    pub file_id: std::cell::Cell<FileID>,
+    /// File ID of the buffer's file, when it exists.
+    pub file_id: std::cell::Cell<Option<FileID>>,
     pub b_changed: std::cell::Cell<i32>,
     pub changedtick_di: crate::eval::typval::DictitemId,
     pub b_last_changedtick: std::cell::Cell<i64>,
@@ -887,11 +887,7 @@ impl FileBuf {
             b_ffname: crate::globals::CloneCell::new(None),
             b_sfname: crate::globals::CloneCell::new(None),
             b_fname: std::cell::Cell::new(BufFname::None),
-            file_id_valid: std::cell::Cell::new(false),
-            file_id: std::cell::Cell::new(FileID {
-                inode: 0,
-                device_id: 0,
-            }),
+            file_id: std::cell::Cell::new(None),
             b_changed: std::cell::Cell::new(0),
             changedtick_di: crate::eval::typval::DictitemId::NULL,
             b_last_changedtick: std::cell::Cell::new(0),
@@ -3266,13 +3262,10 @@ pub fn buflist_new(
 
     let expanded = fname_expand(workspace_state().curbuf.get().opt(), ffname_arg, sfname_arg);
 
-    let mut file_id: FileID = FileID::new();
-    let file_id_valid = expanded
-        .as_ref()
-        .is_some_and(|(_, sf)| os_fileid(sf, &mut file_id));
+    let file_id = expanded.as_ref().and_then(|(_, sf)| os_fileid(sf));
     if let Some((ref ff_cstr, _)) = expanded
         && (flags & (BLN_DUMMY | BLN_NEW)) == 0
-        && let Some(buf_ptr) = buflist_findname_file_id(Some(ff_cstr), &mut file_id, file_id_valid)
+        && let Some(buf_ptr) = buflist_findname_file_id(Some(ff_cstr), file_id)
     {
         drop(expanded);
         if lnum != 0 {
@@ -3381,12 +3374,7 @@ pub fn buflist_new(
     }
 
     buf_ref.b_fname.set(BufFname::Short);
-    if !file_id_valid {
-        buf_ref.file_id_valid.set(false);
-    } else {
-        buf_ref.file_id_valid.set(true);
-        buf_ref.file_id.set(file_id);
-    }
+    buf_ref.file_id.set(file_id);
     buf_ref.b_u_synced.set(true);
     buf_ref.b_flags.set(BF_CHECK_RO | BF_NEVERLOADED);
     if (flags & BLN_DUMMY) != 0 {
@@ -3648,21 +3636,16 @@ pub fn buflist_findname_exp(fname: Option<&CStr>) -> Option<crate::globals::BufP
 
 /// Find file in buffer list by name.
 pub fn buflist_findname(ffname: Option<&CStr>) -> Option<crate::globals::BufPtr> {
-    let mut file_id: FileID = FileID::new();
-    let file_id_valid = ffname.is_some_and(|s| os_fileid(s, &mut file_id));
-    buflist_findname_file_id(ffname, &mut file_id, file_id_valid)
+    buflist_findname_file_id(ffname, ffname.and_then(os_fileid))
 }
 
 #[expect(clippy::manual_find)]
 fn buflist_findname_file_id(
     ffname: Option<&CStr>,
-    file_id: &mut FileID,
-    file_id_valid: bool,
+    file_id: Option<FileID>,
 ) -> Option<crate::globals::BufPtr> {
     for buf in for_all_buffers_rev_ptr() {
-        if (buf.b_flags.get() & BF_DUMMY) == 0
-            && !otherfile_buf(&buf, ffname, Some(file_id), file_id_valid)
-        {
+        if (buf.b_flags.get() & BF_DUMMY) == 0 && !otherfile_buf(&buf, ffname, |_| file_id) {
             return Some(buf);
         }
     }
@@ -4279,8 +4262,7 @@ pub fn setfname(
     message: bool,
 ) -> bool {
     let mut obuf = crate::globals::BufPtr::NULL;
-    let mut file_id: FileID = FileID::new();
-    let mut file_id_valid = false;
+    let mut file_id = None;
 
     if ffname_arg.is_none_or(|s| s.to_bytes().is_empty()) {
         buf.clear_fnames();
@@ -4290,13 +4272,10 @@ pub fn setfname(
             return false;
         };
 
-        file_id_valid = os_fileid(&ffname_cstr, &mut file_id);
+        file_id = os_fileid(&ffname_cstr);
         if (buf.b_flags.get() & BF_DUMMY) == 0 {
-            obuf = crate::globals::BufPtr::from(buflist_findname_file_id(
-                Some(&ffname_cstr),
-                &mut file_id,
-                file_id_valid,
-            ));
+            obuf =
+                crate::globals::BufPtr::from(buflist_findname_file_id(Some(&ffname_cstr), file_id));
         }
         if !obuf.is_null() && obuf != buf {
             let mut in_use = false;
@@ -4329,12 +4308,7 @@ pub fn setfname(
         buf.set_sfname(Some(sfname_cstr));
     }
     buf.b_fname.set(BufFname::Short);
-    if !file_id_valid {
-        buf.file_id_valid.set(false);
-    } else {
-        buf.file_id.set(file_id);
-        buf.file_id_valid.set(true);
-    }
+    buf.file_id.set(file_id);
 
     buf_name_changed(buf);
     true
@@ -4413,14 +4387,15 @@ pub fn buflist_altfpos(win: &WinInfoInfo) {
 
 /// Check that `ffname` is not the same file as current file.
 pub fn otherfile(ffname: Option<&CStr>) -> bool {
-    otherfile_buf(&curbuf(), ffname, None, false)
+    otherfile_buf(&curbuf(), ffname, os_fileid)
 }
 
+/// Check that `ffname` is not the same file as `buf`'s. `file_id` gives the file ID of
+/// `ffname` and is called only when the names differ.
 fn otherfile_buf(
     buf: &FileBuf,
     ffname: Option<&CStr>,
-    file_id_p: Option<&mut FileID>,
-    mut file_id_valid: bool,
+    file_id: impl FnOnce(&CStr) -> Option<FileID>,
 ) -> bool {
     let Some(ffname_cstr) = ffname else {
         return true;
@@ -4438,19 +4413,14 @@ fn otherfile_buf(
     ) {
         return false;
     }
-    let mut local_file_id: FileID = FileID::new();
-    let file_id_ref: &FileID = if let Some(fid) = file_id_p {
-        fid
-    } else {
-        file_id_valid = os_fileid(ffname_cstr, &mut local_file_id);
-        &local_file_id
-    };
-    if !file_id_valid {
+    let Some(file_id) = file_id(ffname_cstr) else {
         return true;
-    }
-    if buf_same_file_id(buf, file_id_ref) {
+    };
+    // Compare device and inode in case the names differ (possible with links). Use the newest
+    // ones, as the file may have been moved.
+    if buf_same_file_id(buf, file_id) {
         buf_set_file_id(buf);
-        if buf_same_file_id(buf, file_id_ref) {
+        if buf_same_file_id(buf, file_id) {
             return false;
         }
     }
@@ -4459,20 +4429,13 @@ fn otherfile_buf(
 
 /// Set `file_id` for a buffer.
 pub fn buf_set_file_id(buf: &FileBuf) {
-    let mut file_id: FileID = FileID::new();
-    if let Some(fname) = buf.fname_opt()
-        && os_fileid(&fname, &mut file_id)
-    {
-        buf.file_id_valid.set(true);
-        buf.file_id.set(file_id);
-    } else {
-        buf.file_id_valid.set(false);
-    }
+    buf.file_id
+        .set(buf.fname_opt().and_then(|fname| os_fileid(&fname)));
 }
 
 #[inline]
-fn buf_same_file_id(buf: &FileBuf, file_id: &FileID) -> bool {
-    buf.file_id_valid.get() && os_fileid_equal(&buf.file_id.get(), file_id)
+fn buf_same_file_id(buf: &FileBuf, file_id: FileID) -> bool {
+    buf.file_id.get() == Some(file_id)
 }
 
 /// Print info about the current buffer.

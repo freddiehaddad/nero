@@ -26,9 +26,7 @@ use crate::normal::get_visual_text;
 use crate::option::{OPT_LOCAL, copy_option_part, was_set_insecurely};
 use crate::option_vars::*;
 use crate::os::env::expand_env_esc;
-use crate::os::fs::{
-    FileID, MAXPATHL, os_chdir, os_dirname, os_fileid, os_fileid_equal, os_isdir, os_path_exists,
-};
+use crate::os::fs::{FileID, MAXPATHL, os_chdir, os_dirname, os_fileid, os_isdir, os_path_exists};
 use crate::os::input::os_breakcheck;
 use crate::path::{
     EW_ADDSLASH, EW_DIR, EW_NOTWILD, EW_SILENT, FullName_save, K_PATH_CMP_LITERAL, PATHSEP,
@@ -98,8 +96,8 @@ impl Drop for FfStack {
 
 pub struct FfVisited {
     pub ffv_wc_path: Option<std::ffi::CString>,
-    pub file_id_valid: bool,
-    pub file_id: FileID,
+    /// File ID of a visited file; `None` for a URL, which is compared by `ffv_fname`.
+    pub file_id: Option<FileID>,
     pub ffv_fname: Vec<u8>,
 }
 
@@ -855,17 +853,19 @@ fn ff_check_visited(
 ) -> bool {
     let fname_bytes = crate::memory::bytes_until_nul(fname);
     let fname_cstr = crate::memory::bytes_to_cstring(fname_bytes);
-    let mut url = false;
-    let mut file_id = FileID::new();
     let mut expand_buf: [u8; MAXPATHL] = [0; MAXPATHL];
     let mut expand_size: usize = 0;
 
-    if path_with_url(fname_cstr.to_bytes()) {
+    let url = path_with_url(fname_cstr.to_bytes());
+    let file_id = if url {
         expand_size = crate::memory::copy_bytes_to_c_buf(&mut expand_buf, fname_bytes);
-        url = true;
-    } else if !os_fileid(&fname_cstr, &mut file_id) {
-        return false;
-    }
+        None
+    } else {
+        let Some(file_id) = os_fileid(&fname_cstr) else {
+            return false;
+        };
+        Some(file_id)
+    };
 
     for vp in &*visited_list {
         if ((url
@@ -874,7 +874,7 @@ fn ff_check_visited(
                 crate::memory::bytes_until_nul(&expand_buf),
                 K_PATH_CMP_LITERAL,
             ))
-            || (!url && vp.file_id_valid && os_fileid_equal(&vp.file_id, &file_id)))
+            || (file_id.is_some() && vp.file_id == file_id))
             && ff_wc_equal(vp.ffv_wc_path.as_deref().map(CStr::to_bytes), wc_path)
         {
             return false;
@@ -893,7 +893,6 @@ fn ff_check_visited(
 
     visited_list.push(FfVisited {
         ffv_wc_path,
-        file_id_valid: !url,
         file_id,
         ffv_fname,
     });
