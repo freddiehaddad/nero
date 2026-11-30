@@ -1769,22 +1769,23 @@ pub fn same_directory(f1: Option<&[u8]>, f2: Option<&[u8]>) -> bool {
     d1 == d2 && path_cmp(opt_vars().p_fic.get(), ffname_slice, f2_bytes, d1).is_eq()
 }
 
-pub fn path_fold_char(ic: bool, p: &[u8], len: &mut i32) -> i32 {
-    let b0 = p.first().copied().unwrap_or(0);
-    if vim_ispathsep_nocolon(i32::from(b0)) {
-        *len = 1;
-        return i32::from(PATHSEP);
-    }
-    *len = if ic {
-        crate::mbyte::utfc_slice2len(p) as i32
+/// Returns the character at the start of `p` as [`path_cmp`] compares it, with its length in
+/// bytes, or `None` at the end of the path: the end of `p`, a NUL byte, or a character that
+/// decodes to NUL. A separator folds to [`PATHSEP`]; with `ic`, a character folds its case.
+#[inline]
+pub fn path_fold_char(ic: bool, p: &[u8]) -> Option<(i32, usize)> {
+    let &b0 = p.first()?;
+    let (c, len) = if vim_ispathsep_nocolon(i32::from(b0)) {
+        (i32::from(PATHSEP), 1)
+    } else if ic {
+        (
+            utf_fold(crate::mbyte::utf_slice2char(p)),
+            crate::mbyte::utfc_slice2len(p),
+        )
     } else {
-        1
+        (i32::from(b0), 1)
     };
-    if ic {
-        utf_fold(crate::mbyte::utf_slice2char(p))
-    } else {
-        i32::from(b0)
-    }
+    (c != i32::from(NUL)).then_some((c, len))
 }
 
 /// Compares paths like `strncmp()`, up to `maxlen` bytes of `p`, without filesystem calls.
@@ -1796,75 +1797,80 @@ pub fn path_fold_char(ic: bool, p: &[u8], len: &mut i32) -> i32 {
 /// - On Windows, an explicit drive equal to the current drive matches an implicit one:
 ///   `C:/foo` == `/foo` when the current drive is `C:`.
 pub fn path_cmp(ic: bool, p: &[u8], q: &[u8], maxlen: usize) -> Ordering {
-    let mut p_bytes = crate::memory::bytes_until_nul(p);
-    let mut q_bytes = crate::memory::bytes_until_nul(q);
-    let mut c1: i32 = NUL as i32;
-    let mut c2: i32 = NUL as i32;
-    let mut len: usize = 0;
-
     #[cfg(windows)]
-    {
-        if p_bytes
-            .first()
-            .is_some_and(|&b| vim_ispathsep_nocolon(b as i32))
-            && q_bytes.first().is_some_and(u8::is_ascii_alphabetic)
-            && q_bytes.get(1) == Some(&b':')
-        {
-            if q_bytes[0].to_ascii_lowercase() as i32 == _getdrive() + (b'a' as i32) - 1 {
-                q_bytes = &q_bytes[2..];
-            }
-        } else if q_bytes
-            .first()
-            .is_some_and(|&b| vim_ispathsep_nocolon(b as i32))
-            && p_bytes.first().is_some_and(u8::is_ascii_alphabetic)
-            && p_bytes.get(1) == Some(&b':')
-            && p_bytes[0].to_ascii_lowercase() as i32 == _getdrive() + (b'a' as i32) - 1
-        {
-            p_bytes = &p_bytes[2..];
-        }
-    }
-
-    let mut i: i32 = 0;
-    let mut j: i32 = 0;
-    let mut prev_c: i32 = NUL as i32;
-    while len < maxlen {
-        c1 = path_fold_char(ic, p_bytes, &mut i);
-        c2 = path_fold_char(ic, q_bytes, &mut j);
-        if c1 == NUL as i32 || c2 == NUL as i32 || c1 != c2 {
-            break;
-        }
-        prev_c = c1;
-        p_bytes = &p_bytes[(i as usize).min(p_bytes.len())..];
-        q_bytes = &q_bytes[(j as usize).min(q_bytes.len())..];
-        len += i as usize;
-    }
-
-    if (c1 == NUL as i32 && c2 == NUL as i32) || len >= maxlen {
-        return Ordering::Equal;
-    }
-
-    if c1 != NUL as i32 && c2 != NUL as i32 {
-        if vim_ispathsep(c1) {
-            return Ordering::Less;
-        }
-        if vim_ispathsep(c2) {
-            return Ordering::Greater;
-        }
-        return c1.cmp(&c2);
-    }
-
-    let s_bytes = if c1 == NUL as i32 { q_bytes } else { p_bytes };
-    if s_bytes.len() == 1
-        && vim_ispathsep_nocolon(s_bytes[0] as i32)
-        && len > 0
-        && !vim_ispathsep(prev_c)
-    {
-        return Ordering::Equal;
-    }
-    if c1 == NUL as i32 {
-        Ordering::Less
+    let (p, q) = skip_current_drive(p, q);
+    // Instantiate the loop for each mode so that an exact comparison compares bytes.
+    if ic {
+        cmp_path_chars(p, q, maxlen, |s| path_fold_char(true, s))
     } else {
-        Ordering::Greater
+        cmp_path_chars(p, q, maxlen, |s| path_fold_char(false, s))
+    }
+}
+
+/// Compares the characters of `p` and `q` that `fold` returns, up to `maxlen` bytes of `p`.
+fn cmp_path_chars(
+    p: &[u8],
+    q: &[u8],
+    maxlen: usize,
+    fold: impl Fn(&[u8]) -> Option<(i32, usize)>,
+) -> Ordering {
+    let (mut i, mut j) = (0, 0);
+    while i < maxlen {
+        match (fold(&p[i..]), fold(&q[j..])) {
+            (Some((c1, len1)), Some((c2, len2))) if c1 == c2 => {
+                i += len1;
+                j += len2;
+            }
+            (Some((c1, _)), Some((c2, _))) => {
+                return if vim_ispathsep(c1) {
+                    Ordering::Less
+                } else if vim_ispathsep(c2) {
+                    Ordering::Greater
+                } else {
+                    c1.cmp(&c2)
+                };
+            }
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) if is_trailing_sep(q, j) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) if is_trailing_sep(p, i) => return Ordering::Equal,
+            (Some(_), None) => return Ordering::Greater,
+        }
+    }
+    Ordering::Equal
+}
+
+/// Whether `path[at..]` is a single separator after a name, like the end of `foo/` but not of
+/// `foo//` (or of `C:/` on Windows).
+pub(crate) fn is_trailing_sep(path: &[u8], at: usize) -> bool {
+    matches!(path[at..], [sep] | [sep, 0, ..] if vim_ispathsep_nocolon(i32::from(sep)))
+        && at > 0
+        && !vim_ispathsep(i32::from(path[at - 1]))
+}
+
+/// Skips the explicit drive of one path when the other starts with a separator and the drive is
+/// the current one.
+#[cfg(windows)]
+fn skip_current_drive<'a>(p: &'a [u8], q: &'a [u8]) -> (&'a [u8], &'a [u8]) {
+    let starts_with_sep = |s: &[u8]| {
+        s.first()
+            .is_some_and(|&b| vim_ispathsep_nocolon(i32::from(b)))
+    };
+    let after_current_drive = |s: &'a [u8]| match *s {
+        [d, b':', ..]
+            if d.is_ascii_alphabetic()
+                && i32::from(d.to_ascii_lowercase()) == _getdrive() + i32::from(b'a') - 1 =>
+        {
+            Some(&s[2..])
+        }
+        _ => None,
+    };
+    if starts_with_sep(p) {
+        (p, after_current_drive(q).unwrap_or(q))
+    } else if starts_with_sep(q) {
+        (after_current_drive(p).unwrap_or(p), q)
+    } else {
+        (p, q)
     }
 }
 
@@ -2211,6 +2217,32 @@ mod tests {
         assert_eq!(joined.to_str().unwrap(), "aaa,bbb,ccc");
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn path_cmp_skips_the_current_drive() {
+        let drive = b'a' + u8::try_from(_getdrive() - 1).unwrap();
+        let other = if drive == b'z' { b'y' } else { drive + 1 };
+        let current = [drive.to_ascii_uppercase(), b':', b'/', b'f', b'o', b'o'];
+        assert_eq!(
+            path_cmp(false, b"/foo", &current, MAXPATHL),
+            Ordering::Equal
+        );
+        assert_eq!(
+            path_cmp(false, &current, b"\\foo", MAXPATHL),
+            Ordering::Equal
+        );
+        assert_ne!(
+            path_cmp(
+                false,
+                b"/foo",
+                &[other, b':', b'/', b'f', b'o', b'o'],
+                MAXPATHL
+            ),
+            Ordering::Equal
+        );
+        assert_ne!(path_cmp(false, b"foo", &current, MAXPATHL), Ordering::Equal);
+    }
+
     #[test]
     fn path_cmp_shorten_and_append_path() {
         let _guard = crate::globals::TEST_GLOBAL_LOCK
@@ -2226,6 +2258,51 @@ mod tests {
             assert_eq!(path_cmp(false, b"/", b"//", 2), Ordering::Less);
             assert_eq!(path_cmp(false, b"foo", b"foo//", 5), Ordering::Less);
             assert_eq!(path_cmp(false, b"foo/", b"foo//", 5), Ordering::Less);
+
+            // A NUL byte ends a path, as in a NUL-padded buffer.
+            assert_eq!(
+                path_cmp(false, b"foo/\0xyz", b"foo", MAXPATHL),
+                Ordering::Equal
+            );
+            assert_eq!(
+                path_cmp(false, b"foo\0bar", b"foo\0baz", MAXPATHL),
+                Ordering::Equal
+            );
+            assert_eq!(
+                path_cmp(false, b"foo\0", b"foo/bar", MAXPATHL),
+                Ordering::Less
+            );
+            assert_eq!(path_cmp(false, b"//\0", b"/", MAXPATHL), Ordering::Greater);
+            // A lone separator does not follow a name.
+            assert_eq!(path_cmp(false, b"/", b"", MAXPATHL), Ordering::Greater);
+            assert_eq!(path_cmp(false, b"", b"/\0", MAXPATHL), Ordering::Less);
+
+            assert_eq!(
+                path_cmp(true, "Ä/B".as_bytes(), "ä/b/".as_bytes(), MAXPATHL),
+                Ordering::Equal
+            );
+            assert_eq!(
+                path_cmp(false, "Ä/B".as_bytes(), "ä/B".as_bytes(), MAXPATHL),
+                Ordering::Less
+            );
+            // `maxlen` counts the bytes of the first path.
+            assert_eq!(
+                path_cmp(true, "Äx".as_bytes(), b"\xc3\xa4y", 2),
+                Ordering::Equal
+            );
+            assert_eq!(
+                path_cmp(true, "Äx".as_bytes(), b"\xc3\xa4y", 3),
+                Ordering::Less
+            );
+            // With 'fileignorecase', a character that decodes to NUL ends a path.
+            assert_eq!(
+                path_cmp(true, b"foo\xc0\x80bar", b"foo", MAXPATHL),
+                Ordering::Equal
+            );
+            assert_eq!(
+                path_cmp(false, b"foo\xc0\x80bar", b"foo", MAXPATHL),
+                Ordering::Greater
+            );
 
             let dir = b"some/very/long";
             assert!(path_shorten_fname(None, dir).is_none());

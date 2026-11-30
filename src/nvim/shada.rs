@@ -68,8 +68,8 @@ use crate::os::fs::{
 use crate::os::stdpaths::stdpaths_user_state_subpath;
 use crate::os::time::{Timestamp, os_time};
 use crate::path::{
-    PathCmp, concat_fnames_cstr, path_cmp, path_equal, path_fold_char, path_try_shorten_fname,
-    vim_ispathsep, vim_ispathsep_nocolon,
+    PathCmp, concat_fnames_cstr, is_trailing_sep, path_cmp, path_equal, path_fold_char,
+    path_try_shorten_fname,
 };
 use crate::regexp::{K_MARK_BUF_LOCAL, regtilde};
 use crate::register::{
@@ -814,20 +814,11 @@ impl std::hash::Hash for PathKey {
         }
         let ic = CASE_INSENSITIVE_FILENAME;
         let mut idx = 0usize;
-        let mut len: i32 = 0;
-        while idx < bytes.len() {
-            let cur = bytes[idx];
-            let next = bytes.get(idx + 1).copied().unwrap_or(0);
-            if vim_ispathsep_nocolon(i32::from(cur))
-                && next == 0
-                && idx > 0
-                && !vim_ispathsep(i32::from(bytes[idx - 1]))
-            {
-                break;
-            }
-            let c = path_fold_char(ic, &bytes[idx..], &mut len);
+        while !is_trailing_sep(bytes, idx)
+            && let Some((c, len)) = path_fold_char(ic, &bytes[idx..])
+        {
             h = (h << 5).wrapping_sub(h).wrapping_add(c as u32);
-            idx += (len as usize).max(1);
+            idx += len;
         }
         state.write_u32(h);
     }
