@@ -262,7 +262,8 @@ pub struct FileBuf {
     pub b_changelistlen: std::cell::Cell<i32>,
     pub b_new_change: std::cell::Cell<bool>,
     pub b_chartab: std::cell::Cell<[u64; 4]>,
-    b_maphash: std::cell::RefCell<[Vec<crate::mapping::Mapblock>; 256]>,
+    /// Buffer-local mappings, allocated when the first one is added.
+    b_maphash: std::cell::RefCell<Option<Box<crate::mapping::MapHash>>>,
     b_first_abbr: std::cell::RefCell<Vec<crate::mapping::Mapblock>>,
     b_ucmds: std::cell::RefCell<Vec<crate::usercmd::Ucmd>>,
     pub b_op_start: std::cell::Cell<CursorPos>,
@@ -550,16 +551,25 @@ impl FileBuf {
     }
 
     #[inline]
-    pub fn with_maphash<R>(&self, f: impl FnOnce(&[Vec<crate::mapping::Mapblock>; 256]) -> R) -> R {
-        f(&self.b_maphash.borrow())
+    pub fn with_maphash<R>(&self, f: impl FnOnce(Option<&crate::mapping::MapHash>) -> R) -> R {
+        f(self.b_maphash.borrow().as_deref())
     }
 
     #[inline]
     pub fn with_maphash_mut<R>(
         &self,
-        f: impl FnOnce(&mut [Vec<crate::mapping::Mapblock>; 256]) -> R,
+        f: impl FnOnce(Option<&mut crate::mapping::MapHash>) -> R,
     ) -> R {
-        f(&mut self.b_maphash.borrow_mut())
+        f(self.b_maphash.borrow_mut().as_deref_mut())
+    }
+
+    /// Runs `f` with the buffer-local mappings, allocating them if needed.
+    #[inline]
+    pub fn with_maphash_alloc<R>(&self, f: impl FnOnce(&mut crate::mapping::MapHash) -> R) -> R {
+        f(self
+            .b_maphash
+            .borrow_mut()
+            .get_or_insert_with(|| Box::new([const { Vec::new() }; crate::mapping::MAX_MAPHASH])))
     }
 
     #[inline]
@@ -918,7 +928,7 @@ impl FileBuf {
             b_changelistlen: std::cell::Cell::new(0),
             b_new_change: std::cell::Cell::new(false),
             b_chartab: std::cell::Cell::new([0; 4]),
-            b_maphash: std::cell::RefCell::new([const { Vec::new() }; 256]),
+            b_maphash: std::cell::RefCell::new(None),
             b_first_abbr: std::cell::RefCell::new(Vec::new()),
             b_ucmds: std::cell::RefCell::new(Vec::new()),
             b_op_start: std::cell::Cell::new(ZERO_POS),
