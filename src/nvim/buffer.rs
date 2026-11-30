@@ -2143,6 +2143,12 @@ impl FileBuf {
         self.b_ffname.get()
     }
 
+    /// Calls `f` with the full name without sharing it. `f` must not change the name.
+    #[inline]
+    pub fn with_ffname<R>(&self, f: impl FnOnce(Option<&CStr>) -> R) -> R {
+        self.b_ffname.with(|ffname| f(ffname.as_deref()))
+    }
+
     #[inline]
     pub fn ffname_cstr(&self) -> crate::option_vars::RcCStr {
         self.ffname_opt()
@@ -4397,23 +4403,20 @@ fn otherfile_buf(
     ffname: Option<&CStr>,
     file_id: impl FnOnce(&CStr) -> Option<FileID>,
 ) -> bool {
-    let Some(ffname_cstr) = ffname else {
+    let Some(ffname) = ffname.filter(|ffname| !ffname.is_empty()) else {
         return true;
     };
-    let Some(buf_ffname) = buf.ffname_opt() else {
-        return true;
-    };
-    if ffname_cstr.to_bytes().is_empty() {
-        return true;
+    let same_name = buf.with_ffname(|buf_ffname| {
+        buf_ffname.map(|buf_ffname| {
+            path_equal(ffname.to_bytes(), buf_ffname.to_bytes(), PathCmp::Literal)
+        })
+    });
+    match same_name {
+        None => return true,
+        Some(true) => return false,
+        Some(false) => {}
     }
-    if path_equal(
-        ffname_cstr.to_bytes(),
-        buf_ffname.to_bytes(),
-        PathCmp::Literal,
-    ) {
-        return false;
-    }
-    let Some(file_id) = file_id(ffname_cstr) else {
+    let Some(file_id) = file_id(ffname) else {
         return true;
     };
     // Compare device and inode in case the names differ (possible with links). Use the newest
