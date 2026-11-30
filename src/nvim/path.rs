@@ -1812,13 +1812,29 @@ pub fn path_cmp(ic: bool, p: &[u8], q: &[u8], maxlen: usize) -> Ordering {
     } else {
         // Every character is one byte, so the equal ones can be skipped without decoding.
         let n = p.len().min(q.len()).min(maxlen);
-        let equal = p[..n]
-            .iter()
-            .zip(&q[..n])
-            .position(|(&a, &b)| a == 0 || fold_sep(a) != fold_sep(b))
-            .unwrap_or(n);
+        let equal = equal_prefix_len(&p[..n], &q[..n]);
         cmp_path_chars(p, q, equal, maxlen, |s| path_fold_char(false, s))
     }
+}
+
+/// The length of the common prefix of `p` and `q` that has no NUL, comparing separators as
+/// equal.
+fn equal_prefix_len(p: &[u8], q: &[u8]) -> usize {
+    // Identical words are equal however separators fold, so skip the NUL-free ones first.
+    let words = p
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .zip(q.as_chunks::<8>().0)
+        .take_while(|&(a, b)| a == b && crate::strings::zero_bytes(u64::from_ne_bytes(*a)) == 0)
+        .count();
+    let start = words * 8;
+    start
+        + p[start..]
+            .iter()
+            .zip(&q[start..])
+            .take_while(|&(&a, &b)| a != 0 && fold_sep(a) == fold_sep(b))
+            .count()
 }
 
 /// Compares the characters of `p` and `q` that `fold` returns, after their first `equal` bytes
@@ -2269,6 +2285,15 @@ mod tests {
             );
             assert_eq!(path_cmp(ic, b"a\\b", b"ab", MAXPATHL), Ordering::Less);
             assert_eq!(path_cmp(ic, b"a\\c", b"a/b", MAXPATHL), Ordering::Greater);
+            assert_eq!(
+                path_cmp(
+                    ic,
+                    b"C:\\project\\src\\lib\\a.rs",
+                    b"C:/project/src/lib/a.rs",
+                    MAXPATHL
+                ),
+                Ordering::Equal
+            );
         }
     }
 
@@ -2300,6 +2325,34 @@ mod tests {
             assert_eq!(
                 path_cmp(false, b"foo\0", b"foo/bar", MAXPATHL),
                 Ordering::Less
+            );
+            // Paths longer than a block end at a NUL and order by their first difference.
+            assert_eq!(
+                path_cmp(
+                    false,
+                    b"/project/src/\0lib/a.rs",
+                    b"/project/src/\0lib/b.rs",
+                    MAXPATHL
+                ),
+                Ordering::Equal
+            );
+            assert_eq!(
+                path_cmp(
+                    false,
+                    b"/project/src/lib/a.rs",
+                    b"/project/src/lib/b.rs",
+                    MAXPATHL
+                ),
+                Ordering::Less
+            );
+            assert_eq!(
+                path_cmp(
+                    false,
+                    b"/project/src/lib/nested/a.rs",
+                    b"/project/src/lib/nested/a.rs/",
+                    MAXPATHL
+                ),
+                Ordering::Equal
             );
             assert_eq!(path_cmp(false, b"//\0", b"/", MAXPATHL), Ordering::Greater);
             // A lone separator does not follow a name.
