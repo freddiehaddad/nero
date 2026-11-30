@@ -273,16 +273,16 @@ fn buf_write_convert(ip: &mut BwInfo, len: usize) -> Option<(usize, Staged)> {
     let mut out = 0usize;
     let mut consumed = 0usize;
     while consumed < len {
-        let avail = len - consumed;
-        let n = utf_ptr2len_len(crate::memory::bytes_until_nul(&ip.bw_buf[consumed..len]));
-        if n > avail {
+        let pending = &ip.bw_buf[consumed..len];
+        let n = utf_ptr2len_len(pending);
+        if n > pending.len() {
             // Keep an incomplete character for the next call.
             break;
         }
         let c: u32 = if n > 1 {
-            utf_ptr2char(&ip.bw_buf[consumed..]) as u32
+            utf_ptr2char(&pending[..n]) as u32
         } else {
-            u32::from(ip.bw_buf[consumed])
+            u32::from(pending[0])
         };
 
         if !latin1 {

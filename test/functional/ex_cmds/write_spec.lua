@@ -252,6 +252,19 @@ describe(':write', function()
     eq('a' .. ('\233'):rep(5000) .. '\nx\ny\191z\nw\n', read_bytes(fname))
   end)
 
+  it('converts each byte of an illegal sequence cut short by a NUL', function()
+    api.nvim_buf_set_lines(0, 0, -1, true, { 'a\226\130\0b\240\159\152\0c' })
+    command('set fileformat=unix')
+
+    command('set fileencoding=latin1')
+    command('write! ' .. fname)
+    eq('a\226\130\0b\240\159\152\0c\n', read_bytes(fname))
+
+    command('set fileencoding=utf-16le')
+    command('write! ' .. fname)
+    eq('a\0\226\0\130\0\0\0b\0\240\0\159\0\152\0\0\0c\0\n\0', read_bytes(fname))
+  end)
+
   it('converts to CP1251 with iconv', function()
     api.nvim_buf_set_lines(
       0,

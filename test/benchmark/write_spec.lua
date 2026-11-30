@@ -7,8 +7,8 @@ describe(':write', function()
   before_each(n.clear)
 
   --- Writes 300,000 log lines (31 MB) to `target` seven times.
-  local function bench(label, target, fileformat)
-    local samples = n.exec_lua(function(target_, fileformat_)
+  local function bench(label, target, fileformat, fileencoding)
+    local samples = n.exec_lua(function(target_, fileformat_, fileencoding_)
       local words = 'delta alpha gamma qux beta retry server gamma delta cache timeout'
       local lines = {} --- @type string[]
       for i = 1, 300000 do
@@ -16,6 +16,7 @@ describe(':write', function()
       end
       vim.api.nvim_buf_set_lines(0, 0, -1, true, lines)
       vim.o.fileformat = fileformat_
+      vim.o.fileencoding = fileencoding_
       vim.o.writebackup = false
       vim.o.fsync = false
       local fname = target_ or vim.fn.tempname()
@@ -29,7 +30,7 @@ describe(':write', function()
         os.remove(fname)
       end
       return samples
-    end, target, fileformat)
+    end, target, fileformat, fileencoding or '')
     t.bench_report(samples, { label = label })
   end
 
@@ -45,5 +46,13 @@ describe(':write', function()
 
   it('300000 dos lines to the null device', function()
     bench(':write 300000 dos lines to the null device', null, 'dos')
+  end)
+
+  it('300000 lines to the null device as latin1', function()
+    bench(':write 300000 lines to the null device as latin1', null, 'unix', 'latin1')
+  end)
+
+  it('300000 lines to the null device as utf-16le', function()
+    bench(':write 300000 lines to the null device as utf-16le', null, 'unix', 'utf-16le')
   end)
 end)
