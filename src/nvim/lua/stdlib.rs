@@ -211,14 +211,13 @@ pub extern "C-unwind" fn nlua_str_utfindex(lstate: *mut lua_State) -> i32 {
 
 extern "C-unwind" fn nlua_str_utf_pos(lstate: *mut lua_State) -> i32 {
     let s1_raw = luaL_checkbytes(lstate, 1);
-    let s1_len = s1_raw.len();
     lua_newtable(lstate);
 
     let s1_bytes = crate::memory::bytes_until_nul(s1_raw);
     let mut idx: i32 = 1;
     let mut i: usize = 0;
     while i < s1_bytes.len() {
-        let clen = utf_ptr2len_len(&s1_bytes[i..], (s1_len - i) as i32) as usize;
+        let clen = utf_ptr2len_len(&s1_bytes[i..]);
         lua_pushinteger_safe(lstate, (i as lua_Integer) + 1);
         lua_rawseti_safe(lstate, -2, idx);
         idx += 1;

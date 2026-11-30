@@ -274,10 +274,7 @@ fn buf_write_convert(ip: &mut BwInfo, len: usize) -> Option<(usize, Staged)> {
     let mut consumed = 0usize;
     while consumed < len {
         let avail = len - consumed;
-        let n = utf_ptr2len_len(
-            crate::memory::bytes_until_nul(&ip.bw_buf[consumed..]),
-            avail as i32,
-        ) as usize;
+        let n = utf_ptr2len_len(crate::memory::bytes_until_nul(&ip.bw_buf[consumed..len]));
         if n > avail {
             // Keep an incomplete character for the next call.
             break;
