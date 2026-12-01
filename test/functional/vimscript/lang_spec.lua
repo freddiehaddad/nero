@@ -4,6 +4,7 @@ local n = require('test.functional.testnvim')()
 local describe, it, before_each, pending, finally =
   t.describe, t.it, t.before_each, t.pending, t.finally
 local clear, eval, eq = n.clear, n.eval, t.eq
+local command = n.command
 local source = n.source
 
 describe('vimscript', function()
@@ -297,6 +298,24 @@ describe('message translations', function()
 
     start_installed({ LANGUAGE = 'xx:de' })
     eq('Nero-Testnachricht', translate('Nero test message'))
+  end)
+
+  it('follows changes to LANGUAGE', function()
+    install_catalogs()
+    if not check_translations() then
+      return
+    end
+    command("let $LANGUAGE = 'fr'")
+    eq('Message de test Nero', translate('Nero test message'))
+    command("let $LANGUAGE = 'fr:de'")
+    eq('Nur auf Deutsch', translate('Nero message only in German'))
+    command("let $LANGUAGE = ''")
+    eq('Nero test message', translate('Nero test message'))
+
+    start({ LANG = 'C' })
+    eq('Nero test message', translate('Nero test message'))
+    command("let $LANGUAGE = 'de'")
+    eq('Nero test message', translate('Nero test message'))
   end)
 
   it('stops at a C entry in LANGUAGE', function()

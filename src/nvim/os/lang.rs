@@ -12,9 +12,7 @@ use crate::message::{semsg, smsg};
 use crate::option::set_helplang_default;
 #[cfg(target_os = "macos")]
 use crate::os::env::os_env_exists;
-#[cfg(windows)]
-use crate::os::env::os_getenv_cstr;
-use crate::os::env::{ExpandCtx, os_getenv_buf, os_setenv};
+use crate::os::env::{ExpandCtx, os_getenv_buf, os_getenv_cstr, os_setenv};
 #[cfg(windows)]
 use crate::os::libintl_setlocale::{
     Category as LocaleCategory, CrtCategory, Host as LocaleHost, Libintl, locale_name_from_langid,
@@ -279,6 +277,8 @@ struct LangModuleState {
     catalogs: std::cell::RefCell<Vec<std::rc::Rc<MoCatalog>>>,
     active_catalogs: std::cell::RefCell<Vec<usize>>,
     catalog_valid: std::cell::Cell<bool>,
+    /// `$LANGUAGE` when the active catalogs were selected, empty when unset.
+    catalog_language: std::cell::RefCell<Vec<u8>>,
 }
 
 impl LangModuleState {
@@ -294,6 +294,7 @@ impl LangModuleState {
             catalogs: std::cell::RefCell::new(Vec::new()),
             active_catalogs: std::cell::RefCell::new(Vec::new()),
             catalog_valid: std::cell::Cell::new(false),
+            catalog_language: std::cell::RefCell::new(Vec::new()),
         }
     }
 }
@@ -647,23 +648,40 @@ fn message_locale_candidates(message_locale: &str, language: Option<&str>) -> Ve
     locale_candidates(language.filter(|s| !s.is_empty()).unwrap_or(message_locale))
 }
 
-fn current_message_locales() -> Vec<String> {
+/// Returns the value of environment variable `name`, or an empty vector when it is unset.
+fn env_value(name: &CStr) -> Vec<u8> {
+    let mut buf = [0u8; 256];
+    let capacity = buf.len();
+    match os_getenv_buf(name, &mut buf) {
+        None => Vec::new(),
+        Some(value) if value.to_bytes().len() + 1 < capacity => value.to_bytes().to_vec(),
+        // The value may not have fit.
+        Some(_) => os_getenv_cstr(name)
+            .map(CString::into_bytes)
+            .unwrap_or_default(),
+    }
+}
+
+fn current_message_locales(language: &[u8]) -> Vec<String> {
     let Some(locale) = get_mess_env().and_then(|value| value.into_string().ok()) else {
         return Vec::new();
     };
-    let mut buf = [0u8; 256];
-    let language = os_getenv_buf(c"LANGUAGE", &mut buf)
-        .filter(|p| !p.to_bytes().is_empty())
-        .and_then(|p| p.to_str().ok());
-    message_locale_candidates(&locale, language)
+    message_locale_candidates(&locale, std::str::from_utf8(language).ok())
 }
 
 fn ensure_catalogs_loaded(st: &LangModuleState) {
-    if st.catalog_valid.get() {
+    // gettext reads $LANGUAGE on every call, so a change applies at once.
+    let language = env_value(c"LANGUAGE");
+    if st.catalog_valid.get() && *st.catalog_language.borrow() == language {
         return;
     }
     st.catalog_valid.set(true);
     st.active_catalogs.borrow_mut().clear();
+    let candidates = current_message_locales(&language);
+    st.catalog_language.replace(language);
+    if candidates.is_empty() {
+        return;
+    }
 
     let base_dir = {
         let locale_dir = st.locale_dir.borrow();
@@ -676,10 +694,6 @@ fn ensure_catalogs_loaded(st: &LangModuleState) {
         };
         PathBuf::from(dir_str)
     };
-    let candidates = current_message_locales();
-    if candidates.is_empty() {
-        return;
-    }
 
     let mut catalogs = st.catalogs.borrow_mut();
     let mut active_catalogs = st.active_catalogs.borrow_mut();
