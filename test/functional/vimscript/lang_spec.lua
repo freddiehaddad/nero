@@ -309,7 +309,6 @@ describe('message translations', function()
   end)
 
   it('does not translate when the locale is C.UTF-8 or cannot be set', function()
-    t.skip(t.is_os('win'), 'Windows gettext ignores whether the locale was set')
     install_catalogs()
     if not check_translations() then
       return
