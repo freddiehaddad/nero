@@ -609,8 +609,12 @@ fn locale_candidates(locale: &str) -> Vec<String> {
     let mut out = Vec::new();
     for part in locale.split(':') {
         let part = part.trim();
-        if part.is_empty() || matches!(part, "C" | "C.UTF-8" | "C.utf8" | "POSIX") {
+        if part.is_empty() {
             continue;
+        }
+        // gettext stops at a C entry: the untranslated message wins.
+        if is_c_locale(part) {
+            break;
         }
         let no_mod = part.split('@').next().unwrap_or(part);
         let (base, codeset) = match no_mod.split_once('.') {
@@ -1137,6 +1141,12 @@ mod tests {
         assert!(message_locale_candidates("C", Some("de")).is_empty());
         assert!(message_locale_candidates("C.UTF-8", Some("de")).is_empty());
         assert!(message_locale_candidates("POSIX", Some("de")).is_empty());
+        assert!(message_locale_candidates("de_DE", Some("C:de")).is_empty());
+        assert!(message_locale_candidates("de_DE", Some("C.UTF-8:de")).is_empty());
+        assert_eq!(
+            message_locale_candidates("de_DE", Some("fr::POSIX:de")),
+            ["fr"]
+        );
 
         let cands = message_locale_candidates("de_DE.UTF-8", Some("fr:de"));
         assert_eq!(cands.first().map(String::as_str), Some("fr"));

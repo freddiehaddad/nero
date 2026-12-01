@@ -299,6 +299,21 @@ describe('message translations', function()
     eq('Nero-Testnachricht', translate('Nero test message'))
   end)
 
+  it('stops at a C entry in LANGUAGE', function()
+    install_catalogs()
+    if not check_translations() then
+      return
+    end
+    for _, language in ipairs({ 'C:de', 'C.UTF-8:de', 'POSIX:de' }) do
+      start_installed({ LANGUAGE = language })
+      eq('Nero test message', translate('Nero test message'))
+    end
+
+    start_installed({ LANGUAGE = 'fr:C:de' })
+    eq('Message de test Nero', translate('Nero test message'))
+    eq('Nero message only in German', translate('Nero message only in German'))
+  end)
+
   it('does not translate in the C locale', function()
     install_catalogs()
     if not check_translations() then
