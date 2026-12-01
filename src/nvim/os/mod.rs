@@ -10,6 +10,9 @@ pub mod fs;
 pub mod input;
 #[allow(unsafe_code)]
 pub mod lang;
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) mod libintl_setlocale;
 #[allow(unsafe_code)]
 pub mod os_win_console;
 #[allow(unsafe_code)]

@@ -86,7 +86,68 @@ describe('vimscript', function()
       eq('Juli', eval([[strftime('%B', 1594814400)]]))
       eq({ 'A', 'B', 'b', 'e', 'ä' }, eval([[sort(['b', 'ä', 'e', 'A', 'B'], 'l')]]))
     end)
+
+    it('falls back to the C locale when LANG is invalid', function()
+      clear({
+        env = {
+          LANG = 'bogus_XX',
+          LC_ALL = '',
+          LC_CTYPE = '',
+          LC_MESSAGES = '',
+          LC_MONETARY = '',
+          LC_TIME = '',
+          LC_COLLATE = '',
+        },
+      })
+      eq('C', eval('v:lang'))
+      eq('C', eval('v:ctype'))
+      eq('C', eval('v:lc_time'))
+      eq('C', eval('v:collate'))
+      eq('', eval('&helplang'))
+    end)
+
+    it('keeps LC_MESSAGES unvalidated', function()
+      clear({
+        env = {
+          LANG = 'en_US',
+          LC_ALL = '',
+          LC_CTYPE = '',
+          LC_MESSAGES = 'bogus_XX',
+          LC_MONETARY = '',
+          LC_TIME = '',
+          LC_COLLATE = '',
+        },
+      })
+      eq('bogus_XX', eval('v:lang'))
+      eq('bo', eval('&helplang'))
+    end)
+
+    it('updates v:lang after :language changes the locale', function()
+      clear({
+        env = {
+          LANG = '',
+          LC_ALL = '',
+          LC_CTYPE = '',
+          LC_MESSAGES = '',
+          LC_MONETARY = '',
+          LC_TIME = '',
+          LC_COLLATE = '',
+        },
+      })
+      n.command('language de_DE')
+      eq('de_DE', eval('v:lang'))
+      eq('de_DE', eval('v:ctype'))
+      eq('Juli', eval([[strftime('%B', 1594814400)]]))
+    end)
   end
+
+  it('updates locale variables after :language C', function()
+    n.command('language C')
+    eq('C', eval('v:lang'))
+    eq('C', eval('v:ctype'))
+    eq('C', eval('v:lc_time'))
+    eq('C', eval('v:collate'))
+  end)
 
   it('parses `<SID>` with turkish locale', function()
     if not pcall(n.command, 'lang ctype tr_TR.UTF-8') then
