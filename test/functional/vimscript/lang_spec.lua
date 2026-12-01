@@ -1,7 +1,8 @@
 local t = require('test.testutil')
 local n = require('test.functional.testnvim')()
 
-local describe, it, before_each, pending = t.describe, t.it, t.before_each, t.pending
+local describe, it, before_each, pending, finally =
+  t.describe, t.it, t.before_each, t.pending, t.finally
 local clear, eval, eq = n.clear, n.eval, t.eq
 local source = n.source
 
@@ -171,5 +172,156 @@ describe('vimscript', function()
     end
     clear { env = { LANG = '', LC_NUMERIC = 'sv_SE.UTF-8' } }
     eq(2.2, eval('str2float("2.2")'))
+  end)
+end)
+
+describe('message translations', function()
+  local share_dir = t.paths.test_build_dir .. '/share'
+  local locale_root = share_dir .. '/locale'
+  local catalogs = {
+    de = {
+      ['Nero test message'] = 'Nero-Testnachricht',
+      ['Nero message only in German'] = 'Nur auf Deutsch',
+    },
+    fr = { ['Nero test message'] = 'Message de test Nero' },
+  }
+  -- A locale that exists on the test machine; LOCPATH may supply it on Linux.
+  local installed_locale = t.is_os('win') and 'en_US' or 'en_US.UTF-8'
+
+  local function u32(value)
+    local bytes = {}
+    for i = 1, 4 do
+      bytes[i] = value % 256
+      value = math.floor(value / 256)
+    end
+    return string.char(unpack(bytes))
+  end
+
+  --- Encodes `messages` as a little-endian GNU MO catalog.
+  local function mo_catalog(messages)
+    local entries = { { '', 'Content-Type: text/plain; charset=UTF-8\n' } }
+    for msgid, msgstr in pairs(messages) do
+      entries[#entries + 1] = { msgid, msgstr }
+    end
+    table.sort(entries, function(a, b)
+      return a[1] < b[1]
+    end)
+    local count = #entries
+    local offset = 28 + 16 * count
+    local descriptors, strings = {}, {}
+    for column = 1, 2 do
+      for _, entry in ipairs(entries) do
+        local s = entry[column]
+        descriptors[#descriptors + 1] = u32(#s) .. u32(offset)
+        strings[#strings + 1] = s .. '\0'
+        offset = offset + #s + 1
+      end
+    end
+    return u32(0x950412de)
+      .. u32(0)
+      .. u32(count)
+      .. u32(28)
+      .. u32(28 + 8 * count)
+      .. u32(0)
+      .. u32(28 + 16 * count)
+      .. table.concat(descriptors)
+      .. table.concat(strings)
+  end
+
+  --- Installs `catalogs` beside the test binary until the test ends.
+  local function install_catalogs()
+    for lang in pairs(catalogs) do
+      assert(not t.isdir(locale_root .. '/' .. lang), locale_root .. '/' .. lang .. ' exists')
+    end
+    local created = {}
+    finally(function()
+      for lang in pairs(catalogs) do
+        n.rmdir(locale_root .. '/' .. lang)
+      end
+      for i = #created, 1, -1 do
+        vim.uv.fs_rmdir(created[i])
+      end
+    end)
+    for _, dir in ipairs({ share_dir, locale_root }) do
+      if not t.isdir(dir) then
+        assert(t.mkdir(dir))
+        created[#created + 1] = dir
+      end
+    end
+    for lang, messages in pairs(catalogs) do
+      local dir = locale_root .. '/' .. lang .. '/LC_MESSAGES'
+      assert(t.mkdir(vim.fs.dirname(dir)))
+      assert(t.mkdir(dir))
+      local file = assert(io.open(dir .. '/nvim.mo', 'wb'))
+      file:write(mo_catalog(messages))
+      file:close()
+    end
+  end
+
+  --- Starts Nvim with only the given locale variables set.
+  local function start(env)
+    clear({ env = vim.tbl_extend('force', { LOCPATH = os.getenv('LOCPATH') }, env) })
+  end
+
+  local function translate(msgid)
+    return eval(('gettext("%s")'):format(msgid))
+  end
+
+  local function start_installed(env)
+    start(vim.tbl_extend('force', { LANG = installed_locale }, env))
+    if eval('v:lang') ~= installed_locale then
+      pending(('Locale %s not supported'):format(installed_locale))
+      return false
+    end
+    return true
+  end
+
+  --- Checks that the installed catalogs translate, so untranslated results are meaningful.
+  local function check_translations()
+    if not start_installed({ LANGUAGE = 'de' }) then
+      return false
+    end
+    eq('Nero-Testnachricht', translate('Nero test message'))
+    return true
+  end
+
+  it('translates with each language in LANGUAGE', function()
+    install_catalogs()
+    if not check_translations() then
+      return
+    end
+
+    start_installed({ LANGUAGE = 'fr:de' })
+    eq('Message de test Nero', translate('Nero test message'))
+    eq('Nur auf Deutsch', translate('Nero message only in German'))
+
+    start_installed({ LANGUAGE = 'xx:de' })
+    eq('Nero-Testnachricht', translate('Nero test message'))
+  end)
+
+  it('does not translate in the C locale', function()
+    install_catalogs()
+    if not check_translations() then
+      return
+    end
+    start({ LANG = 'C', LANGUAGE = 'de' })
+    eq('Nero test message', translate('Nero test message'))
+  end)
+
+  it('does not translate when the locale is C.UTF-8 or cannot be set', function()
+    t.skip(t.is_os('win'), 'Windows gettext ignores whether the locale was set')
+    install_catalogs()
+    if not check_translations() then
+      return
+    end
+    start({ LC_ALL = 'C.UTF-8', LANG = 'C.UTF-8', LANGUAGE = 'de' })
+    eq('Nero test message', translate('Nero test message'))
+
+    start({
+      LC_ALL = 'nero_LOCALE_THAT_DOES_NOT_EXIST',
+      LANG = installed_locale,
+      LANGUAGE = 'de',
+    })
+    eq('Nero test message', translate('Nero test message'))
   end)
 end)
