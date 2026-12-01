@@ -3,11 +3,13 @@
 // Licensed under LGPL-2.1-or-later; see src/xdiff/COPYING.
 #![forbid(unsafe_code)]
 
+mod langid;
 mod tables;
 
 use std::ffi::CStr;
 use std::ops::Range;
 
+use langid::LANGID_TABLE;
 use tables::{COUNTRY_TABLE, LANGUAGE_TABLE, Table};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -248,6 +250,23 @@ fn table_range(table: &Table, key: &[u8]) -> Range<usize> {
     let start = table.partition_point(|(code, _)| code.as_bytes() < key);
     let end = table.partition_point(|(code, _)| code.as_bytes() <= key);
     start..end
+}
+
+/// Names a Windows language ID as gettext 0.20.1's
+/// `gl_locale_name_from_win32_LANGID()` does, or returns `None` where it
+/// returns "C".
+pub(crate) fn locale_name_from_langid(langid: u16) -> Option<&'static str> {
+    let primary = langid & 0x3ff;
+    let sublanguage = langid >> 10;
+    let index = LANGID_TABLE
+        .binary_search_by_key(&primary, |&(id, _, _)| id)
+        .ok()?;
+    let (_, language, sublanguages) = LANGID_TABLE[index];
+    Some(
+        sublanguages
+            .binary_search_by_key(&sublanguage, |&(id, _)| id)
+            .map_or(language, |index| sublanguages[index].1),
+    )
 }
 
 #[cfg(test)]
@@ -561,5 +580,36 @@ mod tests {
             &LANGUAGE_TABLE[table_range(LANGUAGE_TABLE, b"gd")],
             &[("gd", "Gaelic (Scotland)"), ("gd", "Scottish Gaelic")]
         );
+    }
+
+    #[test]
+    fn langid_table_is_sorted_for_binary_search() {
+        assert!(LANGID_TABLE.windows(2).all(|pair| pair[0].0 < pair[1].0));
+        for (_, _, sublanguages) in LANGID_TABLE {
+            assert!(sublanguages.windows(2).all(|pair| pair[0].0 < pair[1].0));
+        }
+    }
+
+    #[test]
+    fn names_windows_language_ids_like_gettext() {
+        for (langid, name) in [
+            (0x0409, "en_US"),
+            (0x0407, "de_DE"),
+            (0x0416, "pt_BR"),
+            (0x0804, "zh_CN"),
+            (0x0404, "zh_TW"),
+            (0x040a, "es_ES"),
+            (0x0c0a, "es_ES@modern"),
+            (0x241a, "sr_RS"),
+            (0x281a, "sr_RS@cyrillic"),
+            (0x141a, "bs_BA"),
+            (0x042c, "az_AZ@latin"),
+            (0x7c07, "de"),
+        ] {
+            assert_eq!(locale_name_from_langid(langid), Some(name), "{langid:#06x}");
+        }
+        for langid in [0x0000, 0x0400, 0x0c00, 0x1000, 0x03ff] {
+            assert_eq!(locale_name_from_langid(langid), None, "{langid:#06x}");
+        }
     }
 }

@@ -17,7 +17,7 @@ use crate::os::env::os_getenv_cstr;
 use crate::os::env::{ExpandCtx, os_getenv_buf, os_setenv};
 #[cfg(windows)]
 use crate::os::libintl_setlocale::{
-    Category as LocaleCategory, CrtCategory, Host as LocaleHost, Libintl,
+    Category as LocaleCategory, CrtCategory, Host as LocaleHost, Libintl, locale_name_from_langid,
 };
 #[cfg(unix)]
 use crate::os::shell::get_cmd_output;
@@ -124,7 +124,7 @@ pub fn strerror(errnum: i32) -> &'static CStr {
 
 #[cfg(windows)]
 unsafe extern "system" {
-    fn GetUserDefaultLocaleName(lpLocaleName: *mut u16, cchLocaleName: i32) -> i32;
+    fn GetThreadLocale() -> u32;
     fn MultiByteToWideChar(
         CodePage: u32,
         dwFlags: u32,
@@ -828,22 +828,13 @@ impl LocaleHost for SystemHost {
     }
 
     fn default_locale_name(&self) -> Vec<u8> {
-        windows_user_locale_name().unwrap_or_else(|| b"C".to_vec())
+        // gettext names the thread's regional format, not the display language.
+        let langid = (unsafe { GetThreadLocale() } & 0xffff) as u16;
+        locale_name_from_langid(langid)
+            .unwrap_or("C")
+            .as_bytes()
+            .to_vec()
     }
-}
-
-#[cfg(windows)]
-fn windows_user_locale_name() -> Option<Vec<u8>> {
-    const LOCALE_NAME_MAX_LENGTH: usize = 85;
-
-    let mut buffer = [0u16; LOCALE_NAME_MAX_LENGTH];
-    let length = unsafe { GetUserDefaultLocaleName(buffer.as_mut_ptr(), buffer.len() as i32) };
-    let length = usize::try_from(length).ok()?;
-    if length < 2 || length > buffer.len() || buffer[length - 1] != 0 {
-        return None;
-    }
-    let locale = String::from_utf16(&buffer[..length - 1]).ok()?;
-    Some(locale.replace('-', "_").into_bytes())
 }
 
 #[cfg(windows)]
