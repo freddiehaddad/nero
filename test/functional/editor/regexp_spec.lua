@@ -197,6 +197,34 @@ describe('regexp engine', function()
     end
   end)
 
+  it('combines Lam and Alef the same way on parallel :global and :vimgrep', function()
+    for _, len in ipairs({ 1, 9000 }) do
+      eq(
+        {
+          arabicshape = { global = len, vimgrep = len },
+          noarabicshape = { global = 0, vimgrep = 0 },
+        },
+        n.exec_lua(function()
+          -- More than 8192 lines selects the parallel :global and :vimgrep scan.
+          -- U+0644 ARABIC LETTER LAM and U+0627 ARABIC LETTER ALEF are one character with
+          -- 'arabicshape', which "." matches.
+          vim.api.nvim_buf_set_lines(0, 0, -1, false, vim.fn['repeat']({ 'لاx' }, len))
+          vim.api.nvim_buf_set_name(0, 'Xregexp_parallel_arabic')
+          local r = {}
+          for _, opt in ipairs({ 'arabicshape', 'noarabicshape' }) do
+            vim.cmd('set ' .. opt)
+            vim.g.n = 0
+            vim.cmd('silent! g/^.x$/let g:n += 1')
+            vim.fn.setqflist({}, 'f')
+            vim.cmd('silent! vimgrep /^.x$/j %')
+            r[opt] = { global = vim.g.n, vimgrep = #vim.fn.getqflist() }
+          end
+          return r
+        end)
+      )
+    end
+  end)
+
   it('ends empty loops after zero-width NFA states', function()
     eq(
       {

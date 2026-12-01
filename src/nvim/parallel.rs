@@ -4,7 +4,9 @@
 //! other thread. Work run here therefore receives everything it needs
 //! (option values, character tables, compiled patterns) captured on the
 //! editor thread and must not call into editor subsystems. Debug builds
-//! enforce this through [`debug_assert_editor_thread`].
+//! enforce this through [`debug_assert_editor_thread`]. The exception is
+//! 'arabicshape', which decides where every text function ends a
+//! character: workers inherit the editor thread's setting.
 #![forbid(unsafe_code)]
 
 use std::cell::Cell;
@@ -49,11 +51,13 @@ fn run<G: Send, R: Send>(
         return groups.map(f).collect();
     }
     let f = &f;
+    let arshape = crate::arabic::arshape_enabled();
     thread::scope(|s| {
         let handles: Vec<_> = groups
             .map(|group| {
                 s.spawn(move || {
                     IS_WORKER.set(true);
+                    crate::arabic::set_worker_arshape(arshape);
                     f(group)
                 })
             })
@@ -135,6 +139,21 @@ mod tests {
             assert!(marks.iter().all(|&m| m));
         }
         assert!(!IS_WORKER.get());
+    }
+
+    #[test]
+    fn workers_combine_arabic_as_the_editor_thread_does() {
+        use crate::option_vars::opt_vars;
+        // U+0644 ARABIC LETTER LAM, U+0627 ARABIC LETTER ALEF
+        let lam_alef = "\u{644}\u{627}".as_bytes();
+        let items: Vec<u8> = vec![0; 64];
+        for (arshape, tbidi, chars) in [(true, false, 1), (false, false, 2), (true, true, 2)] {
+            opt_vars().p_arshape.set(arshape);
+            opt_vars().p_tbidi.set(tbidi);
+            assert_eq!(crate::mbyte::cluster_indices(lam_alef).count(), chars);
+            let counts = map_chunks(&items, |_| crate::mbyte::cluster_indices(lam_alef).count());
+            assert!(counts.iter().all(|&n| n == chars));
+        }
     }
 
     #[test]
