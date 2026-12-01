@@ -277,6 +277,20 @@ pub(crate) fn locale_name_from_langid(langid: u16) -> Option<&'static str> {
     )
 }
 
+/// Names the display languages `langids`, most preferred first, as a `$LANGUAGE` value. Skips
+/// those [`locale_name_from_langid()`] cannot name and ends at the first English one, since
+/// messages are written in English.
+pub(crate) fn display_language_list(langids: impl IntoIterator<Item = u16>) -> Option<String> {
+    let mut names = Vec::new();
+    for name in langids.into_iter().filter_map(locale_name_from_langid) {
+        names.push(name);
+        if name == "en" || name.starts_with("en_") {
+            break;
+        }
+    }
+    (!names.is_empty()).then(|| names.join(":"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -644,5 +658,18 @@ mod tests {
         for langid in [0x0000, 0x0400, 0x0c00, 0x1000, 0x03ff] {
             assert_eq!(locale_name_from_langid(langid), None, "{langid:#06x}");
         }
+    }
+
+    #[test]
+    fn display_language_list_ends_at_english() {
+        assert_eq!(
+            display_language_list([0x0c00, 0x0407, 0x0809, 0x040c]).as_deref(),
+            Some("de_DE:en_GB")
+        );
+        assert_eq!(
+            display_language_list([0x0409, 0x0407]).as_deref(),
+            Some("en_US")
+        );
+        assert_eq!(display_language_list([0x1000]), None);
     }
 }

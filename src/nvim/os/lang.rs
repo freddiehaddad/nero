@@ -15,7 +15,8 @@ use crate::os::env::os_env_exists;
 use crate::os::env::{ExpandCtx, os_getenv_buf, os_getenv_cstr, os_setenv};
 #[cfg(windows)]
 use crate::os::libintl_setlocale::{
-    Category as LocaleCategory, CrtCategory, Host as LocaleHost, Libintl, locale_name_from_langid,
+    Category as LocaleCategory, CrtCategory, Host as LocaleHost, Libintl, display_language_list,
+    locale_name_from_langid,
 };
 #[cfg(unix)]
 use crate::os::shell::get_cmd_output;
@@ -149,6 +150,13 @@ pub fn strerror(errnum: i32) -> &'static CStr {
 #[cfg(windows)]
 unsafe extern "system" {
     fn GetThreadLocale() -> u32;
+    fn GetUserPreferredUILanguages(
+        dwFlags: u32,
+        pulNumLanguages: *mut u32,
+        pwszLanguagesBuffer: *mut u16,
+        pcchLanguagesBuffer: *mut u32,
+    ) -> i32;
+    fn GetUserDefaultUILanguage() -> u16;
     fn MultiByteToWideChar(
         CodePage: u32,
         dwFlags: u32,
@@ -308,6 +316,8 @@ struct LangModuleState {
     /// [`messages_locale_env()`] when the process locale was last set, `None` until
     /// [`init_locale()`]. While the variables keep this value, messages use the process locale.
     process_locale_env: std::cell::RefCell<Option<Vec<u8>>>,
+    #[cfg(windows)]
+    display_languages: std::cell::OnceCell<Option<String>>,
 }
 
 impl LangModuleState {
@@ -328,7 +338,17 @@ impl LangModuleState {
                 locale: Vec::new(),
             }),
             process_locale_env: std::cell::RefCell::new(None),
+            #[cfg(windows)]
+            display_languages: std::cell::OnceCell::new(),
         }
+    }
+
+    /// The user's display languages as a `$LANGUAGE` value, read once.
+    #[cfg(windows)]
+    fn display_languages(&self) -> Option<&str> {
+        self.display_languages
+            .get_or_init(|| display_language_list(display_language_ids()))
+            .as_deref()
     }
 
     /// Records the variables that name the process locale just set.
@@ -749,8 +769,15 @@ fn messages_locale_env() -> Vec<u8> {
 }
 
 /// Returns the messages locale and whether it is known to exist: the process locale while the
-/// variables keep the value they had when it was set, otherwise the locale they name.
+/// variables keep the value they had when it was set, otherwise the locale they name. With no
+/// variable set, Windows names the display languages as a `$LANGUAGE` value instead.
 fn message_locale(st: &LangModuleState, locale_env: &[u8]) -> Option<(String, bool)> {
+    #[cfg(windows)]
+    if locale_env.is_empty()
+        && let Some(languages) = st.display_languages()
+    {
+        return Some((languages.to_owned(), true));
+    }
     if st.follows_process_locale(locale_env) {
         let locale = get_mess_env()?.into_string().ok()?;
         // On Windows, gettext's setlocale() does not check the messages locale.
@@ -974,6 +1001,38 @@ impl LocaleHost for SystemHost {
         }
         unsafe { _free_locale(handle) };
         true
+    }
+}
+
+/// Returns the language IDs of the user's display languages, most preferred first.
+#[cfg(windows)]
+fn display_language_ids() -> Vec<u16> {
+    const MUI_LANGUAGE_ID: u32 = 0x4;
+    let mut count = 0;
+    let mut len = 0;
+    // SAFETY: a null buffer with zero length asks only for the length.
+    unsafe { GetUserPreferredUILanguages(MUI_LANGUAGE_ID, &mut count, ptr::null_mut(), &mut len) };
+    let mut buffer = vec![0u16; len as usize];
+    // SAFETY: `buffer` holds `len` elements.
+    let ids: Vec<u16> = if len > 0
+        && unsafe {
+            GetUserPreferredUILanguages(MUI_LANGUAGE_ID, &mut count, buffer.as_mut_ptr(), &mut len)
+        } != 0
+    {
+        // NUL-terminated hexadecimal IDs, ended by an empty one.
+        buffer
+            .split(|&unit| unit == 0)
+            .take_while(|id| !id.is_empty())
+            .filter_map(|id| u16::from_str_radix(&String::from_utf16(id).ok()?, 16).ok())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    if ids.is_empty() {
+        // SAFETY: takes no arguments.
+        vec![unsafe { GetUserDefaultUILanguage() }]
+    } else {
+        ids
     }
 }
 
