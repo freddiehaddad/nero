@@ -97,6 +97,16 @@ unsafe extern "C" {
     fn c_strcoll(s1: *const std::ffi::c_char, s2: *const std::ffi::c_char) -> i32;
     #[link_name = "strerror"]
     fn c_strerror(errnum: i32) -> *mut std::ffi::c_char;
+    #[link_name = "isalnum"]
+    fn c_isalnum(c: i32) -> i32;
+}
+
+#[inline]
+pub(crate) fn is_locale_alnum(c: i32) -> bool {
+    if !(0..=u8::MAX as i32).contains(&c) {
+        return false;
+    }
+    unsafe { c_isalnum(c) != 0 }
 }
 
 #[inline]
