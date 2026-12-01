@@ -12,6 +12,8 @@ use crate::message::{semsg, smsg};
 use crate::option::set_helplang_default;
 #[cfg(target_os = "macos")]
 use crate::os::env::os_env_exists;
+#[cfg(windows)]
+use crate::os::env::os_getenv_cstr;
 use crate::os::env::{ExpandCtx, os_getenv_buf, os_setenv};
 #[cfg(unix)]
 use crate::os::shell::get_cmd_output;
@@ -33,6 +35,8 @@ pub(crate) const LC_CTYPE: i32 = if cfg!(target_os = "linux") { 0 } else { 2 };
 const LC_ALL: i32 = 0;
 #[cfg(windows)]
 const LC_COLLATE: i32 = 1;
+#[cfg(windows)]
+const LC_MONETARY: i32 = 3;
 #[cfg(windows)]
 const LC_NUMERIC: i32 = 4;
 #[cfg(windows)]
@@ -112,6 +116,7 @@ pub fn strerror(errnum: i32) -> &'static CStr {
 
 #[cfg(windows)]
 unsafe extern "system" {
+    fn GetUserDefaultLocaleName(lpLocaleName: *mut u16, cchLocaleName: i32) -> i32;
     fn MultiByteToWideChar(
         CodePage: u32,
         dwFlags: u32,
@@ -787,6 +792,139 @@ fn get_locale_val(what: i32) -> Option<&'static CStr> {
     }
 }
 
+#[cfg(windows)]
+#[derive(Debug)]
+enum WindowsLocaleError {
+    DefaultLocaleUnavailable,
+    InvalidDefaultLocale,
+    SetLocale {
+        category: &'static str,
+        locale: CString,
+    },
+}
+
+#[cfg(windows)]
+impl std::fmt::Display for WindowsLocaleError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::DefaultLocaleUnavailable => write!(f, "GetUserDefaultLocaleName failed"),
+            Self::InvalidDefaultLocale => write!(f, "Windows returned an invalid locale name"),
+            Self::SetLocale { category, locale } => write!(
+                f,
+                "setlocale failed for {category} locale {:?}",
+                locale.to_string_lossy()
+            ),
+        }
+    }
+}
+
+#[cfg(windows)]
+fn windows_user_locale_name() -> Result<CString, WindowsLocaleError> {
+    const LOCALE_NAME_MAX_LENGTH: usize = 85;
+
+    let mut buffer = [0u16; LOCALE_NAME_MAX_LENGTH];
+    let length = unsafe { GetUserDefaultLocaleName(buffer.as_mut_ptr(), buffer.len() as i32) };
+    let length =
+        usize::try_from(length).map_err(|_| WindowsLocaleError::DefaultLocaleUnavailable)?;
+    if length < 2 || length > buffer.len() || buffer[length - 1] != 0 {
+        return Err(WindowsLocaleError::InvalidDefaultLocale);
+    }
+
+    let locale = String::from_utf16(&buffer[..length - 1])
+        .map_err(|_| WindowsLocaleError::InvalidDefaultLocale)?;
+    CString::new(locale.replace('-', "_")).map_err(|_| WindowsLocaleError::InvalidDefaultLocale)
+}
+
+#[cfg(windows)]
+fn normalize_windows_locale(locale: &CStr) -> CString {
+    let bytes = locale.to_bytes();
+    if bytes == b"POSIX" || bytes.starts_with(b"C.") {
+        return c"C".to_owned();
+    }
+
+    let codeset_start = bytes
+        .iter()
+        .position(|&byte| matches!(byte, b'.' | b'@'))
+        .unwrap_or(bytes.len());
+    let normalized = bytes
+        .iter()
+        .enumerate()
+        .map(|(index, &byte)| {
+            if index < codeset_start && byte == b'-' {
+                b'_'
+            } else {
+                byte
+            }
+        })
+        .collect::<Vec<_>>();
+    CString::new(normalized).expect("locale names from C strings cannot contain NUL")
+}
+
+#[cfg(windows)]
+fn windows_env_locale(name: &CStr) -> Option<CString> {
+    os_getenv_cstr(name)
+}
+
+#[cfg(windows)]
+fn set_windows_locale(
+    category: i32,
+    category_name: &'static str,
+    locale: &CStr,
+) -> Result<(), WindowsLocaleError> {
+    let locale = normalize_windows_locale(locale);
+    if unsafe { setlocale(category, locale.as_ptr().cast()) }.is_null() {
+        return Err(WindowsLocaleError::SetLocale {
+            category: category_name,
+            locale,
+        });
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn initialize_windows_locale() -> Result<(), WindowsLocaleError> {
+    let original = get_locale_val(LC_ALL).map(CStr::to_owned);
+    let result = (|| {
+        let all = windows_env_locale(c"LC_ALL");
+        let lang = windows_env_locale(c"LANG")
+            .filter(|locale| !locale.to_bytes().first().is_some_and(u8::is_ascii_digit));
+
+        let base_locale = match all.as_deref().or(lang.as_deref()) {
+            Some(locale) => locale.to_owned(),
+            None => windows_user_locale_name()?,
+        };
+        set_windows_locale(LC_ALL, "LC_ALL", &base_locale)?;
+
+        if all.is_none() {
+            for (category, category_name, env_name) in [
+                (LC_CTYPE, "LC_CTYPE", c"LC_CTYPE"),
+                (LC_COLLATE, "LC_COLLATE", c"LC_COLLATE"),
+                (LC_MONETARY, "LC_MONETARY", c"LC_MONETARY"),
+                (LC_TIME, "LC_TIME", c"LC_TIME"),
+            ] {
+                let category_locale = windows_env_locale(env_name);
+                if let Some(locale) = category_locale.as_deref() {
+                    set_windows_locale(category, category_name, locale)?;
+                }
+            }
+        }
+
+        set_windows_locale(LC_NUMERIC, "LC_NUMERIC", c"C")
+    })();
+
+    if let Err(error) = result {
+        let restored = original
+            .as_deref()
+            .is_some_and(|locale| !unsafe { setlocale(LC_ALL, locale.as_ptr().cast()) }.is_null());
+        if !restored {
+            eprintln!("Failed to restore the previous locale after initialization failed");
+        }
+        return Err(error);
+    }
+
+    Ok(())
+}
+
 #[inline]
 fn is_valid_mess_lang(lang: Option<&CStr>) -> bool {
     let Some(lang) = lang else {
@@ -798,46 +936,44 @@ fn is_valid_mess_lang(lang: Option<&CStr>) -> bool {
 }
 
 /// Obtain the current messages language. Used to set the default for `'helplang'`.
-pub fn get_mess_lang() -> Option<&'static CStr> {
-    #[cfg(not(windows))]
-    let p = get_locale_val(LC_MESSAGES);
-    #[cfg(windows)]
-    let p = get_locale_val(LC_COLLATE);
-
-    p.filter(|&s| is_valid_mess_lang(Some(s)))
+pub fn get_mess_lang() -> Option<CString> {
+    get_mess_env().filter(|s| is_valid_mess_lang(Some(s)))
 }
 
-fn get_mess_env(
-    #[cfg_attr(not(windows), allow(unused_variables))] buf: &mut [u8; 64],
-) -> Option<&CStr> {
+fn get_mess_env() -> Option<CString> {
     #[cfg(not(windows))]
     {
-        get_locale_val(LC_MESSAGES)
+        get_locale_val(LC_MESSAGES).map(CStr::to_owned)
     }
     #[cfg(windows)]
     {
-        if os_getenv_buf(c"LC_ALL", buf).is_some() || os_getenv_buf(c"LC_MESSAGES", buf).is_some() {
-            return Some(crate::memory::bytes_as_cstr(buf));
-        }
-        let mut p = os_getenv_buf(c"LANG", buf);
-        if p.is_some_and(|s| s.to_bytes().first().is_some_and(u8::is_ascii_digit)) {
-            p = None;
-        }
-        let Some(p) = p else {
-            return get_locale_val(LC_CTYPE);
+        let locale = windows_env_locale(c"LC_ALL")
+            .or_else(|| windows_env_locale(c"LC_MESSAGES"))
+            .or_else(|| {
+                windows_env_locale(c"LANG")
+                    .filter(|locale| !locale.to_bytes().first().is_some_and(u8::is_ascii_digit))
+            });
+        let locale = match locale {
+            Some(locale) => locale,
+            None => match windows_user_locale_name() {
+                Ok(locale) => locale,
+                Err(error) => {
+                    eprintln!("Failed to determine the Windows user locale: {error}");
+                    return None;
+                }
+            },
         };
-        Some(p)
+        Some(locale)
     }
 }
 
 /// Set the `v:lang`, `v:lc_time`, `v:collate`, and `v:ctype` variables.
 pub fn set_lang_var() {
-    let mut buf = [0u8; 64];
     let mut loc = get_locale_val(LC_CTYPE);
     set_vim_var_string(VV_CTYPE, loc, -1);
 
-    loc = get_mess_env(&mut buf);
-    set_vim_var_string(VV_LANG, loc, -1);
+    let mess_lang = get_mess_env();
+    set_vim_var_string(VV_LANG, mess_lang.as_deref(), -1);
 
     loc = get_locale_val(LC_TIME);
     set_vim_var_string(VV_LC_TIME, loc, -1);
@@ -848,8 +984,15 @@ pub fn set_lang_var() {
 
 /// Setup to use the current locale.
 pub fn init_locale() {
-    let _ = unsafe { setlocale(LC_ALL, c"".as_ptr().cast()) };
-    let _ = unsafe { setlocale(LC_NUMERIC, c"C".as_ptr().cast()) };
+    #[cfg(windows)]
+    if let Err(error) = initialize_windows_locale() {
+        eprintln!("Failed to initialize locale: {error}");
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = unsafe { setlocale(LC_ALL, c"".as_ptr().cast()) };
+        let _ = unsafe { setlocale(LC_NUMERIC, c"C".as_ptr().cast()) };
+    }
 
     let mut localepath = [0u8; MAXPATHL];
     crate::memory::copy_bytes_to_c_buf(&mut localepath, get_vim_var_str(VV_PROGPATH).to_bytes());
@@ -904,15 +1047,19 @@ pub fn ex_language(eap: &mut Exarg) {
     }
 
     if name.is_empty() {
-        let mut mess_buf = [0u8; 64];
         let p_val = if what == VIM_LC_MESSAGES {
-            get_mess_env(&mut mess_buf)
+            get_mess_env()
         } else {
-            get_locale_val(what)
+            get_locale_val(what).map(CStr::to_owned)
         }
         .filter(|s| !s.is_empty())
-        .unwrap_or(c"Unknown");
-        let _ = smsg!(0, gettext(c"Current %slanguage: \"%s\""), whatstr, p_val,);
+        .unwrap_or_else(|| c"Unknown".to_owned());
+        let _ = smsg!(
+            0,
+            gettext(c"Current %slanguage: \"%s\""),
+            whatstr,
+            p_val.as_c_str(),
+        );
     } else {
         #[cfg(windows)]
         let loc = if what == VIM_LC_MESSAGES {
