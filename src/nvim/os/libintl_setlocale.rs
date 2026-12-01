@@ -55,6 +55,8 @@ pub(crate) trait Host {
     fn setlocale(&mut self, category: CrtCategory, locale: Option<&[u8]>) -> Option<Vec<u8>>;
     fn getenv(&self, name: &CStr) -> Option<Vec<u8>>;
     fn default_locale_name(&self) -> Vec<u8>;
+    /// Reports whether the C runtime supports `locale`, without setting it.
+    fn locale_exists(&self, locale: &[u8]) -> bool;
 }
 
 const MESSAGES_LOCALE_CAPACITY: usize = 64;
@@ -168,67 +170,73 @@ impl<H: Host> Libintl<H> {
     }
 
     fn setlocale_unixlike(&mut self, category: CrtCategory, locale: &[u8]) -> Option<Vec<u8>> {
-        let locale = if locale == b"POSIX" {
-            &b"C"[..]
-        } else {
-            locale
-        };
-        if let Some(result) = self.host.setlocale(category, Some(locale)) {
-            return Some(result);
-        }
-        if locale.len() >= 64 {
-            return None;
-        }
-
-        let without_codeset = remove_codeset(locale);
-        if without_codeset != locale
-            && let Some(result) = self.host.setlocale(category, Some(&without_codeset))
-        {
-            return Some(result);
-        }
-
-        let language_range = table_range(LANGUAGE_TABLE, &without_codeset);
-        for (_, name) in &LANGUAGE_TABLE[language_range.clone()] {
-            if let Some(result) = self.host.setlocale(category, Some(name.as_bytes())) {
-                return Some(result);
-            }
-        }
-
-        let underscore = without_codeset.iter().position(|&byte| byte == b'_')?;
-        let territory_start = underscore + 1;
-        let territory_end = without_codeset[territory_start..]
-            .iter()
-            .position(|&byte| byte == b'@')
-            .map_or(without_codeset.len(), |offset| territory_start + offset);
-        let mut language = without_codeset[..underscore].to_vec();
-        language.extend_from_slice(&without_codeset[territory_end..]);
-        let country = &without_codeset[territory_start..territory_end];
-
-        let language_range = table_range(LANGUAGE_TABLE, &language);
-        if language_range.is_empty() {
-            return None;
-        }
-
-        let country_range = table_range(COUNTRY_TABLE, country);
-        for (_, language_name) in &LANGUAGE_TABLE[language_range.clone()] {
-            for (_, country_name) in &COUNTRY_TABLE[country_range.clone()] {
-                let candidate = format!("{language_name}_{country_name}");
-                if let Some(result) = self.host.setlocale(category, Some(candidate.as_bytes())) {
-                    return Some(result);
-                }
-            }
-        }
-
-        for (_, language_name) in &LANGUAGE_TABLE[language_range] {
-            if let Some(result) = self
-                .host
-                .setlocale(category, Some(language_name.as_bytes()))
-            {
-                return Some(result);
-            }
-        }
-        None
+        find_locale(locale, |name| self.host.setlocale(category, Some(name)))
     }
+
+    /// Reports whether [`Self::setlocale`] would accept `locale` for a C runtime category,
+    /// without setting it.
+    pub(crate) fn locale_exists(&self, locale: &[u8]) -> bool {
+        find_locale(locale, |name| self.host.locale_exists(name).then_some(())).is_some()
+    }
+}
+
+/// Returns the first result of `try_name` for `locale` and the C runtime names that gettext's
+/// `setlocale_unixlike()` derives from it, tried in its order.
+fn find_locale<T>(locale: &[u8], mut try_name: impl FnMut(&[u8]) -> Option<T>) -> Option<T> {
+    let locale = if locale == b"POSIX" {
+        &b"C"[..]
+    } else {
+        locale
+    };
+    if let Some(result) = try_name(locale) {
+        return Some(result);
+    }
+    if locale.len() >= 64 {
+        return None;
+    }
+
+    let without_codeset = remove_codeset(locale);
+    if without_codeset != locale
+        && let Some(result) = try_name(&without_codeset)
+    {
+        return Some(result);
+    }
+
+    let language_range = table_range(LANGUAGE_TABLE, &without_codeset);
+    for (_, name) in &LANGUAGE_TABLE[language_range.clone()] {
+        if let Some(result) = try_name(name.as_bytes()) {
+            return Some(result);
+        }
+    }
+
+    let underscore = without_codeset.iter().position(|&byte| byte == b'_')?;
+    let territory_start = underscore + 1;
+    let territory_end = without_codeset[territory_start..]
+        .iter()
+        .position(|&byte| byte == b'@')
+        .map_or(without_codeset.len(), |offset| territory_start + offset);
+    let mut language = without_codeset[..underscore].to_vec();
+    language.extend_from_slice(&without_codeset[territory_end..]);
+    let country = &without_codeset[territory_start..territory_end];
+
+    let language_range = table_range(LANGUAGE_TABLE, &language);
+    if language_range.is_empty() {
+        return None;
+    }
+
+    let country_range = table_range(COUNTRY_TABLE, country);
+    for (_, language_name) in &LANGUAGE_TABLE[language_range.clone()] {
+        for (_, country_name) in &COUNTRY_TABLE[country_range.clone()] {
+            let candidate = format!("{language_name}_{country_name}");
+            if let Some(result) = try_name(candidate.as_bytes()) {
+                return Some(result);
+            }
+        }
+    }
+
+    LANGUAGE_TABLE[language_range]
+        .iter()
+        .find_map(|(_, language_name)| try_name(language_name.as_bytes()))
 }
 
 fn remove_codeset(locale: &[u8]) -> Vec<u8> {
@@ -351,6 +359,12 @@ mod tests {
 
         fn default_locale_name(&self) -> Vec<u8> {
             self.default.clone()
+        }
+
+        fn locale_exists(&self, locale: &[u8]) -> bool {
+            self.accepted
+                .as_ref()
+                .is_none_or(|accepted| accepted.contains(locale))
         }
     }
 
@@ -496,6 +510,25 @@ mod tests {
         assert_eq!(
             locale.setlocale_unixlike(CrtCategory::Ctype, b"sr@cyrillic"),
             Some(b"SRB".to_vec())
+        );
+    }
+
+    #[test]
+    fn locale_exists_tries_gettext_names_without_setting_the_locale() {
+        let mut host = FakeHost::new();
+        host.accepted = Some([b"German_Germany".to_vec()].into_iter().collect());
+        let locale = Libintl::new(host);
+
+        assert!(locale.locale_exists(b"de_DE.UTF-8"));
+        assert!(!locale.locale_exists(b"xx_YY"));
+        assert!(locale.host.attempts.is_empty());
+        assert_eq!(
+            locale
+                .host
+                .locales
+                .get(&CrtCategory::All)
+                .map(Vec::as_slice),
+            Some(b"C".as_slice())
         );
     }
 

@@ -318,6 +318,34 @@ describe('message translations', function()
     eq('Nero test message', translate('Nero test message'))
   end)
 
+  it('follows changes to the locale variables', function()
+    install_catalogs()
+    if not check_translations() then
+      return
+    end
+    start({ LANG = 'C', LANGUAGE = 'de' })
+    eq('Nero test message', translate('Nero test message'))
+    command(("let $LANG = '%s'"):format(installed_locale))
+    eq('Nero-Testnachricht', translate('Nero test message'))
+    command("let $LC_ALL = 'C'")
+    eq('Nero test message', translate('Nero test message'))
+    command("let $LC_ALL = ''")
+    eq('Nero-Testnachricht', translate('Nero test message'))
+    command("let $LC_MESSAGES = 'nero_LOCALE_THAT_DOES_NOT_EXIST'")
+    eq('Nero test message', translate('Nero test message'))
+    command(('language messages %s'):format(installed_locale))
+    eq('Nero-Testnachricht', translate('Nero test message'))
+    command('language time C')
+    eq('Nero-Testnachricht', translate('Nero test message'))
+
+    start({
+      LC_MESSAGES = 'nero_LOCALE_THAT_DOES_NOT_EXIST',
+      LANG = installed_locale,
+      LANGUAGE = 'de',
+    })
+    eq('Nero test message', translate('Nero test message'))
+  end)
+
   it('stops at a C entry in LANGUAGE', function()
     install_catalogs()
     if not check_translations() then

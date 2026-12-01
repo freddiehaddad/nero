@@ -66,6 +66,19 @@ const LC_TIME: i32 = 5;
 #[cfg(not(any(windows, target_os = "linux")))]
 const LC_MESSAGES: i32 = 6;
 
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+const LC_MESSAGES_MASK: i32 = 1 << 2;
+#[cfg(any(target_os = "openbsd", target_os = "netbsd"))]
+const LC_MESSAGES_MASK: i32 = 1 << LC_MESSAGES;
+#[cfg(not(any(
+    windows,
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "openbsd",
+    target_os = "netbsd"
+)))]
+const LC_MESSAGES_MASK: i32 = 1 << 5;
+
 #[cfg(windows)]
 #[allow(non_camel_case_types)]
 type wint_t = u16;
@@ -85,6 +98,19 @@ unsafe extern "C" {
 
     #[cfg(unix)]
     pub(crate) fn nl_langinfo(item: i32) -> *mut u8;
+
+    #[cfg(not(windows))]
+    fn newlocale(
+        category_mask: i32,
+        locale: *const std::ffi::c_char,
+        base: *mut std::ffi::c_void,
+    ) -> *mut std::ffi::c_void;
+    #[cfg(not(windows))]
+    fn freelocale(locale: *mut std::ffi::c_void);
+    #[cfg(windows)]
+    fn _create_locale(category: i32, locale: *const std::ffi::c_char) -> *mut std::ffi::c_void;
+    #[cfg(windows)]
+    fn _free_locale(locale: *mut std::ffi::c_void);
 
     fn towupper(wc: wint_t) -> wint_t;
     fn towlower(wc: wint_t) -> wint_t;
@@ -277,8 +303,11 @@ struct LangModuleState {
     catalogs: std::cell::RefCell<Vec<std::rc::Rc<MoCatalog>>>,
     active_catalogs: std::cell::RefCell<Vec<usize>>,
     catalog_valid: std::cell::Cell<bool>,
-    /// `$LANGUAGE` when the active catalogs were selected, empty when unset.
-    catalog_language: std::cell::RefCell<Vec<u8>>,
+    /// The variables when the active catalogs were selected.
+    catalog_env: std::cell::RefCell<MessageEnv>,
+    /// [`messages_locale_env()`] when the process locale was last set, `None` until
+    /// [`init_locale()`]. While the variables keep this value, messages use the process locale.
+    process_locale_env: std::cell::RefCell<Option<Vec<u8>>>,
 }
 
 impl LangModuleState {
@@ -294,9 +323,56 @@ impl LangModuleState {
             catalogs: std::cell::RefCell::new(Vec::new()),
             active_catalogs: std::cell::RefCell::new(Vec::new()),
             catalog_valid: std::cell::Cell::new(false),
-            catalog_language: std::cell::RefCell::new(Vec::new()),
+            catalog_env: std::cell::RefCell::new(MessageEnv {
+                language: Vec::new(),
+                locale: Vec::new(),
+            }),
+            process_locale_env: std::cell::RefCell::new(None),
         }
     }
+
+    /// Records the variables that name the process locale just set.
+    fn set_process_locale_env(&self) {
+        self.process_locale_env.replace(Some(messages_locale_env()));
+    }
+
+    /// Reports whether messages use the process locale, given the current
+    /// [`messages_locale_env()`].
+    fn follows_process_locale(&self, locale_env: &[u8]) -> bool {
+        self.process_locale_env
+            .borrow()
+            .as_deref()
+            .is_none_or(|process| process == locale_env)
+    }
+
+    /// Reports whether `locale` names a locale the system supports.
+    fn locale_exists(&self, locale: &str) -> bool {
+        #[cfg(windows)]
+        {
+            self.libintl.borrow().locale_exists(locale.as_bytes())
+        }
+        #[cfg(not(windows))]
+        {
+            let Ok(locale) = CString::new(locale) else {
+                return false;
+            };
+            let handle = unsafe { newlocale(LC_MESSAGES_MASK, locale.as_ptr(), ptr::null_mut()) };
+            if handle.is_null() {
+                return false;
+            }
+            unsafe { freelocale(handle) };
+            true
+        }
+    }
+}
+
+/// The environment variables that choose the message catalogs.
+#[derive(PartialEq)]
+struct MessageEnv {
+    /// `$LANGUAGE`, empty when unset.
+    language: Vec<u8>,
+    /// [`messages_locale_env()`].
+    locale: Vec<u8>,
 }
 
 std::thread_local! {
@@ -662,23 +738,52 @@ fn env_value(name: &CStr) -> Vec<u8> {
     }
 }
 
-fn current_message_locales(language: &[u8]) -> Vec<String> {
-    let Some(locale) = get_mess_env().and_then(|value| value.into_string().ok()) else {
-        return Vec::new();
+/// Returns the first nonempty value of `$LC_ALL`, `$LC_MESSAGES` and `$LANG`, which name the
+/// messages locale, or an empty vector when none is set.
+fn messages_locale_env() -> Vec<u8> {
+    [c"LC_ALL", c"LC_MESSAGES", c"LANG"]
+        .into_iter()
+        .map(env_value)
+        .find(|value| !value.is_empty())
+        .unwrap_or_default()
+}
+
+/// Returns the messages locale and whether it is known to exist: the process locale while the
+/// variables keep the value they had when it was set, otherwise the locale they name.
+fn message_locale(st: &LangModuleState, locale_env: &[u8]) -> Option<(String, bool)> {
+    if st.follows_process_locale(locale_env) {
+        let locale = get_mess_env()?.into_string().ok()?;
+        // On Windows, gettext's setlocale() does not check the messages locale.
+        return Some((locale, cfg!(not(windows))));
+    }
+    let locale = if locale_env.is_empty() {
+        #[cfg(windows)]
+        let locale = SystemHost.default_locale_name();
+        #[cfg(not(windows))]
+        let locale = b"C".to_vec();
+        locale
+    } else {
+        locale_env.to_vec()
     };
-    message_locale_candidates(&locale, std::str::from_utf8(language).ok())
+    Some((String::from_utf8(locale).ok()?, false))
 }
 
 fn ensure_catalogs_loaded(st: &LangModuleState) {
-    // gettext reads $LANGUAGE on every call, so a change applies at once.
-    let language = env_value(c"LANGUAGE");
-    if st.catalog_valid.get() && *st.catalog_language.borrow() == language {
+    // Like $LANGUAGE for gettext, a change to the variables applies at once.
+    let env = MessageEnv {
+        language: env_value(c"LANGUAGE"),
+        locale: messages_locale_env(),
+    };
+    if st.catalog_valid.get() && *st.catalog_env.borrow() == env {
         return;
     }
     st.catalog_valid.set(true);
     st.active_catalogs.borrow_mut().clear();
-    let candidates = current_message_locales(&language);
-    st.catalog_language.replace(language);
+    let locale = message_locale(st, &env.locale);
+    let candidates = locale.as_ref().map_or_else(Vec::new, |(locale, _)| {
+        message_locale_candidates(locale, std::str::from_utf8(&env.language).ok())
+    });
+    st.catalog_env.replace(env);
     if candidates.is_empty() {
         return;
     }
@@ -715,6 +820,15 @@ fn ensure_catalogs_loaded(st: &LangModuleState) {
         {
             active_catalogs.push(idx);
         }
+    }
+
+    // As when the locale cannot be set at startup, a missing locale leaves messages
+    // untranslated. Checked only when a catalog would be used, since the check can be slow.
+    if let Some((locale, false)) = &locale
+        && !active_catalogs.is_empty()
+        && !st.locale_exists(locale)
+    {
+        active_catalogs.clear();
     }
 }
 
@@ -849,6 +963,18 @@ impl LocaleHost for SystemHost {
             .as_bytes()
             .to_vec()
     }
+
+    fn locale_exists(&self, locale: &[u8]) -> bool {
+        let Ok(locale) = CString::new(locale) else {
+            return false;
+        };
+        let handle = unsafe { _create_locale(LC_ALL, locale.as_ptr()) };
+        if handle.is_null() {
+            return false;
+        }
+        unsafe { _free_locale(handle) };
+        true
+    }
 }
 
 #[cfg(windows)]
@@ -953,6 +1079,7 @@ pub fn set_lang_var() {
 /// Setup to use the current locale.
 pub fn init_locale() {
     let _ = set_locale(LanguageScope::All, c"");
+    LANG_STATE.with(LangModuleState::set_process_locale_env);
 
     let mut localepath = [0u8; MAXPATHL];
     crate::memory::copy_bytes_to_c_buf(&mut localepath, get_vim_var_str(VV_PROGPATH).to_bytes());
@@ -1020,6 +1147,8 @@ pub fn ex_language(eap: &mut Exarg) {
         if !set_locale(what, name.as_cstr()) {
             let _ = semsg!(gettext(c"E197: Cannot set language to \"%s\""), name,);
         } else {
+            let follows_process =
+                LANG_STATE.with(|st| st.follows_process_locale(&messages_locale_env()));
             LANG_STATE.with(|st| st.catalog_valid.set(false));
             let _ = os_setenv(c"LC_ALL", c"", 1);
 
@@ -1034,6 +1163,11 @@ pub fn ex_language(eap: &mut Exarg) {
                     let _ = os_setenv(c"LC_MESSAGES", name.as_cstr(), 1);
                     set_helplang_default(name.as_opt_cstr());
                 }
+            }
+            // `:language` for another category clears $LC_ALL but keeps the messages locale, so
+            // messages keep following the process locale or the changed variables.
+            if follows_process || matches!(what, LanguageScope::All | LanguageScope::Messages) {
+                LANG_STATE.with(LangModuleState::set_process_locale_env);
             }
 
             set_lang_var();
