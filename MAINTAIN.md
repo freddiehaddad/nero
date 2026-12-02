@@ -89,6 +89,7 @@ Nero fixes an upstream bug only with the maintainer's approval (see [AGENTS.md](
 
 | Nero | Upstream | Code | Regression test | Upstream report |
 |---|---|---|---|---|
+| At a substitute confirmation prompt, scrolling or an unrecognized key keeps the cursor on the pending match. | Reapplies the length change from earlier replacements each time the prompt redraws, drifting away from the match. | `ex_cmds.rs`: `do_sub()` | `keeps the substitute confirmation cursor on the pending match` | Not reported |
 | Fuzzy `:vimgrep` results use byte columns and `g` resumes after the whole match. | Treats character positions as bytes and can list the same match twice. | `fuzzy.rs`: `FuzzyEnv::vimgrep_span()`; `quickfix.rs`: `vgr_match_buflines()` | `:vimgrep /f reports byte columns and resumes after each match` | Not reported |
 | Python-backed `msgpack#strptime()` converts local epoch times on Windows. | Treats them as UTC when `datetime.timestamp()` rejects a pre-1970 local date. | `runtime/autoload/msgpack.vim` | `round-trips MessagePack timestamps near the epoch in a western timezone` | Not reported |
 | Streaming MessagePack restores token state when the parser grows. | Rewinds the input without restoring token state, corrupting nested strings and extensions. | `mpack/object.rs`: `mpack_parse()` | `preserves streamed tokens when the unpacker grows` | Not reported |
