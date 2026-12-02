@@ -1605,7 +1605,14 @@ pub fn op_insert(oap: &mut Oparg, count1: i32) {
 
     let t1 = oap.start;
     let start_insert = curwin().w_cursor.get();
+    let buf = curbuf();
     edit(i32::from(NUL), false, count1);
+
+    // An InsertLeave autocommand can make another buffer current. The
+    // selection is not in it.
+    if curbuf() != buf {
+        return;
+    }
 
     if t1.lnum == curbuf().b_op_start_orig.get().lnum && lt(curbuf().b_op_start_orig.get(), t1) {
         oap.start = curbuf().b_op_start_orig.get();
@@ -1760,9 +1767,16 @@ pub fn op_change(oap: &mut Oparg) -> i32 {
     let save_finish_op = edit_state().finish_op.get();
     edit_state().finish_op.set(false);
 
+    let buf = curbuf();
     let retval = i32::from(edit(i32::from(NUL), false, 1));
 
     edit_state().finish_op.set(save_finish_op);
+
+    // An InsertLeave autocommand can make another buffer current. Neither
+    // the selection nor the changed text is in it.
+    if curbuf() != buf {
+        return retval;
+    }
 
     if oap.motion_type == MT_BLOCK_WISE
         && oap.start.lnum != oap.end.lnum
@@ -3948,11 +3962,16 @@ pub fn do_pending_operator(cap: &mut Cmdarg, old_col: i32, gui_yank: bool) {
                         v_ins,
                         oap.motion_type == MT_BLOCK_WISE,
                     );
+                    let buf = curbuf();
                     op_insert(oap, cap.count1);
                     atom_ins_end(&mut session, false);
 
                     reset_lbr();
-                    auto_format(false, true);
+                    // Insert mode can end in another buffer, which has no
+                    // inserted text to format.
+                    if curbuf() == buf {
+                        auto_format(false, true);
+                    }
 
                     if edit_state().restart_edit.get() == 0 {
                         edit_state().restart_edit.set(restart_edit_save);
