@@ -2803,12 +2803,55 @@ fn is_string_item(si: &ListSortItem) -> bool {
 /// or ignoring ASCII case for 'i' and 1.
 fn compare_text_bytes(a: &[u8], b: &[u8], ignore_case: bool) -> std::cmp::Ordering {
     if ignore_case {
-        a.iter()
-            .map(u8::to_ascii_lowercase)
-            .cmp(b.iter().map(u8::to_ascii_lowercase))
+        compare_text_ignoring_case(a, b)
     } else {
         a.cmp(b)
     }
+}
+
+/// Orders text bytewise after folding ASCII letters to lowercase.
+fn compare_text_ignoring_case(a: &[u8], b: &[u8]) -> std::cmp::Ordering {
+    #[inline(always)]
+    fn block_order(x: &[u8; 16], y: &[u8; 16]) -> Option<std::cmp::Ordering> {
+        let x = x.map(|c| c.to_ascii_lowercase());
+        let y = y.map(|c| c.to_ascii_lowercase());
+        (x != y).then(|| x.cmp(&y))
+    }
+    // Packs the first and last N bytes of text at most 2N bytes long. Blocks
+    // packed from texts of equal length order like the texts: bytes repeated
+    // where the halves overlap are compared after their first copies.
+    #[inline(always)]
+    fn ends<const N: usize>(text: &[u8]) -> Option<[u8; 16]> {
+        let mut block = [0; 16];
+        block[..N].copy_from_slice(text.first_chunk::<N>()?);
+        block[N..2 * N].copy_from_slice(text.last_chunk::<N>()?);
+        Some(block)
+    }
+    let common = a.len().min(b.len());
+    let (a_part, b_part) = (&a[..common], &b[..common]);
+    let order = if let (Some(a_end), Some(b_end)) = (a_part.last_chunk(), b_part.last_chunk()) {
+        // Compare sixteen bytes at a time, then the sixteen ending where the
+        // shorter text does. They may overlap bytes already found equal, so
+        // their first difference is still the first one in the text.
+        let (a_blocks, _) = a_part.as_chunks();
+        let (b_blocks, _) = b_part.as_chunks();
+        a_blocks
+            .iter()
+            .zip(b_blocks)
+            .find_map(|(x, y)| block_order(x, y))
+            .or_else(|| block_order(a_end, b_end))
+    } else if let (Some(x), Some(y)) = (ends::<8>(a_part), ends::<8>(b_part)) {
+        block_order(&x, &y)
+    } else if let (Some(x), Some(y)) = (ends::<4>(a_part), ends::<4>(b_part)) {
+        block_order(&x, &y)
+    } else {
+        a_part
+            .iter()
+            .zip(b_part)
+            .map(|(x, y)| x.to_ascii_lowercase().cmp(&y.to_ascii_lowercase()))
+            .find(|order| order.is_ne())
+    };
+    order.unwrap_or_else(|| a.len().cmp(&b.len()))
 }
 
 /// Compares two strings in place, or returns `None` if either item is not a
@@ -3101,11 +3144,10 @@ fn do_sort(l: &TvList, info: &mut Sortinfo) {
             sort_text_items(l, &ptrs, TvValue::string_cstr_or_empty, |a, b| {
                 strcoll(a, b).cmp(&0)
             })
+        } else if info.item_compare_ic {
+            sort_text_items(l, &ptrs, TvValue::string_bytes, compare_text_ignoring_case)
         } else {
-            let ignore_case = info.item_compare_ic;
-            sort_text_items(l, &ptrs, TvValue::string_bytes, |a, b| {
-                compare_text_bytes(a, b, ignore_case)
-            })
+            sort_text_items(l, &ptrs, TvValue::string_bytes, <[u8]>::cmp)
         };
         if sorted {
             return;
@@ -6365,5 +6407,55 @@ mod tests {
         let (allocations, result) = run(false, None, &pairs);
         assert_eq!(result, sorted, "uniq()");
         assert!(allocations < n, "uniq() made {allocations} allocations");
+    }
+
+    #[test]
+    fn compare_text_bytes_folds_only_ascii_letters() {
+        let folded = |a: &[u8], b: &[u8]| {
+            a.iter()
+                .map(u8::to_ascii_lowercase)
+                .cmp(b.iter().map(u8::to_ascii_lowercase))
+        };
+        // Letters, the bytes beside 'A'-'Z' and 'a'-'z', and bytes above
+        // ASCII, some with a letter in their low seven bits.
+        let alphabet = b"@AMZ[`amz{_0\x80\xc1\xda\xe1";
+        let mut seed = 259_u32;
+        let mut next = |n: usize| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (seed >> 16) as usize % n
+        };
+        // Each family shares one text up to case changes, one replaced byte
+        // and truncation, so texts of every length class are compared and
+        // the first difference falls in any block, including blocks that
+        // overlap.
+        let mut texts: Vec<Vec<u8>> = Vec::new();
+        for len in 0..=50 {
+            let base: Vec<u8> = (0..len).map(|_| alphabet[next(alphabet.len())]).collect();
+            for _ in 0..8 {
+                let mut text = base.clone();
+                for c in &mut text {
+                    match next(3) {
+                        0 => c.make_ascii_uppercase(),
+                        1 => c.make_ascii_lowercase(),
+                        _ => {}
+                    }
+                }
+                if !text.is_empty() && next(2) == 0 {
+                    let at = next(text.len());
+                    text[at] = alphabet[next(alphabet.len())];
+                }
+                if next(4) == 0 {
+                    text.truncate(next(text.len() + 1));
+                }
+                texts.push(text);
+            }
+            texts.push(base);
+        }
+        for a in &texts {
+            for b in &texts {
+                assert_eq!(compare_text_bytes(a, b, true), folded(a, b), "{a:?} {b:?}");
+                assert_eq!(compare_text_bytes(a, b, false), a.cmp(b), "{a:?} {b:?}");
+            }
+        }
     }
 }

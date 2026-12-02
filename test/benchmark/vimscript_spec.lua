@@ -70,25 +70,32 @@ describe('Vimscript perf', function()
   end)
 
   it('sort() on shuffled inline and heap strings', function()
-    for _, prefix in ipairs({ 'h_', 'workspace/app/src/generated/file_' }) do
-      local samples = n.exec_lua(function(p)
+    local cases = {
+      { prefix = 'h_' },
+      { prefix = 'workspace/app/src/generated/file_' },
+      { prefix = 'workspace/app/src/generated/file_', ignorecase = true },
+    }
+    for _, case in ipairs(cases) do
+      local samples = n.exec_lua(function(p, ic)
         local paths = {}
         for i = 0, 199999 do
-          paths[i + 1] = ('%s%06d'):format(p, i * 7919 % 200000)
+          local path = ('%s%06d'):format(p, i * 7919 % 200000)
+          paths[i + 1] = ic and i % 2 == 1 and path:upper() or path
         end
         vim.g.paths = paths
         local times = {}
         for i = 1, 5 do
           vim.cmd('let work = copy(g:paths)')
           local start = vim.uv.hrtime()
-          vim.cmd('call sort(work)')
+          vim.cmd(ic and "call sort(work, 'i')" or 'call sort(work)')
           times[i] = vim.uv.hrtime() - start
-          assert(vim.fn.eval('work[0]') == p .. '000000')
-          assert(vim.fn.eval('work[-1]') == p .. '199999')
+          assert(vim.fn.eval('tolower(work[0])') == p .. '000000')
+          assert(vim.fn.eval('tolower(work[-1])') == p .. '199999')
         end
         return times
-      end, prefix)
-      t.bench_report(samples, { label = ('sort: 200k %d-byte strings'):format(#prefix + 6) })
+      end, case.prefix, case.ignorecase or false)
+      local label = ('sort: 200k %d-byte strings'):format(#case.prefix + 6)
+      t.bench_report(samples, { label = case.ignorecase and label .. ", 'i'" or label })
     end
   end)
 
