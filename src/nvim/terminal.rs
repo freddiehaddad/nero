@@ -129,6 +129,7 @@ use crate::vterm::vterm::{
     vterm_get_size, vterm_new, vterm_output_set_callback, vterm_set_size, vterm_set_utf8,
 };
 use crate::window::{Winopt, may_trigger_win_scrolled_resized, win_valid};
+use std::collections::VecDeque;
 use std::ffi::CStr;
 
 use crate::arglist::ML_EMPTY;
@@ -312,7 +313,7 @@ impl Default for TermPending {
 pub struct Terminal {
     opts: TerminalOptions,
     textbuf: [u8; TEXTBUF_SIZE],
-    sb_buffer: Vec<Vec<VTermScreenCell>>,
+    sb_buffer: VecDeque<Vec<VTermScreenCell>>,
     sb_allocated: bool,
     sb_size: usize,
     sb_pending: i32,
@@ -789,7 +790,7 @@ pub fn terminal_alloc(buf: &FileBuf, mut opts: TerminalOptions) -> TermId {
     let mut term = Terminal {
         opts,
         textbuf: [0; TEXTBUF_SIZE],
-        sb_buffer: Vec::new(),
+        sb_buffer: VecDeque::new(),
         sb_allocated: false,
         sb_size: 0,
         sb_pending: 0,
@@ -2020,14 +2021,14 @@ fn term_sb_push(cells: &[VTermScreenCell], term_id: Option<&mut TermId>) -> i32 
         let c = cells.len();
         let mut sbrow = if term.sb_buffer.len() == term.sb_size {
             term.sb_deleted += 1;
-            term.sb_buffer.pop().unwrap_or_default()
+            term.sb_buffer.pop_back().expect("full nonempty scrollback")
         } else {
             Vec::with_capacity(c)
         };
 
         sbrow.clear();
         sbrow.extend_from_slice(cells);
-        term.sb_buffer.insert(0, sbrow);
+        term.sb_buffer.push_front(sbrow);
 
         if term.sb_pending < term.sb_size as i32 {
             term.sb_pending += 1;
@@ -2044,17 +2045,15 @@ fn term_sb_push(cells: &[VTermScreenCell], term_id: Option<&mut TermId>) -> i32 
 fn term_sb_pop(cells: &mut [VTermScreenCell], term_id: Option<&mut TermId>) -> i32 {
     let term_id = *term_id.unwrap();
     with_term_mut(term_id, |term| {
-        if term.sb_buffer.is_empty() {
+        let Some(sbrow) = term.sb_buffer.pop_front() else {
             return 0;
-        }
+        };
 
         if term.sb_pending > 0 {
             term.sb_pending -= 1;
         } else {
             term.old_height += 1;
         }
-
-        let sbrow = term.sb_buffer.remove(0);
 
         let cols_usize = cells.len();
         let cols_to_copy = cols_usize.min(sbrow.len());
@@ -2389,7 +2388,7 @@ fn fetch_cell(
     cell: &mut VTermScreenCell,
 ) -> bool {
     if row < 0 {
-        let sbrow = &term.sb_buffer.as_slice()[(-row - 1) as usize];
+        let sbrow = &term.sb_buffer[(-row - 1) as usize];
         if (col as usize) < sbrow.len() {
             *cell = sbrow[col as usize];
         } else {
@@ -2569,7 +2568,7 @@ fn adjust_scrollback(term: &mut Terminal, buf: &FileBuf) {
         let diff = term.sb_buffer.len() - scbk;
         for _ in 0..diff {
             ml_delete_buf(buf, 1, false);
-            term.sb_buffer.pop();
+            term.sb_buffer.pop_back();
         }
         mark_adjust_buf(
             buf,
