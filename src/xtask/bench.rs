@@ -140,8 +140,13 @@ fn sum_option_medians_ms(text: &str) -> Option<f64> {
     let section = extract_section(text, "test/benchmark/option_spec.lua")?;
     let mut sum = 0.0;
     let mut count = 0usize;
+    let mut in_read_test = false;
     for line in section.lines() {
-        if line.contains("(ms, n=20000)")
+        if line.starts_with("RUN") {
+            // The suite metric counts option updates, not read-path benchmarks.
+            in_read_test = line.contains(" option set perf reads ");
+        } else if !in_read_test
+            && line.contains("(ms, n=20000)")
             && let Some(med) = extract_after_prefix_f64(line, "median")
         {
             sum += med * 20_000.0;
@@ -1100,12 +1105,22 @@ mod tests {
         );
 
         log.push_str("-------- Running tests from test/benchmark/option_spec.lua\n");
-        for _ in 0..7 {
+        for i in 0..7 {
+            log.push_str(&format!(
+                "RUN      T{} option set perf vim.o scalar (number): \nvim.o.scrolloff = i % 10\n",
+                24 + i
+            ));
             log.push_str(
                 "  min 0.0004  q25 0.0004  median 0.0010  q75 0.0010  max 0.0100  mean 0.0010  (ms, n=20000)\n",
             );
         }
-        log.push_str("-------- 7 tests from test/benchmark/option_spec.lua (8888.00 ms total)\n");
+        log.push_str(
+            "RUN      T31 option set perf reads an option of a hidden buffer with :bcd: \nvim.bo[hidden].textwidth with :bcd\n",
+        );
+        log.push_str(
+            "  min 0.0400  q25 0.0400  median 0.0500  q75 0.0500  max 0.0900  mean 0.0500  (ms, n=20000)\n",
+        );
+        log.push_str("-------- 8 tests from test/benchmark/option_spec.lua (8888.00 ms total)\n");
 
         log.push_str("-------- Running tests from test/benchmark/screenpos_spec.lua\n");
         log.push_str(
