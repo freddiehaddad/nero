@@ -2789,24 +2789,69 @@ pub fn tv_list_remove(argvars: &mut [TypVal], rettv: &mut TypVal, arg_errmsg: &C
     }
 }
 
+/// Copies an item's value, so that a conversion that can report an error
+/// runs without the item borrowed.
+fn sort_item_value(si: &ListSortItem) -> TypVal {
+    si.item().tv().clone()
+}
+
+fn is_string_item(si: &ListSortItem) -> bool {
+    si.item().tv().var_type() == VarType::VarString
+}
+
+/// Orders text for sort() and uniq() without a compare function: bytewise,
+/// or ignoring ASCII case for 'i' and 1.
+fn compare_text_bytes(a: &[u8], b: &[u8], ignore_case: bool) -> std::cmp::Ordering {
+    if ignore_case {
+        a.iter()
+            .map(u8::to_ascii_lowercase)
+            .cmp(b.iter().map(u8::to_ascii_lowercase))
+    } else {
+        a.cmp(b)
+    }
+}
+
+/// Compares two strings in place, or returns `None` if either item is not a
+/// string.
+fn compare_string_items(
+    si1: &ListSortItem,
+    si2: &ListSortItem,
+    info: &Sortinfo,
+) -> Option<std::cmp::Ordering> {
+    let tv1 = si1.item().tv();
+    let tv2 = si2.item().tv();
+    if tv1.var_type() != VarType::VarString || tv2.var_type() != VarType::VarString {
+        return None;
+    }
+    Some(if info.item_compare_lc {
+        strcoll(
+            tv1.value.string_cstr_or_empty(),
+            tv2.value.string_cstr_or_empty(),
+        )
+        .cmp(&0)
+    } else {
+        compare_text_bytes(
+            tv1.value.string_bytes(),
+            tv2.value.string_bytes(),
+            info.item_compare_ic,
+        )
+    })
+}
+
 /// Compare functions for f_sort() and f_uniq().
 fn item_compare(si1: &ListSortItem, si2: &ListSortItem, keep_zero: bool, info: &Sortinfo) -> i32 {
-    let mut tv1_val = si1.item().tv().clone();
-    let mut tv2_val = si2.item().tv().clone();
-    let tv1 = &mut tv1_val;
-    let tv2 = &mut tv2_val;
     let mut res: i32;
 
     if info.item_compare_numbers {
         let v1 = if info.item_compare_keys_ready {
             si1.key.as_int()
         } else {
-            tv_get_number(tv1)
+            tv_get_number(&sort_item_value(si1))
         };
         let v2 = if info.item_compare_keys_ready {
             si2.key.as_int()
         } else {
-            tv_get_number(tv2)
+            tv_get_number(&sort_item_value(si2))
         };
 
         res = if v1 == v2 {
@@ -2826,12 +2871,12 @@ fn item_compare(si1: &ListSortItem, si2: &ListSortItem, keep_zero: bool, info: &
         let v1 = if info.item_compare_keys_ready {
             si1.key.as_float()
         } else {
-            tv_get_float(tv1)
+            tv_get_float(&sort_item_value(si1))
         };
         let v2 = if info.item_compare_keys_ready {
             si2.key.as_float()
         } else {
-            tv_get_float(tv2)
+            tv_get_float(&sort_item_value(si2))
         };
 
         // uniq() keeps upstream's comparison, by which NaN equals nothing.
@@ -2863,50 +2908,44 @@ fn item_compare(si1: &ListSortItem, si2: &ListSortItem, keep_zero: bool, info: &
         return res;
     }
 
-    let s1;
-    let s2;
-    let p1: &CStr = if tv1.var_type() == VarType::VarString {
-        if tv2.var_type() != VarType::VarString || info.item_compare_numeric {
+    if !info.item_compare_numeric
+        && let Some(order) = compare_string_items(si1, si2, info)
+    {
+        res = order as i32;
+    } else {
+        // A string compared with another type, or numerically, is "'", the
+        // first byte of its string() form.
+        let s1;
+        let s2;
+        let p1: &CStr = if is_string_item(si1) {
             c"'"
         } else {
-            tv1.value.string_cstr_or_empty()
-        }
-    } else {
-        s1 = encode_tv2string(tv1, None);
-        s1.as_c_str()
-    };
-    let p2: &CStr = if tv2.var_type() == VarType::VarString {
-        if tv1.var_type() != VarType::VarString || info.item_compare_numeric {
-            c"'"
-        } else {
-            tv2.value.string_cstr_or_empty()
-        }
-    } else {
-        s2 = encode_tv2string(tv2, None);
-        s2.as_c_str()
-    };
-    if !info.item_compare_numeric {
-        if info.item_compare_lc {
-            res = strcoll(p1, p2);
-        } else if info.item_compare_ic {
-            res = p1
-                .to_bytes()
-                .iter()
-                .map(u8::to_ascii_lowercase)
-                .cmp(p2.to_bytes().iter().map(u8::to_ascii_lowercase)) as i32;
-        } else {
-            res = p1.to_bytes().cmp(p2.to_bytes()) as i32;
-        }
-    } else {
-        let (n1, _) = strtod(p1);
-        let (n2, _) = strtod(p2);
-        res = if n1 == n2 {
-            0
-        } else if n1 > n2 {
-            1
-        } else {
-            -1
+            s1 = encode_tv2string(&mut sort_item_value(si1), None);
+            s1.as_c_str()
         };
+        let p2: &CStr = if is_string_item(si2) {
+            c"'"
+        } else {
+            s2 = encode_tv2string(&mut sort_item_value(si2), None);
+            s2.as_c_str()
+        };
+        if !info.item_compare_numeric {
+            res = if info.item_compare_lc {
+                strcoll(p1, p2)
+            } else {
+                compare_text_bytes(p1.to_bytes(), p2.to_bytes(), info.item_compare_ic) as i32
+            };
+        } else {
+            let (n1, _) = strtod(p1);
+            let (n2, _) = strtod(p2);
+            res = if n1 == n2 {
+                0
+            } else if n1 > n2 {
+                1
+            } else {
+                -1
+            };
+        }
     }
 
     if res == 0 && !keep_zero {
@@ -3003,6 +3042,40 @@ fn sort_compute_keys(ptrs: &mut [ListSortItem], info: &mut Sortinfo) {
     info.item_compare_keys_ready = true;
 }
 
+fn relink_sorted<'a>(list: &TvList, items: impl Iterator<Item = &'a Listitem>) {
+    list.lv_first.set(ListitemId::NULL);
+    list.lv_last.set(ListitemId::NULL);
+    list.lv_idx_item.set(ListitemId::NULL);
+    list.lv_len.set(0);
+    for item in items {
+        tv_list_append(list, item);
+    }
+}
+
+/// Sorts a list of strings by each item's text, borrowed once, in the
+/// stable order item_compare() gives. Returns false, leaving the list
+/// unchanged, if an item is not a string.
+fn sort_text_items<T: ?Sized>(
+    list: &TvList,
+    items: &[ListSortItem],
+    text: fn(&TvValue) -> &T,
+    compare: impl Fn(&T, &T) -> std::cmp::Ordering,
+) -> bool {
+    let mut keys = Vec::with_capacity(items.len());
+    for si in items {
+        let item = si.item();
+        let Ok(key) = std::cell::Ref::filter_map(item.tv(), |tv| {
+            (tv.var_type() == VarType::VarString).then(|| text(&tv.value))
+        }) else {
+            return false;
+        };
+        keys.push((key, item));
+    }
+    keys.sort_by(|(a, _), (b, _)| compare(a, b));
+    relink_sorted(list, keys.into_iter().map(|(_, item)| item));
+    true
+}
+
 fn do_sort(l: &TvList, info: &mut Sortinfo) {
     let len = tv_list_len_inline(Some(l));
     let mut ptrs = Vec::with_capacity(len.max(0) as usize);
@@ -3020,6 +3093,25 @@ fn do_sort(l: &TvList, info: &mut Sortinfo) {
 
     let use_custom = info.item_compare_func.is_some() || !info.item_compare_partial.is_null();
     if !use_custom
+        && !info.item_compare_numbers
+        && !info.item_compare_float
+        && !info.item_compare_numeric
+    {
+        let sorted = if info.item_compare_lc {
+            sort_text_items(l, &ptrs, TvValue::string_cstr_or_empty, |a, b| {
+                strcoll(a, b).cmp(&0)
+            })
+        } else {
+            let ignore_case = info.item_compare_ic;
+            sort_text_items(l, &ptrs, TvValue::string_bytes, |a, b| {
+                compare_text_bytes(a, b, ignore_case)
+            })
+        };
+        if sorted {
+            return;
+        }
+    }
+    if !use_custom
         && (info.item_compare_numbers || info.item_compare_float || info.item_compare_numeric)
     {
         sort_compute_keys(&mut ptrs, info);
@@ -3033,13 +3125,7 @@ fn do_sort(l: &TvList, info: &mut Sortinfo) {
         crate::memory::qsort_by(&mut ptrs, |a, b| item_compare2(a, b, false, info).cmp(&0));
     }
     if !info.item_compare_func_err {
-        l.lv_first.set(ListitemId::NULL);
-        l.lv_last.set(ListitemId::NULL);
-        l.lv_idx_item.set(ListitemId::NULL);
-        l.lv_len.set(0);
-        for si in &ptrs {
-            tv_list_append(l, si.item());
-        }
+        relink_sorted(l, ptrs.iter().map(ListSortItem::item));
     }
     if info.item_compare_func_err {
         emsg(tr(c"E702: Sort compare function failed"));
@@ -6228,5 +6314,56 @@ mod tests {
             tv_heap.string_cstr().unwrap().to_bytes_with_nul(),
             b"1234567890123456789012\0"
         );
+    }
+
+    #[test]
+    fn sort_and_uniq_compare_strings_without_copying_them() {
+        use std::ffi::CString;
+
+        let _editor = crate::main_init::test_editor();
+
+        // Too long for inline text, so copying one allocates.
+        let path =
+            |i: usize| CString::new(format!("workspace/app/src/generated/file_{i:06}")).unwrap();
+        let n = 1000;
+        let sorted: Vec<CString> = (0..n).map(path).collect();
+        let run = |sort: bool, flag: Option<&CStr>, input: &[CString]| {
+            let mut argvars = [const { tv_initial_value() }; 3];
+            let l = tv_list_alloc_ret(&mut argvars[0], input.len() as isize);
+            for text in input {
+                tv_list_append_string(&l, Some(text), -1);
+            }
+            if let Some(flag) = flag {
+                argvars[1].value = TvValue::from_cstr(flag);
+            }
+            let mut rettv = tv_initial_value();
+            let before = crate::alloc_count::allocations();
+            do_sort_uniq(&mut argvars, &mut rettv, sort);
+            let allocations = crate::alloc_count::allocations() - before;
+            let result: Vec<CString> = list_iter_ptr(l.first_opt())
+                .map(|li| li.tv().value.string_cstr_or_empty().to_owned())
+                .collect();
+            tv_clear(&mut rettv);
+            for tv in &mut argvars {
+                tv_clear(tv);
+            }
+            (allocations, result)
+        };
+
+        // 7919 is coprime with n, so this is a permutation.
+        let shuffled: Vec<CString> = (0..n).map(|i| path(i * 7919 % n)).collect();
+        for flag in [None, Some(c"i"), Some(c"l")] {
+            let (allocations, result) = run(true, flag, &shuffled);
+            assert_eq!(result, sorted, "sort() with {flag:?}");
+            assert!(
+                allocations < n,
+                "sort() with {flag:?} made {allocations} allocations"
+            );
+        }
+
+        let pairs: Vec<CString> = sorted.iter().flat_map(|t| [t.clone(), t.clone()]).collect();
+        let (allocations, result) = run(false, None, &pairs);
+        assert_eq!(result, sorted, "uniq()");
+        assert!(allocations < n, "uniq() made {allocations} allocations");
     }
 }

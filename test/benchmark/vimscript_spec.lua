@@ -69,6 +69,29 @@ describe('Vimscript perf', function()
     )
   end)
 
+  it('sort() on shuffled inline and heap strings', function()
+    for _, prefix in ipairs({ 'h_', 'workspace/app/src/generated/file_' }) do
+      local samples = n.exec_lua(function(p)
+        local paths = {}
+        for i = 0, 199999 do
+          paths[i + 1] = ('%s%06d'):format(p, i * 7919 % 200000)
+        end
+        vim.g.paths = paths
+        local times = {}
+        for i = 1, 5 do
+          vim.cmd('let work = copy(g:paths)')
+          local start = vim.uv.hrtime()
+          vim.cmd('call sort(work)')
+          times[i] = vim.uv.hrtime() - start
+          assert(vim.fn.eval('work[0]') == p .. '000000')
+          assert(vim.fn.eval('work[-1]') == p .. '199999')
+        end
+        return times
+      end, prefix)
+      t.bench_report(samples, { label = ('sort: 200k %d-byte strings'):format(#prefix + 6) })
+    end
+  end)
+
   it('gg=G on Python', function()
     local block = {
       'class C:',
