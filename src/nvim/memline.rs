@@ -5184,31 +5184,53 @@ pub fn incl(lp: &mut CursorPos) -> i32 {
     r
 }
 
+/// How `dec_buf()` moved a position.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DecMove {
+    /// Back within its line.
+    InLine,
+    /// To the last character of the previous line.
+    PrevLine,
+    /// Not at all: it is at the start of the buffer.
+    AtStart,
+}
+
 /// Decrements position `lp` by one character (multibyte-aware), crossing line boundaries.
+///
+/// @return  0 within the line, 1 to the previous line, -1 at the start of the buffer.
 pub fn dec(lp: &mut CursorPos) -> i32 {
+    match dec_buf(&curbuf(), lp) {
+        DecMove::InLine => 0,
+        DecMove::PrevLine => 1,
+        DecMove::AtStart => -1,
+    }
+}
+
+/// Same as `dec()`, but for a position in `buf`.
+pub fn dec_buf(buf: &FileBuf, lp: &mut CursorPos) -> DecMove {
     lp.coladd = 0;
     if lp.col == MAXCOL {
-        let line = ml_get_slice(lp.lnum);
+        let line = ml_get_buf_slice(buf, lp.lnum);
         lp.col = line.len() as Colnr;
         lp.col -= crate::mbyte::utf_head_off_slice(&line, lp.col as usize);
-        return 0;
+        return DecMove::InLine;
     }
 
     if lp.col > 0 {
         lp.col -= 1;
-        let line = ml_get_slice(lp.lnum);
+        let line = ml_get_buf_slice(buf, lp.lnum);
         lp.col -= crate::mbyte::utf_head_off_slice(&line, lp.col as usize);
-        return 0;
+        return DecMove::InLine;
     }
     if lp.lnum > 1 {
         lp.lnum -= 1;
-        let line = ml_get_slice(lp.lnum);
+        let line = ml_get_buf_slice(buf, lp.lnum);
         lp.col = line.len() as Colnr;
         lp.col -= crate::mbyte::utf_head_off_slice(&line, lp.col as usize);
-        return 1;
+        return DecMove::PrevLine;
     }
 
-    -1
+    DecMove::AtStart
 }
 
 /// Same as `dec()`, but skip NUL at the end of non-empty lines.

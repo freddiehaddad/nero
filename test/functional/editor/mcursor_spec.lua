@@ -1463,6 +1463,161 @@ describe('multicursor', function()
       eq({ 'c', 'd' }, api.nvim_buf_get_lines(buf_b, 0, -1, true))
     end)
 
+    it('insert session cascades only in the buffer it started in', function()
+      -- Keys typed in another buffer never replay at its cursors. Wherever the session ends, its
+      -- cleanup applies to its own buffer and leaves the cursors of other buffers alone.
+      local function run(case)
+        clear()
+        command('set hidden autoindent nostartofline')
+        local ind = (' '):rep(case.indent or 0)
+        local a = api.nvim_get_current_buf()
+        local b = api.nvim_create_buf(true, false)
+        api.nvim_buf_set_lines(a, 0, -1, true, { ind .. 'aaa', ind .. 'aaa', ind .. 'aaa' })
+        api.nvim_buf_set_lines(b, 0, -1, true, { 'bbbb', 'bbbb' })
+        add_cursor(a, { 2, #ind })
+        add_cursor(a, { 3, #ind })
+        add_cursor(b, { 2, 2 })
+        api.nvim_win_set_cursor(0, { 1, #ind })
+        if case.au then
+          command(('autocmd %s * ++once buffer %d'):format(case.au, b))
+        end
+        local wins = { a = api.nvim_get_current_win() }
+        if case.split then
+          command('botright sbuffer ' .. b)
+          wins.b = api.nvim_get_current_win()
+          command('wincmd p')
+        end
+        local seq = fn.undotree().seq_last
+        -- A { buf, col } step clicks line 1 of the window showing buf. Querying the window position
+        -- first waits for earlier input: each click sets the global mouse position when queued.
+        for _, step in ipairs(type(case.keys) == 'table' and case.keys or { case.keys }) do
+          if type(step) == 'table' then
+            local pos = fn.win_screenpos(wins[step[1]])
+            for _, action in ipairs({ 'press', 'release' }) do
+              api.nvim_input_mouse('left', action, '', 0, pos[1] - 1, pos[2] - 1 + step[2])
+            end
+          else
+            feed((step:gsub('{a}', a):gsub('{b}', b)))
+          end
+        end
+        local function state(buf)
+          local function marks(ns)
+            local id = api.nvim_create_namespace(ns)
+            return vim.tbl_map(function(m)
+              return { m[2], m[3] }
+            end, api.nvim_buf_get_extmarks(buf, id, 0, -1, {}))
+          end
+          return {
+            lines = api.nvim_buf_get_lines(buf, 0, -1, true),
+            cursors = marks('nvim.multicursor'),
+            session = marks('nvim.multicursor._session'),
+          }
+        end
+        local got = { a = state(a), b = state(b) }
+        if case.undo then
+          got.undo = n.exec_lua(function(buf)
+            return vim.api.nvim_buf_call(buf, vim.fn.undotree).seq_last
+          end, a) - seq
+        end
+        return got
+      end
+      local b_untouched = { lines = { 'bbbb', 'bbbb' }, cursors = { { 1, 2 } }, session = {} }
+      local b_typed = { lines = { 'xyzbbbb', 'bbbb' }, cursors = { { 1, 2 } }, session = {} }
+      for _, case in ipairs({
+        { -- Leaves and returns: only the keys typed in A cascade.
+          keys = 'ifoo<Cmd>buffer {b}<CR>xyz<Cmd>buffer {a}<CR>w<Esc>',
+          a = { 'foowaaa', 'foowaaa', 'foowaaa' },
+          cursors = { { 1, 3 }, { 2, 3 } },
+          b = b_typed,
+        },
+        { -- The same with mouse clicks: typing in B is not mirrored at B's cursor.
+          split = true,
+          keys = { 'ifoo', { 'b', 0 }, 'xyz', { 'a', 3 }, 'w<Esc>' },
+          a = { 'foowaaa', 'foowaaa', 'foowaaa' },
+          cursors = { { 1, 3 }, { 2, 3 } },
+          b = b_typed,
+        },
+        { -- Ends in B: the cursors stay after their text, like the primary.
+          keys = 'ifoo<Cmd>buffer {b}<CR>xyz<Esc>',
+          a = { 'fooaaa', 'fooaaa', 'fooaaa' },
+          cursors = { { 1, 3 }, { 2, 3 } },
+          b = b_typed,
+        },
+        { -- InsertLeave switches buffers: A's cursors still step back as the primary did.
+          au = 'InsertLeave',
+          keys = 'ifoo<Esc>',
+          a = { 'fooaaa', 'fooaaa', 'fooaaa' },
+          cursors = { { 1, 2 }, { 2, 2 } },
+          b = b_untouched,
+        },
+        { -- An empty session leaves no undo step.
+          au = 'InsertLeave',
+          keys = 'i<Esc>',
+          undo = 0,
+          a = { 'aaa', 'aaa', 'aaa' },
+          cursors = { { 1, 0 }, { 2, 0 } },
+          b = b_untouched,
+        },
+        { -- InsertEnter switches buffers before any key.
+          au = 'InsertEnter',
+          keys = 'ifoo<Esc>',
+          undo = 0,
+          a = { 'aaa', 'aaa', 'aaa' },
+          cursors = { { 1, 0 }, { 2, 0 } },
+          b = { lines = { 'foobbbb', 'bbbb' }, cursors = { { 1, 2 } }, session = {} },
+        },
+        { -- Autoindent holds back the first span while away.
+          indent = 2,
+          keys = 'o<Cmd>buffer {b}<CR>xyz<Cmd>buffer {a}<CR>w<Esc>',
+          a = { '  aaa', '  w', '  aaa', '  w', '  aaa', '  w' },
+          cursors = { { 3, 2 }, { 5, 2 } },
+          b = b_typed,
+        },
+        { -- ...until the session ends.
+          indent = 2,
+          keys = 'o<Cmd>buffer {b}<CR><Cmd>buffer {a}<CR><Esc>',
+          a = { '  aaa', '', '  aaa', '', '  aaa', '' },
+          cursors = { { 3, 0 }, { 5, 0 } },
+          b = b_untouched,
+        },
+        { -- Ends in B while it is held back: the span could cascade only in A.
+          indent = 2,
+          keys = 'o<Cmd>buffer {b}<CR>xyz<Esc>',
+          a = { '  aaa', '  ', '  aaa', '  aaa' },
+          cursors = { { 2, 2 }, { 3, 2 } },
+          b = b_typed,
+        },
+      }) do
+        eq({
+          a = { lines = case.a, cursors = case.cursors, session = {} },
+          b = case.b,
+          undo = case.undo,
+        }, run(case), ('%s %s'):format(case.au or '', vim.inspect(case.keys)))
+      end
+
+      -- Each session's InsertLeave switches buffers: the first session (in A) ends in B, the second
+      -- (in C) ends in A. Neither loses text.
+      clear()
+      command('set hidden')
+      local function session(from, to, keys)
+        api.nvim_set_current_buf(from)
+        add_cursor(from, { 2, 0 })
+        add_cursor(from, { 3, 0 })
+        api.nvim_win_set_cursor(0, { 1, 0 })
+        command(('autocmd InsertLeave * ++once buffer %d'):format(to))
+        feed(keys)
+      end
+      local a = api.nvim_get_current_buf()
+      api.nvim_buf_set_lines(a, 0, -1, true, { 'aaa', 'aaa', 'aaa' })
+      local b = api.nvim_create_buf(true, false)
+      local c = api.nvim_create_buf(true, false)
+      api.nvim_buf_set_lines(c, 0, -1, true, { 'ccc', 'ccc', 'ccc' })
+      session(a, b, 'ifoo<Esc>')
+      session(c, a, 'ibar<Esc>')
+      eq({ 'fooaaa', 'fooaaa', 'fooaaa' }, api.nvim_buf_get_lines(a, 0, -1, true))
+      eq({ 'barccc', 'barccc', 'barccc' }, api.nvim_buf_get_lines(c, 0, -1, true))
+    end)
+
     it('edits cascade from any window showing the buffer (:split)', function()
       -- Cascade is conditional on the buffer, not the window.
       cursors({ 'aaa', 'bbb' }, 'Q')
