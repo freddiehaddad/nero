@@ -2249,15 +2249,12 @@ fn exe_commands(parmp: &mut Mparm) {
 fn do_system_initialization() {
     if let Some(config_dirs) = stdpaths_get_xdg_var(XDGVarType::XDGConfigDirs) {
         let config_bytes = config_dirs.as_bytes();
-        let mut iter = None;
         let appname = get_appname(false);
         let appname_bytes = appname.to_bytes();
         let sysinit_suffix: [u8; 13] = [
             PATHSEP, b's', b'y', b's', b'i', b'n', b'i', b't', b'.', b'v', b'i', b'm', 0,
         ];
-        loop {
-            let mut dir: &[u8] = &[];
-            iter = vim_env_iter(b':', config_bytes, iter, &mut dir);
+        for dir in vim_env_iter(b':', config_bytes) {
             if dir.is_empty() {
                 break;
             }
@@ -2271,9 +2268,6 @@ fn do_system_initialization() {
             vimrc.extend_from_slice(&sysinit_suffix);
             if do_source(crate::memory::bytes_as_cstr(&vimrc), false, DOSO_NONE, None) {
                 return;
-            }
-            if iter.is_none() {
-                break;
             }
         }
     }
@@ -2327,10 +2321,7 @@ fn do_user_initialization() -> bool {
             [PATHSEP, b'i', b'n', b'i', b't', b'.', b'v', b'i', b'm', 0];
 
         let config_bytes = config_dirs.as_bytes();
-        let mut iter = None;
-        loop {
-            let mut dir: &[u8] = &[];
-            iter = vim_env_iter(b':', config_bytes, iter, &mut dir);
+        for dir in vim_env_iter(b':', config_bytes) {
             if dir.is_empty() {
                 break;
             }
@@ -2382,10 +2373,6 @@ fn do_user_initialization() -> bool {
                     );
                 }
                 return do_exrc;
-            }
-
-            if iter.is_none() {
-                break;
             }
         }
     }
