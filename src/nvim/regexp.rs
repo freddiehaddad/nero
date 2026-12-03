@@ -3014,7 +3014,8 @@ pub(crate) fn cstrchr_ic(s_bytes: &[u8], c: i32, reg_ic: bool) -> Option<usize> 
             }
             let rem = &s_bytes[idx..];
             let uc = crate::mbyte::utf_slice2char(rem);
-            if (uc < 0x80 || uc != i32::from(b0)) && utf_fold(uc) == lc {
+            // An illegal byte and an overlong ASCII character do not match.
+            if uc >= 0x80 && uc != i32::from(b0) && utf_fold(uc) == lc {
                 return Some(idx);
             }
             idx += crate::mbyte::utfc_slice2len(rem);
@@ -3026,9 +3027,7 @@ pub(crate) fn cstrchr_ic(s_bytes: &[u8], c: i32, reg_ic: bool) -> Option<usize> 
         let rem = &s_bytes[idx..];
         let b0 = s_bytes[idx] as i32;
         let uc = crate::mbyte::utf_slice2char(rem);
-        if uc == c || uc == cc {
-            return Some(idx);
-        }
+        // Do not match an illegal byte: 0xff matches 0xc3 0xbf, not 0xff.
         if (uc < 0x80 || uc != b0) && utf_fold(uc) == lc {
             return Some(idx);
         }

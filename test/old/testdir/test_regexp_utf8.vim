@@ -698,6 +698,36 @@ func Test_search_literal_casefold_width()
   endtry
 endfunc
 
+" With 'ignorecase' an illegal byte does not match a character, and an
+" overlong ASCII character does not match an ASCII letter.
+func Test_match_casefold_illegal_byte()
+  new
+  for [text, pat, expected] in [
+        \ ["caf\xe9", '\cé', -1], ["caf\xe9", '\Cé', -1],
+        \ ["x\xff", '\cÿ', -1], ["x\xff", '\Cÿ', -1],
+        \ ["\xff", '\c^ÿ', -1], ["x\xc3", '\cÃ', -1],
+        \ ["x\xc1\xab", '\ck', -1], ["x\xc1\xab", '\cK', -1],
+        \ ['cafÉ', '\cé', 3], ["x\u0178", '\cÿ', 1],
+        \ ["x\u212a", '\ck', 1], ["x\u017f", '\cS', 1]]
+    call setline(1, text)
+    for engine in [0, 1, 2]
+      let pattern = '\%#=' .. engine .. pat
+      let context = string([text, pat, engine])
+      call assert_equal(expected, match(text, pattern), context)
+      call cursor(1, 1)
+      call assert_equal(expected < 0 ? [0, 0] : [1, expected + 1],
+            \ searchpos(pattern, 'Wc'), context)
+    endfor
+  endfor
+  " The new engine reads these collections as "ÿ" and "k", so only the old
+  " engine is checked.
+  for [text, coll] in [['ÿ', "[\xff]"], ["\xff", "[\xff]"],
+        \ ['k', "[\xc1\xab]"], ['K', "[\xc1\xab]"]]
+    call assert_equal(-1, match(text, '\%#=1\c' .. coll), string([text, coll]))
+  endfor
+  bwipe!
+endfunc
+
 func Test_search_multibyte_match_ascii()
   new
   " Match single 'ſ' and 's'
