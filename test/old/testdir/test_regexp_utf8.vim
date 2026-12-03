@@ -728,6 +728,45 @@ func Test_match_casefold_illegal_byte()
   bwipe!
 endfunc
 
+" With 'ignorecase' "Ã" matches like any letter, although its code point 0xc3
+" equals its first byte.
+func Test_match_casefold_a_tilde()
+  new
+  for [text, pat, expected] in [
+        \ ['Ã', '\cã', 0], ['Ã', '\cÃ', 0], ['ã', '\cÃ', 0],
+        \ ['aÃxyz', '\c.*ãxyz', 0], ['NÃO', '\cão', 1],
+        \ ['ã', '\c[Ã]', 0], ['ã', '\c[^Ã]', -1], ['Ã', '\c[^Ã]', -1],
+        \ ['xÃ', '\c\(ã\|q\)', 1]]
+    call setline(1, text)
+    for engine in [0, 1, 2]
+      let pattern = '\%#=' .. engine .. pat
+      let context = string([text, pat, engine])
+      call assert_equal(expected, match(text, pattern), context)
+      call cursor(1, 1)
+      call assert_equal(expected < 0 ? [0, 0] : [1, expected + 1],
+            \ searchpos(pattern, 'Wc'), context)
+    endfor
+  endfor
+  file Xa_tilde
+  set ignorecase smartcase
+  for engine in [0, 1, 2]
+    exe 'set regexpengine=' .. engine
+    call setline(1, ['NÃO', 'SÃO PAULO', 'não', 'JOÃO'])
+    call assert_equal(4, searchcount(#{pattern: 'ão', maxcount: 0}).total,
+          \ engine)
+    let lnums = []
+    g/ão/call add(lnums, line('.'))
+    call assert_equal([1, 2, 3, 4], lnums, engine)
+    vimgrep /ão/j %
+    call assert_equal([1, 2, 3, 4], map(getqflist(), 'v:val.lnum'), engine)
+    %s/ão/-/g
+    call assert_equal(['N-', 'S- PAULO', 'n-', 'JO-'], getline(1, '$'), engine)
+  endfor
+  set ignorecase& smartcase& regexpengine&
+  call setqflist([], 'f')
+  bwipe!
+endfunc
+
 func Test_search_multibyte_match_ascii()
   new
   " Match single 'ſ' and 's'
