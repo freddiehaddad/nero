@@ -865,6 +865,18 @@ describe('API', function()
   end)
 
   describe('nvim_input', function()
+    it('keeps the keys after a mouse key with no position', function()
+      for _, mouse in ipairs({ '<LeftMouse>', '<ScrollWheelUp>' }) do
+        api.nvim_set_current_line('one two three')
+        api.nvim_win_set_cursor(0, { 1, 0 })
+        local keys = mouse .. 'ix<Esc>'
+        eq(#keys, api.nvim_input(keys))
+        n.poke_eventloop()
+        eq('xone two three', api.nvim_get_current_line())
+        eq('n', api.nvim_get_mode().mode)
+      end
+    end)
+
     it('Vimscript error: does NOT fail, updates v:errmsg', function()
       local status, _ = pcall(api.nvim_input, ':call bogus_fn()<CR>')
       local v_errnum = string.match(api.nvim_eval('v:errmsg'), 'E%d*:')
