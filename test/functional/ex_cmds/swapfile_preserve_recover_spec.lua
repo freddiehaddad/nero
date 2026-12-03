@@ -79,7 +79,7 @@ describe("preserve and (R)ecover with custom 'directory'", function()
     return eval('g:swapname'):match('[^\n]*$')
   end
 
-  local function test_recover(swappath1)
+  local function test_recover(swappath1, expected_lines)
     -- Start another Nvim instance.
     local nvim2 =
       n.new_session(false, { args = { '-u', 'NONE', '-i', 'NONE', '--embed' }, merge = false })
@@ -94,7 +94,7 @@ describe("preserve and (R)ecover with custom 'directory'", function()
 
     local swappath2 = eval('g:swapname')
 
-    expect('sometext')
+    eq(expected_lines or { 'sometext' }, api.nvim_buf_get_lines(0, 0, -1, false))
     -- swapfile from session 1 should end in .swp
     eq(testfile .. '.swp', string.match(swappath1, '[^%%]+$'))
     -- swapfile from session 2 should end in .swo
@@ -110,6 +110,29 @@ describe("preserve and (R)ecover with custom 'directory'", function()
     neq(nil, uv.fs_stat(swappath1))
     eq(0, vim.uv.kill(eval('getpid()'), 'sigkill'))
     test_recover(swappath1)
+  end)
+
+  it('recovers changed pages after incremental preserves and a page split', function()
+    local path = setup_swapname()
+    local rows = {}
+    for i = 1, 1500 do
+      rows[i] = ('record %04d %s'):format(i, ('a'):rep(90))
+    end
+    api.nvim_buf_set_lines(0, 0, -1, false, rows)
+    command('preserve')
+    for _, i in ipairs({ 11, 12, 405, 1099, 1499 }) do
+      rows[i] = 'updated ' .. i
+      api.nvim_buf_set_lines(0, i - 1, i, true, { rows[i] })
+    end
+    command('preserve')
+    rows[405] = ('b'):rep(12290)
+    api.nvim_buf_set_lines(0, 404, 405, true, { rows[405] })
+    command('preserve')
+    rows[1099] = 'last change'
+    api.nvim_buf_set_lines(0, 1098, 1099, true, { rows[1099] })
+    command('preserve')
+    eq(0, uv.kill(eval('getpid()'), 'sigkill'))
+    test_recover(path, rows)
   end)
 
   it('closing stdio channel without :preserve #22096', function()

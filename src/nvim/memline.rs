@@ -110,9 +110,10 @@ mod chunks {
     pub(super) struct LineChunk {
         lines: Vec<LineEntry>,
         totalsize: i32,
-        /// Swap file blocks holding this chunk; empty when the chunk changed
-        /// after the last swap file sync.
+        /// Swap blocks and the line counts packed into each. A structural edit invalidates them.
         pub(super) swap_blocks: Vec<(PointerEntry, BhdrId)>,
+        /// Cached pages to rewrite, paired with the first line index in this chunk.
+        pub(super) dirty_pages: Vec<(usize, usize)>,
     }
 
     impl LineChunk {
@@ -124,6 +125,7 @@ mod chunks {
                 lines,
                 totalsize,
                 swap_blocks: Vec::new(),
+                dirty_pages: Vec::new(),
             }
         }
 
@@ -143,7 +145,27 @@ mod chunks {
         fn append(&mut self, right: Self) {
             self.totalsize += right.totalsize;
             self.lines.extend(right.lines);
+            self.invalidate_swap();
+        }
+
+        pub(super) fn invalidate_swap(&mut self) {
             self.swap_blocks.clear();
+            self.dirty_pages.clear();
+        }
+
+        fn dirty_line(&mut self, index: usize) {
+            let mut first = 0;
+            for (page, (entry, _)) in self.swap_blocks.iter().enumerate() {
+                let end = first + entry.pe_line_count as usize;
+                if index < end {
+                    if !self.dirty_pages.contains(&(page, first)) {
+                        self.dirty_pages.push((page, first));
+                    }
+                    return;
+                }
+                first = end;
+            }
+            debug_assert!(self.swap_blocks.is_empty());
         }
     }
 
@@ -300,6 +322,7 @@ mod chunks {
 
     pub(super) struct Chunks {
         list: Vec<LineChunk>,
+        pub(super) swap_tree_current: bool,
         line_count: Linenr,
         /// For searching lines and byte offsets. Dropped when chunks are
         /// split, merged or removed and counted again by the next search, so
@@ -313,6 +336,7 @@ mod chunks {
         pub(super) const fn new() -> Self {
             Self {
                 list: Vec::new(),
+                swap_tree_current: false,
                 line_count: 0,
                 counts: OnceCell::new(),
                 cur: Cell::new(ChunkStart { chunk: 0, first: 1 }),
@@ -477,6 +501,7 @@ mod chunks {
             if !(0..=line_count).contains(&lnum) {
                 return Err(entry);
             }
+            self.swap_tree_current = false;
             let Some(last) = self.list.len().checked_sub(1) else {
                 self.push_chunk(entry);
                 return Ok(());
@@ -489,7 +514,7 @@ mod chunks {
                     let ch = &mut self.list[last];
                     ch.totalsize += size;
                     ch.lines.push(entry);
-                    ch.swap_blocks.clear();
+                    ch.invalidate_swap();
                     self.count(last, Count::new(1, size));
                     self.cur.set(ChunkStart {
                         chunk: last,
@@ -517,7 +542,7 @@ mod chunks {
                 let delta = size - tail.size();
                 ch.totalsize += delta;
                 ch.lines.push(entry);
-                ch.swap_blocks.clear();
+                ch.invalidate_swap();
                 self.count(c, Count::new(0, delta));
                 self.push_chunk(tail);
                 self.cur.set(ChunkStart { chunk: c, first });
@@ -525,7 +550,7 @@ mod chunks {
             }
             ch.totalsize += size;
             ch.lines.insert(index, entry);
-            ch.swap_blocks.clear();
+            ch.invalidate_swap();
             if ch.lines.len() >= MLCS_MAXL as usize {
                 let right_lines = ch.lines.split_off(MLCS_MINL as usize);
                 let right_size: i32 = right_lines.iter().map(LineEntry::size).sum();
@@ -534,6 +559,7 @@ mod chunks {
                     lines: right_lines,
                     totalsize: right_size,
                     swap_blocks: Vec::new(),
+                    dirty_pages: Vec::new(),
                 };
                 self.list.insert(c + 1, right);
                 self.count_restructured(1);
@@ -562,12 +588,13 @@ mod chunks {
         /// Removes line `lnum`, or returns `None` when it is not stored.
         pub(super) fn remove(&mut self, lnum: Linenr) -> Option<LineEntry> {
             let LinePos { chunk: c, index } = self.locate(lnum)?;
+            self.swap_tree_current = false;
             let first = lnum - index as Linenr;
             let ch = &mut self.list[c];
             let entry = ch.lines.remove(index);
             let size = entry.size();
             ch.totalsize -= size;
-            ch.swap_blocks.clear();
+            ch.invalidate_swap();
             let fits =
                 |a: &LineChunk, b: &LineChunk| a.lines.len() + b.lines.len() <= MLCS_MINL as usize;
             let mut cur = ChunkStart { chunk: c, first };
@@ -609,7 +636,7 @@ mod chunks {
             let old = std::mem::replace(&mut entry.text, text);
             let delta = entry.size() - old_size;
             ch.totalsize += delta;
-            ch.swap_blocks.clear();
+            ch.dirty_line(pos.index);
             if let Some(counts) = self.counts.get_mut() {
                 counts.add(pos.chunk, Count::new(0, delta));
             }
@@ -2982,6 +3009,39 @@ fn recov_file_names(names: &mut Vec<std::ffi::CString>, path: &CStr, prepend_dot
     }
 }
 
+/// Packs the longest prefix that fits. The page number and allocation do not change.
+fn pack_swap_page(hp: &mut Bhdr, lines: &[LineEntry]) -> usize {
+    let old_start = hp.db_txt_start() as usize;
+    let end = hp.bh_data.len();
+    let mut start = end;
+    let mut count = 0;
+    for entry in lines {
+        let text = entry.text().to_bytes_with_nul();
+        let Some(next) = start.checked_sub(text.len()) else {
+            break;
+        };
+        if next < HEADER_SIZE + (count + 1) * INDEX_SIZE {
+            break;
+        }
+        hp.set_db_idx(
+            count,
+            next as u32 | if entry.marked { DB_MARKED } else { 0 },
+        );
+        hp.bh_data[next..start].copy_from_slice(text);
+        start = next;
+        count += 1;
+    }
+    if old_start != 0 && old_start < start {
+        hp.bh_data[old_start.max(HEADER_SIZE + count * INDEX_SIZE)..start].fill(0);
+    }
+    hp.set_db_id(DATA_ID);
+    hp.set_db_txt_end(end as u32);
+    hp.set_db_txt_start(start as u32);
+    hp.set_db_line_count(count as i64);
+    hp.set_db_free((start - HEADER_SIZE - count * INDEX_SIZE) as u32);
+    count
+}
+
 fn ml_sync_swap_blocks(buf: &FileBuf) {
     ml_flush_line(buf, false);
     if !buf.b_ml.ml_swap_dirty.get() {
@@ -2992,6 +3052,27 @@ fn ml_sync_swap_blocks(buf: &FileBuf) {
         return;
     };
     let mut chunks = buf.b_ml.ml_chunks.borrow_mut();
+
+    let mut same_layout = chunks.swap_tree_current;
+    for (_, ch) in chunks.iter_mut() {
+        let fits = ch.dirty_pages.iter().all(|&(page, first)| {
+            let (entry, id) = ch.swap_blocks[page];
+            let len = entry.pe_line_count as usize;
+            let hp = mfp.bhdr_mut(id);
+            hp.bh_flags |= BH_DIRTY;
+            pack_swap_page(hp, &ch.lines()[first..first + len]) == len
+        });
+        if fits {
+            ch.dirty_pages.clear();
+        } else {
+            ch.invalidate_swap();
+            same_layout = false;
+        }
+    }
+    if same_layout {
+        buf.b_ml.ml_swap_dirty.set(false);
+        return;
+    }
 
     let has_any_clean_chunk = chunks.iter().any(|(_, ch)| !ch.swap_blocks.is_empty());
     let root_pb_id = if !has_any_clean_chunk {
@@ -3079,10 +3160,14 @@ fn ml_sync_swap_blocks(buf: &FileBuf) {
             page_size: u32,
         ) -> Vec<(crate::memfile::Bhdr, PointerEntry)> {
             let mut blocks = Vec::with_capacity(8);
-            let mut line_iter = lines.iter().peekable();
+            let empty = LineEntry::EMPTY;
+            let mut lines = if lines.is_empty() {
+                std::slice::from_ref(&empty)
+            } else {
+                lines
+            };
             let mut cur_lnum = first_lnum;
-            loop {
-                let first_entry = line_iter.peek().copied().unwrap_or(&LineEntry::EMPTY);
+            while let Some(first_entry) = lines.first() {
                 let first_len = first_entry.text().to_bytes().len() + 1;
                 let first_needed = HEADER_SIZE + INDEX_SIZE + first_len;
                 let page_count = first_needed.div_ceil(page_size as usize).max(1) as u32;
@@ -3093,61 +3178,17 @@ fn ml_sync_swap_blocks(buf: &FileBuf) {
                     bh_page_count: page_count,
                     bh_flags: BH_DIRTY,
                 };
-                hp.set_db_id(DATA_ID);
-                hp.set_db_txt_end(txt_end);
-                hp.set_db_txt_start(txt_end);
-                let mut free = txt_end - (HEADER_SIZE as u32);
-                hp.set_db_free(free);
-                hp.set_db_line_count(0);
-
-                let start_lnum = cur_lnum;
-                let mut db_line_count: i32 = 0;
-
-                while let Some(&entry) = line_iter.peek() {
-                    let text_bytes = entry.text().to_bytes();
-                    let len = text_bytes.len() + 1;
-                    let needed = (len + INDEX_SIZE) as u32;
-
-                    if db_line_count > 0 && free < needed {
-                        break;
-                    }
-                    let _ = line_iter.next();
-
-                    let new_txt_start = hp.db_txt_start() - (len as u32);
-                    hp.set_db_txt_start(new_txt_start);
-                    let idx_val = new_txt_start | if entry.marked { DB_MARKED } else { 0 };
-                    hp.set_db_idx(db_line_count as usize, idx_val);
-                    free -= needed;
-                    hp.set_db_free(free);
-                    hp.set_db_line_count(i64::from(db_line_count + 1));
-                    bh_write_bytes(&mut hp, new_txt_start as usize, text_bytes, len);
-
-                    db_line_count += 1;
-                    cur_lnum += 1;
-                }
-
-                if db_line_count == 0 {
-                    let new_txt_start = hp.db_txt_start() - 1;
-                    hp.set_db_txt_start(new_txt_start);
-                    hp.set_db_idx(0, new_txt_start);
-                    let free2 = hp.db_free() - (1 + INDEX_SIZE as u32);
-                    hp.set_db_free(free2);
-                    hp.set_db_line_count(1);
-                    bh_write_bytes(&mut hp, new_txt_start as usize, b"", 1);
-                    db_line_count = 1;
-                }
-
+                let count = pack_swap_page(&mut hp, lines);
+                assert!(count > 0, "page sized for first line");
                 let pe = PointerEntry {
                     pe_bnum: 0,
                     pe_page_count: page_count as i32,
-                    pe_old_lnum: start_lnum,
-                    pe_line_count: db_line_count,
+                    pe_old_lnum: cur_lnum,
+                    pe_line_count: count as i32,
                 };
                 blocks.push((hp, pe));
-
-                if line_iter.peek().is_none() {
-                    break;
-                }
+                lines = &lines[count..];
+                cur_lnum += count as Linenr;
             }
             blocks
         }
@@ -3236,6 +3277,7 @@ fn ml_sync_swap_blocks(buf: &FileBuf) {
         }
     }
     mf_put(&mut mfp, root_pb_id, true, false);
+    chunks.swap_tree_current = true;
     drop(chunks);
     drop(mfp);
     buf.b_ml.ml_swap_dirty.set(false);
@@ -5501,8 +5543,12 @@ mod tests {
             10,
             crate::option_vars::RcCStr::from_bytes(b"modified-line-10"),
         ));
-        assert!(buf.b_ml.ml_chunks.borrow()[0].swap_blocks.is_empty());
-        assert!(!buf.b_ml.ml_chunks.borrow()[1].swap_blocks.is_empty());
+        let (entry, changed_id) = buf.b_ml.ml_chunks.borrow()[0]
+            .swap_blocks
+            .iter()
+            .copied()
+            .find(|(pe, _)| (pe.pe_old_lnum..pe.pe_old_lnum + pe.pe_line_count).contains(&10))
+            .unwrap();
         ml_sync_swap_blocks(&buf);
         {
             let mfp = buf.b_ml.mfp_ref().unwrap();
@@ -5510,10 +5556,43 @@ mod tests {
             for &id in &chunk1_db_ids {
                 assert_eq!(mfp.bhdr(id).bh_flags & BH_DIRTY, 0);
             }
-            // Modified chunk 0 has newly packed DataBlocks with BH_DIRTY != 0
-            for &(_, id) in &buf.b_ml.ml_chunks.borrow()[0].swap_blocks {
-                assert_ne!(mfp.bhdr(id).bh_flags & BH_DIRTY, 0);
-            }
+            assert_eq!(
+                mfp.mf_blocks
+                    .iter()
+                    .flatten()
+                    .filter(|hp| hp.bh_flags & BH_DIRTY != 0)
+                    .count(),
+                1
+            );
+            let hp = mfp.bhdr(changed_id);
+            assert_ne!(hp.bh_flags & BH_DIRTY, 0);
+            let start = (hp.db_idx((10 - entry.pe_old_lnum) as usize) & !DB_MARKED) as usize;
+            assert_eq!(
+                &hp.bh_data[start..start + b"modified-line-10\0".len()],
+                b"modified-line-10\0"
+            );
+        }
+        let larger = vec![b'X'; 3 * 4096];
+        assert!(ml_replace_buf_cstr(
+            &buf,
+            10,
+            crate::option_vars::RcCStr::from_bytes(&larger)
+        ));
+        ml_sync_swap_blocks(&buf);
+        {
+            let chunks = buf.b_ml.ml_chunks.borrow();
+            let &(pe, id) = chunks[0]
+                .swap_blocks
+                .iter()
+                .find(|(pe, _)| pe.pe_old_lnum == 10)
+                .unwrap();
+            assert!(pe.pe_page_count > 1);
+            let mfp = buf.b_ml.mfp_ref().unwrap();
+            let hp = mfp.bhdr(id);
+            assert_eq!(
+                &hp.bh_data[(hp.db_idx(0) & !DB_MARKED) as usize..hp.db_txt_end() as usize - 1],
+                &larger
+            );
         }
 
         ml_close(&buf, 1);
