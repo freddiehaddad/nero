@@ -782,6 +782,26 @@ void ui_refresh(void)
       '(identifier @variable'
     )
 
+    -- An error at the end of a line is on that line
+    test(
+      '.../query.lua:0: Query error at 1:15. Invalid syntax:\n'
+        .. '(identifier) @\n'
+        .. '              ^',
+      '(identifier) @'
+    )
+    test(
+      '.../query.lua:0: Query error at 1:15. Invalid syntax:\n'
+        .. '(identifier) @\n'
+        .. '              ^',
+      '(identifier) @\n(identifier)'
+    )
+    test('.../query.lua:0: Query error at 2:2. Invalid syntax:\n(\n ^', '(identifier)\n(')
+    -- Only an error after a final newline has no line to show
+    test(
+      '.../query.lua:0: Query error at 3:1. Invalid syntax:\nUnexpected EOF',
+      '(identifier)\n(\n'
+    )
+
     -- Invalid field name
     test(
       '.../query.lua:0: Query error at 1:15. Invalid field name "invalid_field":\n'
@@ -797,6 +817,19 @@ void ui_refresh(void)
         .. ' ^',
       '((identifier) @id \n(#eq? @id\n@ok.capture\n))'
     )
+  end)
+
+  it('lints a query error at the end of a line on that line', function()
+    local diagnostics = exec_lua(function()
+      local buf = vim.api.nvim_create_buf(false, true)
+      vim.bo[buf].filetype = 'query'
+      vim.api.nvim_buf_set_lines(buf, 0, -1, true, { '((identifier) @x (#eq? @x "a")' })
+      vim.treesitter.query.lint(buf, { langs = 'c' })
+      return vim.tbl_map(function(d)
+        return { d.lnum, d.col, d.message }
+      end, vim.diagnostic.get(buf))
+    end)
+    eq({ { 0, 30, 'Invalid syntax' } }, diagnostics)
   end)
 
   it('supports "; extends" modeline in custom queries', function()
