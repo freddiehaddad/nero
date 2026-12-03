@@ -2180,7 +2180,6 @@ fn guess_exepath(argv0: &[u8], path: Option<&[u8]>, buf_slice: &mut [u8]) {
     } else {
         crate::memory::copy_bytes_to_c_buf(buf_slice, argv0_bytes);
     }
-    to_slash(buf_slice);
 }
 
 #[cfg(test)]
@@ -2750,5 +2749,37 @@ mod tests {
         assert_eq!(guess(name, format!("{skipped}{sep}{dir}")), found);
         // As upstream, an empty entry ends the search.
         assert_eq!(guess(name, format!("{sep}{dir}")), name);
+    }
+
+    #[test]
+    fn guess_exepath_keeps_argv0_separators() {
+        let _editor = crate::main_init::test_editor();
+        let mut cwd = [0u8; MAXPATHL];
+        assert!(os_dirname(&mut cwd));
+        let cwd = crate::memory::bytes_as_cstr(&cwd).to_str().unwrap();
+        let guess = |argv0: &str, path: Option<&str>| {
+            let mut out = [0u8; MAXPATHL];
+            guess_exepath(argv0.as_bytes(), path.map(str::as_bytes), &mut out);
+            crate::memory::bytes_as_cstr(&out)
+                .to_str()
+                .unwrap()
+                .to_owned()
+        };
+
+        let absolute = if cfg!(windows) {
+            r"C:\x\nvim.exe"
+        } else {
+            r"/x\nvim"
+        };
+        let in_cwd = |argv0: &str| format!("{cwd}/{argv0}");
+        for (argv0, with_path) in [
+            (absolute, absolute.to_owned()),
+            (r".\nvim.exe", in_cwd(r".\nvim.exe")),
+            (r"x/y\nvim.exe", in_cwd(r"x/y\nvim.exe")),
+            (r"x\nvim.exe", r"x\nvim.exe".to_owned()),
+        ] {
+            assert_eq!(guess(argv0, Some(cwd)), with_path);
+            assert_eq!(guess(argv0, None), argv0);
+        }
     }
 }
