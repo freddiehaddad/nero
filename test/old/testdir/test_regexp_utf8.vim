@@ -578,7 +578,7 @@ func Test_match_char_class_upper()
   call assert_equal(4, searchcount().total, 'TEST 1')
   set regexpengine=1
   exe search_cmd
-  call assert_equal(2, searchcount().total, 'TEST 1')
+  call assert_equal(4, searchcount().total, 'TEST 1')
   set regexpengine=2
   exe search_cmd
   call assert_equal(4, searchcount().total, 'TEST 1')
@@ -590,7 +590,7 @@ func Test_match_char_class_upper()
   call assert_equal(2, searchcount().total, 'TEST 2')
   set regexpengine=1
   exe search_cmd
-  call assert_equal(1, searchcount().total, 'TEST 2')
+  call assert_equal(2, searchcount().total, 'TEST 2')
   set regexpengine=2
   exe search_cmd
   call assert_equal(2, searchcount().total, 'TEST 2')
@@ -602,10 +602,29 @@ func Test_match_char_class_upper()
   call assert_equal(4, searchcount().total, 'TEST 3 lower')
   set regexpengine=1
   exe search_cmd
-  call assert_equal(2, searchcount().total, 'TEST 3 lower')
+  call assert_equal(4, searchcount().total, 'TEST 3 lower')
   set regexpengine=2
   exe search_cmd
   call assert_equal(4, searchcount().total, 'TEST 3 lower')
+
+  for engine in [1, 2]
+    let prefix = '\%#=' .. engine
+    call assert_equal('Ωμέγα', matchstr(' Ωμέγα', prefix .. '[[:upper:]][[:lower:]]*'))
+    call assert_equal('Ω!', matchstr('αΩ!β', prefix .. '[^[:lower:]]\+'))
+    call assert_equal('Ω9', matchstr('αΩ9β', prefix .. '[[:upper:]0-9]\+'))
+    call assert_equal('Ωμ', matchstr('1Ωμ2', prefix .. '[[:lower:][:upper:]]\+'))
+  endfor
+  " With 'ignorecase' the old engine's [:lower:] and [:upper:] have letters of
+  " either case.
+  call assert_equal('ß', matchstr('中ß', '\%#=1\c[[:upper:]]'))
+  call assert_equal('ÿµßβ', matchstr('中ÿµßβ!', '\%#=1\c[[:upper:]]\+'))
+  call assert_equal('ẞΩ', matchstr('中ẞΩ!', '\%#=1\c[[:lower:]]\+'))
+  call assert_equal('', matchstr('β', '\%#=2\c[[:upper:]]'))
+  " The automatic engine falls back to the old engine on a long line.
+  set regexpengine=0
+  call setline(1, repeat('a', 100010) .. ' ΑΒΓ')
+  call cursor(1, 1)
+  call assert_equal(1, search('[[:upper:]]\{2,}', 'W'))
 
   " clean up
   set regexpengine=0
