@@ -789,4 +789,13 @@ describe('cmdcomplete_info()', function()
       {},
     }, eval('g:infos'))
   end)
+
+  it('has no matches after CTRL-E or CTRL-Y ended completion', function()
+    feed(':set wildm<Tab><C-E><F2><Esc>')
+    feed(":call input('', '', 'customlist,Xlist')<CR>al<Tab><C-Y><F2><Esc>")
+    eq({
+      { cmdline_orig = 'set wildmenu', pum_visible = 0, matches = {}, selected = 0 },
+      { cmdline_orig = 'alpha', pum_visible = 0, matches = {}, selected = 0 },
+    }, eval('g:infos'))
+  end)
 end)
