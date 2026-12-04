@@ -1075,3 +1075,157 @@ describe('put of the . register when nothing has been inserted', function()
     end
   end)
 end)
+
+describe('put refused before TextPutPre', function()
+  -- A put refused by 'modifiable', the sandbox, the text lock or a special register with no
+  -- value ends like a put of an empty register (E353): it ends Visual mode and keeps '[ and ']
+  -- under :lockmarks. Unlike one, it fires no TextPut events.
+  before_each(function()
+    clear()
+    exec([=[
+      call setreg('a', 'xyz', 'c')
+      call setreg('b', 'LINE', 'l')
+      call setreg('z', [], 'c')
+      let [g:tp, g:log] = [[], []]
+      autocmd TextPutPre * call add(g:tp, 'Pre')
+      autocmd TextPutPost * call add(g:tp, 'Post')
+      autocmd ModeChanged * call add(g:log, v:event.old_mode .. ':' .. v:event.new_mode)
+      noremap <F3> <Cmd>call add(g:log, 'F3:' .. mode(1))<CR>
+      func PutExpr(cmd)
+        exe a:cmd
+        return ''
+      endfunc
+      nnoremap <expr> <F2> PutExpr('lockmarks put a')
+      call setline(1, ['abcdef', 'ghijkl'])
+      call setpos("'[", [0, 1, 1, 0])
+      call setpos("']", [0, 2, 3, 0])
+      call cursor(1, 2)
+    ]=])
+  end)
+
+  local function state()
+    return {
+      lines = api.nvim_buf_get_lines(0, 0, -1, true),
+      cursor = api.nvim_win_get_cursor(0),
+      mode = api.nvim_get_mode().mode,
+      marks = { fn.getpos("'["), fn.getpos("']") },
+      tp = eval('g:tp'),
+      log = eval('g:log'),
+      err = eval('v:errmsg'),
+    }
+  end
+
+  local E21 = "E21: Cannot make changes, 'modifiable' is off"
+  local E32 = 'E32: No file name'
+  local E353 = 'E353: Nothing in register z'
+  local deleted = { 'adef', 'ghijkl' }
+
+  for _, case in ipairs({
+    { 'vl"ap', E21, nomodifiable = true },
+    { 'V"ap', E21, nomodifiable = true, cursor = { 1, 0 }, log = { 'n:V', 'V:n', 'F3:n' } },
+    { '<C-v>jl"ap', E21, nomodifiable = true, log = { 'n:\22', '\22:n', 'F3:n' } },
+    { 'vl"bp', E21, nomodifiable = true },
+    { '<Cmd>sandbox normal! vl"ap<CR>', 'E48: Not allowed in sandbox' },
+    -- Like a put of an empty register, these first delete the selection.
+    { 'vl"%p', E32, lines = deleted },
+    { 'vl"#p', 'E23: No alternate file', lines = deleted },
+    { 'vl":p', 'E30: No previous command line', lines = deleted },
+    { 'vl"/p', 'E35: No previous regular expression', lines = deleted },
+    {
+      'vl"=nosuchvar<CR>p',
+      'E121: Undefined variable: nosuchvar',
+      lines = deleted,
+      log = { 'n:v', 'v:c', 'c:v', 'v:n', 'F3:n' },
+    },
+    { 'vl"%p', E32, col = 5, lines = { 'abcd', 'ghijkl' }, cursor = { 1, 3 } },
+    -- The next put goes after the deleted text instead of replacing a leftover selection.
+    { 'vl"%p"ap', E32, lines = { 'adxyzef', 'ghijkl' }, cursor = { 1, 4 }, tp = { 'Pre', 'Post' } },
+    { 'vl<Cmd>put %<CR>', E32, cursor = { 1, 2 } },
+    { 'vl"zp', E353, lines = deleted, tp = { 'Pre', 'Post' } },
+    { 'vl<Cmd>put z<CR>', E353, cursor = { 1, 2 }, tp = { 'Pre', 'Post' } },
+  }) do
+    local name = case[1]
+      .. (case.nomodifiable and ' in a nomodifiable buffer' or '')
+      .. (case.col and (' at column %d'):format(case.col) or '')
+    it(('ends Visual mode when %s fails with %s'):format(name, case[2]:match('^E%d+')), function()
+      fn.cursor(1, case.col or 2)
+      if case.nomodifiable then
+        command('setlocal nomodifiable')
+      end
+      feed(case[1] .. '<F3>')
+      local s = state()
+      s.marks = nil
+      eq({
+        lines = case.lines or { 'abcdef', 'ghijkl' },
+        cursor = case.cursor or { 1, 1 },
+        mode = 'n',
+        tp = case.tp or {},
+        log = case.log or { 'n:v', 'v:n', 'F3:n' },
+        err = case[2],
+      }, s)
+    end)
+  end
+
+  for _, case in ipairs({
+    { '<Cmd>lockmarks normal! "ap<CR>', E21, nomodifiable = true },
+    { '<F2>', 'E565: Not allowed to change text or change window' },
+    { '<Cmd>lockmarks normal! "%p<CR>', E32 },
+    { '<Cmd>lockmarks put %<CR>', E32 },
+    { '<Cmd>lockmarks normal! "zp<CR>', E353, tp = { 'Pre', 'Post' } },
+    { '<Cmd>lockmarks put z<CR>', E353, tp = { 'Pre', 'Post' } },
+  }) do
+    local name = case[1] == '<F2>' and ':lockmarks put a under the text lock' or case[1]
+    if case.nomodifiable then
+      name = name .. ' in a nomodifiable buffer'
+    end
+    it(('keeps the marks when %s fails with %s'):format(name, case[2]:match('^E%d+')), function()
+      fn.cursor(1, 5)
+      if case.nomodifiable then
+        command('setlocal nomodifiable')
+      end
+      feed(case[1])
+      local s = state()
+      s.log = nil
+      eq({
+        lines = { 'abcdef', 'ghijkl' },
+        cursor = { 1, 4 },
+        mode = 'n',
+        marks = { { 0, 1, 1, 0 }, { 0, 2, 3, 0 } },
+        tp = case.tp or {},
+        err = case[2],
+      }, s)
+    end)
+  end
+
+  it('keeps Visual mode and the marks when nvim_put() fails under :lockmarks', function()
+    command('setlocal nomodifiable')
+    feed('vl<Cmd>lockmarks lua _G.r = { pcall(vim.api.nvim_put, { "x" }, "c", true, true) }<CR>')
+    eq({
+      mode = 'v',
+      marks = { { 0, 1, 1, 0 }, { 0, 2, 3, 0 } },
+      r = { false, 'Vim:' .. E21 },
+    }, {
+      mode = api.nvim_get_mode().mode,
+      marks = { fn.getpos("'["), fn.getpos("']") },
+      r = exec_lua('return _G.r'),
+    })
+  end)
+
+  it('removes the Visual highlight when a put that changes no text fails', function()
+    local screen = Screen.new(30, 4)
+    feed('vl')
+    screen:expect([[
+      a{17:b^c}def                        |
+      ghijkl                        |
+      {1:~                             }|
+      {5:-- VISUAL --}                  |
+    ]])
+    feed('<Cmd>put %<CR>')
+    screen:expect([[
+      ab^cdef                        |
+      ghijkl                        |
+      {1:~                             }|
+      {9:E32: No file name}             |
+    ]])
+  end)
+end)

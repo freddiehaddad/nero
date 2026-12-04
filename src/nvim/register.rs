@@ -1472,6 +1472,14 @@ pub fn op_yank(oap: &mut Oparg, message: bool) -> bool {
     true
 }
 
+/// How far `do_put()` got. A put refused before TextPutPre fires no TextPut events; every put
+/// that reaches TextPutPre fires TextPutPost when it ends.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PutProgress {
+    NotStarted,
+    Started,
+}
+
 pub fn do_put(regname: i32, mut reg: Option<PutReg<'_>>, mut dir: i32, mut count: i32, flags: i32) {
     let mut totlen: usize = 0;
     let mut lnum: Linenr;
@@ -1628,90 +1636,93 @@ pub fn do_put(regname: i32, mut reg: Option<PutReg<'_>>, mut dir: i32, mut count
 
     let mut insert_string = NvimString::new();
     let mut insert_string_owned: Option<Vec<u8>> = None;
-    if reg.is_none()
-        && let Some(spec) = get_spec_reg(regname, true)
-    {
-        let Some(spec_vec) = spec else {
-            return;
-        };
-        insert_string_owned = Some(spec_vec);
-    }
+    let mut progress = PutProgress::NotStarted;
+    'end: {
+        if reg.is_none()
+            && let Some(spec) = get_spec_reg(regname, true)
+        {
+            let Some(spec_vec) = spec else {
+                break 'end;
+            };
+            insert_string_owned = Some(spec_vec);
+        }
 
-    if curbuf().terminal.get().is_null()
-        && !u_save(
-            curwin().w_cursor.get().lnum,
-            curwin().w_cursor.get().lnum + 1,
-        )
-    {
-        return;
-    }
+        if curbuf().terminal.get().is_null()
+            && !u_save(
+                curwin().w_cursor.get().lnum,
+                curwin().w_cursor.get().lnum + 1,
+            )
+        {
+            break 'end;
+        }
 
-    if let Some(ref mut spec_buf) = insert_string_owned {
-        let spec_len = crate::memory::bytes_until_nul(spec_buf).len();
-        y_type = MotionType::MtCharWise;
-        if regname == i32::from(b'=') {
-            let mut start = 0usize;
-            loop {
-                if let Some(rel_nl) = spec_buf[start..spec_len].iter().position(|&b| b == b'\n') {
-                    let nl_idx = start + rel_nl;
-                    spec_buf[nl_idx] = 0;
-                    expr_y_array.push(NvimString::from_bytes_len(
-                        &spec_buf[start..=nl_idx],
-                        rel_nl,
-                    ));
-                    start = nl_idx + 1;
-                    if start == spec_len {
-                        y_type = MotionType::MtLineWise;
+        if let Some(ref mut spec_buf) = insert_string_owned {
+            let spec_len = crate::memory::bytes_until_nul(spec_buf).len();
+            y_type = MotionType::MtCharWise;
+            if regname == i32::from(b'=') {
+                let mut start = 0usize;
+                loop {
+                    if let Some(rel_nl) = spec_buf[start..spec_len].iter().position(|&b| b == b'\n')
+                    {
+                        let nl_idx = start + rel_nl;
+                        spec_buf[nl_idx] = 0;
+                        expr_y_array.push(NvimString::from_bytes_len(
+                            &spec_buf[start..=nl_idx],
+                            rel_nl,
+                        ));
+                        start = nl_idx + 1;
+                        if start == spec_len {
+                            y_type = MotionType::MtLineWise;
+                            break;
+                        }
+                    } else {
+                        let rem_len = spec_len - start;
+                        expr_y_array.push(NvimString::from_bytes_len(
+                            &spec_buf[start..=spec_len],
+                            rem_len,
+                        ));
                         break;
                     }
-                } else {
-                    let rem_len = spec_len - start;
-                    expr_y_array.push(NvimString::from_bytes_len(
-                        &spec_buf[start..=spec_len],
-                        rem_len,
-                    ));
-                    break;
                 }
+                y_size = expr_y_array.len();
+                y_array = &expr_y_array;
+                insert_string = NvimString::from_bytes_len(spec_buf, spec_len);
+            } else {
+                insert_string = NvimString::from_bytes_len(spec_buf, spec_len);
+                y_size = 1;
+                y_array = std::slice::from_ref(&insert_string);
             }
-            y_size = expr_y_array.len();
-            y_array = &expr_y_array;
-            insert_string = NvimString::from_bytes_len(spec_buf, spec_len);
+            if has_event(EVENT_TEXTPUTPRE) {
+                put_do_autocmd(regname, None, Some(&insert_string), false, dir);
+            }
         } else {
-            insert_string = NvimString::from_bytes_len(spec_buf, spec_len);
-            y_size = 1;
-            y_array = std::slice::from_ref(&insert_string);
-        }
-        if has_event(EVENT_TEXTPUTPRE) {
-            put_do_autocmd(regname, None, Some(&insert_string), false, dir);
-        }
-    } else {
-        if has_event(EVENT_TEXTPUTPRE) {
-            let save_reg = reg;
-            if reg.is_none() {
-                reg = Some(PutReg::Idx(get_yank_register(regname, YankRegMode::Paste)));
+            if has_event(EVENT_TEXTPUTPRE) {
+                let save_reg = reg;
+                if reg.is_none() {
+                    reg = Some(PutReg::Idx(get_yank_register(regname, YankRegMode::Paste)));
+                }
+
+                put_do_autocmd(regname, reg, None, false, dir);
+
+                reg = save_reg;
             }
+            let reg_val =
+                reg.unwrap_or_else(|| PutReg::Idx(get_yank_register(regname, YankRegMode::Paste)));
+            reg = Some(reg_val);
 
-            put_do_autocmd(regname, reg, None, false, dir);
-
-            reg = save_reg;
+            (y_type, y_width, y_size, y_allocated, reg_y_array) = reg_val.with(|r| {
+                (
+                    r.y_type,
+                    r.y_width,
+                    r.y_array.len(),
+                    r.y_allocated,
+                    r.y_array.clone(),
+                )
+            });
+            y_array = &reg_y_array;
         }
-        let reg_val =
-            reg.unwrap_or_else(|| PutReg::Idx(get_yank_register(regname, YankRegMode::Paste)));
-        reg = Some(reg_val);
+        progress = PutProgress::Started;
 
-        (y_type, y_width, y_size, y_allocated, reg_y_array) = reg_val.with(|r| {
-            (
-                r.y_type,
-                r.y_width,
-                r.y_array.len(),
-                r.y_allocated,
-                r.y_array.clone(),
-            )
-        });
-        y_array = &reg_y_array;
-    }
-
-    'end: {
         if !curbuf().terminal.get().is_null() {
             terminal_paste(count, y_array);
             break 'end;
@@ -2425,7 +2436,7 @@ pub fn do_put(regname: i32, mut reg: Option<PutReg<'_>>, mut dir: i32, mut count
         curbuf().b_op_end.set(orig_end);
     }
 
-    if has_event(EVENT_TEXTPUTPOST) {
+    if progress == PutProgress::Started && has_event(EVENT_TEXTPUTPOST) {
         if insert_string.data.is_null() {
             put_do_autocmd(regname, reg, None, true, dir);
         } else {
