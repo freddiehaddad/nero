@@ -44,6 +44,7 @@ use crate::input_cmdatom::{
     atom_key_class, atom_lhs_replay_queue, atom_push_raw, atom_suppress, atom_visual_reset,
     with_atom,
 };
+use crate::insert::{SavedLastInsert, restore_last_insert, save_last_insert};
 use crate::insexpand::ins_compl_active;
 use crate::keycodes::{K_COMMAND, K_SPECIAL, NL};
 use crate::log::{LOGLVL_DBG, logmsg, min_log_level};
@@ -100,6 +101,7 @@ struct McSandbox {
     view: Viewstate,
     sst: SaveState,
     redo: RedoState,
+    last_insert: SavedLastInsert,
     visual: VisualState,
 }
 
@@ -112,6 +114,7 @@ impl McSandbox {
             view: Viewstate::new(),
             sst: SaveState::new(),
             redo: RedoState::new(),
+            last_insert: SavedLastInsert::default(),
             visual: VisualState::new(),
         }
     }
@@ -359,6 +362,7 @@ fn mc_sandbox_enter(sb: &mut McSandbox, save_regs: bool) {
     save_current_state(&mut sb.sst);
     save_search_patterns();
     save_redobuff(&mut sb.redo);
+    sb.last_insert = save_last_insert();
 }
 
 fn mc_sandbox_leave(sb: &mut McSandbox) {
@@ -367,6 +371,7 @@ fn mc_sandbox_leave(sb: &mut McSandbox) {
     }
     ctx_load(&mut sb.primary, K_CTX_COUNT, 0);
     restore_redobuff(&mut sb.redo);
+    restore_last_insert(std::mem::take(&mut sb.last_insert));
     restore_search_patterns();
     edit_state().visual_global.restore_from(&sb.visual);
     restore_current_state(&mut sb.sst);

@@ -3433,6 +3433,40 @@ describe('multicursor', function()
       eq('visual', atom_last().type)
     end)
 
+    it('replays keep the last inserted text', function()
+      -- The cursors replay each session in parts, yet the last inserted text (|quote.|) is the
+      -- primary's whole session, as without cursors.
+      local function setup()
+        clear_cursors()
+        command('normal! ixy') -- "." is "xy".
+        cursors({ 'aa', 'bb', 'cc' })
+      end
+      -- Read at the start of a session, and after <BS> replayed the keys typed so far.
+      for _, key in ipairs({ '<C-a><Esc>', '<C-@>', '<C-r>.<Esc>' }) do
+        for _, typed in ipairs({ '', 'foo<BS>x' }) do
+          setup()
+          feed('A' .. typed .. key)
+          local text = typed == '' and 'xy' or 'foxxy'
+          eq({ 'aa' .. text, 'bb' .. text, 'cc' .. text }, get_lines(), typed .. key)
+          eq(k(typed .. 'xy'), fn.getreg('.'), typed .. key)
+        end
+      end
+      -- After sessions that <BS> and <C-w> split, ".p puts the whole text at each cursor.
+      for _, case in ipairs({ { 'foo<BS>baz', 'fobaz' }, { 'foo bar<C-w>baz', 'foo baz' } }) do
+        local typed, text = case[1], case[2]
+        setup()
+        feed('A' .. typed .. '<Esc>')
+        eq(k(typed), fn.getreg('.'), typed)
+        feed('".p')
+        text = text .. text
+        eq({ 'aa' .. text, 'bb' .. text, 'cc' .. text }, get_lines(), typed)
+      end
+      -- @. runs the whole text at each cursor: x, x, <BS>, x.
+      setup()
+      feed('Axx<BS>x<Esc>@.')
+      eq({ 'a', 'b', 'c' }, get_lines())
+    end)
+
     it('InsertEnter/InsertLeave/TextChanged(I) fire once per action', function()
       command('let [g:ie, g:il, g:tci, g:tc] = [0, 0, 0, 0]')
       command('autocmd InsertEnter * let g:ie += 1')

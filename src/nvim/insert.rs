@@ -2368,6 +2368,31 @@ pub fn free_last_insert() {
     ins_st(|st| *st.last_insert.borrow_mut() = None);
 }
 
+/// The last inserted text, saved by `save_last_insert()`.
+#[derive(Default)]
+pub struct SavedLastInsert {
+    text: Option<std::ffi::CString>,
+    skip: i32,
+}
+
+/// Saves a copy of the last inserted text, which stays in place, for
+/// `restore_last_insert()`.
+#[must_use]
+pub fn save_last_insert() -> SavedLastInsert {
+    ins_st(|st| SavedLastInsert {
+        text: st.last_insert.borrow().clone(),
+        skip: st.last_insert_skip.get(),
+    })
+}
+
+/// Restores the last inserted text saved by `save_last_insert()`.
+pub fn restore_last_insert(saved: SavedLastInsert) {
+    ins_st(|st| {
+        *st.last_insert.borrow_mut() = saved.text;
+        st.last_insert_skip.set(saved.skip);
+    });
+}
+
 pub fn beginline(flags: i32) {
     if (flags & BL_SOL) != 0 && !opt_vars().p_sol.get() {
         coladvance(&curwin(), curwin().w_curswant.get());
