@@ -3442,7 +3442,13 @@ describe('multicursor', function()
         cursors({ 'aa', 'bb', 'cc' })
       end
       -- Read at the start of a session, and after <BS> replayed the keys typed so far.
-      for _, key in ipairs({ '<C-a><Esc>', '<C-@>', '<C-r>.<Esc>' }) do
+      for _, key in ipairs({
+        '<C-a><Esc>',
+        '<C-@>',
+        '<C-r>.<Esc>',
+        '<C-r><C-o>.<Esc>',
+        '<C-r><C-p>.<Esc>',
+      }) do
         for _, typed in ipairs({ '', 'foo<BS>x' }) do
           setup()
           feed('A' .. typed .. key)

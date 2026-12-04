@@ -2825,7 +2825,9 @@ fn ins_reg() {
         } else {
             let reg = get_yank_register(regname, YankRegMode::Paste);
 
-            if literally == CTRL_O || literally == CTRL_P {
+            // The "." register holds typed keys: insert them in this session, as do_mouse()
+            // does. do_put() would type them in a nested Normal-mode command.
+            if (literally == CTRL_O || literally == CTRL_P) && regname != b'.' as i32 {
                 redo_append_char(CTRL_R_CONST);
                 redo_append_char(literally);
                 redo_append_char(regname);
