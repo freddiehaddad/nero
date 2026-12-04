@@ -20,12 +20,12 @@ use crate::charset::{ascii_iswhite, getdigits_int, transchar};
 use crate::clipboard::{adjust_clipboard_name, get_clipboard, set_clipboard};
 use crate::cmdexpand::CTRL_P;
 use crate::cursor::{
-    Colnr, CursorPos, K_OPT_VE_FLAG_ALL, Linenr, coladvance_force, gchar_cursor,
+    Colnr, CursorPos, K_OPT_VE_FLAG_ALL, Linenr, check_cursor_col, coladvance_force, gchar_cursor,
     get_cursor_line_len, get_cursor_line_ptr, get_cursor_pos_len, get_cursor_pos_ptr, getviscol,
     getvpos,
 };
 use crate::digraph::{K_BOOL_VAR_FALSE_CONST, K_BOOL_VAR_TRUE_CONST};
-use crate::drawscreen::{showmode, update_screen};
+use crate::drawscreen::{UPD_INVERTED, redraw_curbuf_later, showmode, update_screen};
 use crate::errors::*;
 use crate::eval::funcs::RE_SEARCH;
 use crate::eval::typval::{
@@ -48,7 +48,9 @@ use crate::input::{
     beep_flush, get_recorded, ins_typebuf, redo_append_char, stuff_readbuff, stuff_readbuff_len,
     stuffchar_readbuff, stuffescaped,
 };
-use crate::insert::{beginline, get_last_insert, get_last_insert_save, oneright, stuff_inserted};
+use crate::insert::{
+    beginline, get_last_insert, get_last_insert_save, oneright, stuff_insert_text, stuff_inserted,
+};
 use crate::insexpand::{ins_compl_delete, ins_compl_preinsert_effect};
 use crate::keycodes::{
     K_COMMAND, K_SPECIAL, KE_COMMAND, KS_EXTRA, TAB, vim_strsave_escape_ks, vim_unescape_ks,
@@ -68,7 +70,9 @@ use crate::message::{
     msg_puts, msg_puts_hl, msg_puts_title, msgmore, semsg, smsg,
 };
 use crate::r#move::{changed_cline_bef_curs, invalidate_botline_win, update_topline};
-use crate::normal::{FIND_IDENT, FIND_STRING, exec_stuffed, find_ident_under_cursor};
+use crate::normal::{
+    FIND_IDENT, FIND_STRING, end_visual_mode, exec_stuffed, find_ident_under_cursor,
+};
 use crate::ops::{adjust_cursor_eol, block_prep, charwise_block_prep, get_op_char};
 use crate::option::get_ve_flags;
 use crate::option_vars::*;
@@ -876,7 +880,7 @@ pub fn insert_reg(regname: i32, reg: Option<RegIdx>, literally_arg: bool) -> boo
     }
 
     if regname == i32::from(b'.') {
-        retval = stuff_inserted(0, 1, 1);
+        retval = stuff_inserted(true);
     } else if let Some(spec) = get_spec_reg(regname, true) {
         let Some(arg) = spec else {
             return false;
@@ -1505,6 +1509,35 @@ pub fn do_put(regname: i32, mut reg: Option<PutReg<'_>>, mut dir: i32, mut count
             i32::from(b'i')
         };
 
+        let Some(text) = get_last_insert() else {
+            // Fail like a put of an empty register, before stuffing the keys that put the text.
+            emsg(gettext(E_NOINSTEXT));
+            if has_event(EVENT_TEXTPUTPRE) {
+                put_do_autocmd(i32::from(b'.'), None, None, false, dir);
+            }
+            if (cmdline_state().cmod_flags() & CMOD_LOCKMARKS) != 0 {
+                curbuf().b_op_start.set(orig_start);
+                curbuf().b_op_end.set(orig_end);
+            }
+            if has_event(EVENT_TEXTPUTPOST) {
+                put_do_autocmd(i32::from(b'.'), None, None, true, dir);
+            }
+            if edit_state().visual_global.active.get() {
+                if non_linewise_vis {
+                    // The change command that would replace the selection is not run.
+                    end_visual_mode();
+                    check_cursor_col(&curwin());
+                    curwin().w_set_curswant.set(true);
+                    redraw_curbuf_later(UPD_INVERTED);
+                } else {
+                    edit_state().visual_global.active.set(false);
+                }
+            }
+            adjust_cursor_eol();
+            return;
+        };
+        let text = text.to_bytes();
+
         let has_textput_events = has_event(EVENT_TEXTPUTPRE) || has_event(EVENT_TEXTPUTPOST);
         if has_textput_events {
             edit_state()
@@ -1528,7 +1561,7 @@ pub fn do_put(regname: i32, mut reg: Option<PutReg<'_>>, mut dir: i32, mut count
         if (flags & PUT_LINE) != 0 {
             stuffchar_readbuff(command_start_char);
             while count > 0 {
-                stuff_inserted(0, 1, i32::from(count != 1));
+                stuff_insert_text(text, 1, count != 1);
                 if count != 1 {
                     let s: [u8; 3] = [b'\n', b' ', CTRL_U_CONST];
                     stuff_readbuff_len(&s);
@@ -1536,7 +1569,8 @@ pub fn do_put(regname: i32, mut reg: Option<PutReg<'_>>, mut dir: i32, mut count
                 count -= 1;
             }
         } else {
-            stuff_inserted(command_start_char, count, 0);
+            stuffchar_readbuff(command_start_char);
+            stuff_insert_text(text, count, false);
         }
 
         if has_event(EVENT_TEXTPUTPRE) {

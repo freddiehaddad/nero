@@ -1,5 +1,6 @@
 local t = require('test.testutil')
 local n = require('test.functional.testnvim')()
+local Screen = require('test.functional.ui.screen')
 
 local describe, it, before_each = t.describe, t.it, t.before_each
 local clear = n.clear
@@ -12,6 +13,11 @@ local filter = vim.tbl_filter
 local command = n.command
 local curbuf_contents = n.curbuf_contents
 local fn = n.fn
+local api = n.api
+local eval = n.eval
+local exec = n.exec
+local exec_capture = n.exec_capture
+local exec_lua = n.exec_lua
 local dedent = t.dedent
 
 local function reset()
@@ -911,5 +917,161 @@ describe('put command', function()
        test_string.
       Line of words 2]])
     end)
+  end)
+end)
+
+describe('put of the . register when nothing has been inserted', function()
+  -- E29 fails the put: like a put of an empty named register, it changes nothing else and ends
+  -- Visual mode. Unlike one, it adds no undo step, as nothing is read or put.
+  before_each(function()
+    clear()
+    exec([=[
+      let [g:pre, g:post, g:rc, g:ro, g:log] = [0, 0, [], 0, []]
+      autocmd TextPutPre * let g:pre += 1 | call add(g:rc, v:event.regcontents)
+      autocmd TextPutPost * let g:post += 1
+      autocmd FileChangedRO * let g:ro += 1
+      autocmd ModeChanged * call add(g:log, v:event.old_mode .. ':' .. v:event.new_mode)
+      inoremap <F2> <Cmd>call add(g:log, 'F2:' .. mode() .. ':' .. col('.'))<CR>
+      noremap <F3> <Cmd>call add(g:log, 'F3:' .. mode(1))<CR>
+      call setline(1, ['abcd', 'efgh'])
+      call cursor(1, 2)
+      let &undolevels = &undolevels
+      let g:seq = undotree().seq_last
+    ]=])
+  end)
+
+  local function state()
+    return {
+      lines = api.nvim_buf_get_lines(0, 0, -1, true),
+      cursor = api.nvim_win_get_cursor(0),
+      mode = api.nvim_get_mode().mode,
+      undo = eval('undotree().seq_last - g:seq'),
+      msgs = filter(function(s)
+        return s:find('^[EW]%d') ~= nil
+      end, vim.split(exec_capture('messages'), '\n')),
+      events = eval('[g:pre, g:post, g:rc, g:ro]'),
+      log = eval('g:log'),
+    }
+  end
+
+  local E29 = 'E29: No inserted text yet'
+  for _, case in ipairs({
+    { '".p' },
+    { '".gp' },
+    { '".gP' },
+    { '".p', setup = 'setlocal readonly nomodified' },
+    { '".p', setup = 'setlocal nomodifiable' },
+    { ':put .<CR>', log = { 'n:c', 'c:n' } },
+    { ':silent! put .<CR>', msgs = {}, log = { 'n:c', 'c:n' } },
+    { ':silent! iput .<CR>', msgs = {}, log = { 'n:c', 'c:n' } },
+    {
+      ':try | put . | catch | call add(g:log, v:exception) | endtry<CR>',
+      msgs = {},
+      -- The caught E29 aborts the autocommands that follow TextPutPre.
+      events = { 1, 0, { {} }, 0 },
+      log = { 'n:c', 'c:n', 'Vim(put):' .. E29 },
+    },
+    {
+      'A<Cmd>put .<CR><F2>z<Esc>',
+      lines = { 'abcdz', 'efgh' },
+      cursor = { 1, 4 },
+      undo = 1,
+      log = { 'n:i', 'F2:i:5', 'i:n' },
+    },
+    { 'vl".p<F3>', cursor = { 1, 2 }, log = { 'n:v', 'v:n', 'F3:n' } },
+    { '<C-v>l".p<F3>', cursor = { 1, 2 }, log = { 'n:\22', '\22:n', 'F3:n' } },
+    -- Like "V"zp" with an empty register z, this deletes the selected line.
+    {
+      'V".p<F3>',
+      lines = { 'efgh' },
+      cursor = { 1, 0 },
+      undo = 1,
+      log = { 'n:V', 'V:n', 'F3:n' },
+    },
+    {
+      'V2".p<F3>',
+      lines = { 'efgh' },
+      cursor = { 1, 0 },
+      undo = 1,
+      log = { 'n:V', 'V:n', 'F3:n' },
+    },
+  }) do
+    local name = case.setup and ('%s with %s'):format(case[1], case.setup) or case[1]
+    it(('fails %s with E29 and changes nothing else'):format(name), function()
+      if case.setup then
+        command(case.setup)
+      end
+      feed(case[1])
+      eq({
+        lines = case.lines or { 'abcd', 'efgh' },
+        cursor = case.cursor or { 1, 1 },
+        mode = 'n',
+        undo = case.undo or 0,
+        msgs = case.msgs or { E29 },
+        events = case.events or { 1, 1, { {} }, 0 },
+        log = case.log or {},
+      }, state())
+    end)
+  end
+
+  it('shows E29 and removes the Visual highlight', function()
+    local screen = Screen.new(30, 4)
+    feed('vl')
+    screen:expect([[
+      a{17:b^c}d                          |
+      efgh                          |
+      {1:~                             }|
+      {5:-- VISUAL --}                  |
+    ]])
+    feed('".p')
+    screen:expect([[
+      ab^cd                          |
+      efgh                          |
+      {1:~                             }|
+      {9:E29: No inserted text yet}     |
+    ]])
+  end)
+
+  it('fails in a terminal buffer with E29 and ends Visual mode', function()
+    command('enew')
+    exec_lua(function()
+      _G.input = ''
+      vim.api.nvim_open_term(0, {
+        on_input = function(_, _, _, data)
+          _G.input = _G.input .. data
+        end,
+      })
+    end)
+    local lines = api.nvim_buf_get_lines(0, 0, -1, true)
+    command('let g:log = []')
+    feed('v".p<F3>')
+    eq({
+      lines = lines,
+      mode = 'nt',
+      msgs = { E29 },
+      events = { 1, 1, { {} }, 0 },
+      log = { 'nt:v', 'v:nt', 'F3:nt' },
+      input = '',
+    }, {
+      lines = api.nvim_buf_get_lines(0, 0, -1, true),
+      mode = api.nvim_get_mode().mode,
+      msgs = state().msgs,
+      events = eval('[g:pre, g:post, g:rc, g:ro]'),
+      log = eval('g:log'),
+      input = exec_lua('return _G.input'),
+    })
+  end)
+
+  it('keeps the marks under :lockmarks', function()
+    for _, cmd in ipairs({ 'lockmarks put .', 'lockmarks normal! ".p' }) do
+      fn.setpos("'[", { 0, 2, 2, 0 })
+      fn.setpos("']", { 0, 2, 3, 0 })
+      feed((':%s<CR>'):format(cmd))
+      eq(
+        { { 0, 2, 2, 0 }, { 0, 2, 3, 0 }, E29 },
+        { fn.getpos("'["), fn.getpos("']"), eval('v:errmsg') },
+        cmd
+      )
+    end
   end)
 end)
