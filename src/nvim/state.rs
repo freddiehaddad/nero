@@ -1,7 +1,9 @@
 //! Core editor state loop and mode queries (`src/nvim/state.c`).
 #![forbid(unsafe_code)]
 
-use crate::autocmd::{EVENT_MODECHANGED, EVENT_SAFESTATE, apply_autocmds, has_event};
+use crate::autocmd::{
+    EVENT_MODECHANGED, EVENT_SAFESTATE, apply_autocmds, has_event, is_autocmd_blocked,
+};
 use crate::drawscreen::{K_OPT_VE_FLAG_BLOCK, setcursor, update_screen};
 use crate::eval::typval::{tv_dict_add_str, tv_dict_set_keys_readonly};
 use crate::eval::{get_v_event, restore_v_event};
@@ -352,7 +354,10 @@ pub fn get_mode(buf: &mut [u8; MODE_MAX_LENGTH]) -> usize {
 }
 
 pub fn may_trigger_modechanged() {
-    if !has_event(EVENT_MODECHANGED) || input_state().got_int.get() {
+    // Postpone the event while interrupted or while autocommands are blocked:
+    // recording the mode now would lose the transition. The next call reports
+    // the net change, so changes undone in between are not reported.
+    if !has_event(EVENT_MODECHANGED) || input_state().got_int.get() || is_autocmd_blocked() {
         return;
     }
 
