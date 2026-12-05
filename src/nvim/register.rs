@@ -1647,12 +1647,17 @@ pub fn do_put(regname: i32, mut reg: Option<PutReg<'_>>, mut dir: i32, mut count
             insert_string_owned = Some(spec_vec);
         }
 
-        if curbuf().terminal.get().is_null()
-            && !u_save(
+        if curbuf().terminal.get().is_null() {
+            if !u_save(
                 curwin().w_cursor.get().lnum,
                 curwin().w_cursor.get().lnum + 1,
-            )
-        {
+            ) {
+                break 'end;
+            }
+        } else if input_state().sandbox.get() != 0 {
+            // The undo save refuses other puts in the sandbox. A terminal buffer sends the text
+            // to its job, which the sandbox does not allow either, as for chansend().
+            emsg(gettext(E_SANDBOX));
             break 'end;
         }
 
