@@ -231,8 +231,7 @@ use crate::syntax::{ex_ownsyntax, ex_syntax, ex_syntime};
 use crate::tag::{do_tag, do_tags};
 use crate::textformat::Oparg;
 use crate::ui::{
-    ui_active, ui_busy_start, ui_busy_stop, ui_call_error_exit, ui_call_suspend, ui_cursor_shape,
-    ui_flush, ui_has,
+    ui_active, ui_busy_start, ui_busy_stop, ui_call_error_exit, ui_call_suspend, ui_flush, ui_has,
 };
 use crate::undo::{
     buf_is_changed_fn, curbuf_is_changed_fn, ex_undojoin, ex_undolist, u_clearline, u_compute_hash,
@@ -11785,7 +11784,8 @@ pub fn restore_current_state(sst: &mut SaveState) {
         .set(msg_state().msg_didout.get() | (sst.save_msg_didout));
 
     edit_state().state_global.set(sst.save_state);
-    ui_cursor_shape();
+    // The keys may have changed the mode: update the mouse and cursor shape.
+    setmouse();
 }
 
 pub fn expr_map_locked() -> bool {
@@ -11878,8 +11878,6 @@ fn ex_normal(eap: &mut Exarg) {
         .ex_normal_busy
         .set(input_state().ex_normal_busy.get() - (1));
 
-    setmouse();
-    ui_cursor_shape();
     drop(arg_vec);
 }
 

@@ -650,6 +650,23 @@ describe('multicursor', function()
       feed('<Esc>')
     end)
 
+    it("follows 'mouse' through an Insert-mode session", function()
+      local screen = Screen.new(30, 5)
+      for _, mouse in ipairs({ 'i', 'n' }) do
+        command('set mouse=' .. mouse)
+        cursors({ 'a' .. mouse, 'b' .. mouse, 'c' .. mouse }, 'QjQj')
+        -- The cascade replays the insert at each cursor, then restores Insert mode.
+        feed('i')
+        screen:expect({ any = '-- INSERT --', mode = 'insert', mouse_enabled = mouse == 'i' })
+        feed('x')
+        screen:expect({ any = 'x%^c' .. mouse, mode = 'insert', mouse_enabled = mouse == 'i' })
+        eq({ 'xa' .. mouse, 'xb' .. mouse, 'xc' .. mouse }, get_lines())
+        feed('<Esc>')
+        screen:expect({ none = '-- INSERT --', mode = 'normal', mouse_enabled = mouse == 'n' })
+        clear_cursors()
+      end
+    end)
+
     it('middle-click paste applies once', function()
       -- Fake clipboard provider: "*" must not touch the real system clipboard.
       clear('--cmd', 'set rtp^=test/functional/fixtures')
