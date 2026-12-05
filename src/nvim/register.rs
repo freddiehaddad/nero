@@ -71,7 +71,7 @@ use crate::message::{
 };
 use crate::r#move::{changed_cline_bef_curs, invalidate_botline_win, update_topline};
 use crate::normal::{
-    FIND_IDENT, FIND_STRING, end_visual_mode, exec_stuffed, find_ident_under_cursor,
+    FIND_IDENT, FIND_STRING, end_visual_mode, exec_stuffed_nested, find_ident_under_cursor,
 };
 use crate::ops::{adjust_cursor_eol, block_prep, charwise_block_prep, get_op_char};
 use crate::option::get_ve_flags;
@@ -1507,7 +1507,12 @@ pub fn do_put(regname: i32, mut reg: Option<PutReg<'_>>, mut dir: i32, mut count
         let non_linewise_vis = edit_state().visual_global.active.get()
             && edit_state().visual_global.mode.get() != i32::from(b'V');
 
-        let command_start_char = if non_linewise_vis {
+        // The change command replaces a charwise or blockwise selection that is still active.
+        // `:put .` first adds an empty line with `:put _`, which ends Visual mode, except in a
+        // terminal buffer, where it adds no line.
+        let command_start_char = if non_linewise_vis
+            && ((flags & PUT_LINE) == 0 || !curbuf().terminal.get().is_null())
+        {
             i32::from(b'c')
         } else if (flags & PUT_LINE) != 0 {
             i32::from(b'i')
@@ -1630,7 +1635,7 @@ pub fn do_put(regname: i32, mut reg: Option<PutReg<'_>>, mut dir: i32, mut count
             return;
         }
 
-        exec_stuffed(None);
+        exec_stuffed_nested();
         return;
     }
 

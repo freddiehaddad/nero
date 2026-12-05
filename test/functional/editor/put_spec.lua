@@ -1229,3 +1229,261 @@ describe('put refused before TextPutPre', function()
     ]])
   end)
 end)
+
+describe(':put of the . register outside Normal mode', function()
+  -- The put inserts the text with Normal-mode commands. Like :normal, it then restores the state
+  -- of its caller, so it ends like a put of register a holding the same text.
+  before_each(function()
+    clear()
+    exec([=[
+      func Rec()
+        call add(g:modes, mode(1) .. ':' .. line('.') .. ',' .. col('.'))
+      endfunc
+      let [g:modes, g:last_mode] = [[], '']
+      autocmd ModeChanged * let g:last_mode = v:event.new_mode
+      cnoremap <F6> g:typed
+      inoremap <F4> <Cmd>call Rec()<CR>
+      nnoremap <F4> <Cmd>call Rec()<CR>
+    ]=])
+  end)
+
+  -- Inserts {text}, so that the . register holds it, and sets register a to the same text.
+  local function setup(text, lines)
+    command(([[exe "normal! i%s\<Esc>"]]):format(text))
+    fn.setreg('a', text, 'c')
+    fn.setline(1, lines)
+    fn.cursor(1, 2)
+    fn.setreg('"', 'unnamed')
+  end
+
+  local function get_lines()
+    return api.nvim_buf_get_lines(0, 0, -1, true)
+  end
+
+  -- <F2> puts and calls Rec(), which records mode(1) and the cursor; <F4> calls Rec() in Insert
+  -- and Normal mode. The results are those of :put and :put!.
+  for _, case in ipairs({
+    {
+      'from charwise Visual mode',
+      'vl<F2>',
+      put = { lines = { 'abcd', 'xy', 'efgh' }, modes = 'n:2,1' },
+      bang = { lines = { 'xy', 'abcd', 'efgh' }, modes = 'n:1,1' },
+    },
+    {
+      'from charwise Visual mode when the text is a motion',
+      'vl<F2>',
+      text = 'jq',
+      put = { lines = { 'abcd', 'jq', 'efgh' }, modes = 'n:2,1' },
+      bang = { lines = { 'jq', 'abcd', 'efgh' }, modes = 'n:1,1' },
+    },
+    {
+      'from linewise Visual mode',
+      'V<F2>',
+      put = { lines = { 'abcd', 'xy', 'efgh' }, modes = 'n:2,1' },
+      bang = { lines = { 'xy', 'abcd', 'efgh' }, modes = 'n:1,1' },
+    },
+    {
+      'from blockwise Visual mode',
+      '<C-V>j<F2>',
+      put = { lines = { 'abcd', 'efgh', 'xy' }, modes = 'n:3,1' },
+      bang = { lines = { 'abcd', 'xy', 'efgh' }, modes = 'n:2,1' },
+    },
+    {
+      'from Select mode',
+      'gh<F2>',
+      put = { lines = { 'abcd', 'xy', 'efgh' }, modes = 'n:2,1' },
+      bang = { lines = { 'xy', 'abcd', 'efgh' }, modes = 'n:1,1' },
+    },
+    -- The put is the motion of the operator, which starts at line 1, column 2 even after :put!.
+    {
+      'as the motion of an operator',
+      'd<F2>',
+      put = { lines = { 'a', 'xy', 'efgh' }, modes = 'no:2,1', unnamed = { 'bcd' } },
+      bang = { lines = { 'y', 'abcd', 'efgh' }, modes = 'no:1,1', unnamed = { 'x' } },
+    },
+    {
+      'as the motion of an operator with a count',
+      '2d<F2>',
+      put = { lines = { 'a', 'xy', 'efgh' }, modes = 'no:2,1', unnamed = { 'bcd' } },
+      bang = { lines = { 'y', 'abcd', 'efgh' }, modes = 'no:1,1', unnamed = { 'x' } },
+    },
+    {
+      'as a forced charwise motion',
+      'dv<F2>',
+      put = { lines = { 'ay', 'efgh' }, modes = 'nov:2,1', unnamed = { 'bcd', 'x' } },
+      bang = { lines = { '', 'abcd', 'efgh' }, modes = 'nov:1,1', unnamed = { 'xy' } },
+    },
+    {
+      'from Command-line mode',
+      ':<F2>let <F6> = 1<CR>',
+      typed = 1,
+      put = { lines = { 'abcd', 'xy', 'efgh' }, modes = 'c:2,1' },
+      bang = { lines = { 'xy', 'abcd', 'efgh' }, modes = 'c:1,1' },
+    },
+    {
+      'from Insert mode',
+      'A<Cmd>{put}<CR><F4>z<Esc>',
+      put = { lines = { 'abcd', 'zxy', 'efgh' }, modes = 'i:2,1' },
+      bang = { lines = { 'zxy', 'abcd', 'efgh' }, modes = 'i:1,1' },
+    },
+    {
+      'from Insert mode',
+      'A<Cmd>{put}<CR><F4>z<Esc>',
+      cmd = 'iput',
+      put = { lines = { 'abcd', 'zxy', 'efgh' }, modes = 'i:2,1' },
+      bang = { lines = { 'zxy', 'abcd', 'efgh' }, modes = 'i:1,1' },
+    },
+    {
+      'from Replace mode',
+      'R<Cmd>{put}<CR><F4>z<Esc>',
+      put = { lines = { 'abcd', 'zy', 'efgh' }, modes = 'R:2,1' },
+      bang = { lines = { 'zy', 'abcd', 'efgh' }, modes = 'R:1,1' },
+    },
+    -- The rest of the command line runs before Insert mode resumes.
+    {
+      'after i_CTRL-O',
+      'iq<C-O>:{put} | call Rec()<CR><F4>z<Esc><F4>',
+      text = 'q',
+      put = { lines = { 'aqbcd', 'zq', 'efgh' }, modes = 'niI:2,1;i:2,1;n:2,1' },
+      bang = { lines = { 'zq', 'aqbcd', 'efgh' }, modes = 'niI:1,1;i:1,1;n:1,1' },
+    },
+  }) do
+    for _, bang in ipairs({ '', '!' }) do
+      for _, reg in ipairs({ '.', 'a' }) do
+        local put = ('%s%s %s'):format(case.cmd or 'put', bang, reg)
+        it(('%s %s'):format(put, case[1]), function()
+          setup(case.text or 'xy', { 'abcd', 'efgh' })
+          exec((([=[
+            xnoremap <F2> <Cmd>{put}<CR><Cmd>call Rec()<CR>
+            snoremap <F2> <Cmd>{put}<CR><Cmd>call Rec()<CR>
+            cnoremap <F2> <Cmd>{put}<CR><Cmd>call Rec()<CR>
+            onoremap <F2> <Cmd>{put}<Bar>call Rec()<CR>
+          ]=]):gsub('{put}', put)))
+          feed((case[2]:gsub('{put}', put)))
+          local want = bang == '' and case.put or case.bang
+          eq({
+            lines = want.lines,
+            modes = want.modes,
+            unnamed = want.unnamed or { 'unnamed' },
+            typed = case.typed or 0,
+            mode = { mode = 'n', blocking = false },
+            last_mode = 'n',
+          }, {
+            lines = get_lines(),
+            modes = table.concat(eval('g:modes'), ';'),
+            unnamed = fn.getreg('"', 1, 1),
+            typed = eval('get(g:, "typed", 0)'),
+            mode = api.nvim_get_mode(),
+            last_mode = eval('g:last_mode'),
+          })
+        end)
+      end
+    end
+  end
+
+  -- The mode right after the put, as a UI typing the keys or a plugin running :put sees it.
+  for _, case in ipairs({
+    { 'A<Cmd>{put}<CR>', 'i', { 'abcd', 'zxy', 'efgh' } },
+    { 'R<Cmd>{put}<CR>', 'R', { 'abcd', 'zy', 'efgh' } },
+    { 'A', 'i', { 'abcd', 'zxy', 'efgh' }, api = true },
+  }) do
+    for _, reg in ipairs({ '.', 'a' }) do
+      local put = 'put ' .. reg
+      local keys = case[1]:gsub('{put}', put)
+      local name = case.api and ('%s, then nvim_command("%s")'):format(keys, put) or keys
+      it(('stays in mode %s after %s'):format(case[2], name), function()
+        setup('xy', { 'abcd', 'efgh' })
+        feed(keys)
+        if case.api then
+          command(put)
+        end
+        eq(
+          { { mode = case[2], blocking = false }, case[2], case[2] },
+          { api.nvim_get_mode(), fn.mode(1), eval('g:last_mode') }
+        )
+        feed('z<Esc>')
+        eq(case[3], get_lines())
+      end)
+    end
+  end
+
+  for _, reg in ipairs({ '.', 'a' }) do
+    for _, case in ipairs({
+      { '"%sp', { 'aqbqcd', 'efgh' } },
+      { 'vl"%sp', { 'aqqd', 'efgh' } },
+    }) do
+      local keys = case[1]:format(reg)
+      it(('resumes Insert mode after i_CTRL-O %s'):format(keys), function()
+        setup('q', { 'abcd', 'efgh' })
+        feed('iq<C-O>' .. keys)
+        eq(
+          { { mode = 'i', blocking = false }, 'i', case[2] },
+          { api.nvim_get_mode(), eval('g:last_mode'), get_lines() }
+        )
+      end)
+    end
+
+    it(('shows the mode message after <Cmd>put %s in Insert mode'):format(reg), function()
+      local screen = Screen.new(30, 5)
+      setup('xy', { 'cc', 'dd' })
+      command(('inoremap <F2> <Cmd>put %s<CR>'):format(reg))
+      feed('A<F2>')
+      screen:expect({
+        grid = [[
+          cc                            |
+          ^xy                            |
+          dd                            |
+          {1:~                             }|
+          {5:-- INSERT --}                  |
+        ]],
+        mode = 'insert',
+      })
+    end)
+
+    it(('shows the command line after <Cmd>put %s in Command-line mode'):format(reg), function()
+      local screen = Screen.new(30, 5)
+      setup('xy', { 'cc', 'dd' })
+      command(('cnoremap <F2> <Cmd>put %s<CR>'):format(reg))
+      feed(':let x<F2>')
+      screen:expect({
+        grid = [[
+          cc                            |
+          dd                            |
+          {1:~                             }|*2
+          :let x^                        |
+        ]],
+        mode = 'cmdline_normal',
+      })
+    end)
+
+    it(('shows the messages after :put %s'):format(reg), function()
+      local screen = Screen.new(40, 8)
+      setup('xy', { 'cc', 'dd' })
+      feed((':put %s | echo "one" | echo "two"<CR>'):format(reg))
+      screen:expect([[
+        cc                                      |
+        dd                                      |
+        {1:~                                       }|*2
+        {3:                                        }|
+        one                                     |
+        two                                     |
+        {6:Press ENTER or type command to continue}^ |
+      ]])
+    end)
+
+    it(('shows the messages before and after :put %s'):format(reg), function()
+      local screen = Screen.new(40, 8)
+      setup('xy', { 'cc', 'dd' })
+      feed((':echo "zero" | put %s | echo "one"<CR>'):format(reg))
+      screen:expect([[
+        cc                                      |
+        dd                                      |
+        {1:~                                       }|*2
+        {3:                                        }|
+        zero                                    |
+        one                                     |
+        {6:Press ENTER or type command to continue}^ |
+      ]])
+    end)
+  end
+end)
