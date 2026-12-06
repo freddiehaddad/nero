@@ -1698,6 +1698,24 @@ pub fn u_undo_and_forget(mut count: i32, do_buf_event: bool) -> bool {
     true
 }
 
+/// The header that the next step of an undo (`undo`) or redo applies, or `None`
+/// when nothing is left to undo or redo.
+fn u_doit_step(buf: &FileBuf, undo: bool) -> Option<usize> {
+    let curhead = buf.b_u_curhead.get();
+    if !undo {
+        return curhead.filter(|_| get_undolevel(buf) > 0);
+    }
+    if buf.b_u_numhead.get() == 0 {
+        return None;
+    }
+    match curhead {
+        None => buf.b_u_newhead.get(),
+        // Without multi-level undo, undo applies the undone change again.
+        Some(ch) if get_undolevel(buf) <= 0 => Some(ch),
+        Some(ch) => with_uhp(buf, ch, |h| h.uh_next),
+    }
+}
+
 fn u_doit(startcount: i32, quiet: bool, do_buf_event: bool) {
     if !undo_allowed(&curbuf()) {
         return;
@@ -1717,44 +1735,34 @@ fn u_doit(startcount: i32, quiet: bool, do_buf_event: bool) {
         count -= 1;
         prev != 0
     } {
+        let first = count == startcount - 1;
         change_warning(&curbuf(), 0);
 
-        if undo_st(|st| st.undo_undoes.get()) {
-            if curbuf().b_u_curhead.get().is_none() {
-                curbuf().b_u_curhead.set(curbuf().b_u_newhead.get());
-            } else if get_undolevel(&curbuf()) > 0 {
-                let ch = curbuf().b_u_curhead.get().unwrap();
-                curbuf()
-                    .b_u_curhead
-                    .set(with_uhp(&curbuf(), ch, |h| h.uh_next));
-            }
-            if curbuf().b_u_numhead.get() == 0 || curbuf().b_u_curhead.get().is_none() {
+        let undo = undo_st(|st| st.undo_undoes.get());
+        let Some(uh) = u_doit_step(&curbuf(), undo) else {
+            if undo {
                 curbuf().b_u_curhead.set(curbuf().b_u_oldhead.get());
-                beep_flush();
-                if count == startcount - 1 {
-                    if !shortmess(K_SHM_UNDO) {
-                        msg(gettext(c"Already at oldest change"), 0);
-                    }
-                    return;
-                }
-                break;
             }
-
-            u_undoredo(true, do_buf_event);
-        } else {
-            if curbuf().b_u_curhead.get().is_none() || get_undolevel(&curbuf()) <= 0 {
-                beep_flush();
-                if count == startcount - 1 {
-                    if !shortmess(K_SHM_UNDO) {
-                        msg(gettext(c"Already at newest change"), 0);
-                    }
-                    return;
+            beep_flush();
+            if first {
+                if !shortmess(K_SHM_UNDO) {
+                    msg(
+                        if undo {
+                            gettext(c"Already at oldest change")
+                        } else {
+                            gettext(c"Already at newest change")
+                        },
+                        0,
+                    );
                 }
-                break;
+                return;
             }
+            break;
+        };
 
-            u_undoredo(false, do_buf_event);
-
+        curbuf().b_u_curhead.set(Some(uh));
+        u_undoredo(undo, do_buf_event);
+        if !undo {
             let curhead = curbuf().b_u_curhead.get().unwrap();
             let prev = with_uhp(&curbuf(), curhead, |h| h.uh_prev);
             if prev.is_none() {
@@ -1764,6 +1772,63 @@ fn u_doit(startcount: i32, quiet: bool, do_buf_event: bool) {
         }
     }
     u_undo_end(undo_st(|st| st.undo_undoes.get()), false, quiet);
+}
+
+/// The header that the next step of `undo_time()`'s walk up the tree undoes, or
+/// `None` when the walk stops going up there.
+fn undo_time_up_step(buf: &FileBuf, target: i32, mark: i32, above: bool) -> Option<usize> {
+    let uh = match buf.b_u_curhead.get() {
+        Some(ch) => with_uhp(buf, ch, |h| h.uh_next),
+        None => buf.b_u_newhead.get(),
+    }?;
+    let (walk, seq) = with_uhp(buf, uh, |h| (h.uh_walk, h.uh_seq));
+    let stop = (target > 0 && walk != mark) || (seq == target && !above);
+    (!stop).then_some(uh)
+}
+
+/// Why `undo_time()`'s walk down the tree stops at a branch instead of redoing
+/// it.
+enum DownStop {
+    /// The target has been reached.
+    Reached,
+    /// Going back in time, the walk stops above the closest header.
+    Above,
+}
+
+/// The branch that `undo_time()`'s walk down the tree takes next.
+struct DownMove {
+    /// The first of the marked alternatives around the current header.
+    first: usize,
+    /// The last of them, the branch to take.
+    last: usize,
+    /// Why the walk stops at that branch, if it does.
+    stop: Option<DownStop>,
+}
+
+/// The next move of `undo_time()`'s walk down the tree, or `None` when nothing
+/// is left to redo.
+fn undo_time_down_move(buf: &FileBuf, target: i32, mark: i32, above: bool) -> Option<DownMove> {
+    let marked = |uh: usize| with_uhp(buf, uh, |h| h.uh_walk) == mark;
+    let mut first = buf.b_u_curhead.get()?;
+    while let Some(ap) = with_uhp(buf, first, |h| h.uh_alt_prev)
+        && marked(ap)
+    {
+        first = ap;
+    }
+    let mut last = first;
+    while let Some(an) = with_uhp(buf, last, |h| h.uh_alt_next)
+        && marked(an)
+    {
+        last = an;
+    }
+    let stop = if !marked(last) {
+        Some(DownStop::Reached)
+    } else if above && with_uhp(buf, last, |h| h.uh_seq) == target {
+        Some(DownStop::Above)
+    } else {
+        None
+    };
+    Some(DownMove { first, last, stop })
 }
 
 /// Undo or redo over the timeline.
@@ -1965,19 +2030,9 @@ pub fn undo_time(step: i32, sec: bool, file: bool, absolute: bool) {
         while !input_state().got_int.get() {
             change_warning(&curbuf(), 0);
 
-            uhp = if let Some(ch) = curbuf().b_u_curhead.get() {
-                with_uhp(&curbuf(), ch, |h| h.uh_next)
-            } else {
-                curbuf().b_u_newhead.get()
-            };
-            let Some(uh) = uhp else {
+            let Some(uh) = undo_time_up_step(&curbuf(), target, mark, above) else {
                 break;
             };
-            if (target > 0 && with_uhp(&curbuf(), uh, |h| h.uh_walk) != mark)
-                || (with_uhp(&curbuf(), uh, |h| h.uh_seq) == target && !above)
-            {
-                break;
-            }
             curbuf().b_u_curhead.set(Some(uh));
             u_undoredo(true, true);
             if target > 0 {
@@ -1989,22 +2044,12 @@ pub fn undo_time(step: i32, sec: bool, file: bool, absolute: bool) {
             while !input_state().got_int.get() {
                 change_warning(&curbuf(), 0);
 
-                let Some(mut uh) = curbuf().b_u_curhead.get() else {
+                let Some(DownMove { first, last, stop }) =
+                    undo_time_down_move(&curbuf(), target, mark, above)
+                else {
                     break;
                 };
-
-                while let Some(ap) = with_uhp(&curbuf(), uh, |h| h.uh_alt_prev)
-                    && with_uhp(&curbuf(), ap, |h| h.uh_walk) == mark
-                {
-                    uh = ap;
-                }
-
-                let mut last = uh;
-                while let Some(an) = with_uhp(&curbuf(), last, |h| h.uh_alt_next)
-                    && with_uhp(&curbuf(), an, |h| h.uh_walk) == mark
-                {
-                    last = an;
-                }
+                let mut uh = first;
                 if last != uh {
                     while let Some(ap) = with_uhp(&curbuf(), uh, |h| h.uh_alt_prev) {
                         uh = ap;
@@ -2032,13 +2077,13 @@ pub fn undo_time(step: i32, sec: bool, file: bool, absolute: bool) {
                 }
                 curbuf().b_u_curhead.set(Some(uh));
 
-                if with_uhp(&curbuf(), uh, |h| h.uh_walk) != mark {
-                    break;
-                }
-
-                if with_uhp(&curbuf(), uh, |h| h.uh_seq) == target && above {
-                    curbuf().b_u_seq_cur.set(target - 1);
-                    break;
+                match stop {
+                    Some(DownStop::Reached) => break,
+                    Some(DownStop::Above) => {
+                        curbuf().b_u_seq_cur.set(target - 1);
+                        break;
+                    }
+                    None => {}
                 }
 
                 u_undoredo(false, true);
