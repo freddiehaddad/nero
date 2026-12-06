@@ -13,8 +13,8 @@ use crate::autocmd::{
 use crate::buffer::{
     BF_CHECK_RO, BF_NEW, BF_NOTEDITED, BLN_DUMMY, Bufref, FileBuf, K_SHM_FILEINFO, K_SHM_RO,
     K_UIMESSAGES, MAXLNUM, MF_DIRTY_YES, MF_DIRTY_YES_NOSYNC, SEA_QUIT, bt_dontwrite,
-    bt_nofilename, bt_normal, buf_contents_changed, buf_is_empty, buflist_new, bufref_valid,
-    do_modelines, set_bufref, setfname, wipe_buffer,
+    bt_nofilename, bt_normal, buf_contents_changed, buflist_new, bufref_valid, do_modelines,
+    set_bufref, setfname, wipe_buffer,
 };
 use crate::buffer_updates::buf_updates_unload;
 use crate::change::{HLF_W, appended_lines_mark, save_file_ff, unchanged};
@@ -3446,7 +3446,9 @@ pub fn buf_reload(buf: &FileBuf, orig_mode: i32, reload_options: bool) {
         flags |= READ_KEEP_UNDO;
     }
 
-    if buf_is_empty(&curbuf()) || !saved {
+    // Move the text out of the way, also when the only line is empty, so that
+    // readfile() replaces it and a failed read can put it back.
+    if (curbuf().b_ml.ml_flags.get() & ML_EMPTY) != 0 || !saved {
         savebuf = crate::globals::BufPtr::NULL;
     } else {
         savebuf = crate::globals::BufPtr::from(buflist_new(None, None, 1, BLN_DUMMY));
