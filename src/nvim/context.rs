@@ -678,8 +678,13 @@ fn ctx_dirs_restore(cs: &mut CtxSwitch) {
             || !CTX_STATE.with(|st| st.ctx_did_chdir.get())
             || ctx_in_entered_dir(cs))
     {
+        let moved = os_dirname_cstr().is_none_or(|cwd| {
+            !path_equal(cwd.as_bytes(), cs_cwd.as_bytes(), PathCmp::Literal)
+        });
         os_chdir(cs_cwd);
-        shorten_fnames(true);
+        if moved {
+            shorten_fnames(true);
+        }
     }
     cs.cs_cwd = None;
     cs.cs_entered_dir = None;
