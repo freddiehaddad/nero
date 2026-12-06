@@ -2221,6 +2221,55 @@ describe('lua stdlib', function()
       expect('foobarfoobaroo\nFOO\nBAR\nFOO\nBAR')
     end)
 
+    it('does not pass keys discarded or read by a callback as typed with the next key', function()
+      exec_lua(function()
+        _G.typed = {}
+        -- Discarding these keys also discards the command, text or mapping id after them.
+        local discard = { [vim.keycode('<Cmd>')] = true, ['\128PS'] = true, ['\128\253g'] = true }
+        vim.on_key(function(key, typed)
+          if key == 'j' then
+            table.insert(_G.typed, typed)
+          elseif key == 'k' then
+            -- The callback is not called for keys that it reads.
+            vim.api.nvim_feedkeys(vim.keycode('<Cmd>let g:y = 1<CR>'), 'xt', false)
+          end
+          if discard[key] then
+            return ''
+          end
+        end)
+      end)
+      api.nvim_buf_set_lines(0, 0, -1, true, { 'a', 'b', 'c', 'd' })
+
+      -- The 't' flag types the keys, as nvim_input() does.
+      exec_lua(function()
+        vim.api.nvim_feedkeys(vim.keycode('<Cmd>let g:x = 1<CR>j'), 'xt', false)
+      end)
+      eq(2, fn.line('.'))
+      -- A paste as recorded in a register.
+      exec_lua(function()
+        vim.api.nvim_feedkeys('\128PSy\128PEj', 'xt', false)
+      end)
+      eq(3, fn.line('.'))
+      -- A Lua mapping key with its id.
+      exec_lua(function()
+        vim.api.nvim_feedkeys('\128\253g1\rj', 'xt', false)
+      end)
+      eq(4, fn.line('.'))
+      exec_lua(function()
+        vim.api.nvim_feedkeys('k', 'xt', false)
+      end)
+      eq(3, fn.line('.'))
+      exec_lua(function()
+        vim.api.nvim_feedkeys('j', 'xt', false)
+      end)
+      eq(4, fn.line('.'))
+
+      eq({ 'j', 'j', 'j', 'j' }, exec_lua('return _G.typed'))
+      eq(0, fn.exists('g:x'))
+      eq(1, api.nvim_get_var('y'))
+      expect('a\nb\nc\nd')
+    end)
+
     it('callback invalid return', function()
       -- second key produces an error which removes the callback
       exec_lua [[

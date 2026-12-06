@@ -1984,6 +1984,9 @@ pub fn vgetc() -> i32 {
         }
         c = K_IGNORE;
     }
+    // The callbacks and the discard can read typed keys; they are not part of
+    // the next key's {typed}.
+    with_inp_ext(|ext| ext.on_key_buf.borrow_mut().clear());
 
     if c != K_IGNORE {
         state_no_longer_safe(Some(c"key typed"));
