@@ -1156,15 +1156,16 @@ pub fn readfile(
                             buffer_vec[ptr_idx] = b'\n';
                             size = 1;
                         } else if !skip_read {
-                            let mut new_buffer_vec: Vec<u8> =
-                                vec![0; (size as usize) + (linerest as usize) + 1];
-                            if linerest != 0 {
-                                let lr = linerest as usize;
-                                new_buffer_vec[..lr]
-                                    .copy_from_slice(&buffer_vec[ptr_idx - lr..ptr_idx]);
+                            let lr = linerest as usize;
+                            if lr != 0 && ptr_idx != lr {
+                                buffer_vec.copy_within(ptr_idx - lr..ptr_idx, 0);
                             }
-                            buffer_vec = new_buffer_vec;
-                            ptr_idx = linerest as usize;
+                            let need = size as usize + lr + 1;
+                            if buffer_vec.len() < need {
+                                // Vec grows geometrically and reuses space across reads.
+                                buffer_vec.resize(need, 0);
+                            }
+                            ptr_idx = lr;
                             line_start_idx = 0;
 
                             real_size = size as i32;
