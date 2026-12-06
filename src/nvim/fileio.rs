@@ -375,6 +375,15 @@ fn find_newline_fixing_nuls(bytes: &mut [u8]) -> Option<usize> {
     None
 }
 
+fn is_curbuf_fname(fname: Option<&CStr>) -> bool {
+    let Some(fname) = fname else {
+        return curbuf().fname_opt().is_none();
+    };
+    // Resolve even unchanged text: a raw chdir can make it name another file.
+    let full_name = crate::path::fix_fname(Some(fname.to_bytes()));
+    !crate::buffer::otherfile(full_name.as_deref())
+}
+
 /// Read lines from file "fname" into the buffer after line "from".
 pub fn readfile(
     fname_opt: Option<&CStr>,
@@ -701,8 +710,7 @@ pub fn readfile(
                                     != curbuf()
                                         .ffname_opt()
                                         .map_or(ptr::null_mut(), |s| s.as_ptr().cast_mut()))
-                            || (using_b_fname
-                                && old_b_fname.as_deref() != curbuf().fname_opt().as_deref())
+                            || (using_b_fname && !is_curbuf_fname(old_b_fname.as_deref()))
                         {
                             emsg(tr(E_AUCHANGEDBUF));
                             break 'theend;
@@ -788,8 +796,7 @@ pub fn readfile(
                                 != curbuf()
                                     .ffname_opt()
                                     .map_or(ptr::null_mut(), |s| s.as_ptr().cast_mut()))
-                        || (using_b_fname
-                            && old_b_fname.as_deref() != curbuf().fname_opt().as_deref()))
+                        || (using_b_fname && !is_curbuf_fname(old_b_fname.as_deref())))
                 {
                     emsg(tr(E_AUCHANGEDBUF));
                     if !read_buffer {
@@ -934,8 +941,7 @@ pub fn readfile(
                                 != curbuf()
                                     .ffname_opt()
                                     .map_or(ptr::null_mut(), |s| s.as_ptr().cast_mut()))
-                        || (using_b_fname
-                            && old_b_fname.as_deref() != curbuf().fname_opt().as_deref())
+                        || (using_b_fname && !is_curbuf_fname(old_b_fname.as_deref()))
                         || {
                             fd = os_open(fname.unwrap_or(c""), O_RDONLY, 0);
                             fd < 0
