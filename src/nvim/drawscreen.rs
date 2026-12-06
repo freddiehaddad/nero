@@ -1349,6 +1349,9 @@ pub fn showmode() -> i32 {
             need_clear = true;
         }
         if input_state().reg_recording.get() != 0 && edit_state().edit_submode.get().is_none() {
+            if do_mode {
+                msg_puts_hl(c" ", hl_id, false);
+            }
             recording_mode(hl_id);
             need_clear = true;
         }
