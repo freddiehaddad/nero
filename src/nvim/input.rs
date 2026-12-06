@@ -2510,7 +2510,7 @@ fn handle_mapping(
                         if mlen == keylen
                             || (tb_mlen == input_state().typebuf.tb_len.get() && mlen < keylen)
                         {
-                            let noremap_slice = &tb_noremap[tb_off..tb_off + mlen as usize];
+                            let noremap_slice = &tb_noremap[tb_off..tb_off + tb_mlen as usize];
                             let m_keys_bytes = cand.m_keys.as_bytes();
                             if noremap_slice[0] == RM_SCRIPT
                                 && !m_keys_bytes.starts_with(&[K_SPECIAL, KS_EXTRA, KE_SNR])
@@ -2526,7 +2526,7 @@ fn handle_mapping(
                                 continue;
                             }
 
-                            if keylen > input_state().typebuf.tb_len.get() {
+                            if mlen < keylen {
                                 if !*timedout && !mp_match.as_ref().is_some_and(|m| m.m_nowait != 0)
                                 {
                                     keylen = KEYLEN_PART_MAP;
