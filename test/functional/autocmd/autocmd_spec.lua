@@ -921,5 +921,67 @@ describe('autocmd', function()
       command('normal! x')
       eq({ 'bc' }, api.nvim_buf_get_lines(0, 0, -1, true))
     end)
+
+    -- Changes after which undo or redo makes the buffer unmodified: undoing
+    -- the change of a new buffer, redoing the change undone after 'modified'
+    -- was reset, or undoing the change made after it was reset.
+    local new = [[call setline(1, 'abc')]]
+    local redo = [[
+      call setline(1, 'x')
+      let &g:undolevels = &g:undolevels
+      call setline(1, 'abc')
+      let &g:undolevels = &g:undolevels
+      setlocal nomodified
+      undo
+    ]]
+    local mid = [[
+      call setline(1, 'x')
+      let &g:undolevels = &g:undolevels
+      call setline(1, 'abc')
+      let &g:undolevels = &g:undolevels
+      setlocal nomodified
+      call setline(1, 'abcd')
+    ]]
+    local w10 = 'W10: Warning: Changing a readonly file'
+
+    --- Sets 'readonly' after {setup} and runs {cmd}. Returns line 1 each time
+    --- FileChangedRO is triggered, v:warningmsg, line 1 afterwards and line 1
+    --- each time the next change triggers FileChangedRO.
+    local function run(setup, cmd)
+      clear()
+      exec(setup)
+      exec([[
+        let &g:undolevels = &g:undolevels
+        setlocal readonly
+        let g:fired = []
+        autocmd FileChangedRO * call add(g:fired, getline(1))
+      ]])
+      command(cmd)
+      local fired, warning, text = eval('g:fired'), eval('v:warningmsg'), fn.getline(1)
+      command([[let g:fired = [] | call setline(1, 'z')]])
+      return { fired = fired, warning = warning, text = text, next = eval('g:fired') }
+    end
+
+    it('is not triggered after the last step of an undo or redo command', function()
+      for _, cmd in ipairs({ 'normal! u', 'normal! 2u', 'undo 0', 'normal! g-', 'earlier 1f' }) do
+        eq({ fired = {}, warning = '', text = '', next = { '' } }, run(new, cmd), cmd)
+      end
+      for _, cmd in ipairs({ [[exe "normal! \<C-R>"]], [[exe "normal! 2\<C-R>"]] }) do
+        eq({ fired = {}, warning = '', text = 'abc', next = { 'abc' } }, run(redo, cmd), cmd)
+      end
+      eq({ fired = {}, warning = '', text = 'abc', next = { 'abc' } }, run(mid, 'undo 2'))
+    end)
+
+    it('is triggered when an undo or redo command starts and before each further step', function()
+      eq({ fired = { '' }, warning = w10, text = '', next = {} }, run('', 'normal! u'))
+      eq({ fired = { 'abc' }, warning = w10, text = 'x', next = {} }, run(mid, 'normal! 2u'))
+      local branch = [[
+        call setline(1, 'abc')
+        let &g:undolevels = &g:undolevels
+        undo
+        call setline(1, 'def')
+      ]]
+      eq({ fired = { '' }, warning = w10, text = 'abc', next = {} }, run(branch, 'undo 1'))
+    end)
   end)
 end)

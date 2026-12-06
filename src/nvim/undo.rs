@@ -1736,7 +1736,13 @@ fn u_doit(startcount: i32, quiet: bool, do_buf_event: bool) {
         prev != 0
     } {
         let first = count == startcount - 1;
-        change_warning(&curbuf(), 0);
+        // Warn when the command starts and before each further step, but not
+        // after the last one, where upstream warns about a change that never
+        // comes. Choose the step after warning: a FileChangedRO autocommand
+        // may reload the buffer and change what can be undone.
+        if first || u_doit_step(&curbuf(), undo_st(|st| st.undo_undoes.get())).is_some() {
+            change_warning(&curbuf(), 0);
+        }
 
         let undo = undo_st(|st| st.undo_undoes.get());
         let Some(uh) = u_doit_step(&curbuf(), undo) else {
@@ -2027,8 +2033,14 @@ pub fn undo_time(step: i32, sec: bool, file: bool, absolute: bool) {
     }
 
     if uhp.is_some() || target == 0 {
+        // Warn as u_doit() does: when the command starts and before each
+        // further step, choosing the step after warning.
+        let mut at_start = true;
         while !input_state().got_int.get() {
-            change_warning(&curbuf(), 0);
+            if at_start || undo_time_up_step(&curbuf(), target, mark, above).is_some() {
+                change_warning(&curbuf(), 0);
+            }
+            at_start = false;
 
             let Some(uh) = undo_time_up_step(&curbuf(), target, mark, above) else {
                 break;
@@ -2042,7 +2054,12 @@ pub fn undo_time(step: i32, sec: bool, file: bool, absolute: bool) {
 
         if target > 0 {
             while !input_state().got_int.get() {
-                change_warning(&curbuf(), 0);
+                // The walk up warned when the command started.
+                if undo_time_down_move(&curbuf(), target, mark, above)
+                    .is_some_and(|m| m.stop.is_none())
+                {
+                    change_warning(&curbuf(), 0);
+                }
 
                 let Some(DownMove { first, last, stop }) =
                     undo_time_down_move(&curbuf(), target, mark, above)
