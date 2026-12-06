@@ -983,5 +983,107 @@ describe('autocmd', function()
       ]]
       eq({ fired = { '' }, warning = w10, text = 'abc', next = {} }, run(branch, 'undo 1'))
     end)
+
+    describe('before nvim_buf_set_text()', function()
+      before_each(function()
+        exec([[
+          call setline(1, ['abc', 'def'])
+          setlocal nomodified readonly
+        ]])
+      end)
+
+      --- Calls nvim_buf_set_text() on the current buffer with the FileChangedRO
+      --- autocommand {au}. Returns the error, the lines, the copy of the lines
+      --- that on_bytes keeps and the last on_bytes event.
+      local function set_text(au, ...)
+        command('autocmd FileChangedRO * ++once ' .. au)
+        return exec_lua(function(...)
+          local buf = vim.api.nvim_get_current_buf()
+          -- The empty line after the last line break.
+          local copy = vim.list_extend(vim.api.nvim_buf_get_lines(buf, 0, -1, true), { '' })
+          local bytes
+          vim.api.nvim_buf_attach(buf, false, {
+            on_bytes = function(_, _, _, row, col, _, old_rows, old_cols, old, rows, cols, new)
+              bytes = { row, col, old_rows, old_cols, old, rows, cols, new }
+              local text = { '' }
+              if rows > 0 or cols > 0 then
+                local end_col = rows == 0 and col + cols or cols
+                text = vim.api.nvim_buf_get_text(buf, row, col, row + rows, end_col, {})
+              end
+              local old_end_col = old_rows == 0 and col + old_cols or old_cols
+              text[1] = copy[row + 1]:sub(1, col) .. text[1]
+              text[#text] = text[#text] .. copy[row + old_rows + 1]:sub(old_end_col + 1)
+              for _ = 0, old_rows do
+                table.remove(copy, row + 1)
+              end
+              for i, line in ipairs(text) do
+                table.insert(copy, row + i, line)
+              end
+            end,
+          })
+          local ok, err = pcall(vim.api.nvim_buf_set_text, buf, ...)
+          return {
+            err = not ok and err or nil,
+            lines = vim.api.nvim_buf_get_lines(buf, 0, -1, true),
+            copy = vim.list_slice(copy, 1, #copy - 1),
+            bytes = bytes,
+          }
+        end, ...)
+      end
+
+      it('changes the text that the autocommand left', function()
+        local r = set_text([[call setline(1, 'aBc')]], 0, 0, 0, 1, { 'Q' })
+        eq({ 'QBc', 'def' }, r.lines)
+        eq(r.lines, r.copy)
+      end)
+
+      it('resolves negative columns in that text', function()
+        local r = set_text([[call setline(1, 'aBBc')]], 0, -1, 0, -1, { '!' })
+        eq({ 'aBBc!', 'def' }, r.lines)
+        eq({ 0, 4, 0, 0, 0, 0, 1, 1 }, r.bytes)
+        eq(r.lines, r.copy)
+      end)
+
+      it('counts the replaced bytes in that text', function()
+        local r = set_text([[call setline(1, 'aBBc')]], 0, 1, 1, 1, { 'Q' })
+        eq({ 'aQef' }, r.lines)
+        eq({ 0, 1, 1, 1, 5, 0, 1, 1 }, r.bytes)
+        eq(r.lines, r.copy)
+      end)
+
+      it('rejects columns that are out of range in that text', function()
+        local r = set_text([[call setline(1, 'a')]], 0, 2, 0, 3, { 'Q' })
+        eq("Invalid 'start_col': out of range", r.err)
+        eq({ 'a', 'def' }, r.lines)
+        eq(r.lines, r.copy)
+      end)
+
+      it('gives E881 when the autocommand deletes its lines', function()
+        local r = set_text([[call deletebufline('', 2, '$')]], 0, 0, 1, 1, { 'Q' })
+        eq('Vim:E881: Line count changed unexpectedly', r.err)
+        eq({ 'abc' }, r.lines)
+        eq(r.lines, r.copy)
+      end)
+
+      it("gives E21 when the autocommand sets 'nomodifiable'", function()
+        local r = set_text('setlocal nomodifiable', 0, 0, 0, 1, { 'Q' })
+        eq("Vim:E21: Cannot make changes, 'modifiable' is off", r.err)
+        eq({ 'abc', 'def' }, r.lines)
+      end)
+
+      it('changes the text that the autocommand reloads', function()
+        local fname = 'Xfilechangedro'
+        t.finally(function()
+          os.remove(fname)
+        end)
+        t.write_file(fname, 'abc\ndef\n', true)
+        -- The reload cannot be undone, so undo restores the reloaded text.
+        command('set undoreload=0 | edit ' .. fname .. ' | setlocal readonly')
+        t.write_file(fname, 'xyz\ndef\n', true)
+        eq({ 'Qyz', 'def' }, set_text('edit!', 0, 0, 0, 1, { 'Q' }).lines)
+        command('undo')
+        eq({ 'xyz', 'def' }, api.nvim_buf_get_lines(0, 0, -1, true))
+      end)
+    end)
   end)
 end)

@@ -41,7 +41,7 @@ use crate::msgpack_rpc::packer::Integer;
 use crate::ops::get_region_bytecount;
 use crate::option_vars::*;
 use crate::path::fix_fname;
-use crate::undo::{u_save_buf, with_uhp};
+use crate::undo::{ChangeRefused, Prepared, u_prepare_change, u_save_buf, with_uhp};
 use crate::window::{VALID_BOTLINE_AP, WinInfoInfo};
 
 use crate::search::FORWARD;
@@ -728,6 +728,13 @@ pub fn nvim_buf_set_text(
     )?;
 
     try_wrap_err(|| {
+        let undo_failed = || {
+            api_error!(
+                ErrorType::ErrorTypeException,
+                c"Failed to save undo information",
+            )
+        };
+
         if !b.b_p_ma.get() {
             return Err(api_error!(
                 ErrorType::ErrorTypeException,
@@ -735,11 +742,21 @@ pub fn nvim_buf_set_text(
             ));
         }
 
+        let change = match u_prepare_change(&b, end_row as Linenr) {
+            Ok(Prepared::Unchanged) => change,
+            Ok(Prepared::TextChanged) => TextChange::resolve(
+                &b,
+                start_row as Linenr,
+                start_col,
+                end_row as Linenr,
+                end_col,
+                replacement_slice,
+            )?,
+            Err(ChangeRefused) => return Err(undo_failed()),
+        };
+
         if !u_save_buf(&b, (start_row as Linenr) - 1, (end_row as Linenr) + 1) {
-            return Err(api_error!(
-                ErrorType::ErrorTypeException,
-                c"Failed to save undo information",
-            ));
+            return Err(undo_failed());
         }
 
         let new_len = change.lines.len();
