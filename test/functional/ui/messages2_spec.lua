@@ -762,6 +762,29 @@ describe('messages2', function()
     ]])
   end)
 
+  it('pager opened by a typed <Cmd> command stays until the next typed key', function()
+    exec_lua(function()
+      require('vim._core.ui2').enable({ msg = { targets = { list_cmd = 'pager' } } })
+    end)
+    feed('<Cmd>highlight VisualNC<CR>')
+    screen:expect([[
+      ^                                                     |
+      {1:~                                                    }|*10
+      {3:                                                     }|
+      VisualNC       xxx cleared                           |
+                                                           |
+    ]])
+    local pager = exec_lua('return require("vim._core.ui2").wins.pager')
+    t.eq(false, api.nvim_win_get_config(pager).hide)
+    feed('j')
+    screen:expect([[
+      ^                                                     |
+      {1:~                                                    }|*12
+                                                           |
+    ]])
+    t.eq(true, api.nvim_win_get_config(pager).hide)
+  end)
+
   it('pager key in Insert/Replace/Terminal mode', function()
     command('set messagesopt+=pager:<CR>')
     local function expand_feed(keys)
@@ -1344,10 +1367,8 @@ describe('messages2', function()
     feed('x<Esc>')
     n.poke_eventloop()
     t.eq({ 'n:i', 'i:n' }, n.eval('g:log'))
-    -- A mapping: after a typed <Cmd> command, ui2 hides the pager at once (#394).
-    command('inoremap <F2> <Cmd>highlight VisualNC<CR>')
     command('let g:log = []')
-    feed('i<F2>')
+    feed([[i<Cmd>highlight VisualNC<CR>]])
     -- Shown once the pager is positioned.
     screen:expect({ any = 'VisualNC       xxx cleared' })
     feed('x<Esc>')
