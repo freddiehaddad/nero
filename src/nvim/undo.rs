@@ -329,6 +329,49 @@ pub fn undo_allowed(buf: &FileBuf) -> bool {
     true
 }
 
+/// Whether the autocommands triggered before a change changed the text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum Prepared {
+    /// What the caller read from the text is still valid.
+    Unchanged,
+    /// A `FileChangedRO` autocommand changed the text, for example by reloading it.
+    TextChanged,
+}
+
+/// The change is not allowed, and the error has been given.
+#[derive(Debug)]
+pub struct ChangeRefused;
+
+/// Check that `buf` may be changed and trigger `FileChangedRO` before the first change
+/// of the current buffer. Gives E881 when the autocommands deleted line `last`, the
+/// last line that the change needs.
+///
+/// Call this before reading the text that a change is computed from: on `TextChanged`,
+/// whatever was read before must be read again.
+pub fn u_prepare_change(buf: &FileBuf, last: Linenr) -> Result<Prepared, ChangeRefused> {
+    if !undo_allowed(buf) {
+        return Err(ChangeRefused);
+    }
+
+    let prepared = if curbuf() == buf {
+        let changedtick = buf_get_changedtick(buf);
+        change_warning(buf, 0);
+        if buf_get_changedtick(buf) == changedtick {
+            Prepared::Unchanged
+        } else {
+            Prepared::TextChanged
+        }
+    } else {
+        Prepared::Unchanged
+    };
+    if last > buf.b_ml.ml_line_count.get() {
+        emsg(gettext(c"E881: Line count changed unexpectedly"));
+        return Err(ChangeRefused);
+    }
+    Ok(prepared)
+}
+
 fn get_undolevel(buf: &FileBuf) -> OptInt {
     if buf.b_p_ul.get() == NO_LOCAL_UNDOLEVEL {
         opt_vars().p_ul.get()
@@ -346,19 +389,8 @@ fn zero_fmark_additional_data(fmarks: &mut [Fmark; NMARKS]) {
 
 /// Common code for various ways to save text before a change.
 pub fn u_savecommon(buf: &FileBuf, top: Linenr, bot: Linenr, newbot: Linenr, reload: bool) -> bool {
-    if !reload {
-        if !undo_allowed(buf) {
-            return false;
-        }
-
-        if (std::ptr::from_ref(buf).cast_mut()) == workspace_state().curbuf.get().as_ptr() {
-            change_warning(buf, 0);
-        }
-
-        if bot > buf.b_ml.ml_line_count.get() + 1 {
-            emsg(gettext(c"E881: Line count changed unexpectedly"));
-            return false;
-        }
+    if !reload && u_prepare_change(buf, bot - 1).is_err() {
+        return false;
     }
 
     let size = bot - top - 1;
