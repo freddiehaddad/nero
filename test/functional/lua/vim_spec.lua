@@ -2270,6 +2270,49 @@ describe('lua stdlib', function()
       expect('a\nb\nc\nd')
     end)
 
+    it('does not pass a typed <Cmd> command, paste or Lua mapping id as typed', function()
+      command('nnoremap <F2> <Cmd>let g:x = 0<CR>')
+      command('nnoremap <F3> <Cmd>call getchar()<CR>')
+      api.nvim_buf_set_lines(0, 0, -1, true, { 'a', 'b', 'c', 'd' })
+      local events = exec_lua(function()
+        local log = {}
+        -- keytrans() has no name for the Lua mapping key.
+        local function tr(keys)
+          return (vim.fn.keytrans(keys):gsub('<t_\253g>', '<K_LUA>'))
+        end
+        vim.on_key(function(key, typed)
+          table.insert(log, tr(key) .. '/' .. tr(typed))
+        end)
+        local events = {}
+        -- The 't' flag types the keys, as nvim_input() does.
+        local function run(name, keys)
+          log = {}
+          vim.api.nvim_feedkeys(keys, 'xt', false)
+          events[name] = table.concat(log, ' ')
+        end
+        run('cmd', vim.keycode('<Cmd>let g:x = 1<CR>j'))
+        run('normal', vim.keycode('<Cmd>normal! k<CR>j'))
+        run('insert', vim.keycode('i<Cmd>let g:x = 2<CR>x<Esc>'))
+        -- A paste as recorded in a register.
+        run('paste', '\128PSy\128PEj')
+        -- A Lua mapping key with an id that no mapping has.
+        run('lua', '\128\253g999\rj')
+        -- A <Cmd> from a mapping, and a typed key that getchar() reads.
+        run('mapped', vim.keycode('<F2>j'))
+        run('getchar', vim.keycode('<F3>zj'))
+        return events
+      end)
+      eq({
+        cmd = '<Cmd>/<Cmd> j/j',
+        normal = '<Cmd>/<Cmd> k/ j/j',
+        insert = 'i/i <Cmd>/<Cmd> x/x <Esc>/<Esc>',
+        paste = '<t_PS>/<t_PS> j/j',
+        lua = '<K_LUA>/<K_LUA> j/j',
+        mapped = '<Cmd>/<F2> j/j',
+        getchar = '<Cmd>/<F3> j/j',
+      }, events)
+    end)
+
     it('callback invalid return', function()
       -- second key produces an error which removes the callback
       exec_lua [[
