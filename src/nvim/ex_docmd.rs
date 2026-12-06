@@ -222,7 +222,7 @@ use crate::shada::{shada_read_everything, shada_write_file};
 use crate::sign::ex_sign;
 use crate::spell::{ex_spelldump, ex_spellinfo, ex_spellrepall};
 use crate::spellfile::{ex_mkspell, ex_spell};
-use crate::state::{MODE_CMDLINE, MODE_INSERT, MODE_TERMINAL};
+use crate::state::{MODE_CMDLINE, MODE_INSERT, MODE_TERMINAL, may_trigger_modechanged};
 use crate::statusline::draw_tabline;
 use crate::strings::{
     del_trailing_spaces, format_to_buf, gettext, ngettext, strrep, vim_strchr, vim_strsave_escaped,
@@ -11877,6 +11877,9 @@ fn ex_normal(eap: &mut Exarg) {
     input_state()
         .ex_normal_busy
         .set(input_state().ex_normal_busy.get() - (1));
+    // The keys reported each mode they entered: report the return to the caller's mode.
+    // Not in restore_current_state(): the multicursor sandbox restores more state after it.
+    may_trigger_modechanged();
 
     drop(arg_vec);
 }

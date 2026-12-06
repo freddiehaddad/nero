@@ -260,4 +260,82 @@ describe('ModeChanged', function()
       eq(true, api.nvim_get_option_value('relativenumber', {}))
     end)
   end)
+
+  describe('reports the return to the mode :normal was called from', function()
+    before_each(function()
+      n.exec([[
+        let g:log = []
+        au ModeChanged * call add(g:log, v:event.old_mode .. ':' .. v:event.new_mode)
+        " Saves 'relativenumber' on entering Insert mode and restores it on leaving.
+        au ModeChanged *:i let g:rnu = &l:rnu | setlocal nornu
+        au ModeChanged i:* let &l:rnu = g:rnu
+        " Records mode(1) where :normal or :emenu has returned.
+        func Mark()
+          call add(g:log, 'mode=' .. mode(1))
+        endfunc
+        func Emenu()
+          emenu Test.Foo
+          call Mark()
+        endfunc
+        nmenu Test.Foo dw
+        cnoremap <F2> <Cmd>exe "normal! axy\e" <Bar> call Mark()<CR>
+        inoremap <F2> <Cmd>exe "normal! dw" <Bar> call Mark()<CR>
+        onoremap <F2> <Cmd>exe "normal! w" <Bar> call Mark()<CR>
+        inoremap <F3> <Cmd>call Emenu()<CR>
+      ]])
+    end)
+
+    local function run(keys, log, line)
+      api.nvim_buf_set_lines(0, 0, -1, true, { 'one two three four' })
+      api.nvim_win_set_cursor(0, { 1, 0 })
+      command('setlocal relativenumber | let g:log = []')
+      feed(keys)
+      eq(log, eval('g:log'), keys)
+      eq(line, api.nvim_get_current_line(), keys)
+      eq(true, api.nvim_get_option_value('relativenumber', {}), keys)
+    end
+
+    it('when the command returns', function()
+      run(
+        ':let x<F2><Esc>',
+        { 'n:c', 'c:i', 'i:n', 'n:c', 'mode=c', 'c:n' },
+        'oxyne two three four'
+      )
+      run('i<F2><Esc>', { 'n:i', 'i:no', 'no:n', 'n:i', 'mode=i', 'i:n' }, 'two three four')
+      run('R<F2><Esc>', { 'n:R', 'R:no', 'no:n', 'n:R', 'mode=R', 'R:n' }, 'two three four')
+      run('d<F2>', { 'n:no', 'no:n', 'n:no', 'mode=no', 'no:n' }, 'two three four')
+      run("a<C-O>:exe 'normal! dw' | call Mark()<CR><Esc>", {
+        'n:i',
+        'i:niI',
+        'niI:c',
+        'c:niI',
+        'niI:n',
+        'n:no',
+        'no:n',
+        'n:niI',
+        'mode=niI',
+        'niI:i',
+        'i:n',
+      }, 'otwo three four')
+      -- :emenu from a script runs the menu like :normal.
+      run('i<F3><Esc>', { 'n:i', 'i:no', 'no:n', 'n:i', 'mode=i', 'i:n' }, 'two three four')
+      -- Called from Normal mode, there is no return to report.
+      run(
+        ":exe 'normal! dw' | call Mark()<CR>",
+        { 'n:c', 'c:n', 'n:no', 'no:n', 'mode=n' },
+        'two three four'
+      )
+    end)
+
+    it('before the next key when a callback runs it in Insert mode', function()
+      feed('i')
+      exec_lua(function()
+        vim.cmd('normal! zb')
+      end)
+      eq({ 'n:i', 'i:n', 'n:i' }, eval('g:log'))
+      eq('i', eval('mode(1)'))
+      feed('<Esc>')
+      eq({ 'n:i', 'i:n', 'n:i', 'i:n' }, eval('g:log'))
+    end)
+  end)
 end)
