@@ -11619,7 +11619,7 @@ fn ex_redraw(eap: &mut Exarg) {
     } else if edit_state().visual_global.active.get() {
         redraw_curbuf_later(UPD_INVERTED);
     }
-    if edit_state().state_global.get() != MODE_HITRETURN {
+    if edit_state().state_global.get() != crate::state::MODE_HITRETURN {
         msg_state().need_wait_return.set(false);
     }
     let redrawn = update_screen();

@@ -3005,15 +3005,11 @@ fn ins_compl_stop(c: i32, prev_mode: i32, mut retval: bool) -> bool {
         || c == CTRL_E
     {
         let ptr_opt = if INSEXPAND.with(|s| s.compl_used_match.get()) && c != CTRL_E {
-            curr_meta
-                .as_ref()
-                .and_then(|curr| {
-                    curr.cp_str.as_opt_cstr().map(|text| {
-                        crate::memory::bytes_as_cstr(
-                            &text.to_bytes_with_nul()[ins_compl_skip(curr)..],
-                        )
-                    })
+            curr_meta.as_ref().and_then(|curr| {
+                curr.cp_str.as_opt_cstr().map(|text| {
+                    crate::memory::bytes_as_cstr(&text.to_bytes_with_nul()[ins_compl_skip(curr)..])
                 })
+            })
         } else {
             None
         };

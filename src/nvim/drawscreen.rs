@@ -795,7 +795,7 @@ pub fn update_screen() -> bool {
         || (msg_state().msg_scrolled.get() != 0
             && msg_state().need_wait_return.get()
             && msg_state().no_wait_return.get() != 0
-            && crate::ui::ui_active())
+            && crate::ui::ui_active() != 0)
     {
         return false;
     }
