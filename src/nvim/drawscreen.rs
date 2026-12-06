@@ -792,6 +792,10 @@ pub fn update_screen() -> bool {
         || cmdline_number_prompt()
         || edit_state().state_global.get() == MODE_HITRETURN
         || edit_state().state_global.get() == MODE_SETWSIZE
+        || (msg_state().msg_scrolled.get() != 0
+            && msg_state().need_wait_return.get()
+            && msg_state().no_wait_return.get() != 0
+            && crate::ui::ui_active())
     {
         return false;
     }
