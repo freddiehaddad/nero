@@ -11335,6 +11335,11 @@ fn ex_copymove(eap: &mut Exarg) {
     }
     get_flags(eap);
 
+    if eap.arg.first_byte() != 0 {
+        semsg!(gettext(E_TRAILING_ARG), eap.arg);
+        return;
+    }
+
     if n == MAXLNUM || n < 0 || n > curbuf().b_ml.ml_line_count.get() {
         let _ = emsg(gettext(E_INVRANGE));
         return;
