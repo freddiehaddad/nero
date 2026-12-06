@@ -343,6 +343,16 @@ pub enum Prepared {
 #[derive(Debug)]
 pub struct ChangeRefused;
 
+/// Trigger `FileChangedRO` before the first change of the current buffer `buf`. When
+/// the autocommands ran, check again that the change is allowed: they may have set
+/// 'nomodifiable'.
+fn warn_change(buf: &FileBuf) -> Result<(), ChangeRefused> {
+    if change_warning(buf, 0) && !undo_allowed(buf) {
+        return Err(ChangeRefused);
+    }
+    Ok(())
+}
+
 /// Check that `buf` may be changed and trigger `FileChangedRO` before the first change
 /// of the current buffer. Gives E881 when the autocommands deleted line `last`, the
 /// last line that the change needs.
@@ -356,7 +366,7 @@ pub fn u_prepare_change(buf: &FileBuf, last: Linenr) -> Result<Prepared, ChangeR
 
     let prepared = if curbuf() == buf {
         let changedtick = buf_get_changedtick(buf);
-        change_warning(buf, 0);
+        warn_change(buf)?;
         if buf_get_changedtick(buf) == changedtick {
             Prepared::Unchanged
         } else {
@@ -1772,8 +1782,13 @@ fn u_doit(startcount: i32, quiet: bool, do_buf_event: bool) {
         // after the last one, where upstream warns about a change that never
         // comes. Choose the step after warning: a FileChangedRO autocommand
         // may reload the buffer and change what can be undone.
-        if first || u_doit_step(&curbuf(), undo_st(|st| st.undo_undoes.get())).is_some() {
-            change_warning(&curbuf(), 0);
+        if (first || u_doit_step(&curbuf(), undo_st(|st| st.undo_undoes.get())).is_some())
+            && warn_change(&curbuf()).is_err()
+        {
+            if first {
+                return;
+            }
+            break;
         }
 
         let undo = undo_st(|st| st.undo_undoes.get());

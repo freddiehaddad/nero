@@ -984,6 +984,32 @@ describe('autocmd', function()
       eq({ fired = { '' }, warning = w10, text = 'abc', next = {} }, run(branch, 'undo 1'))
     end)
 
+    it("cannot make the change when it sets 'nomodifiable'", function()
+      exec([[
+        call setline(1, 'abc')
+        setlocal nomodified readonly
+        autocmd FileChangedRO * ++once setlocal nomodifiable
+      ]])
+      eq(
+        "Vim(normal):E21: Cannot make changes, 'modifiable' is off",
+        pcall_err(command, 'normal! x')
+      )
+      eq({ 'abc' }, api.nvim_buf_get_lines(0, 0, -1, true))
+    end)
+
+    it("cannot undo or redo when it sets 'nomodifiable'", function()
+      exec([[
+        call setline(1, 'abc')
+        setlocal nomodified readonly
+        autocmd FileChangedRO * setlocal nomodifiable
+      ]])
+      eq("Vim(undo):E21: Cannot make changes, 'modifiable' is off", pcall_err(command, 'undo'))
+      eq({ 'abc' }, api.nvim_buf_get_lines(0, 0, -1, true))
+      command('setlocal modifiable noreadonly | undo | setlocal nomodified readonly')
+      eq("Vim(redo):E21: Cannot make changes, 'modifiable' is off", pcall_err(command, 'redo'))
+      eq({ '' }, api.nvim_buf_get_lines(0, 0, -1, true))
+    end)
+
     describe('before nvim_buf_set_text()', function()
       before_each(function()
         exec([[

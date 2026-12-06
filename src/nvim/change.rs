@@ -124,20 +124,22 @@ fn for_all_tab_windows(mut f: impl FnMut(&WinInfoInfo)) {
 }
 
 /// If the file is readonly, give a warning message with the first change.
-pub fn change_warning(buf: &FileBuf, col: i32) {
+/// Returns whether `FileChangedRO` autocommands were executed.
+pub fn change_warning(buf: &FileBuf, col: i32) -> bool {
     const W_READONLY: &CStr = c"W10: Warning: Changing a readonly file";
 
     let buf_ptr = crate::globals::BufPtr::from(buf);
+    let mut did_autocmds = false;
     if !buf_ptr.b_did_warn.get()
         && !curbuf_is_changed_fn()
         && !autocmd_state().autocmd_busy.get()
         && buf_ptr.b_p_ro.get()
     {
         buf_ptr.b_ro_locked.set(buf_ptr.b_ro_locked.get() + (1));
-        apply_autocmds(EVENT_FILECHANGEDRO, None, None, false, buf_ptr.opt());
+        did_autocmds = apply_autocmds(EVENT_FILECHANGEDRO, None, None, false, buf_ptr.opt());
         buf_ptr.b_ro_locked.set(buf_ptr.b_ro_locked.get() - (1));
         if !buf_ptr.b_p_ro.get() {
-            return;
+            return did_autocmds;
         }
         msg_start();
         if msg_state().msg_row.get() == screen_state().rows_global.get() - 1 {
@@ -161,6 +163,7 @@ pub fn change_warning(buf: &FileBuf, col: i32) {
             showmode();
         }
     }
+    did_autocmds
 }
 
 /// Call this function when something in a buffer is changed.
