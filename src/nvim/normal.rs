@@ -194,6 +194,11 @@ impl EditGlobalState {
     }
 
     #[inline]
+    pub fn pause_delete_count(&'static self) -> crate::globals::ScopedCellDeltaGuard {
+        crate::globals::ScopedCellDeltaGuard::new(&self.inhibit_delete_count, 1)
+    }
+
+    #[inline]
     pub fn append_last_insert(&self, s: &[u8]) {
         if !s.is_empty() {
             self.last_insert_ga.borrow_mut().extend_from_slice(s);

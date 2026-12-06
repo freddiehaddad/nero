@@ -3157,8 +3157,11 @@ struct LinesNotMoved;
 ///
 /// A buffer without lines (`ML_EMPTY`) holds one empty placeholder line. Like
 /// `readfile()`, this inserts the lines in front of the placeholder of `to` and then
-/// deletes it, so `to` ends up with exactly the lines of `from`.
+/// deletes it, so `to` ends up with exactly the lines of `from`. The text only moves
+/// and no change is reported for it, so the deleted lines do not count toward the
+/// deleted bytes of the next change.
 fn move_lines(from: &FileBuf, to: &FileBuf) -> Result<(), LinesNotMoved> {
+    let _uncounted = edit_state().pause_delete_count();
     delete_all_lines(to)?;
     if (from.b_ml.ml_flags.get() & ML_EMPTY) == 0 {
         let count = from.b_ml.ml_line_count.get();
