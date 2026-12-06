@@ -1330,6 +1330,31 @@ describe('messages2', function()
     screen:expect({ any = '"Xfile" 0L, 0B', none = 'replacement string' })
   end)
 
+  it('msg window and pager positioned in Insert mode do not report ModeChanged later', function()
+    exec_lua(function()
+      -- Long enough for the message to stay in the msg window.
+      vim.o.messagesopt = 'hit-enter,history:500,progress:c,timeout:60000'
+      require('vim._core.ui2').enable({ msg = { targets = { echo = 'msg', list_cmd = 'pager' } } })
+    end)
+    command('let g:log = []')
+    command([[autocmd ModeChanged * call add(g:log, v:event.old_mode .. ':' .. v:event.new_mode)]])
+    feed([[i<Cmd>echo 'msg window message'<CR>]])
+    -- Shown once the msg window is positioned.
+    screen:expect({ any = 'msg window message' })
+    feed('x<Esc>')
+    n.poke_eventloop()
+    t.eq({ 'n:i', 'i:n' }, n.eval('g:log'))
+    -- A mapping: after a typed <Cmd> command, ui2 hides the pager at once (#394).
+    command('inoremap <F2> <Cmd>highlight VisualNC<CR>')
+    command('let g:log = []')
+    feed('i<F2>')
+    -- Shown once the pager is positioned.
+    screen:expect({ any = 'VisualNC       xxx cleared' })
+    feed('x<Esc>')
+    n.poke_eventloop()
+    t.eq({ 'n:i', 'i:n' }, n.eval('g:log'))
+  end)
+
   it('configured targets per kind', function()
     exec_lua(function()
       local targets = { echo = 'msg', list_cmd = 'pager', lua_print = 'cmd' }

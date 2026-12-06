@@ -171,4 +171,93 @@ describe('ModeChanged', function()
       end
     end)
   end)
+
+  describe('reports the new mode of the previous event as old_mode', function()
+    before_each(function()
+      api.nvim_create_augroup('Test', {})
+      command('let g:log = []')
+      command([[au ModeChanged * call add(g:log, v:event.old_mode .. ':' .. v:event.new_mode)]])
+    end)
+
+    -- Types `keys` with only `listener` in the Test group. A list of keys is
+    -- typed one key at a time.
+    local function run(listener, keys, log, errmsg)
+      api.nvim_buf_set_lines(0, 0, -1, true, { 'one two three four' })
+      api.nvim_win_set_cursor(0, { 1, 0 })
+      command('au! Test')
+      if listener then
+        command('au Test ' .. listener)
+      end
+      command([[let g:log = [] | let v:errmsg = '']])
+      keys = type(keys) == 'table' and keys or { keys }
+      for _, key in ipairs(keys) do
+        feed(key)
+        n.poke_eventloop()
+      end
+      eq(log, eval('g:log'), table.concat(keys))
+      eq(errmsg or '', eval('v:errmsg'), table.concat(keys))
+    end
+
+    it('in the events of nested listeners', function()
+      -- Reads a line when Insert mode starts.
+      run([[ModeChanged n:i ++nested call input('')]], 'iabc<CR>xy<Esc>', {
+        'n:i',
+        'i:c',
+        'c:i',
+        'i:n',
+      })
+      -- Keeps Normal mode when Insert mode ends.
+      run([[ModeChanged i:* ++nested call add(g:log, 'zz') | normal! zz]], 'i<Esc>', {
+        'n:i',
+        'i:n',
+        'zz',
+      })
+      -- Starts Visual mode when Insert mode ends.
+      run('ModeChanged i:n ++once ++nested normal! v', 'i<Esc><Esc>', {
+        'n:i',
+        'i:n',
+        'n:v',
+        'v:n',
+      })
+    end)
+
+    it('after a mode change where the event did not run', function()
+      local log = { 'n:c', 'c:n', 'n:v', 'v:n' }
+      run(nil, ':noautocmd normal! v<CR><Esc>', log)
+      run(nil, [[:set ei=ModeChanged | exe 'normal! v' | set ei=<CR><Esc>]], log)
+      -- Without ++nested.
+      run('User Plain normal! v', ':doautocmd User Plain<CR><Esc>', log)
+      run('ModeChanged i:n ++once normal! v', 'i<Esc><Esc>', { 'n:i', 'i:n', 'n:v', 'v:n' })
+      -- The innermost of ten nested autocommands exceeds the nesting limit.
+      run(
+        [[User Deep ++nested let g:depth += 1 | if g:depth < 10 | doautocmd <nomodeline> User Deep | else | exe "normal! v" | endif]],
+        ':let g:depth = 0 | doautocmd User Deep<CR><Esc>',
+        log,
+        'E218: Autocommand nesting too deep'
+      )
+    end)
+
+    it('without a mode change undone where the event did not run', function()
+      -- Saves 'relativenumber' on entering Insert mode and restores it on leaving.
+      command('au ModeChanged *:i let g:rnu = &l:rnu | setlocal nornu')
+      command('au ModeChanged i:* let &l:rnu = g:rnu')
+      command([[cnoremap <F2> <Cmd>noautocmd exe "normal! axy\e"<CR>]])
+      command([[inoremap <F2> <Cmd>noautocmd exe "normal! dw"<CR>]])
+      command('setlocal relativenumber')
+      run(nil, ':let x<F2><Esc>', { 'n:c', 'c:n' })
+      eq('oxyne two three four', api.nvim_get_current_line())
+      run(nil, 'i<F2>z<Esc>', { 'n:i', 'i:n' })
+      eq('ztwo three four', api.nvim_get_current_line())
+      eq(true, api.nvim_get_option_value('relativenumber', {}))
+      -- Without ++nested, keeps the cursor line centered while typing.
+      -- CursorMovedI waits for typeahead: type one key at a time.
+      run(
+        [[CursorMovedI * call add(g:log, 'moved') | normal! zz]],
+        { 'i', 'x', 'y', '<Esc>' },
+        { 'n:i', 'moved', 'moved', 'i:n' }
+      )
+      eq('xyone two three four', api.nvim_get_current_line())
+      eq(true, api.nvim_get_option_value('relativenumber', {}))
+    end)
+  end)
 end)
