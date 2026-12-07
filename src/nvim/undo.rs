@@ -404,7 +404,10 @@ pub fn u_savecommon(buf: &FileBuf, top: Linenr, bot: Linenr, newbot: Linenr, rel
     if !reload && u_prepare_change(buf, bot - 1).is_err() {
         return false;
     }
+    save_undo_entry(buf, top, bot, newbot, reload)
+}
 
+fn save_undo_entry(buf: &FileBuf, top: Linenr, bot: Linenr, newbot: Linenr, reload: bool) -> bool {
     let size = bot - top - 1;
 
     if buf.b_u_synced.get() {
@@ -3068,45 +3071,52 @@ pub fn u_clearline(buf: &FileBuf) {
 
 /// Implementation of the `"U"` command.
 pub fn u_undoline() {
-    if curbuf().b_u_line_ptr.get().is_none()
-        || curbuf().b_u_line_lnum.get() > curbuf().b_ml.ml_line_count.get()
-    {
+    let buf = curbuf();
+    let line_number = || {
+        let lnum = buf.b_u_line_lnum.get();
+        (1..=buf.b_ml.ml_line_count.get())
+            .contains(&lnum)
+            .then_some(lnum)
+    };
+    if line_number().is_none() || buf.b_u_line_ptr.with(Option::is_none) {
         beep_flush();
         return;
     }
     atom_did_global_op();
 
-    if !u_savecommon(
-        &curbuf(),
-        curbuf().b_u_line_lnum.get() - 1,
-        curbuf().b_u_line_lnum.get() + 1,
-        0,
-        false,
-    ) {
+    // U follows the latest saved line. A checkout can clear it or save a
+    // different line, so do not open an undo entry for the old target.
+    if u_prepare_change(&buf, 0).is_err() || curbuf() != buf {
+        return;
+    }
+    let Some((lnum, new_line)) = line_number().zip(buf.b_u_line_ptr.get()) else {
+        beep_flush();
+        return;
+    };
+    if !save_undo_entry(&buf, lnum - 1, lnum + 1, 0, false) {
         return;
     }
 
-    let oldp = u_save_line(curbuf().b_u_line_lnum.get());
-    let new_line = curbuf().b_u_line_ptr.get().unwrap();
+    let oldp = u_save_line(lnum);
     let new_line_len = new_line.as_bytes().len() as Colnr;
-    ml_replace(curbuf().b_u_line_lnum.get(), new_line.to_bytes(), true);
+    ml_replace(lnum, new_line.to_bytes(), true);
     extmark_splice_cols(
-        &curbuf(),
-        curbuf().b_u_line_lnum.get() - 1,
+        &buf,
+        lnum - 1,
         0,
         oldp.to_bytes().len() as Colnr,
         new_line_len,
         K_EXTMARK_UNDO,
     );
-    changed_bytes(curbuf().b_u_line_lnum.get(), 0);
-    curbuf().b_u_line_ptr.set(Some(oldp.as_cstr().to_owned()));
+    changed_bytes(lnum, 0);
+    buf.b_u_line_ptr.set(Some(oldp.as_cstr().to_owned()));
 
-    let t = curbuf().b_u_line_colnr.get();
-    if curwin().w_cursor.get().lnum == curbuf().b_u_line_lnum.get() {
-        curbuf().b_u_line_colnr.set(curwin().w_cursor.get().col);
+    let t = buf.b_u_line_colnr.get();
+    if curwin().w_cursor.get().lnum == lnum {
+        buf.b_u_line_colnr.set(curwin().w_cursor.get().col);
     }
     curwin().w_cursor.set_col(t);
-    curwin().w_cursor.set_lnum(curbuf().b_u_line_lnum.get());
+    curwin().w_cursor.set_lnum(lnum);
     check_cursor_col(&curwin());
 }
 
