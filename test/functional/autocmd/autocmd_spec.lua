@@ -1081,6 +1081,125 @@ describe('autocmd', function()
       end)
     end)
 
+    describe('before an API edit to another buffer', function()
+      local foreground, win, target
+
+      before_each(function()
+        foreground = api.nvim_get_current_buf()
+        win = api.nvim_get_current_win()
+        api.nvim_buf_set_lines(0, 0, -1, true, { 'one', 'keep this cursor' })
+        api.nvim_win_set_cursor(win, { 2, 5 })
+        command('setlocal nomodified readonly')
+        target = api.nvim_create_buf(true, false)
+        api.nvim_buf_set_lines(target, 0, -1, true, { 'old', 'last' })
+        api.nvim_set_option_value('modified', false, { buf = target })
+        api.nvim_set_option_value('readonly', true, { buf = target })
+        command([[let g:seen = [] | let v:warningmsg = '']])
+      end)
+
+      local function on_checkout(cmd)
+        command(('autocmd FileChangedRO <buffer=%d> ++once %s'):format(target, cmd))
+      end
+
+      local function check_foreground()
+        eq(foreground, api.nvim_get_current_buf())
+        eq(win, api.nvim_get_current_win())
+        eq({ 2, 5 }, api.nvim_win_get_cursor(win))
+        eq(true, api.nvim_get_option_value('readonly', { buf = foreground }))
+      end
+
+      for _, setter in ipairs({ 'lines', 'text' }) do
+        local function replace(row)
+          if setter == 'lines' then
+            api.nvim_buf_set_lines(target, row, row + 1, true, { 'new' })
+          else
+            api.nvim_buf_set_text(target, row, 0, row, -1, { 'new' })
+          end
+        end
+
+        for _, visible in ipairs({ false, true }) do
+          local where = visible and 'displayed' or 'hidden'
+          it(('runs before set_%s in the %s target'):format(setter, where), function()
+            local target_win
+            if visible then
+              command('vsplit | buffer ' .. target)
+              target_win = api.nvim_get_current_win()
+              api.nvim_set_current_win(win)
+              command('setlocal modified')
+            end
+            on_checkout(
+              [[call add(g:seen, [bufnr(), str2nr(expand('<abuf>')), getline(1), win_getid()])]]
+                .. ' | setlocal noreadonly'
+            )
+            replace(0)
+            local seen = eval('g:seen')
+            eq(1, #seen)
+            local callback_win = table.remove(seen[1])
+            neq(win, callback_win)
+            if target_win then
+              eq(target_win, callback_win)
+            end
+            eq({ target, target, 'old' }, seen[1])
+            eq({ 'new', 'last' }, api.nvim_buf_get_lines(target, 0, -1, true))
+            eq(false, api.nvim_get_option_value('readonly', { buf = target }))
+            eq('', eval('v:warningmsg'))
+            check_foreground()
+          end)
+        end
+
+        it(('refuses set_%s when checkout removes its row'):format(setter), function()
+          on_checkout([[setlocal noreadonly | call deletebufline('', 2)]])
+          eq('Vim:E881: Line count changed unexpectedly', pcall_err(replace, 1))
+          eq({ 'old' }, api.nvim_buf_get_lines(target, 0, -1, true))
+          check_foreground()
+        end)
+      end
+
+      it('inserts above the first line left by checkout', function()
+        on_checkout([[setlocal noreadonly | call deletebufline('', 2) | call setline(1, 'kept')]])
+        api.nvim_buf_set_lines(target, 0, 0, true, { 'added' })
+        eq({ 'added', 'kept' }, api.nvim_buf_get_lines(target, 0, -1, true))
+        check_foreground()
+      end)
+
+      it('reloads the hidden file before applying a plugin edit and saves it for undo', function()
+        local fname = 'Xhidden-checkout'
+        t.finally(function()
+          os.remove(fname)
+        end)
+        command('set undoreload=0')
+        t.write_file(fname, 'old setting\n', true)
+        target = fn.bufadd(fname)
+        fn.bufload(target)
+        api.nvim_set_option_value('readonly', true, { buf = target })
+        t.write_file(fname, 'new setting\n', true)
+        on_checkout('silent edit! | setlocal noreadonly')
+        api.nvim_buf_set_text(target, 0, 4, 0, -1, { 'value' })
+        eq({ 'new value' }, api.nvim_buf_get_lines(target, 0, -1, true))
+        exec_lua(function(buf)
+          vim.api.nvim_buf_call(buf, function()
+            vim.cmd.undo()
+          end)
+        end, target)
+        eq({ 'new setting' }, api.nvim_buf_get_lines(target, 0, -1, true))
+        check_foreground()
+      end)
+
+      it('uses the modified state of the target for W10', function()
+        on_checkout([[call add(g:seen, getline(1))]])
+        api.nvim_set_option_value('modified', true, { buf = target })
+        api.nvim_buf_set_lines(target, 0, 1, true, { 'first' })
+        eq({}, eval('g:seen'))
+        eq('', eval('v:warningmsg'))
+        command('setlocal modified')
+        api.nvim_set_option_value('modified', false, { buf = target })
+        api.nvim_buf_set_lines(target, 0, 1, true, { 'second' })
+        eq({ 'first' }, eval('g:seen'))
+        matches('^W10:', eval('v:warningmsg'))
+        check_foreground()
+      end)
+    end)
+
     describe('before nvim_buf_set_text()', function()
       before_each(function()
         exec([[

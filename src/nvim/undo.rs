@@ -357,8 +357,8 @@ fn warn_change(buf: &FileBuf, after_autocmds: impl FnOnce()) -> Result<bool, Cha
     Ok(ran)
 }
 
-/// Check that `buf` may be changed and trigger `FileChangedRO` before the first change
-/// of the current buffer. Gives E881 when the autocommands deleted line `last`, the
+/// Check that `buf` may be changed and trigger `FileChangedRO` before its first
+/// change. Gives E881 when the autocommands deleted line `last`, the
 /// last line that the change needs.
 ///
 /// Call this before reading the text that a change is computed from: on `TextChanged`,
@@ -376,7 +376,7 @@ fn prepare_edit(buf: &FileBuf, last: Linenr) -> Result<bool, ChangeRefused> {
     if !undo_allowed(buf) {
         return Err(ChangeRefused);
     }
-    let ran = curbuf() == buf && warn_change(buf, || {})?;
+    let ran = warn_change(buf, || {})?;
     if last > buf.b_ml.ml_line_count.get() {
         emsg(gettext(c"E881: Line count changed unexpectedly"));
         return Err(ChangeRefused);
