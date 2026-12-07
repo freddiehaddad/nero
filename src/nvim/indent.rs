@@ -51,7 +51,7 @@ use crate::regexp::{
 use crate::search::{findmatch, linewhite};
 use crate::strings::{gettext, ngettext};
 use crate::textformat::{Oparg, has_format_option};
-use crate::undo::{u_clearline, u_save, u_savecommon, u_savesub};
+use crate::undo::{LineSave, u_clearline, u_save_line_or_rescan, u_savecommon, u_savesub};
 use crate::window::WinInfoInfo;
 use std::ffi::CStr;
 
@@ -1388,10 +1388,6 @@ fn emsg_text_too_long() {
 
 /// `:retab` (`ex_retab`).
 pub fn ex_retab(eap: &mut Exarg) {
-    let mut got_tab = false;
-    let mut num_spaces: i32 = 0;
-    let mut start_col: i32 = 0;
-    let mut start_vcol: i64 = 0;
     let mut new_vts_array: Vec<Colnr> = Vec::new();
 
     let mut first_line: Linenr = 0;
@@ -1424,17 +1420,22 @@ pub fn ex_retab(eap: &mut Exarg) {
         Some(std::ffi::CString::new(&ts_start[..ts_len]).unwrap_or_default())
     };
 
-    let save_list = curwin().w_onebuf_opt.wo_list.get();
-    curwin().w_onebuf_opt.wo_list.set(false);
+    let wp = curwin();
+    let buf = wp.buf();
+    let save_list = wp.w_onebuf_opt.wo_list.replace(false);
 
     let mut lnum = eap.line1;
-    while !input_state().got_int.get() && lnum <= eap.line2 {
+    let mut rescanned = false;
+    'lines: while !input_state().got_int.get() && lnum <= eap.line2 {
+        let mut got_tab = false;
+        let mut num_spaces: i32 = 0;
+        let mut start_col: i32 = 0;
+        let mut start_vcol: i64 = 0;
         let mut ptr_slice = ml_get(lnum).to_bytes_with_nul_slice();
         let mut old_len = ml_get_len(lnum);
         let mut col: i32 = 0;
         let mut vcol: i64 = 0;
         let mut did_undo = false;
-        let mut had_err = false;
         loop {
             let cur_b = ptr_slice.get(col as usize).copied().unwrap_or(0);
             if ascii_iswhite(cur_b) {
@@ -1468,10 +1469,26 @@ pub fn ex_retab(eap: &mut Exarg) {
                     }
                     if curbuf().b_p_et.get() || got_tab || (num_spaces + num_tabs < len) {
                         if !did_undo {
-                            did_undo = true;
-                            if !u_save(lnum - 1, lnum + 1) {
-                                had_err = true;
-                                break;
+                            match u_save_line_or_rescan(&buf, lnum, eap.line2) {
+                                Ok(LineSave::Saved) => did_undo = true,
+                                Ok(LineSave::Rescan) => {
+                                    if curwin() != wp || curbuf() != buf {
+                                        wp.w_onebuf_opt.wo_list.set(save_list);
+                                        return;
+                                    }
+                                    if rescanned {
+                                        emsg(gettext(E_AU_RECURSIVE));
+                                        break 'lines;
+                                    }
+                                    rescanned = true;
+                                    if new_ts_str.is_none() {
+                                        new_vts_array = buf.vts_array().to_vec();
+                                    }
+                                    wp.w_onebuf_opt.wo_list.set(false);
+                                    lnum = eap.line1;
+                                    continue 'lines;
+                                }
+                                Err(_) => break 'lines,
                             }
                         }
 
@@ -1533,9 +1550,6 @@ pub fn ex_retab(eap: &mut Exarg) {
             }
             col += utfc_ptr2len(rem_slice);
         }
-        if had_err {
-            break;
-        }
         line_breakcheck();
         lnum += 1;
     }
@@ -1547,7 +1561,7 @@ pub fn ex_retab(eap: &mut Exarg) {
         changed_lines(&curbuf(), first_line, 0, last_line + 1, 0, true);
     }
 
-    curwin().w_onebuf_opt.wo_list.set(save_list);
+    wp.w_onebuf_opt.wo_list.set(save_list);
     u_clearline(&curbuf());
 
     if let Some(ref ts_cstr) = new_ts_str {

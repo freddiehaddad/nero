@@ -364,24 +364,47 @@ fn warn_change(buf: &FileBuf, after_autocmds: impl FnOnce()) -> Result<bool, Cha
 /// Call this before reading the text that a change is computed from: on `TextChanged`,
 /// whatever was read before must be read again.
 pub fn u_prepare_change(buf: &FileBuf, last: Linenr) -> Result<Prepared, ChangeRefused> {
+    let tick = buf_get_changedtick(buf);
+    if prepare_edit(buf, last)? && buf_get_changedtick(buf) != tick {
+        Ok(Prepared::TextChanged)
+    } else {
+        Ok(Prepared::Unchanged)
+    }
+}
+
+fn prepare_edit(buf: &FileBuf, last: Linenr) -> Result<bool, ChangeRefused> {
     if !undo_allowed(buf) {
         return Err(ChangeRefused);
     }
-
-    let mut prepared = Prepared::Unchanged;
-    if curbuf() == buf {
-        let changedtick = buf_get_changedtick(buf);
-        warn_change(buf, || {
-            if buf_get_changedtick(buf) != changedtick {
-                prepared = Prepared::TextChanged;
-            }
-        })?;
-    }
+    let ran = curbuf() == buf && warn_change(buf, || {})?;
     if last > buf.b_ml.ml_line_count.get() {
         emsg(gettext(c"E881: Line count changed unexpectedly"));
         return Err(ChangeRefused);
     }
-    Ok(prepared)
+    Ok(ran)
+}
+
+pub(crate) enum LineSave {
+    Saved,
+    Rescan,
+}
+
+/// Save a line for `u` and `U` unless a hook ran. Even with the same text,
+/// a change computed from buffer options may no longer be valid.
+pub(crate) fn u_save_line_or_rescan(
+    buf: &FileBuf,
+    lnum: Linenr,
+    last: Linenr,
+) -> Result<LineSave, ChangeRefused> {
+    if prepare_edit(buf, last.max(lnum))? {
+        return Ok(LineSave::Rescan);
+    }
+    u_saveline(buf, lnum);
+    if save_undo_entry(buf, lnum - 1, lnum + 1, 0, false) {
+        Ok(LineSave::Saved)
+    } else {
+        Err(ChangeRefused)
+    }
 }
 
 fn get_undolevel(buf: &FileBuf) -> OptInt {
@@ -401,7 +424,7 @@ fn zero_fmark_additional_data(fmarks: &mut [Fmark; NMARKS]) {
 
 /// Common code for various ways to save text before a change.
 pub fn u_savecommon(buf: &FileBuf, top: Linenr, bot: Linenr, newbot: Linenr, reload: bool) -> bool {
-    if !reload && u_prepare_change(buf, bot - 1).is_err() {
+    if !reload && prepare_edit(buf, bot - 1).is_err() {
         return false;
     }
     save_undo_entry(buf, top, bot, newbot, reload)
