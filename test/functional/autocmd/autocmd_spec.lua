@@ -1010,6 +1010,40 @@ describe('autocmd', function()
       eq({ '' }, api.nvim_buf_get_lines(0, 0, -1, true))
     end)
 
+    describe('when it reloads before undo', function()
+      local fname = 'Xfilechangedro-undo'
+      before_each(function()
+        t.write_file(fname, 'a\n', true)
+        command('edit ' .. fname)
+        exec([[
+          call setline(1, 'b') | let &g:undolevels = &g:undolevels
+          call setline(1, 'c') | let &g:undolevels = &g:undolevels
+          write
+          setlocal readonly
+          autocmd FileChangedRO <buffer> ++once silent edit!
+        ]])
+        t.write_file(fname, 'd\n', true)
+      end)
+      t.after_each(function()
+        os.remove(fname)
+      end)
+
+      it('undoes the reload as the first step of a counted undo', function()
+        command('normal! 2u')
+        eq({ 'b', 1, 3 }, eval('[getline(1), undotree().seq_cur, undotree().seq_last]'))
+        command([[execute "normal! 2\<C-R>"]])
+        eq('d', fn.getline(1))
+      end)
+
+      it('keeps the direction for the next Vi-compatible undo', function()
+        command('set cpoptions+=u')
+        command('normal! u')
+        eq({ 'c', 2 }, eval('[getline(1), undotree().seq_cur]'))
+        command('normal! u')
+        eq({ 'd', 3 }, eval('[getline(1), undotree().seq_cur]'))
+      end)
+    end)
+
     describe('before nvim_buf_set_text()', function()
       before_each(function()
         exec([[

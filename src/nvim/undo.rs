@@ -343,12 +343,14 @@ pub enum Prepared {
 #[derive(Debug)]
 pub struct ChangeRefused;
 
-/// Trigger `FileChangedRO` before the first change of the current buffer `buf`. When
-/// the autocommands ran, check again that the change is allowed: they may have set
-/// 'nomodifiable'.
-fn warn_change(buf: &FileBuf) -> Result<(), ChangeRefused> {
-    if change_warning(buf, 0) && !undo_allowed(buf) {
-        return Err(ChangeRefused);
+/// After `FileChangedRO` autocommands run, reconcile the command's state and
+/// check that the change is still allowed: they may have set 'nomodifiable'.
+fn warn_change(buf: &FileBuf, after_autocmds: impl FnOnce()) -> Result<(), ChangeRefused> {
+    if change_warning(buf, 0) {
+        after_autocmds();
+        if !undo_allowed(buf) {
+            return Err(ChangeRefused);
+        }
     }
     Ok(())
 }
@@ -364,17 +366,15 @@ pub fn u_prepare_change(buf: &FileBuf, last: Linenr) -> Result<Prepared, ChangeR
         return Err(ChangeRefused);
     }
 
-    let prepared = if curbuf() == buf {
+    let mut prepared = Prepared::Unchanged;
+    if curbuf() == buf {
         let changedtick = buf_get_changedtick(buf);
-        warn_change(buf)?;
-        if buf_get_changedtick(buf) == changedtick {
-            Prepared::Unchanged
-        } else {
-            Prepared::TextChanged
-        }
-    } else {
-        Prepared::Unchanged
-    };
+        warn_change(buf, || {
+            if buf_get_changedtick(buf) != changedtick {
+                prepared = Prepared::TextChanged;
+            }
+        })?;
+    }
     if last > buf.b_ml.ml_line_count.get() {
         emsg(gettext(c"E881: Line count changed unexpectedly"));
         return Err(ChangeRefused);
@@ -1771,6 +1771,7 @@ fn u_doit(startcount: i32, quiet: bool, do_buf_event: bool) {
     });
 
     msg_ext_set_kind(c"undo");
+    let undo = undo_st(|st| st.undo_undoes.get());
     let mut count = startcount;
     while {
         let prev = count;
@@ -1778,12 +1779,15 @@ fn u_doit(startcount: i32, quiet: bool, do_buf_event: bool) {
         prev != 0
     } {
         let first = count == startcount - 1;
-        // Warn when the command starts and before each further step, but not
-        // after the last one, where upstream warns about a change that never
-        // comes. Choose the step after warning: a FileChangedRO autocommand
-        // may reload the buffer and change what can be undone.
-        if (first || u_doit_step(&curbuf(), undo_st(|st| st.undo_undoes.get())).is_some())
-            && warn_change(&curbuf()).is_err()
+        // Warn on entry and before further steps, never after the last step.
+        // A reload opens an undo entry and resets the direction: finish the
+        // entry before walking so a later sync won't discard the redo position.
+        if (first || u_doit_step(&curbuf(), undo).is_some())
+            && warn_change(&curbuf(), || {
+                u_sync(&curbuf(), true);
+                undo_st(|st| st.undo_undoes.set(undo));
+            })
+            .is_err()
         {
             if first {
                 return;
@@ -1791,7 +1795,6 @@ fn u_doit(startcount: i32, quiet: bool, do_buf_event: bool) {
             break;
         }
 
-        let undo = undo_st(|st| st.undo_undoes.get());
         let Some(uh) = u_doit_step(&curbuf(), undo) else {
             if undo {
                 curbuf().b_u_curhead.set(curbuf().b_u_oldhead.get());
@@ -1824,7 +1827,7 @@ fn u_doit(startcount: i32, quiet: bool, do_buf_event: bool) {
             curbuf().b_u_curhead.set(prev);
         }
     }
-    u_undo_end(undo_st(|st| st.undo_undoes.get()), false, quiet);
+    u_undo_end(undo, false, quiet);
 }
 
 /// The header that the next step of `undo_time()`'s walk up the tree undoes, or
