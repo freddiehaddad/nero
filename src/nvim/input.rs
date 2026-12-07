@@ -137,7 +137,7 @@ impl InputGlobalState {
     }
 
     #[inline]
-    pub fn lock_text(&'static self) -> ScopedCellDeltaGuard {
+    pub fn lock_text(&self) -> ScopedCellDeltaGuard<'_> {
         ScopedCellDeltaGuard::new(&self.textlock, 1)
     }
 
@@ -147,12 +147,12 @@ impl InputGlobalState {
     }
 
     #[inline]
-    pub fn lock_allbuf(&'static self) -> ScopedCellDeltaGuard {
+    pub fn lock_allbuf(&self) -> ScopedCellDeltaGuard<'_> {
         ScopedCellDeltaGuard::new(&self.allbuf_lock, 1)
     }
 
     #[inline]
-    pub fn enter_sandbox(&'static self) -> ScopedCellDeltaGuard {
+    pub fn enter_sandbox(&self) -> ScopedCellDeltaGuard<'_> {
         ScopedCellDeltaGuard::new(&self.sandbox, 1)
     }
 

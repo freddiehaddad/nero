@@ -189,12 +189,12 @@ impl EditGlobalState {
     }
 
     #[inline]
-    pub fn disable_u_sync(&'static self) -> crate::globals::ScopedCellDeltaGuard {
+    pub fn disable_u_sync(&self) -> crate::globals::ScopedCellDeltaGuard<'_> {
         crate::globals::ScopedCellDeltaGuard::new(&self.no_u_sync, 1)
     }
 
     #[inline]
-    pub fn pause_delete_count(&'static self) -> crate::globals::ScopedCellDeltaGuard {
+    pub fn pause_delete_count(&self) -> crate::globals::ScopedCellDeltaGuard<'_> {
         crate::globals::ScopedCellDeltaGuard::new(&self.inhibit_delete_count, 1)
     }
 
