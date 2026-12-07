@@ -1528,9 +1528,20 @@ fn do_filter(line1: Linenr, line2: Linenr, eap: &mut Exarg, cmd: &CStr, do_in: b
         let itmp_cstr = itmp_owned.as_deref();
         let otmp_cstr = otmp_owned.as_deref();
 
-        msg_state()
-            .no_wait_return
-            .set(msg_state().no_wait_return.get() + (1));
+        let no_wait = msg_state().suppress_wait_return();
+        if itmp_cstr.is_some() && do_out {
+            // Write the filter's input from the text left by FileChangedRO.
+            // Do not open an undo entry until the temporary write succeeds.
+            let prepared = u_prepare_change(&old_curbuf, line2);
+            if workspace_state().curbuf.get() != old_curbuf {
+                break 'filterend;
+            }
+            if prepared.is_err() {
+                curwin().w_cursor.set(cursor_save);
+                check_cursor(&curwin());
+                break 'filterend;
+            }
+        }
         if let Some(itmp_s) = itmp_cstr
             && !buf_write(
                 &curbuf(),
@@ -1548,9 +1559,7 @@ fn do_filter(line1: Linenr, line2: Linenr, eap: &mut Exarg, cmd: &CStr, do_in: b
             if !ui_has(K_UIMESSAGES) {
                 msg_putchar(b'\n' as i32);
             }
-            msg_state()
-                .no_wait_return
-                .set(msg_state().no_wait_return.get() - (1));
+            drop(no_wait);
             if !aborting() {
                 semsg!(gettext(c"E482: Can't create file %s"), itmp_s);
             }
@@ -1663,9 +1672,7 @@ fn do_filter(line1: Linenr, line2: Linenr, eap: &mut Exarg, cmd: &CStr, do_in: b
                 }
 
                 beginline(BL_WHITE | BL_FIX);
-                msg_state()
-                    .no_wait_return
-                    .set(msg_state().no_wait_return.get() - (1));
+                drop(no_wait);
 
                 if (linecount as OptInt) > opt_vars().p_report.get() {
                     if do_in {
@@ -1689,9 +1696,7 @@ fn do_filter(line1: Linenr, line2: Linenr, eap: &mut Exarg, cmd: &CStr, do_in: b
 
         // error:
         curwin().w_cursor.set(cursor_save);
-        msg_state()
-            .no_wait_return
-            .set(msg_state().no_wait_return.get() - (1));
+        drop(no_wait);
         if !ui_has(K_UIMESSAGES) {
             wait_return(0);
         }
@@ -1700,9 +1705,6 @@ fn do_filter(line1: Linenr, line2: Linenr, eap: &mut Exarg, cmd: &CStr, do_in: b
     // filterend:
     cmdline_state().set_cmod_flags(save_cmod_flags);
     if workspace_state().curbuf.get() != old_curbuf {
-        msg_state()
-            .no_wait_return
-            .set(msg_state().no_wait_return.get() - (1));
         emsg(gettext(
             c"E135: *Filter* Autocommands must not change current buffer",
         ));
