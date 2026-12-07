@@ -356,8 +356,8 @@ use crate::ui::{
     vim_beep,
 };
 use crate::undo::{
-    any_buf_is_changed, curbuf_is_changed_fn, u_clearline, u_redo, u_save, u_save_cursor,
-    u_savesub, u_undo, u_undoline, undo_time,
+    UndoTimeUnit, any_buf_is_changed, curbuf_is_changed_fn, u_clearline, u_redo, u_save,
+    u_save_cursor, u_savesub, u_undo, u_undoline, undo_time,
 };
 use crate::window::{
     WinInfoInfo, check_can_set_curbuf_disabled, do_window, goto_tabpage, goto_tabpage_lastused,
@@ -6990,9 +6990,7 @@ fn nv_g_cmd(cap: &mut Cmdarg) {
                     } else {
                         cap.count1
                     },
-                    false,
-                    false,
-                    false,
+                    UndoTimeUnit::Changes,
                 );
             }
         }

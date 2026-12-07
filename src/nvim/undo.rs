@@ -1887,62 +1887,62 @@ fn undo_time_down_move(buf: &FileBuf, target: i32, mark: i32, above: bool) -> Op
     Some(DownMove { first, last, stop })
 }
 
-/// Undo or redo over the timeline.
-pub fn undo_time(step: i32, sec: bool, file: bool, absolute: bool) {
-    if text_locked() {
-        text_locked_msg();
-        return;
-    }
-    mc_undo_time();
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum UndoTimeUnit {
+    Absolute,
+    Changes,
+    Seconds,
+    Writes,
+}
 
-    if !curbuf().b_u_synced.get() {
-        u_sync(&curbuf(), true);
-    }
+struct UndoPath {
+    target: i32,
+    above: bool,
+    mark: i32,
+    nomark: i32,
+}
 
-    let empty = (curbuf().b_ml.ml_flags.get() & ML_EMPTY) != 0;
-    undo_st(|st| {
-        st.u_newcount.set(0);
-        st.u_oldcount.set(if empty { -1 } else { 0 });
-    });
-
+/// Resolve the request and mark a path from the current position. Header
+/// indices are local to this search; only the sequence number identifies
+/// the destination if the history changes.
+fn undo_time_path(buf: &FileBuf, step: i32, unit: UndoTimeUnit) -> Option<UndoPath> {
     let mut target: i32;
     let mut closest: i32;
     let mut uhp: Option<usize> = None;
-    let mut dosec = sec;
-    let mut dofile = file;
+    let mut dosec = unit == UndoTimeUnit::Seconds;
+    let mut dofile = unit == UndoTimeUnit::Writes;
     let mut above = false;
-    let mut did_undo = true;
 
-    if absolute {
+    if unit == UndoTimeUnit::Absolute {
         target = step;
         closest = -1;
     } else {
         if dosec {
-            target = (curbuf().b_u_time_cur.get() as i32) + step;
+            target = (buf.b_u_time_cur.get() as i32) + step;
         } else if dofile {
             if step < 0 {
-                uhp = if let Some(ch) = curbuf().b_u_curhead.get() {
-                    with_uhp(&curbuf(), ch, |h| h.uh_next)
+                uhp = if let Some(ch) = buf.b_u_curhead.get() {
+                    with_uhp(buf, ch, |h| h.uh_next)
                 } else {
-                    curbuf().b_u_newhead.get()
+                    buf.b_u_newhead.get()
                 };
-                if uhp.is_some_and(|uh| with_uhp(&curbuf(), uh, |h| h.uh_save_nr) != 0) {
-                    target = curbuf().b_u_save_nr_cur.get() + step;
+                if uhp.is_some_and(|uh| with_uhp(buf, uh, |h| h.uh_save_nr) != 0) {
+                    target = buf.b_u_save_nr_cur.get() + step;
                 } else {
-                    target = curbuf().b_u_save_nr_cur.get() + step + 1;
+                    target = buf.b_u_save_nr_cur.get() + step + 1;
                 }
                 if target <= 0 {
                     dofile = false;
                 }
             } else {
-                target = curbuf().b_u_save_nr_cur.get() + step;
-                if target > curbuf().b_u_save_nr_last.get() {
-                    target = curbuf().b_u_seq_last.get() + 1;
+                target = buf.b_u_save_nr_cur.get() + step;
+                if target > buf.b_u_save_nr_last.get() {
+                    target = buf.b_u_seq_last.get() + 1;
                     dofile = false;
                 }
             }
         } else {
-            target = curbuf().b_u_seq_cur.get() + step;
+            target = buf.b_u_seq_cur.get() + step;
         }
         if step < 0 {
             target = target.max(0);
@@ -1951,9 +1951,9 @@ pub fn undo_time(step: i32, sec: bool, file: bool, absolute: bool) {
             if dosec {
                 closest = (os_time() + 1) as i32;
             } else if dofile {
-                closest = curbuf().b_u_save_nr_last.get() + 2;
+                closest = buf.b_u_save_nr_last.get() + 2;
             } else {
-                closest = curbuf().b_u_seq_last.get() + 2;
+                closest = buf.b_u_seq_last.get() + 2;
             }
             if target >= closest {
                 target = closest - 1;
@@ -1961,7 +1961,7 @@ pub fn undo_time(step: i32, sec: bool, file: bool, absolute: bool) {
         }
     }
     let closest_start = closest;
-    let mut closest_seq = curbuf().b_u_seq_cur.get();
+    let mut closest_seq = buf.b_u_seq_cur.get();
     let mut mark = undo_st(|st| st.lastmark.get());
     let mut nomark: i32 = 0;
 
@@ -1974,24 +1974,24 @@ pub fn undo_time(step: i32, sec: bool, file: bool, absolute: bool) {
                 st.lastmark.set(nomark);
             });
 
-            uhp = curbuf().b_u_curhead.get().or(curbuf().b_u_newhead.get());
+            uhp = buf.b_u_curhead.get().or(buf.b_u_newhead.get());
 
             while let Some(uh) = uhp {
-                with_uhp_mut(&curbuf(), uh, |h| h.uh_walk = mark);
+                with_uhp_mut(buf, uh, |h| h.uh_walk = mark);
                 let val = if dosec {
-                    with_uhp(&curbuf(), uh, |h| h.uh_time) as i32
+                    with_uhp(buf, uh, |h| h.uh_time) as i32
                 } else if dofile {
-                    with_uhp(&curbuf(), uh, |h| h.uh_save_nr)
+                    with_uhp(buf, uh, |h| h.uh_save_nr)
                 } else {
-                    with_uhp(&curbuf(), uh, |h| h.uh_seq)
+                    with_uhp(buf, uh, |h| h.uh_seq)
                 };
 
-                let uh_seq = with_uhp(&curbuf(), uh, |h| h.uh_seq);
+                let uh_seq = with_uhp(buf, uh, |h| h.uh_seq);
                 if round == 1 && !(dofile && val == 0) {
                     let dir_ok = if step < 0 {
-                        uh_seq <= curbuf().b_u_seq_cur.get()
+                        uh_seq <= buf.b_u_seq_cur.get()
                     } else {
-                        uh_seq > curbuf().b_u_seq_cur.get()
+                        uh_seq > buf.b_u_seq_cur.get()
                     };
                     let closer = if dosec && val == closest {
                         if step < 0 {
@@ -2024,31 +2024,31 @@ pub fn undo_time(step: i32, sec: bool, file: bool, absolute: bool) {
                     break;
                 }
 
-                let prev = with_uhp(&curbuf(), uh, |h| h.uh_prev);
-                let alt_next = with_uhp(&curbuf(), uh, |h| h.uh_alt_next);
-                let next = with_uhp(&curbuf(), uh, |h| h.uh_next);
-                let alt_prev = with_uhp(&curbuf(), uh, |h| h.uh_alt_prev);
+                let prev = with_uhp(buf, uh, |h| h.uh_prev);
+                let alt_next = with_uhp(buf, uh, |h| h.uh_alt_next);
+                let next = with_uhp(buf, uh, |h| h.uh_next);
+                let alt_prev = with_uhp(buf, uh, |h| h.uh_alt_prev);
                 if let Some(p) = prev
-                    && with_uhp(&curbuf(), p, |h| h.uh_walk) != nomark
-                    && with_uhp(&curbuf(), p, |h| h.uh_walk) != mark
+                    && with_uhp(buf, p, |h| h.uh_walk) != nomark
+                    && with_uhp(buf, p, |h| h.uh_walk) != mark
                 {
                     uhp = Some(p);
                 } else if let Some(an) = alt_next
-                    && with_uhp(&curbuf(), an, |h| h.uh_walk) != nomark
-                    && with_uhp(&curbuf(), an, |h| h.uh_walk) != mark
+                    && with_uhp(buf, an, |h| h.uh_walk) != nomark
+                    && with_uhp(buf, an, |h| h.uh_walk) != mark
                 {
                     uhp = Some(an);
                 } else if let Some(n) = next
                     && alt_prev.is_none()
-                    && with_uhp(&curbuf(), n, |h| h.uh_walk) != nomark
-                    && with_uhp(&curbuf(), n, |h| h.uh_walk) != mark
+                    && with_uhp(buf, n, |h| h.uh_walk) != nomark
+                    && with_uhp(buf, n, |h| h.uh_walk) != mark
                 {
-                    if Some(uh) == curbuf().b_u_curhead.get() {
-                        with_uhp_mut(&curbuf(), uh, |h| h.uh_walk = nomark);
+                    if Some(uh) == buf.b_u_curhead.get() {
+                        with_uhp_mut(buf, uh, |h| h.uh_walk = nomark);
                     }
                     uhp = Some(n);
                 } else {
-                    with_uhp_mut(&curbuf(), uh, |h| h.uh_walk = nomark);
+                    with_uhp_mut(buf, uh, |h| h.uh_walk = nomark);
                     uhp = alt_prev.or(next);
                 }
             }
@@ -2057,9 +2057,9 @@ pub fn undo_time(step: i32, sec: bool, file: bool, absolute: bool) {
                 break;
             }
 
-            if absolute {
+            if unit == UndoTimeUnit::Absolute {
                 semsg!(gettext(c"E830: Undo number %lld not found"), step as i64,);
-                return;
+                return None;
             }
 
             if closest == closest_start {
@@ -2070,7 +2070,7 @@ pub fn undo_time(step: i32, sec: bool, file: bool, absolute: bool) {
                         msg(gettext(c"Already at newest change"), 0);
                     }
                 }
-                return;
+                return None;
             }
 
             target = closest_seq;
@@ -2082,9 +2082,39 @@ pub fn undo_time(step: i32, sec: bool, file: bool, absolute: bool) {
         }
     }
 
-    if uhp.is_some() || target == 0 {
-        // Warn as u_doit() does: when the command starts and before each
-        // further step, choosing the step after warning.
+    (uhp.is_some() || target == 0).then_some(UndoPath {
+        target,
+        above,
+        mark,
+        nomark,
+    })
+}
+
+/// Undo or redo over the timeline.
+pub fn undo_time(step: i32, unit: UndoTimeUnit) {
+    if text_locked() {
+        text_locked_msg();
+        return;
+    }
+    mc_undo_time();
+    u_sync(&curbuf(), true);
+
+    let empty = (curbuf().b_ml.ml_flags.get() & ML_EMPTY) != 0;
+    undo_st(|st| {
+        st.u_newcount.set(0);
+        st.u_oldcount.set(if empty { -1 } else { 0 });
+    });
+
+    let mut did_undo = true;
+    if let Some(UndoPath {
+        target,
+        above,
+        mark,
+        nomark,
+    }) = undo_time_path(&curbuf(), step, unit)
+    {
+        // Warn on entry and before further steps, choosing the step again
+        // after the warning in case a FileChangedRO hook changed the history.
         let mut at_start = true;
         while !input_state().got_int.get() {
             if at_start || undo_time_up_step(&curbuf(), target, mark, above).is_some() {
@@ -2166,15 +2196,14 @@ pub fn undo_time(step: i32, sec: bool, file: bool, absolute: bool) {
                     break;
                 }
 
-                uhp = prev;
-                if uhp.is_none_or(|p| with_uhp(&curbuf(), p, |h| h.uh_walk) != mark) {
+                if prev.is_none_or(|p| with_uhp(&curbuf(), p, |h| h.uh_walk) != mark) {
                     internal_error(c"undo_time()");
                     break;
                 }
             }
         }
+        u_undo_end(did_undo, unit == UndoTimeUnit::Absolute, false);
     }
-    u_undo_end(did_undo, absolute, false);
 }
 
 fn u_undoredo(undo: bool, do_buf_event: bool) {
