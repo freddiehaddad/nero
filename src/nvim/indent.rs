@@ -30,7 +30,7 @@ use crate::insert::{
 use crate::mbyte::{
     mb_string2cells, utf_cluster_info, utf_ptr2_char_info, utf_slice2_str_char_info, utfc_ptr2len,
 };
-use crate::memline::{ml_get, ml_get_len, ml_replace};
+use crate::memline::{ml_get_buf, ml_replace, ml_replace_buf_len};
 use crate::message::{emsg, msg_progress};
 use crate::r#move::{changed_cline_bef_curs, win_col_off, win_col_off2};
 use crate::ops::shift_line;
@@ -1413,15 +1413,15 @@ pub fn ex_retab(eap: &mut Exarg) {
         .take_while(|&&b| ascii_isdigit(b) || b == b',')
         .count();
 
+    let wp = curwin();
+    let buf = wp.buf();
     let new_ts_str = if new_vts_array.is_empty() {
-        new_vts_array = curbuf().vts_array().to_vec();
+        new_vts_array = buf.vts_array().to_vec();
         None
     } else {
         Some(std::ffi::CString::new(&ts_start[..ts_len]).unwrap_or_default())
     };
 
-    let wp = curwin();
-    let buf = wp.buf();
     let save_list = wp.w_onebuf_opt.wo_list.replace(false);
 
     let mut lnum = eap.line1;
@@ -1431,8 +1431,8 @@ pub fn ex_retab(eap: &mut Exarg) {
         let mut num_spaces: i32 = 0;
         let mut start_col: i32 = 0;
         let mut start_vcol: i64 = 0;
-        let mut ptr_slice = ml_get(lnum).to_bytes_with_nul_slice();
-        let mut old_len = ml_get_len(lnum);
+        let mut ptr_slice = ml_get_buf(&buf, lnum).into_bytes_with_nul_slice();
+        let mut old_len = (ptr_slice.len() - 1) as Colnr;
         let mut col: i32 = 0;
         let mut vcol: i64 = 0;
         let mut did_undo = false;
@@ -1453,13 +1453,13 @@ pub fn ex_retab(eap: &mut Exarg) {
                     num_spaces = (vcol - start_vcol) as i32;
                     let mut len = num_spaces;
                     let mut num_tabs: i32 = 0;
-                    if !curbuf().b_p_et.get() {
+                    if !buf.b_p_et.get() {
                         let mut t: i32 = 0;
                         let mut s: i32 = 0;
                         tabstop_fromto(
                             start_vcol as Colnr,
                             vcol as Colnr,
-                            curbuf().b_p_ts.get() as i32,
+                            buf.b_p_ts.get() as i32,
                             &new_vts_array,
                             &mut t,
                             &mut s,
@@ -1467,7 +1467,7 @@ pub fn ex_retab(eap: &mut Exarg) {
                         num_tabs = t;
                         num_spaces = s;
                     }
-                    if curbuf().b_p_et.get() || got_tab || (num_spaces + num_tabs < len) {
+                    if buf.b_p_et.get() || got_tab || (num_spaces + num_tabs < len) {
                         if !did_undo {
                             match u_save_line_or_rescan(&buf, lnum, eap.line2) {
                                 Ok(LineSave::Saved) => did_undo = true,
@@ -1511,10 +1511,17 @@ pub fn ex_retab(eap: &mut Exarg) {
                         new_line_vec[start_usize..start_usize + tabs_usize].fill(b'\t');
                         new_line_vec[start_usize + tabs_usize..start_usize + len_usize].fill(b' ');
 
-                        if ml_replace(lnum, &new_line_vec[..(new_len - 1) as usize], true) {
-                            ptr_slice = curbuf().b_ml.current_line_slice();
+                        if ml_replace_buf_len(
+                            &buf,
+                            lnum,
+                            &new_line_vec,
+                            (new_len - 1) as usize,
+                            true,
+                            false,
+                        ) {
+                            ptr_slice = buf.b_ml.current_line_slice();
                             extmark_splice_cols(
-                                &curbuf(),
+                                &buf,
                                 lnum - 1,
                                 0,
                                 old_len,
@@ -1538,12 +1545,13 @@ pub fn ex_retab(eap: &mut Exarg) {
                     break;
                 }
             }
-            let rem_slice =
-                crate::memory::bytes_until_nul(ptr_slice.get(col as usize..).unwrap_or(&[]));
+            let rem_slice = ptr_slice
+                .get(col as usize..old_len as usize)
+                .unwrap_or_default();
             if rem_slice.is_empty() {
                 break;
             }
-            vcol += i64::from(win_chartabsize(&curwin(), rem_slice, vcol as Colnr));
+            vcol += i64::from(win_chartabsize(&wp, rem_slice, vcol as Colnr));
             if vcol >= i64::from(MAXCOL) {
                 emsg_text_too_long();
                 break;
