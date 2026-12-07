@@ -59,6 +59,15 @@ describe('operator', function()
     eq(new, fn.getline(1, '$'))
   end)
 
+  it('limits a counted character motion to the line saved for undo', function()
+    local new = { 'id', 'leave this label alone' }
+    checkout({ 'identifier', new[2] }, new)
+    command('normal! gg02|gU4l')
+    eq({ 'iD', new[2] }, fn.getline(1, '$'))
+    command('undo')
+    eq(new, fn.getline(1, '$'))
+  end)
+
   it('keeps the marks on the selected row when an exclusive range disappears', function()
     local new = { 'before', '', 'after' }
     checkout({ 'before', 'identifier', 'after' }, new)
