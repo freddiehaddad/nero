@@ -403,11 +403,17 @@ impl<'a> PreparedLines<'a> {
     }
 
     pub(crate) fn save(&self, lnum: Linenr) -> Result<(), ChangeRefused> {
-        if !(1..=self.buf.b_ml.ml_line_count.get()).contains(&lnum) {
+        self.save_range(lnum, lnum)
+    }
+
+    pub(crate) fn save_range(&self, first: Linenr, last: Linenr) -> Result<(), ChangeRefused> {
+        if first < 1 || first > last || last > self.buf.b_ml.ml_line_count.get() {
             return Err(ChangeRefused);
         }
-        u_saveline(self.buf, lnum);
-        save_undo_entry(self.buf, lnum - 1, lnum + 1, 0, false)
+        if first == last {
+            u_saveline(self.buf, first);
+        }
+        save_undo_entry(self.buf, first - 1, last + 1, 0, false)
             .then_some(())
             .ok_or(ChangeRefused)
     }
