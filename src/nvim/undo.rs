@@ -389,6 +389,30 @@ pub(crate) enum LineSave {
     Rescan,
 }
 
+/// Undo access for a group of edits computed after the read-only hook.
+/// Do not carry it across another command or user callback.
+pub(crate) struct PreparedLines<'a> {
+    buf: &'a FileBuf,
+    pub(crate) hook_ran: bool,
+}
+
+impl<'a> PreparedLines<'a> {
+    pub(crate) fn new(buf: &'a FileBuf, last: Linenr) -> Result<Self, ChangeRefused> {
+        let hook_ran = prepare_edit(buf, last)?;
+        Ok(Self { buf, hook_ran })
+    }
+
+    pub(crate) fn save(&self, lnum: Linenr) -> Result<(), ChangeRefused> {
+        if !(1..=self.buf.b_ml.ml_line_count.get()).contains(&lnum) {
+            return Err(ChangeRefused);
+        }
+        u_saveline(self.buf, lnum);
+        save_undo_entry(self.buf, lnum - 1, lnum + 1, 0, false)
+            .then_some(())
+            .ok_or(ChangeRefused)
+    }
+}
+
 /// Save a line for `u` and `U` unless a hook ran. Even with the same text,
 /// a change computed from buffer options may no longer be valid.
 pub(crate) fn u_save_line_or_rescan(
@@ -396,15 +420,12 @@ pub(crate) fn u_save_line_or_rescan(
     lnum: Linenr,
     last: Linenr,
 ) -> Result<LineSave, ChangeRefused> {
-    if prepare_edit(buf, last.max(lnum))? {
+    let undo = PreparedLines::new(buf, last)?;
+    if undo.hook_ran {
         return Ok(LineSave::Rescan);
     }
-    u_saveline(buf, lnum);
-    if save_undo_entry(buf, lnum - 1, lnum + 1, 0, false) {
-        Ok(LineSave::Saved)
-    } else {
-        Err(ChangeRefused)
-    }
+    undo.save(lnum)?;
+    Ok(LineSave::Saved)
 }
 
 fn get_undolevel(buf: &FileBuf) -> OptInt {

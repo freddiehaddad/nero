@@ -36,7 +36,9 @@ use crate::extmark::{
     Bcount, Gravity, K_EXTMARK_UNDO, K_NONE, SpliceTracker, TriState, extmark_splice,
     extmark_splice_cols,
 };
-use crate::fold::{delete_fold, fold_create, fold_open_cursor, has_folding, op_fold_range};
+use crate::fold::{
+    FoldDeleteRange, delete_fold, fold_create, fold_open_cursor, has_folding, op_fold_range,
+};
 use crate::globals::*;
 use crate::indent::{
     INDENT_SET, SIN_CHANGED, change_indent, fix_indent, get_expr_indent, get_indent,
@@ -4133,9 +4135,8 @@ pub fn do_pending_operator(cap: &mut Cmdarg, old_col: i32, gui_yank: bool) {
                 edit_state().visual_global.reselect.set(0);
                 delete_fold(
                     &curwin(),
-                    oap.start.lnum,
-                    oap.end.lnum,
-                    i32::from(oap.op_type == OP_FOLDDELREC),
+                    FoldDeleteRange::Lines(oap.start.lnum, oap.end.lnum),
+                    oap.op_type == OP_FOLDDELREC,
                     oap.is_visual,
                 );
             }
