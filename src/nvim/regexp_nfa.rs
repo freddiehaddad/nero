@@ -3656,7 +3656,9 @@ fn match_composing(
     };
     if !rex.reg_icombine
         && len >= clen
-        && states[sta_idx].out.is_some_and(|next| states[next].c != NFA_END_COMPOSING)
+        && states[sta_idx]
+            .out
+            .is_some_and(|next| states[next].c != NFA_END_COMPOSING)
     {
         // A required mark cannot match a character with no composing tail.
         return false;
