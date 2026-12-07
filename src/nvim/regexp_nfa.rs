@@ -3647,30 +3647,26 @@ fn match_composing(
     curc: i32,
     clen: i32,
 ) -> bool {
-    let mut mc = curc;
-    let mut len: i32 = 0;
+    let mut len = utf_char2len(curc);
     let mut cchars: [i32; MAX_MCO] = [0; MAX_MCO];
     let mut ccount: usize = 0;
 
     let Some(sta_idx) = sta else {
         return false;
     };
-    if utf_iscomposing_legacy(states[sta_idx].c) {
-        len += utf_char2len(mc);
-    }
-    if rex.reg_icombine && len == 0 {
-        return states[sta_idx].c == curc;
-    }
-    if len == 0 && mc != states[sta_idx].c {
-        return false;
-    }
-    if len == 0 {
-        len += utf_char2len(mc);
+    let base = states[sta_idx].c;
+    if !utf_iscomposing_legacy(base) {
+        if !char_matches(base, curc, rex.reg_ic) {
+            return false;
+        }
+        if rex.reg_icombine {
+            return true;
+        }
         sta = states[sta_idx].out;
     }
 
     while len < clen {
-        mc = utf_ptr2char(rex.line_from(rex.input + len as usize));
+        let mc = utf_ptr2char(rex.line_from(rex.input + len as usize));
         cchars[ccount] = mc;
         ccount += 1;
         len += utf_char2len(mc);

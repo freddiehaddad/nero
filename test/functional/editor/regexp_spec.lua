@@ -668,6 +668,35 @@ describe('regexp engine', function()
     end
   end)
 
+  it('folds the base of an accented NFA literal and collection', function()
+    local acute, grave = n.fn.nr2char(0x301), n.fn.nr2char(0x300)
+    local text = 'e' .. acute
+    for _, atom in ipairs({ 'E' .. acute, '[E' .. acute .. ']' }) do
+      eq(text, n.fn.matchstr(text, [[\%#=2\c]] .. atom))
+      eq('', n.fn.matchstr(text, [[\%#=2\C]] .. atom))
+      eq('', n.fn.matchstr('e' .. grave, [[\%#=2\c]] .. atom))
+      eq(text .. grave, n.fn.matchstr(text .. grave, [[\%#=2\c]] .. atom))
+    end
+    eq('e' .. grave, n.fn.matchstr('e' .. grave, [[\%#=2\c\ZE]] .. acute))
+    local word = n.fn.nr2char(0x212a) .. acute .. 'x' -- Kelvin sign folds to one-byte "k".
+    eq({ word, 1, 1 + #word }, n.fn.matchstrpos('!' .. word, [[\%#=2\ck]] .. acute .. 'x'))
+  end)
+
+  it('finds and replaces both cases of an accented letter with ignorecase', function()
+    local acute = n.fn.nr2char(0x301)
+    local grave = n.fn.nr2char(0x300)
+    local lines = { 'menu', 'cafe' .. acute, 'CAFE' .. acute, 'cafe' .. grave, 'cafe' }
+    n.api.nvim_buf_set_lines(0, 0, -1, true, lines)
+    n.command('set ignorecase nosmartcase')
+    local pattern = [[\%#=2E]] .. acute
+    eq({ 2, 4 }, n.fn.searchpos(pattern, 'W'))
+    n.command('silent %s/' .. pattern .. '/X/g')
+    eq(
+      { 'menu', 'cafX', 'CAFX', 'cafe' .. grave, 'cafe' },
+      n.api.nvim_buf_get_lines(0, 0, -1, true)
+    )
+  end)
+
   it('matches case-folded letters in and after repeats in both engines', function()
     local kelvin = '\226\132\170' -- KELVIN SIGN, which folds to "k"
     for _, engine in ipairs({ 1, 2 }) do
