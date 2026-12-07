@@ -384,13 +384,16 @@ fn multibytecode_len(rex: &Regexec<'_>, rest: &[u8], c: &[u8]) -> Option<usize> 
     if utf_iscomposing_legacy(crate::mbyte::utf_slice2char(c)) {
         return composing_match_len(rest, c);
     }
+    if rex.reg_icombine {
+        return rex.composing_prefix_len(c, rest);
+    }
     if rest.starts_with(c) {
         return Some(c.len());
     }
-    if !rex.reg_ic && !rex.reg_icombine {
+    if !rex.reg_ic {
         return None;
     }
-    if !rex.reg_icombine && crate::mbyte::utf_slice2len(c) == c.len() {
+    if crate::mbyte::utf_slice2len(c) == c.len() {
         // One character against a valid one: compare the folded characters, as cstrncmp() does.
         let mut r = rest;
         let tc = crate::mbyte::utf_safe_read_char_adv(&mut r);
@@ -2883,7 +2886,15 @@ fn regrepeat(rex: &mut Regexec<'_>, prog: &[u8], p: usize, maxcount: i64) -> i32
         EXACTLY => {
             // A multi-byte character uses MULTIBYTECODE, so this is one byte.
             let line = rex.line();
-            if rex.reg_ic {
+            if rex.reg_icombine {
+                while count < maxcount {
+                    let Some(len) = rex.composing_prefix_len(&opnd[..1], &line[scan..]) else {
+                        break;
+                    };
+                    scan += len;
+                    count += 1;
+                }
+            } else if rex.reg_ic {
                 let casemap = rex.env.casemap();
                 let cu = casemap.to_upper(i32::from(opnd[0]));
                 let cl = casemap.to_lower(i32::from(opnd[0]));
@@ -3727,7 +3738,14 @@ fn regmatch_inner(
                         EXACTLY => {
                             let opnd = &prog[operand_idx(scan_idx)..];
                             let opnd_bytes = crate::memory::bytes_until_nul(opnd);
-                            if opnd[0] != b0 && !rex.reg_ic {
+                            if rex.reg_icombine {
+                                if let Some(len) = rex.composing_prefix_len(opnd_bytes, rex.rest())
+                                {
+                                    rex.advance_input(len);
+                                } else {
+                                    status = RegAction::NoMatch;
+                                }
+                            } else if opnd[0] != b0 && !rex.reg_ic {
                                 status = RegAction::NoMatch;
                             } else if !opnd_bytes.is_empty() {
                                 let len = if opnd_bytes.len() == 1 && !rex.reg_ic {
@@ -3745,7 +3763,6 @@ fn regmatch_inner(
                                         let after = rest.get(len as usize..).unwrap_or(&[]);
                                         utf_composinglike(rest, after, None)
                                     }
-                                    && !rex.reg_icombine
                                     && op_fn(prog, next) != RE_COMPOSING
                                 {
                                     status = RegAction::NoMatch;

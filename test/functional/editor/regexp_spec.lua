@@ -697,6 +697,57 @@ describe('regexp engine', function()
     )
   end)
 
+  it('consumes complete characters when ignoring composing marks', function()
+    local acute, grave = n.fn.nr2char(0x301), n.fn.nr2char(0x300)
+    local e = 'e' .. acute
+    local kelvin = n.fn.nr2char(0x212a) .. grave
+    for _, engine in ipairs({ 1, 2 }) do
+      local p = [[\%#=]] .. engine .. [[\Z]]
+      for _, case in ipairs({
+        { '!' .. e .. grave, 'e' },
+        { '!' .. e .. e, [[e\+]] },
+        { '!' .. e .. e, 'e*' },
+        { '!' .. e .. e .. 'x', [[e\+x]] },
+        { '!' .. kelvin, [[\ck]] },
+        { '!' .. e .. '-e' .. grave, [[\(e\)-\1]] },
+        { '!e-e' .. grave, [[\(e\)-\1]] },
+      }) do
+        -- Start the search after the sentinel (e* could also match zero bytes there).
+        eq({ case[1]:sub(2), 1, #case[1] }, n.fn.matchstrpos(case[1], p .. case[2], 1))
+      end
+      eq('', n.fn.matchstr('x' .. acute, p .. 'e'))
+      eq('', n.fn.matchstr('e' .. grave, p .. acute))
+      eq(e, n.fn.matchstr(e, p .. acute))
+    end
+  end)
+
+  it('does not leave composing marks on a replacement with \\Z', function()
+    local acute = n.fn.nr2char(0x301)
+    local file = n.fn.tempname()
+    t.finally(function()
+      os.remove(file)
+    end)
+    n.command('edit ' .. n.fn.fnameescape(file))
+    n.api.nvim_buf_set_lines(0, 0, -1, true, { 'item=cafe' .. acute, 'item=cafe', 'other=tea' })
+    n.command([[silent %s/\%#=1\Zcafe/tea/g]])
+    n.command('write')
+    eq({ 'item=tea', 'item=tea', 'other=tea' }, n.fn.readfile(file))
+  end)
+
+  it('consumes marks at the end of a multiline backreference with \\Z', function()
+    local acute = n.fn.nr2char(0x301)
+    for _, engine in ipairs({ 1, 2 }) do
+      n.api.nvim_buf_set_lines(0, 0, -1, true, {
+        'source:cafe',
+        'e|copy:cafe',
+        'e' .. acute .. '!',
+        'end',
+      })
+      n.command([[silent %s/\%#=]] .. engine .. [[\Zsource:\(.\+\n.\+\)|copy:\1!/equal/e]])
+      eq({ 'equal', 'end' }, n.api.nvim_buf_get_lines(0, 0, -1, true))
+    end
+  end)
+
   it('matches case-folded letters in and after repeats in both engines', function()
     local kelvin = '\226\132\170' -- KELVIN SIGN, which folds to "k"
     for _, engine in ipairs({ 1, 2 }) do

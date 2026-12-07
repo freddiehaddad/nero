@@ -2849,9 +2849,12 @@ impl Regexec<'_> {
 
             let sub = line.bytes().get(ccol as usize..).unwrap_or(&[]);
             let input = self.rest();
-            if (!self.reg_ic && self.cstrncmp(sub, input, &mut len) != 0)
-                || (self.reg_ic && mb_strnicmp(sub, input, len as usize) != 0)
-            {
+            let different = if self.reg_ic && !self.reg_icombine {
+                mb_strnicmp(sub, input, len as usize) != 0
+            } else {
+                self.cstrncmp(sub, input, &mut len) != 0
+            };
+            if different {
                 return RegAction::NoMatch;
             }
             *bytelen += len;
@@ -2882,25 +2885,49 @@ pub(super) fn re_mult_next(what: &std::ffi::CStr) -> bool {
     true
 }
 
-fn mb_decompose(c: i32, c1: &mut i32, c2: &mut i32, c3: &mut i32) {
+fn mb_decompose(c: i32) -> (i32, i32, i32) {
     if (0xfb20..=0xfb4f).contains(&c) {
         let d = DECOMP_TABLE[(c - 0xfb20) as usize];
-        *c1 = d.a;
-        *c2 = d.b;
-        *c3 = d.c;
+        (d.a, d.b, d.c)
     } else {
-        *c1 = c;
-        *c2 = 0;
-        *c3 = 0;
+        (c, 0, 0)
     }
 }
 
 impl Regexec<'_> {
+    /// With `\Z` the bases decide equality, but the match consumes the complete input characters.
+    fn composing_prefix_len(&self, mut pattern: &[u8], mut text: &[u8]) -> Option<usize> {
+        let start = text.len();
+        let same = |a, b| a == b || (self.reg_ic && utf_fold(a) == utf_fold(b));
+        while !pattern.is_empty() {
+            if text.is_empty() {
+                return None;
+            }
+            let a = mb_ptr2char_adv(&mut pattern);
+            let b = mb_ptr2char_adv(&mut text);
+            if !same(a, b) && !same(mb_decompose(a).0, mb_decompose(b).0) {
+                return None;
+            }
+        }
+        Some(start - text.len())
+    }
+
     /// Compares at most `*n` bytes of `s1` and `s2`, strings without NUL, ignoring case when
     /// `reg_ic` is set; on a match ignoring case `*n` is set to the length matched in `s2`. A
     /// negative `*n` is a huge length, as upstream's conversion to `size_t` makes it.
     pub(super) fn cstrncmp(&self, s1_b: &[u8], s2_b: &[u8], n: &mut i32) -> i32 {
-        let mut result = if !self.reg_ic {
+        if self.reg_icombine
+            && let Some(pattern) = s1_b.get(..*n as usize)
+        {
+            return match self.composing_prefix_len(pattern, s2_b) {
+                Some(len) => {
+                    *n = len as i32;
+                    0
+                }
+                None => 1,
+            };
+        }
+        let result = if !self.reg_ic {
             let max_n = *n as usize;
             if s1_b.len() < max_n && s1_b.len() == s2_b.len() {
                 s1_b.cmp(s2_b) as i32
@@ -2944,33 +2971,14 @@ impl Regexec<'_> {
         };
 
         if result != 0 && self.reg_icombine {
-            let mut rem1 = s1_b;
-            let mut rem2 = s2_b;
-            let mut c1: i32 = 0;
-            let mut c2: i32 = 0;
-            let mut c11: i32 = 0;
-            let mut c12: i32 = 0;
-            let mut junk: i32 = 0;
-            let mut junk2: i32 = 0;
-
-            // Both strings can end before "*n" bytes, and neither advances past its end.
-            while ((s1_b.len() - rem1.len()) as i32) < *n && !(rem1.is_empty() && rem2.is_empty()) {
-                c1 = mb_ptr2char_adv(&mut rem1);
-                c2 = mb_ptr2char_adv(&mut rem2);
-
-                if c1 != c2 && (!self.reg_ic || utf_fold(c1) != utf_fold(c2)) {
-                    mb_decompose(c1, &mut c11, &mut junk, &mut junk2);
-                    mb_decompose(c2, &mut c12, &mut junk, &mut junk2);
-                    c1 = c11;
-                    c2 = c12;
-                    if c11 != c12 && (!self.reg_ic || utf_fold(c11) != utf_fold(c12)) {
-                        break;
-                    }
-                }
+            // A reversed capture has a negative length and compares no composing characters.
+            if *n < 0 {
+                *n = 0;
+                return 0;
             }
-            result = c2 - c1;
-            if result == 0 {
-                *n = (s2_b.len() - rem2.len()) as i32;
+            if self.composing_prefix_len(s1_b, s2_b) == Some(s2_b.len()) {
+                *n = s2_b.len() as i32;
+                return 0;
             }
         }
 
