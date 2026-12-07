@@ -3654,6 +3654,13 @@ fn match_composing(
     let Some(sta_idx) = sta else {
         return false;
     };
+    if !rex.reg_icombine
+        && len >= clen
+        && states[sta_idx].out.is_some_and(|next| states[next].c != NFA_END_COMPOSING)
+    {
+        // A required mark cannot match a character with no composing tail.
+        return false;
+    }
     let base = states[sta_idx].c;
     if !utf_iscomposing_legacy(base) {
         if !char_matches(base, curc, rex.reg_ic) {
