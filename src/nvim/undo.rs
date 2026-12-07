@@ -345,14 +345,16 @@ pub struct ChangeRefused;
 
 /// After `FileChangedRO` autocommands run, reconcile the command's state and
 /// check that the change is still allowed: they may have set 'nomodifiable'.
-fn warn_change(buf: &FileBuf, after_autocmds: impl FnOnce()) -> Result<(), ChangeRefused> {
-    if change_warning(buf, 0) {
+/// Return whether the autocommands ran.
+fn warn_change(buf: &FileBuf, after_autocmds: impl FnOnce()) -> Result<bool, ChangeRefused> {
+    let ran = change_warning(buf, 0);
+    if ran {
         after_autocmds();
         if !undo_allowed(buf) {
             return Err(ChangeRefused);
         }
     }
-    Ok(())
+    Ok(ran)
 }
 
 /// Check that `buf` may be changed and trigger `FileChangedRO` before the first change
@@ -1902,6 +1904,32 @@ struct UndoPath {
     nomark: i32,
 }
 
+enum TimelineMove {
+    Undo(usize),
+    Down(DownMove),
+}
+
+impl TimelineMove {
+    fn changes_text(&self) -> bool {
+        match self {
+            Self::Undo(_) => true,
+            Self::Down(m) => m.stop.is_none(),
+        }
+    }
+}
+
+impl UndoPath {
+    fn next_move(&self, buf: &FileBuf, going_up: bool) -> Option<TimelineMove> {
+        if going_up && let Some(uh) = undo_time_up_step(buf, self.target, self.mark, self.above) {
+            return Some(TimelineMove::Undo(uh));
+        }
+        if self.target == 0 {
+            return None;
+        }
+        undo_time_down_move(buf, self.target, self.mark, self.above).map(TimelineMove::Down)
+    }
+}
+
 /// Resolve the request and mark a path from the current position. Header
 /// indices are local to this search; only the sequence number identifies
 /// the destination if the history changes.
@@ -2105,47 +2133,54 @@ pub fn undo_time(step: i32, unit: UndoTimeUnit) {
         st.u_oldcount.set(if empty { -1 } else { 0 });
     });
 
+    let Some(mut path) = undo_time_path(&curbuf(), step, unit) else {
+        return;
+    };
     let mut did_undo = true;
-    if let Some(UndoPath {
-        target,
-        above,
-        mark,
-        nomark,
-    }) = undo_time_path(&curbuf(), step, unit)
-    {
-        // Warn on entry and before further steps, choosing the step again
-        // after the warning in case a FileChangedRO hook changed the history.
-        let mut at_start = true;
-        while !input_state().got_int.get() {
-            if at_start || undo_time_up_step(&curbuf(), target, mark, above).is_some() {
-                change_warning(&curbuf(), 0);
-            }
-            at_start = false;
-
-            let Some(uh) = undo_time_up_step(&curbuf(), target, mark, above) else {
-                break;
+    let mut first = true;
+    let mut going_up = true;
+    while !input_state().got_int.get() {
+        if first
+            || path
+                .next_move(&curbuf(), going_up)
+                .is_some_and(|m| m.changes_text())
+        {
+            let ran = match warn_change(&curbuf(), || u_sync(&curbuf(), true)) {
+                Ok(ran) => ran,
+                Err(_) if first => return,
+                Err(_) => break,
             };
-            curbuf().b_u_curhead.set(Some(uh));
-            u_undoredo(true, true);
-            if target > 0 {
-                with_uhp_mut(&curbuf(), uh, |h| h.uh_walk = nomark);
+            if ran {
+                // Reload can replace headers; even :undolist reuses their
+                // walk marks. At entry, resolve a relative request from the
+                // new position. Between steps, keep its chosen destination.
+                let (step, unit) = if first {
+                    (step, unit)
+                } else {
+                    (path.target, UndoTimeUnit::Absolute)
+                };
+                let Some(mut fresh) = undo_time_path(&curbuf(), step, unit) else {
+                    return;
+                };
+                if !first {
+                    fresh.above = path.above;
+                }
+                path = fresh;
+                going_up = true;
             }
         }
-
-        if target > 0 {
-            while !input_state().got_int.get() {
-                // The walk up warned when the command started.
-                if undo_time_down_move(&curbuf(), target, mark, above)
-                    .is_some_and(|m| m.stop.is_none())
-                {
-                    change_warning(&curbuf(), 0);
+        first = false;
+        match path.next_move(&curbuf(), going_up) {
+            None => break,
+            Some(TimelineMove::Undo(uh)) => {
+                curbuf().b_u_curhead.set(Some(uh));
+                u_undoredo(true, true);
+                if path.target > 0 {
+                    with_uhp_mut(&curbuf(), uh, |h| h.uh_walk = path.nomark);
                 }
-
-                let Some(DownMove { first, last, stop }) =
-                    undo_time_down_move(&curbuf(), target, mark, above)
-                else {
-                    break;
-                };
+            }
+            Some(TimelineMove::Down(DownMove { first, last, stop })) => {
+                going_up = false;
                 let mut uh = first;
                 if last != uh {
                     while let Some(ap) = with_uhp(&curbuf(), uh, |h| h.uh_alt_prev) {
@@ -2177,7 +2212,7 @@ pub fn undo_time(step: i32, unit: UndoTimeUnit) {
                 match stop {
                     Some(DownStop::Reached) => break,
                     Some(DownStop::Above) => {
-                        curbuf().b_u_seq_cur.set(target - 1);
+                        curbuf().b_u_seq_cur.set(path.target - 1);
                         break;
                     }
                     None => {}
@@ -2192,18 +2227,18 @@ pub fn undo_time(step: i32, unit: UndoTimeUnit) {
                 curbuf().b_u_curhead.set(prev);
                 did_undo = false;
 
-                if with_uhp(&curbuf(), uh, |h| h.uh_seq) == target {
+                if with_uhp(&curbuf(), uh, |h| h.uh_seq) == path.target {
                     break;
                 }
 
-                if prev.is_none_or(|p| with_uhp(&curbuf(), p, |h| h.uh_walk) != mark) {
+                if prev.is_none_or(|p| with_uhp(&curbuf(), p, |h| h.uh_walk) != path.mark) {
                     internal_error(c"undo_time()");
                     break;
                 }
             }
         }
-        u_undo_end(did_undo, unit == UndoTimeUnit::Absolute, false);
     }
+    u_undo_end(did_undo, unit == UndoTimeUnit::Absolute, false);
 }
 
 fn u_undoredo(undo: bool, do_buf_event: bool) {
