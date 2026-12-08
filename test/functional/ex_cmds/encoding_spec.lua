@@ -223,6 +223,38 @@ describe("'fileencoding'", function()
     eq({ extension, '' }, n.fn.readfile(path, 'b'))
   end)
 
+  it('edits the pairs that Big5 and CP950 define differently on Windows', function()
+    if t.skip(not t.is_os('win'), 'other platforms use their system iconv mappings') then
+      return
+    end
+    local path = t.tmpname()
+    t.finally(function()
+      os.remove(path)
+    end)
+    local price = '\187\249\174\230: '
+    local punctuation = price .. '\161\069\161\194'
+    for _, case in ipairs({ { 'big5', '價格: •‾' }, { 'cp950', '價格: ‧¯' } }) do
+      eq(0, n.fn.writefile({ punctuation, '' }, path, 'b'))
+      n.command('edit! ++enc=' .. case[1] .. ' ' .. n.fn.fnameescape(path))
+      eq({ case[1], 0, case[2] }, eval('[&l:fileencoding, &l:readonly, getline(1)]'))
+      n.api.nvim_set_current_line(case[2] .. '!')
+      n.command('write')
+      eq({ punctuation .. '!', '' }, n.fn.readfile(path, 'b'))
+    end
+    local euro = price .. '\163\225'
+    eq(0, n.fn.writefile({ euro, '' }, path, 'b'))
+    n.command('edit! ++enc=big5')
+    eq({ 'big5', 1, '價格: ??' }, eval('[&l:fileencoding, &l:readonly, getline(1)]'))
+    n.api.nvim_set_current_line('changed')
+    t.matches('E45:', pcall_err(n.command, 'write'))
+    eq({ euro, '' }, n.fn.readfile(path, 'b'))
+    n.command('edit! ++enc=cp950')
+    eq({ 'cp950', 0, '價格: €' }, eval('[&l:fileencoding, &l:readonly, getline(1)]'))
+    n.api.nvim_set_current_line('價格: €!')
+    n.command('write')
+    eq({ euro .. '!', '' }, n.fn.readfile(path, 'b'))
+  end)
+
   it('composes pointed Hebrew letters in a CP1255 file on Windows', function()
     if t.skip(not t.is_os('win'), 'other platforms use their system iconv mappings') then
       return

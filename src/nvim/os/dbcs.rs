@@ -1,9 +1,10 @@
 #![forbid(unsafe_code)]
 
-use super::{chinese::Chinese, jis::Jis, korean::Korean, shift_jis::ShiftJis};
+use super::{big5::Big5, chinese::Chinese, jis::Jis, korean::Korean, shift_jis::ShiftJis};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Dbcs {
+    Big5(Big5),
     Chinese(Chinese),
     Jis(Jis),
     Korean(Korean),
@@ -13,6 +14,10 @@ pub(super) enum Dbcs {
 impl Dbcs {
     pub(super) fn from_name(name: &str) -> Option<Self> {
         match name {
+            "big5" | "big-5" | "big-five" | "bigfive" | "cn-big5" | "csbig5" => {
+                Some(Self::Big5(Big5::Standard))
+            }
+            "cp950" => Some(Self::Big5(Big5::Cp950)),
             "chinese" | "gb_2312-80" | "iso-ir-58" | "csiso58gb231280" => {
                 Some(Self::Chinese(Chinese::Gb2312))
             }
@@ -46,8 +51,11 @@ impl Dbcs {
         }
     }
 
+    /// Inlined, so that each conversion loop calls the decoders directly.
+    #[inline(always)]
     pub(super) fn decode(self, src: &[u8]) -> Result<(char, usize), DecodeError> {
         match self {
+            Self::Big5(codec) => codec.decode(src),
             Self::Chinese(codec) => codec.decode(src),
             Self::Jis(codec) => codec.decode(src),
             Self::Korean(codec) => codec.decode(src),
@@ -57,6 +65,7 @@ impl Dbcs {
 
     pub(super) fn encode(self, ch: char) -> Option<Encoded> {
         match self {
+            Self::Big5(codec) => codec.encode(ch),
             Self::Chinese(codec) => codec.encode(ch),
             Self::Jis(codec) => codec.encode(ch),
             Self::Korean(codec) => codec.encode(ch),

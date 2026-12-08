@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 mod bench;
+mod big5;
 #[path = "../branding.rs"]
 mod branding;
 mod chinese;
@@ -1332,6 +1333,7 @@ fn print_help() {
          \x20 gen-composing [map-dir]     Regenerate the pinned Windows CP1255, CP1258 and TCVN mappings\n\
          \x20 gen-jis-x0212 [map-dir]     Regenerate the pinned Windows JIS X 0212 mapping\n\
          \x20 gen-cp50221 [map-dir]       Regenerate the pinned Windows CP50221 extension mappings\n\
+         \x20 gen-big5 [map-dir]          Regenerate the pinned Windows Big5 and CP950 mappings\n\
          \x20 build [--release]           Compile binaries and stage runtime in target/nvim-build/\n\
          \x20 runtime [--release]         Generate runtime files (tags, generated.vim) in target/nvim-build/\n\
          \x20 install [--prefix <dir>]    Build release and install {DISPLAY_NAME} (default: %LOCALAPPDATA%\\Programs\\{DISPLAY_NAME} on Windows, ~/.local on Unix)\n\
@@ -1458,7 +1460,7 @@ fn main() -> ExitCode {
             deps_build::ensure_deps(&root, &deps_prefix, prefer_lua, force);
         }
         "gen-single-byte" | "gen-shift-jis" | "gen-korean" | "gen-chinese" | "gen-composing"
-        | "gen-jis-x0212" | "gen-cp50221" => {
+        | "gen-jis-x0212" | "gen-cp50221" | "gen-big5" => {
             if extra_args.len() > 1 {
                 eprintln!("Supply at most one local mapping directory.");
                 return ExitCode::FAILURE;
@@ -1470,7 +1472,8 @@ fn main() -> ExitCode {
                 "gen-chinese" => chinese::generate,
                 "gen-composing" => composing::generate,
                 "gen-jis-x0212" => jis_x0212::generate,
-                _ => cp50221::generate,
+                "gen-cp50221" => cp50221::generate,
+                _ => big5::generate,
             };
             if let Err(err) = generate(&root, extra_args.first().map(Path::new)) {
                 eprintln!("{err}");

@@ -769,7 +769,6 @@ mod win_iconv {
             "ucs-4" | "ucs4" | "ucs-4be" | "ucs4be" | "utf-32" | "utf32" | "utf-32be"
             | "utf32be" => Some(WinEnc::Ucs4(Ucs4(ByteOrder::Big))),
             "gb18030" | "cp54936" => Some(WinEnc::CodePage(CodePage(54936))),
-            "big5" | "cp950" | "950" => Some(WinEnc::CodePage(CodePage(950))),
             _ => SingleByte::from_name(s)
                 .map(WinEnc::Single)
                 .or_else(|| Composing::from_name(s).map(WinEnc::Composing))
@@ -1367,7 +1366,9 @@ mod win_iconv {
 
         #[test]
         fn rejects_code_pages_outside_the_reference_converter() {
-            for name in [c"cp037", c"cp65001", c"cp20127", c"932", c"936", c"949"] {
+            for name in [
+                c"cp037", c"cp65001", c"cp20127", c"932", c"936", c"949", c"950",
+            ] {
                 assert_eq!(open(name, c"UTF-8"), -1, "{name:?}");
             }
             for name in [
@@ -1416,6 +1417,66 @@ mod win_iconv {
                 encode(c"CP936"),
                 (None, &b""[..], [0x81, 0x40, 0xaa, 0xa1], 4)
             );
+        }
+
+        #[test]
+        fn big5_and_cp950_read_each_pair_as_they_define_it() {
+            let read = |encoding: &CStr, bytes: &[u8]| {
+                let cd = open(c"UTF-8", encoding);
+                assert_ne!(cd, -1, "{encoding:?}");
+                let (_, error, _, out) = step(cd, bytes, 8);
+                close(cd);
+                (error, String::from_utf8(out).unwrap())
+            };
+            for (bytes, big5, cp950) in [
+                (&b"\xa1\x45"[..], (0, "\u{2022}"), (0, "\u{2027}")),
+                (b"\xc6\xa1", (0, "\u{30fe}"), (EILSEQ, "")),
+                (b"\xa3\xe1", (EILSEQ, ""), (0, "\u{20ac}")),
+                (b"\xf9\xf9", (EILSEQ, ""), (0, "\u{2550}")),
+                (b"\xfa\x40", (EILSEQ, ""), (0, "\u{e000}")),
+                (b"\x8e\x40", (EILSEQ, ""), (0, "\u{e311}")),
+                (b"\x81\x40", (EILSEQ, ""), (0, "\u{eeb8}")),
+                (b"\x8d\xfe", (EILSEQ, ""), (0, "\u{f6b0}")),
+                (b"\x81", (EILSEQ, ""), (EINVAL, "")),
+            ] {
+                for (encoding, expected) in [(c"BIG5", big5), (c"CP950", cp950)] {
+                    let (error, text) = read(encoding, bytes);
+                    assert_eq!(
+                        (error, text.as_str()),
+                        expected,
+                        "{encoding:?} {bytes:02x?}"
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn cp950_writes_characters_where_libiconv_does() {
+            let write = |encoding: &CStr, text: &str| {
+                let cd = open(encoding, c"UTF-8");
+                assert_ne!(cd, -1, "{encoding:?}");
+                let (_, error, _, out) = step(cd, text.as_bytes(), 8);
+                close(cd);
+                (error, out)
+            };
+            for (text, big5, cp950) in [
+                // CP950 also holds these at A2CC and F9F9.
+                ("\u{5341}", (0, &b"\xa4\x51"[..]), (0, &b"\xa4\x51"[..])),
+                ("\u{2550}", (0, b"\xa2\xa4"), (0, b"\xa2\xa4")),
+                // CP950 reads A244 back as U+FFE5.
+                ("\u{a5}", (0, b"\xa2\x44"), (0, b"\xa2\x44")),
+                ("\u{a2}", (0, b"\xa2\x46"), (EILSEQ, b"")),
+                ("\u{ffe0}", (EILSEQ, b""), (0, b"\xa2\x46")),
+                ("\u{e310}", (EILSEQ, b""), (0, b"\xfe\xfe")),
+                ("\u{eeb7}", (EILSEQ, b""), (0, b"\xa0\xfe")),
+                ("\u{f6b0}", (EILSEQ, b""), (0, b"\x8d\xfe")),
+                ("\u{f6b1}", (EILSEQ, b""), (EILSEQ, b"")),
+            ] {
+                for (encoding, (error, bytes)) in [(c"BIG5", big5), (c"CP950", cp950)] {
+                    let expected = (error, bytes.to_vec());
+                    assert_eq!(write(encoding, text), expected, "{encoding:?} {text:?}");
+                }
+            }
         }
 
         #[test]

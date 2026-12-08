@@ -37,6 +37,8 @@ pub use pty_proc_unix as pty_proc;
 #[cfg(windows)]
 pub use pty_proc_win as pty_proc;
 #[cfg(windows)]
+mod big5;
+#[cfg(windows)]
 mod chinese;
 #[cfg(windows)]
 mod composing;
