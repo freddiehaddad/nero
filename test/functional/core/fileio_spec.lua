@@ -131,6 +131,59 @@ describe('fileio', function()
     eq({ 'ab' .. fn.nr2char(0x82) }, api.nvim_buf_get_lines(0, 0, -1, false))
   end)
 
+  it('keeps the final decoded character of a CP1255 file', function()
+    clear()
+    local file = fn.tempname()
+    t.finally(function()
+      os.remove(file)
+    end)
+    command('set nobackup backupskip=')
+    for _, backup in ipairs({ 'nowritebackup', 'writebackup' }) do
+      command('set ' .. backup)
+      for _, eol in ipairs({ false, true }) do
+        local bytes = eol and { '\224', '' } or { '\224' }
+        eq(0, fn.writefile(bytes, file, 'b'))
+        command('edit! ++enc=cp1255 ' .. fn.fnameescape(file))
+        eq('cp1255', api.nvim_get_option_value('fileencoding', { buf = 0 }))
+        eq({ fn.nr2char(0x5d0) }, api.nvim_buf_get_lines(0, 0, -1, false))
+        eq(eol, api.nvim_get_option_value('endofline', { buf = 0 }))
+        command('setlocal nofixeol')
+        command('write')
+        eq(bytes, fn.readfile(file, 'b'))
+      end
+    end
+  end)
+
+  it('finishes UTF-7 on each write pass, not between chunks', function()
+    clear()
+    local file = fn.tempname()
+    t.finally(function()
+      os.remove(file)
+    end)
+    local prefix = string.rep('x', 8191)
+    local bytes = { prefix .. '+AKM-' }
+    -- Read only ASCII: macOS libiconv decodes a final "+AKM-" as "£-".
+    eq(0, fn.writefile({ prefix }, file, 'b'))
+    command('set nobackup backupskip=')
+    command('edit ++enc=utf-7 ' .. fn.fnameescape(file))
+    local enc = api.nvim_get_option_value('fileencoding', { buf = 0 })
+    if skip(is_os('win') and enc == '', 'Windows backend does not support UTF-7 (#240)') then
+      return
+    end
+    eq('utf-7', enc)
+    api.nvim_buf_set_lines(0, 0, -1, false, { prefix .. fn.nr2char(0xa3) })
+    command('setlocal nofixeol')
+    for _, backup in ipairs({ 'nowritebackup', 'writebackup' }) do
+      command('set ' .. backup)
+      command('write')
+      eq(bytes, fn.readfile(file, 'b'))
+    end
+    command('set nowritebackup')
+    api.nvim_buf_set_lines(0, 0, -1, false, { prefix .. '\195' })
+    matches('E513:', pcall_err(command, 'write'))
+    eq(bytes, fn.readfile(file, 'b'))
+  end)
+
   it("fsync() with 'nofsync' #8304", function()
     clear({ args = { '--cmd', 'set nofsync directory=Xtest_startup_swapdir' } })
 

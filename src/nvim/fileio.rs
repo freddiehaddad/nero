@@ -53,8 +53,8 @@ use crate::input::{stuff_empty, typebuf_typed};
 use crate::insert::beginline;
 use crate::log::logmsg;
 use crate::mbyte::{
-    enc_canon_props, enc_canonize, my_iconv_open, utf_byte2len, utf_char2bytes, utf_char2len,
-    utf_ptr2char, utf_ptr2len_len,
+    FileIconv, IconvError, enc_canon_props, enc_canonize, utf_byte2len, utf_char2bytes,
+    utf_char2len, utf_ptr2char, utf_ptr2len_len,
 };
 use crate::mcursor::mc_buf_clear;
 use crate::memfile::mf_fullname;
@@ -264,6 +264,35 @@ pub use crate::os::fs::{
 #[cfg(unix)]
 pub use crate::os::fs::{getpgid, getpgrp, getppid, tcdrain};
 
+fn finish_read_conversion(
+    decoder: Option<FileIconv>,
+    buf: &mut Vec<u8>,
+    start: usize,
+    pending: &[u8],
+    bad_char: i32,
+) -> Result<usize, IconvError> {
+    let flushed = match decoder {
+        Some(mut stream) => stream.finish(buf, start)?,
+        None => 0,
+    };
+    let rest = if bad_char == BAD_DROP {
+        0
+    } else {
+        pending.len()
+    };
+    let end = start + flushed + rest;
+    if buf.len() <= end {
+        buf.resize(end + 1, 0);
+    }
+    let tail = &mut buf[start + flushed..end];
+    if bad_char == BAD_KEEP {
+        tail.copy_from_slice(pending);
+    } else {
+        tail.fill(bad_char as u8);
+    }
+    Ok(flushed + rest)
+}
+
 /// Shows a message about file `name`, e.g. `"foo.txt" [New]`.
 fn filemess(buf: Option<&FileBuf>, name: Option<&CStr>, s: &CStr, msg_id: Option<&CStr>) {
     let prev_msg_col = msg_state().msg_col.get();
@@ -448,7 +477,6 @@ pub fn readfile(
         let mut fenc_owned: Option<std::ffi::CString>;
         let mut advance_fenc = false;
         let mut real_size: i32 = 0;
-        let mut iconv_fd: iconv_t = -1;
         let mut did_iconv = false;
         let mut converted = false;
         let mut notconverted = false;
@@ -1073,10 +1101,7 @@ pub fn readfile(
                     fileformat = EOL_UNKNOWN;
                 }
 
-                if iconv_fd != -1 {
-                    call_iconv_close(iconv_fd);
-                    iconv_fd = -1;
-                }
+                let mut decoder = None;
 
                 if advance_fenc {
                     advance_fenc = false;
@@ -1108,8 +1133,7 @@ pub fn readfile(
                     }
 
                     if fio_flags == 0 && !did_iconv {
-                        iconv_fd = my_iconv_open(b"utf-8", fenc_cstr.to_bytes())
-                            .map_or(-1, |fd| fd as iconv_t);
+                        decoder = FileIconv::open(b"utf-8", fenc_cstr.to_bytes());
                     }
 
                     if fio_flags == 0
@@ -1118,7 +1142,7 @@ pub fn readfile(
                         && crate::eval::typval::Callback::raw_cb_type(&opt_vars().p_ccv)
                             != K_CALLBACK_NONE_CONST
                         && !read_fifo
-                        && iconv_fd == -1
+                        && decoder.is_none()
                     {
                         did_iconv = false;
                         if tmpname.is_none() {
@@ -1134,7 +1158,7 @@ pub fn readfile(
                                 continue 'retry;
                             }
                         }
-                    } else if fio_flags == 0 && iconv_fd == -1 {
+                    } else if fio_flags == 0 && decoder.is_none() {
                         advance_fenc = true;
                         continue 'retry;
                     }
@@ -1164,8 +1188,8 @@ pub fn readfile(
                     }
                 }
 
-                let mut recovered_eof = false;
-                while !recovered_eof && !error && !input_state().got_int.get() {
+                let mut converted_eof = false;
+                while !converted_eof && !error && !input_state().got_int.get() {
                     {
                         if !skip_read {
                             size = (0x10000 + linerest).min(0x100000);
@@ -1189,7 +1213,7 @@ pub fn readfile(
                             line_start_idx = 0;
 
                             real_size = size as i32;
-                            if iconv_fd != -1 {
+                            if decoder.is_some() {
                                 size /= ICONV_MULT;
                             } else if (fio_flags & FIO_LATIN1) != 0 {
                                 size /= 2;
@@ -1254,16 +1278,27 @@ pub fn readfile(
                                 size = read_eintr(fd, read_slice);
                             }
 
-                            if size <= 0 {
-                                if size < 0 {
-                                    error = true;
-                                } else if conv_restlen > 0 {
-                                    if fio_flags != 0 || iconv_fd != -1 {
+                            if size < 0 {
+                                error = true;
+                            } else if size == 0 && (decoder.is_some() || conv_restlen > 0) {
+                                converted_eof = true;
+                                ptr_idx = lr;
+                                let used_iconv = decoder.is_some();
+                                let finished = finish_read_conversion(
+                                    decoder.take(),
+                                    &mut buffer_vec,
+                                    ptr_idx,
+                                    &conv_rest[..conv_restlen as usize],
+                                    bad_char_behavior,
+                                );
+                                if finished.is_err() || conv_restlen > 0 {
+                                    let lnum = curbuf().b_ml.ml_line_count.get() - linecnt + 1;
+                                    if used_iconv || fio_flags != 0 {
                                         if can_retry {
-                                            if crate::eval::typval::Callback::raw_cb_type(
-                                                &opt_vars().p_ccv,
-                                            ) != K_CALLBACK_NONE_CONST
-                                                && iconv_fd != -1
+                                            if used_iconv
+                                                && crate::eval::typval::Callback::raw_cb_type(
+                                                    &opt_vars().p_ccv,
+                                                ) != K_CALLBACK_NONE_CONST
                                             {
                                                 did_iconv = true;
                                             } else {
@@ -1273,32 +1308,25 @@ pub fn readfile(
                                             continue 'retry;
                                         }
                                         if conv_error == 0 {
-                                            conv_error =
-                                                curbuf().b_ml.ml_line_count.get() - linecnt + 1;
+                                            conv_error = lnum;
                                         }
                                     } else if illegal_byte == 0 {
-                                        illegal_byte =
-                                            curbuf().b_ml.ml_line_count.get() - linecnt + 1;
+                                        illegal_byte = lnum;
                                     }
-                                    let pending = &mut buffer_vec[lr..ptr_idx];
-                                    size = match bad_char_behavior {
-                                        BAD_DROP => 0,
-                                        BAD_KEEP => pending.len() as isize,
-                                        replacement => {
-                                            pending.fill(replacement as u8);
-                                            pending.len() as isize
-                                        }
-                                    };
-                                    ptr_idx = lr;
-                                    conv_restlen = 0;
-                                    recovered_eof = true;
                                 }
+                                let Ok(len) = finished else {
+                                    error = true;
+                                    break;
+                                };
+                                fio_flags = 0;
+                                conv_restlen = 0;
+                                size = len as isize;
                             }
                         }
 
                         skip_read = false;
 
-                        if !recovered_eof
+                        if !converted_eof
                             && filesize == 0
                             && (fio_flags == FIO_UCSBOM
                                 || (!curbuf().b_p_bomb.get()
@@ -1351,7 +1379,7 @@ pub fn readfile(
                             break;
                         }
 
-                        if !recovered_eof && iconv_fd != -1 {
+                        if let Some(stream) = &mut decoder {
                             let from_total = size as usize;
                             let to_total = (real_size as isize - size) as usize;
                             let orig_ptr_idx = ptr_idx;
@@ -1367,10 +1395,9 @@ pub fn readfile(
 
                                 loop {
                                     let mut to_rem: &mut [u8] = &mut to_part[out_written..];
-                                    let iconv_res =
-                                        call_iconv(iconv_fd, Some(&mut from_rem), &mut to_rem);
+                                    let iconv_res = stream.convert(&mut from_rem, &mut to_rem);
                                     out_written = to_total - to_rem.len();
-                                    if (iconv_res != usize::MAX || os_errno() == ICONV_EINVAL)
+                                    if matches!(iconv_res, Ok(()) | Err(IconvError::Incomplete))
                                         && from_rem.len() <= CONV_RESTLEN
                                     {
                                         break;
@@ -1406,7 +1433,6 @@ pub fn readfile(
                             if conv_retry {
                                 if crate::eval::typval::Callback::raw_cb_type(&opt_vars().p_ccv)
                                     != K_CALLBACK_NONE_CONST
-                                    && iconv_fd != -1
                                 {
                                     did_iconv = true;
                                 } else {
@@ -1422,7 +1448,7 @@ pub fn readfile(
                             size = out_written as isize;
                         }
 
-                        if !recovered_eof && fio_flags != 0 {
+                        if fio_flags != 0 {
                             let mut u8c: u32;
                             let mut tail_opt: Option<usize> = None;
 
@@ -1503,7 +1529,7 @@ pub fn readfile(
                                                 if crate::eval::typval::Callback::raw_cb_type(
                                                     &opt_vars().p_ccv,
                                                 ) != K_CALLBACK_NONE_CONST
-                                                    && iconv_fd != -1
+                                                    && decoder.is_some()
                                                 {
                                                     did_iconv = true;
                                                 } else {
@@ -1547,7 +1573,7 @@ pub fn readfile(
                                                 if crate::eval::typval::Callback::raw_cb_type(
                                                     &opt_vars().p_ccv,
                                                 ) != K_CALLBACK_NONE_CONST
-                                                    && iconv_fd != -1
+                                                    && decoder.is_some()
                                                 {
                                                     did_iconv = true;
                                                 } else {
@@ -1613,7 +1639,7 @@ pub fn readfile(
                                                 if crate::eval::typval::Callback::raw_cb_type(
                                                     &opt_vars().p_ccv,
                                                 ) != K_CALLBACK_NONE_CONST
-                                                    && iconv_fd != -1
+                                                    && decoder.is_some()
                                                 {
                                                     did_iconv = true;
                                                 } else {
@@ -1648,7 +1674,7 @@ pub fn readfile(
                             buffer_vec.copy_within(0..lr, line_start_idx);
                             size = ((ptr_idx + (real_size as usize)) - dest_idx) as isize;
                             ptr_idx = dest_idx;
-                        } else if !recovered_eof && !curbuf().b_p_bin.get() {
+                        } else if !converted_eof && !curbuf().b_p_bin.get() {
                             let mut incomplete_tail = false;
 
                             p_idx = ptr_idx;
@@ -1700,7 +1726,7 @@ pub fn readfile(
                                         }
 
                                         let err_slice = &buffer_vec[ptr_idx..p_idx];
-                                        if iconv_fd != -1 && conv_error == 0 {
+                                        if decoder.is_some() && conv_error == 0 {
                                             conv_error = readfile_linenr(linecnt, err_slice);
                                         }
 
@@ -1727,7 +1753,7 @@ pub fn readfile(
                             if p_idx < ptr_idx + (size as usize) && !incomplete_tail {
                                 if crate::eval::typval::Callback::raw_cb_type(&opt_vars().p_ccv)
                                     != K_CALLBACK_NONE_CONST
-                                    && iconv_fd != -1
+                                    && decoder.is_some()
                                 {
                                     did_iconv = true;
                                 } else {
@@ -2019,9 +2045,6 @@ pub fn readfile(
                 );
             }
             drop(fenc_owned);
-            if iconv_fd != -1 {
-                call_iconv_close(iconv_fd);
-            }
 
             if !read_buffer && !read_stdin {
                 close(fd);
