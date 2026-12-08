@@ -1016,11 +1016,13 @@ pub fn ex_uniq(eap: &mut Exarg) {
             p_idx += 1;
         }
 
+        let mut old_bytes: Bcount = 0;
         for lnum in eap.line1..=eap.line2 {
             let len = ml_get_len(lnum);
             if maxlen < len {
                 maxlen = len;
             }
+            old_bytes += len as Bcount + 1;
 
             if input_state().got_int.get() {
                 break 'uniqend;
@@ -1033,6 +1035,10 @@ pub fn ex_uniq(eap: &mut Exarg) {
         let mut match_continue = false;
         let mut next_is_unmatch = false;
         let mut done_lnum = eap.line1 - 1;
+        // The rows of the range, before any deletion, of the lines kept above
+        // the compared line, which is row `i + deleted`.
+        let mut kept: Vec<i32> = Vec::with_capacity(count as usize);
+        let mut new_bytes = old_bytes;
         let mut i: Linenr = 0;
         while i < count {
             let get_lnum = eap.line1 + i;
@@ -1111,11 +1117,21 @@ pub fn ex_uniq(eap: &mut Exarg) {
             }
 
             if delete_lnum > 0 {
+                debug_assert!(delete_lnum == get_lnum || delete_lnum == get_lnum - 1);
+                let removed_len = if delete_lnum == get_lnum {
+                    len
+                } else {
+                    kept.pop();
+                    ml_get_len(delete_lnum)
+                };
+                new_bytes -= removed_len as Bcount + 1;
                 ml_delete(delete_lnum);
                 i -= get_lnum - delete_lnum + 1;
                 count -= 1;
                 deleted += 1;
                 change_occurred = true;
+            } else {
+                kept.push(i + deleted);
             }
 
             fast_breakcheck();
@@ -1130,12 +1146,21 @@ pub fn ex_uniq(eap: &mut Exarg) {
             eap.line2,
             MAXLNUM,
             -deleted,
-            if change_occurred {
-                K_EXTMARK_UNDO
-            } else {
-                K_EXTMARK_NOOP
-            },
+            K_EXTMARK_NOOP,
         );
+        if change_occurred {
+            // Extmarks on the removed lines move as if the lines were deleted.
+            extmark_reorder(
+                &curbuf(),
+                eap.line1 - 1,
+                count + deleted,
+                old_bytes,
+                count,
+                new_bytes,
+                RowOrder::new(count + deleted, kept),
+                K_EXTMARK_UNDO,
+            );
+        }
         msgmore(-deleted);
 
         if change_occurred {
