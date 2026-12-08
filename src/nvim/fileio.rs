@@ -1164,7 +1164,8 @@ pub fn readfile(
                     }
                 }
 
-                while !error && !input_state().got_int.get() {
+                let mut recovered_eof = false;
+                while !recovered_eof && !error && !input_state().got_int.get() {
                     {
                         if !skip_read {
                             size = (0x10000 + linerest).min(0x100000);
@@ -1279,32 +1280,26 @@ pub fn readfile(
                                         illegal_byte =
                                             curbuf().b_ml.ml_line_count.get() - linecnt + 1;
                                     }
-                                    if bad_char_behavior == BAD_DROP {
-                                        buffer_vec[ptr_idx - (conv_restlen as usize)] = 0;
-                                        conv_restlen = 0;
-                                    } else {
-                                        if bad_char_behavior != BAD_KEEP
-                                            && (fio_flags != 0 || iconv_fd != -1)
-                                        {
-                                            while conv_restlen > 0 {
-                                                ptr_idx -= 1;
-                                                buffer_vec[ptr_idx] = bad_char_behavior as u8;
-                                                conv_restlen -= 1;
-                                            }
+                                    let pending = &mut buffer_vec[lr..ptr_idx];
+                                    size = match bad_char_behavior {
+                                        BAD_DROP => 0,
+                                        BAD_KEEP => pending.len() as isize,
+                                        replacement => {
+                                            pending.fill(replacement as u8);
+                                            pending.len() as isize
                                         }
-                                        fio_flags = 0;
-                                        if iconv_fd != -1 {
-                                            call_iconv_close(iconv_fd);
-                                            iconv_fd = -1;
-                                        }
-                                    }
+                                    };
+                                    ptr_idx = lr;
+                                    conv_restlen = 0;
+                                    recovered_eof = true;
                                 }
                             }
                         }
 
                         skip_read = false;
 
-                        if filesize == 0
+                        if !recovered_eof
+                            && filesize == 0
                             && (fio_flags == FIO_UCSBOM
                                 || (!curbuf().b_p_bomb.get()
                                     && tmpname.is_none()
@@ -1356,7 +1351,7 @@ pub fn readfile(
                             break;
                         }
 
-                        if iconv_fd != -1 {
+                        if !recovered_eof && iconv_fd != -1 {
                             let from_total = size as usize;
                             let to_total = (real_size as isize - size) as usize;
                             let orig_ptr_idx = ptr_idx;
@@ -1427,7 +1422,7 @@ pub fn readfile(
                             size = out_written as isize;
                         }
 
-                        if fio_flags != 0 {
+                        if !recovered_eof && fio_flags != 0 {
                             let mut u8c: u32;
                             let mut tail_opt: Option<usize> = None;
 
@@ -1653,7 +1648,7 @@ pub fn readfile(
                             buffer_vec.copy_within(0..lr, line_start_idx);
                             size = ((ptr_idx + (real_size as usize)) - dest_idx) as isize;
                             ptr_idx = dest_idx;
-                        } else if !curbuf().b_p_bin.get() {
+                        } else if !recovered_eof && !curbuf().b_p_bin.get() {
                             let mut incomplete_tail = false;
 
                             p_idx = ptr_idx;

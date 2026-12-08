@@ -100,6 +100,37 @@ describe('fileio', function()
     return screen
   end
 
+  it('applies ++bad to the incomplete tail of a converted file', function()
+    clear()
+    local file = fn.tempname()
+    t.finally(function()
+      os.remove(file)
+    end)
+    for _, case in ipairs({
+      { 'cp932', 'ab\130', '\130' },
+      { 'utf-16le', 'a\0b\0c', 'c' },
+      { 'utf-8', 'ab\195', '\195' },
+    }) do
+      local f = assert(io.open(file, 'wb'))
+      f:write(case[2])
+      f:close()
+      for _, policy in ipairs({ { '_', '_' }, { 'drop', '' }, { 'keep', case[3] } }) do
+        command(('edit! ++enc=%s ++bad=%s %s'):format(case[1], policy[1], fn.fnameescape(file)))
+        eq({ 'ab' .. policy[2] }, api.nvim_buf_get_lines(0, 0, -1, false))
+        eq(case[1], api.nvim_get_option_value('fileencoding', { buf = 0 }))
+        eq(
+          case[1] ~= 'utf-8' or policy[1] ~= 'keep',
+          api.nvim_get_option_value('readonly', { buf = 0 })
+        )
+      end
+    end
+    eq(0, fn.writefile({ 'ab\130' }, file, 'b'))
+    command('set fileencodings=cp932,latin1')
+    command('edit! ' .. fn.fnameescape(file))
+    eq('latin1', api.nvim_get_option_value('fileencoding', { buf = 0 }))
+    eq({ 'ab' .. fn.nr2char(0x82) }, api.nvim_buf_get_lines(0, 0, -1, false))
+  end)
+
   it("fsync() with 'nofsync' #8304", function()
     clear({ args = { '--cmd', 'set nofsync directory=Xtest_startup_swapdir' } })
 
