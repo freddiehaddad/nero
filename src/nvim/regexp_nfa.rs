@@ -3075,8 +3075,7 @@ fn char_matches(c: i32, curc: i32, reg_ic: bool) -> bool {
 }
 
 /// Returns whether the collection `coll`, a `[]` or `[^]`, matches character `curc`, which is
-/// not NUL, with `reg_ic` for 'ignorecase' and the options in `env`; `None` when it reaches a
-/// composing character before an item that matches.
+/// not NUL. The caller supplies the input-dependent test for an item with composing marks.
 #[inline(always)]
 fn collection_matches(
     states: &[NfaState],
@@ -3084,29 +3083,34 @@ fn collection_matches(
     curc: i32,
     reg_ic: bool,
     env: &MatchEnv,
-) -> Option<bool> {
+    mut composing_matches: impl FnMut(Option<usize>) -> bool,
+) -> bool {
     let result_if_matched = coll.c == NFA_START_COLL;
     let mut state = coll.out;
     while let Some(s_idx) = state {
         let st = states[s_idx];
         if st.c == NFA_COMPOSING {
-            return None;
+            if composing_matches(st.out) {
+                return result_if_matched;
+            }
+            state = st.out1.and_then(|end| states[end].out);
+            continue;
         }
         if st.c == NFA_END_COLL {
-            return Some(!result_if_matched);
+            return !result_if_matched;
         }
         if st.c == NFA_RANGE_MIN {
             let mut c1 = st.val;
             let next_st = states[st.out.unwrap()];
             let c2 = next_st.val;
             if curc >= c1 && curc <= c2 {
-                return Some(result_if_matched);
+                return result_if_matched;
             }
             if reg_ic {
                 let curc_low = utf_fold(curc);
                 while c1 <= c2 {
                     if utf_fold(c1) == curc_low {
-                        return Some(result_if_matched);
+                        return result_if_matched;
                     }
                     c1 += 1;
                 }
@@ -3120,11 +3124,11 @@ fn collection_matches(
             char_matches(st.c, curc, reg_ic)
         };
         if listed {
-            return Some(result_if_matched);
+            return result_if_matched;
         }
         state = st.out;
     }
-    Some(false)
+    false
 }
 
 /// Returns whether character `curc` is in the class that state `c` tests: `\i` to `\U`, and the
@@ -4145,29 +4149,18 @@ fn nfa_regmatch_ctx(
                     }
                 }
                 NFA_START_COLL | NFA_START_NEG_COLL => {
-                    if curc != NUL as i32 {
-                        let matched =
-                            match collection_matches(&prog.state, t_st, curc, rex.reg_ic, &rex.env)
-                            {
-                                Some(matched) => matched,
-                                None => {
-                                    let t_out_st = (&prog.state)[t_st.out.unwrap()];
-                                    let matched =
-                                        match_composing(rex, &prog.state, t_out_st.out, curc, clen);
-                                    if matched
-                                        && let Some(end_idx) = t_out_st.out1
-                                        && (&prog.state)[end_idx].c == NFA_END_COMPOSING
-                                    {
-                                        add_state = (&prog.state)[end_idx].out;
-                                        add_off = clen;
-                                    }
-                                    matched
-                                }
-                            };
-                        if matched {
-                            add_state = t_st.out1.and_then(|o1| (&prog.state)[o1].out);
-                            add_off = clen;
-                        }
+                    if curc != NUL as i32
+                        && collection_matches(
+                            &prog.state,
+                            t_st,
+                            curc,
+                            rex.reg_ic,
+                            &rex.env,
+                            |first| match_composing(rex, &prog.state, first, curc, clen),
+                        )
+                    {
+                        add_state = t_st.out1.and_then(|o1| (&prog.state)[o1].out);
+                        add_off = clen;
                     }
                 }
                 NFA_ANY => {

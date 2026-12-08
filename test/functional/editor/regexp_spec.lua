@@ -748,6 +748,39 @@ describe('regexp engine', function()
     end
   end)
 
+  for _, engine in ipairs({ 1, 2 }) do
+    it('matches accented collection alternatives independently in engine ' .. engine, function()
+      local acute, grave = n.fn.nr2char(0x301), n.fn.nr2char(0x300)
+      local e, other = 'e' .. acute, 'e' .. grave
+      local p = [[\%#=]] .. engine
+      local function sub(text, pat)
+        return n.fn.substitute(text, p .. pat, '[&]', 'g')
+      end
+      for _, pat in ipairs({ '[' .. e .. 'x]', '[x' .. e .. ']' }) do
+        eq('[x][' .. e .. ']e' .. other, sub('x' .. e .. 'e' .. other, pat))
+        eq('e[' .. e .. 'x]e', sub('e' .. e .. 'xe', pat .. [[\+]]))
+      end
+      local folded = 'E' .. acute
+      eq('[X][' .. folded .. ']E', sub('X' .. folded .. 'E', [[\c[]] .. e .. 'x]'))
+      eq('X' .. folded .. '[E]', sub('X' .. folded .. 'E', [[\c[^x]] .. e .. ']'))
+      eq('[x]' .. e .. '[e]', sub('x' .. e .. 'e', '[^' .. e .. ']'))
+      eq('[ex]' .. e .. '[y]', sub('ex' .. e .. 'y', '[^' .. e .. [[]\+]]))
+      for _, alt in ipairs({ '0-9', '[:digit:]' }) do
+        eq('[2][' .. e .. ']e', sub('2' .. e .. 'e', '[' .. e .. alt .. ']'))
+      end
+      eq('[e][' .. e .. ']', sub('e' .. e, '[' .. e .. 'e]'))
+      eq(
+        '[' .. other .. '] [' .. e .. '] e',
+        sub(other .. ' ' .. e .. ' e', '[' .. other .. e .. ']')
+      )
+      n.api.nvim_buf_set_lines(0, 0, -1, true, { 'index', 'caf' .. e, 'cafe', 'boxes' })
+      local pat = p .. '[' .. e .. 'x]'
+      eq({ 1, 5 }, n.fn.searchpos(pat, 'W'))
+      n.command('silent %s/' .. pat .. '/X/g')
+      eq({ 'indeX', 'cafX', 'cafe', 'boXes' }, n.api.nvim_buf_get_lines(0, 0, -1, true))
+    end)
+  end
+
   it('matches case-folded letters in and after repeats in both engines', function()
     local kelvin = '\226\132\170' -- KELVIN SIGN, which folds to "k"
     for _, engine in ipairs({ 1, 2 }) do

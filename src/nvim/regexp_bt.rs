@@ -1687,6 +1687,7 @@ fn regatom(flagp: &mut i32) -> Option<usize> {
             }
 
             let mut classes = CaseClasses::default();
+            let mut marked = Vec::new();
             if re_st().regparse_byte() == b']' || re_st().regparse_byte() == b'-' {
                 startc = i32::from(re_st().regparse_byte());
                 regc(startc);
@@ -1923,22 +1924,32 @@ fn regatom(flagp: &mut i32) -> Option<usize> {
                         _ => {}
                     }
                 } else {
-                    startc = re_st().with_regparse_bytes(|b| utf_ptr2char(b));
-                    let mut len = re_st().with_regparse_bytes(|b| utfc_ptr2len(b));
-                    if utf_char2len(startc) != len {
-                        startc = -1;
-                    }
-                    while {
-                        len -= 1;
-                        len >= 0
-                    } {
-                        regc(i32::from(re_st().regparse_byte()));
-                        RE_STATE.with(|s| s.regparse_off.set(s.regparse_off.get() + (1)));
-                    }
+                    let len = re_st().with_regparse_bytes(|bytes| {
+                        startc = utf_ptr2char(bytes);
+                        let len = crate::mbyte::utfc_slice2len(bytes);
+                        if crate::mbyte::utf_slice2len(bytes) < len {
+                            marked.extend_from_slice(&bytes[..len]);
+                            marked.push(0);
+                            startc = -1;
+                        } else {
+                            for &b in &bytes[..len] {
+                                regc(i32::from(b));
+                            }
+                        }
+                        len
+                    });
+                    RE_STATE.with(|s| s.regparse_off.set(s.regparse_off.get() + len));
                 }
             }
             regc(NUL as i32);
-            regc(i32::from(classes.to_byte()));
+            let flags = classes.to_byte() | if marked.is_empty() { 0 } else { MARKED_MEMBERS };
+            regc(i32::from(flags));
+            if !marked.is_empty() {
+                for b in marked {
+                    regc(i32::from(b));
+                }
+                regc(NUL as i32);
+            }
             RE_STATE.with(|s| s.prevchr_len.set(1));
             if re_st().regparse_byte() != b']' {
                 emsg(tr(E_TOOMSBRA));
@@ -2705,8 +2716,7 @@ fn folded_letter_len(rex: &Regexec<'_>, letter: u8, rest: &[u8]) -> Option<usize
 }
 
 /// Which of `[:lower:]` and `[:upper:]` a collection contains, for the letters its member list
-/// misses. The member list still holds their Latin-1 letters, so its first member, whose
-/// composing characters a match must have, stays the same.
+/// misses. The member list still holds their Latin-1 letters.
 #[derive(Clone, Copy, Default)]
 struct CaseClasses {
     lower: bool,
@@ -2739,24 +2749,54 @@ impl CaseClasses {
     }
 }
 
-/// The operand of ANYOF and ANYBUT: the members of a collection, a NUL, then its `CaseClasses`.
+const MARKED_MEMBERS: u8 = 4;
+
+/// ANYOF and ANYBUT store ordinary members together, followed by flags. When present,
+/// NUL-separated marked members follow the flags; an empty member terminates the list.
 struct Collection<'a> {
     members: &'a [u8],
     classes: CaseClasses,
+    marked: &'a [u8],
 }
 
 impl<'a> Collection<'a> {
     fn from_operand(operand: &'a [u8]) -> Self {
         let members = crate::memory::bytes_until_nul(operand);
+        let flags = operand[members.len() + 1];
         Self {
             members,
-            classes: CaseClasses::from_byte(operand[members.len() + 1]),
+            classes: CaseClasses::from_byte(flags),
+            marked: if flags & MARKED_MEMBERS == 0 {
+                &[]
+            } else {
+                &operand[members.len() + 2..]
+            },
         }
     }
 
-    fn contains(&self, rex: &Regexec<'_>, c: i32) -> bool {
+    fn contains(&self, rex: &Regexec<'_>, c: i32, rest: &[u8]) -> bool {
         self.classes.contains(c, rex.env.casemap(), rex.reg_ic)
             || rex.cstrchr(self.members, c).is_some()
+            || (!self.marked.is_empty() && self.contains_marked(rex, c, rest))
+    }
+
+    fn contains_marked(&self, rex: &Regexec<'_>, c: i32, rest: &[u8]) -> bool {
+        fn codepoints(mut bytes: &[u8]) -> impl Iterator<Item = i32> + '_ {
+            std::iter::from_fn(move || {
+                (!bytes.is_empty()).then(|| crate::mbyte::mb_cslice2char_adv(&mut bytes))
+            })
+        }
+        let text = &rest[..crate::mbyte::utfc_slice2len(rest)];
+        let marks = &text[crate::mbyte::utf_slice2len(text)..];
+        self.marked
+            .split(|&b| b == 0)
+            .take_while(|item| !item.is_empty())
+            .any(|mut item| {
+                let base = crate::mbyte::mb_cslice2char_adv(&mut item);
+                (base == c || (rex.reg_ic && utf_fold(base) == utf_fold(c)))
+                    && (rex.reg_icombine
+                        || codepoints(item).all(|need| codepoints(marks).any(|got| got == need)))
+            })
     }
 }
 
@@ -2956,7 +2996,7 @@ fn regrepeat(rex: &mut Regexec<'_>, prog: &[u8], p: usize, maxcount: i64) -> i32
                     } else {
                         i32::from(b0)
                     };
-                    if collection.contains(rex, c) != is_anyof {
+                    if collection.contains(rex, c, rest) != is_anyof {
                         break;
                     }
                     scan += len as usize;
@@ -3775,28 +3815,12 @@ fn regmatch_inner(
                         ANYOF | ANYBUT => {
                             let collection =
                                 Collection::from_operand(&prog[operand_idx(scan_idx)..]);
-                            if c == NUL as i32 || collection.contains(rex, c) != (op == ANYOF) {
+                            if c == NUL as i32
+                                || collection.contains(rex, c, rex.rest()) != (op == ANYOF)
+                            {
                                 status = RegAction::NoMatch;
                             } else {
-                                // The composing characters of the first item must follow the
-                                // base character, whichever item matched (as upstream does).
-                                let q_slice = collection.members;
-                                let q_utf = crate::mbyte::utf_slice2len(q_slice);
-                                let q_utfc = crate::mbyte::utfc_slice2len(q_slice);
-                                if q_utfc == q_utf {
-                                    advance_reginput(rex);
-                                } else {
-                                    let marks = &q_slice[q_utf..q_utfc];
-                                    let rest = rex.rest();
-                                    let base = utf_ptr2len(rest) as usize;
-                                    if rest.get(base..).unwrap_or_default().starts_with(marks) {
-                                        // The match includes the rest of the character.
-                                        let len = utfc_ptr2len(rest) as usize;
-                                        rex.advance_input(len.max(base + marks.len()));
-                                    } else {
-                                        status = RegAction::NoMatch;
-                                    }
-                                }
+                                advance_reginput(rex);
                             }
                         }
                         MULTIBYTECODE => {

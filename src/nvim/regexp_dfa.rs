@@ -791,7 +791,10 @@ fn reads(states: &[NfaState], x: usize, c: i32, reg_ic: bool, env: &MatchEnv) ->
     match st.c {
         NFA_ANY => c > 0,
         NFA_START_COLL | NFA_START_NEG_COLL => {
-            c != NUL as i32 && collection_matches(states, st, c, reg_ic, env) == Some(true)
+            c != NUL as i32
+                && collection_matches(states, st, c, reg_ic, env, |_| {
+                    unreachable!("collection_end rejects composing items before DFA construction")
+                })
         }
         class @ NFA_IDENT..=NFA_NUPPER_IC => class_test(class, c, reg_ic, env),
         sc => char_matches(sc, c, reg_ic),
