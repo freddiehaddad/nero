@@ -295,6 +295,28 @@ describe("'fileencoding'", function()
     eq({ symbol, '' }, n.fn.readfile(path, 'b'))
   end)
 
+  it('edits ISO-2022-JP text across its character sets on Windows', function()
+    if t.skip(not t.is_os('win'), 'other platforms use their system iconv mappings') then
+      return
+    end
+    local path = t.tmpname()
+    t.finally(function()
+      os.remove(path)
+    end)
+    -- JIS X 0208 kanji, ASCII, and the JIS X 0201 Roman yen sign.
+    local bytes = '\27$B2A3J\27(B: \27(J\\\27(B100'
+    eq(0, n.fn.writefile({ bytes, '' }, path, 'b'))
+    n.command('edit ++enc=iso-2022-jp ' .. n.fn.fnameescape(path))
+    eq({ 'iso-2022-jp', 0 }, eval('[&l:fileencoding, &l:readonly]'))
+    eq('価格: ¥100', n.api.nvim_get_current_line())
+    n.command('write')
+    eq({ bytes, '' }, n.fn.readfile(path, 'b'))
+    eq('\27$B0!\27(B', n.fn.iconv('亜', 'utf-8', 'iso-2022-jp'))
+    eq('??', n.fn.iconv('丂', 'utf-8', 'iso-2022-jp'))
+    eq('\27$(D0!\27(B', n.fn.iconv('丂', 'utf-8', 'iso-2022-jp-1'))
+    eq('丂', n.fn.iconv('\27$(D0!\27(B', 'iso-2022-jp-1', 'utf-8'))
+  end)
+
   it('keeps the 8bit-/2byte- prefix unless the name is known', function()
     local expected = {
       ['8bit-latin1'] = 'latin1',

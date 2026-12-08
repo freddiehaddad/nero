@@ -599,6 +599,7 @@ mod win_iconv {
     use super::*;
     use crate::os::composing::{self, Composing, Decoded};
     use crate::os::dbcs::{Dbcs, DecodeError};
+    use crate::os::iso2022_jp::{self, Iso2022Jp};
     use crate::os::single_byte::{Encoded, SingleByte};
 
     const E2BIG: i32 = 7;
@@ -643,7 +644,25 @@ mod win_iconv {
         Single(SingleByte),
         Composing(Composing),
         Dbcs(Dbcs),
+        Iso2022Jp(Iso2022Jp),
         CodePage(u32),
+    }
+
+    impl WinEnc {
+        /// The bytes that return text written in this encoding to its
+        /// initial state.
+        fn reset_sequence(self) -> &'static [u8] {
+            match self {
+                Self::Iso2022Jp(codec) => codec.reset_sequence(),
+                _ => &[],
+            }
+        }
+
+        fn reset(&mut self) {
+            if let Self::Iso2022Jp(codec) = self {
+                codec.reset();
+            }
+        }
     }
 
     struct WinIconvDesc {
@@ -673,7 +692,8 @@ mod win_iconv {
             _ => SingleByte::from_name(s)
                 .map(WinEnc::Single)
                 .or_else(|| Composing::from_name(s).map(WinEnc::Composing))
-                .or_else(|| Dbcs::from_name(s).map(WinEnc::Dbcs)),
+                .or_else(|| Dbcs::from_name(s).map(WinEnc::Dbcs))
+                .or_else(|| Iso2022Jp::from_name(s).map(WinEnc::Iso2022Jp)),
         }
     }
 
@@ -682,10 +702,17 @@ mod win_iconv {
         /// Consume the bytes and hold the character for a combining mark.
         Held(char, usize),
         SkipBom(usize),
+        /// Consume escape sequences that only switch character sets.
+        Shift(usize),
         Incomplete,
         Invalid,
+        /// Consume escape sequences, then report the invalid bytes after them.
+        InvalidAfter(usize),
     }
 
+    // `convert` calls this, `encode_one`, and `emit` for every character.
+    // Calling them out of line made conversions up to 25% slower.
+    #[inline(always)]
     fn decode_one(desc: &mut WinIconvDesc, src: &[u8]) -> StepResult {
         let mut enc = desc.from;
         if enc == WinEnc::Utf16Auto {
@@ -790,6 +817,16 @@ mod win_iconv {
                 Err(DecodeError::Invalid) => StepResult::Invalid,
                 Err(DecodeError::Incomplete) => StepResult::Incomplete,
             },
+            WinEnc::Iso2022Jp(mut codec) => {
+                let decoded = codec.decode(src);
+                desc.from = WinEnc::Iso2022Jp(codec);
+                match decoded {
+                    iso2022_jp::Decoded::Char(ch, n) => StepResult::Char(ch, n),
+                    iso2022_jp::Decoded::Shift(n) => StepResult::Shift(n),
+                    iso2022_jp::Decoded::Incomplete => StepResult::Incomplete,
+                    iso2022_jp::Decoded::Invalid(n) => StepResult::InvalidAfter(n),
+                }
+            }
             WinEnc::CodePage(cp) => {
                 let b0 = src[0];
                 let len = if cp == 54936 {
@@ -853,8 +890,11 @@ mod win_iconv {
         }
     }
 
-    fn encode_one(to: WinEnc, ch: char, buf: &mut [u8; 8]) -> Option<usize> {
-        match to {
+    /// Encodes `ch`, updating the shift state of `to`.
+    #[inline(always)]
+    fn encode_one(to: &mut WinEnc, ch: char, buf: &mut [u8; 8]) -> Option<usize> {
+        match *to {
+            WinEnc::Iso2022Jp(ref mut codec) => codec.encode(ch, buf),
             WinEnc::Single(codec) => match codec.encode(ch)? {
                 Encoded::Byte(b) => {
                     buf[0] = b;
@@ -876,7 +916,7 @@ mod win_iconv {
             WinEnc::Dbcs(codec) => Some(codec.encode(ch)?.write_to(buf)),
             WinEnc::Utf8 => Some(ch.encode_utf8(buf).len()),
             WinEnc::Utf16Le | WinEnc::Utf16Be | WinEnc::Utf16Auto => {
-                let le = to == WinEnc::Utf16Le;
+                let le = *to == WinEnc::Utf16Le;
                 let mut w = [0u16; 2];
                 let wslice = ch.encode_utf16(&mut w);
                 for (i, &u) in wslice.iter().enumerate() {
@@ -891,7 +931,7 @@ mod win_iconv {
                 if cp > 0xFFFF {
                     return None;
                 }
-                let b = if to == WinEnc::Ucs2Le {
+                let b = if *to == WinEnc::Ucs2Le {
                     (cp as u16).to_le_bytes()
                 } else {
                     (cp as u16).to_be_bytes()
@@ -901,7 +941,7 @@ mod win_iconv {
                 Some(2)
             }
             WinEnc::Ucs4Le | WinEnc::Ucs4Be => {
-                let b = if to == WinEnc::Ucs4Le {
+                let b = if *to == WinEnc::Ucs4Le {
                     (ch as u32).to_le_bytes()
                 } else {
                     (ch as u32).to_be_bytes()
@@ -972,23 +1012,41 @@ mod win_iconv {
         Box::into_raw(boxed) as iconv_t
     }
 
+    /// Writes `ch` in the target encoding. The target keeps its state if `ch`
+    /// cannot be written.
+    #[inline(always)]
+    fn emit(to: &mut WinEnc, ch: char, outbuf: &mut &mut [u8]) -> Result<(), i32> {
+        let mut next = *to;
+        let mut encoded = [0u8; 8];
+        let len = encode_one(&mut next, ch, &mut encoded).ok_or(EILSEQ)?;
+        if len > outbuf.len() {
+            return Err(E2BIG);
+        }
+        outbuf[..len].copy_from_slice(&encoded[..len]);
+        *outbuf = &mut std::mem::take(outbuf)[len..];
+        *to = next;
+        Ok(())
+    }
+
     /// Emits the held character, if any, and returns to the initial state.
     /// As in libiconv, a character that cannot be emitted stays held.
     fn finish(desc: &mut WinIconvDesc, outbuf: &mut &mut [u8]) -> usize {
         if let Some(ch) = desc.held {
-            let mut encoded = [0u8; 8];
-            let Some(enc_len) = encode_one(desc.to, ch, &mut encoded) else {
-                os_set_errno(EILSEQ);
-                return usize::MAX;
-            };
-            if enc_len > outbuf.len() {
-                os_set_errno(E2BIG);
+            if let Err(errno) = emit(&mut desc.to, ch, outbuf) {
+                os_set_errno(errno);
                 return usize::MAX;
             }
-            outbuf[..enc_len].copy_from_slice(&encoded[..enc_len]);
-            *outbuf = &mut std::mem::take(outbuf)[enc_len..];
             desc.held = None;
         }
+        let reset = desc.to.reset_sequence();
+        if reset.len() > outbuf.len() {
+            os_set_errno(E2BIG);
+            return usize::MAX;
+        }
+        outbuf[..reset.len()].copy_from_slice(reset);
+        *outbuf = &mut std::mem::take(outbuf)[reset.len()..];
+        desc.from.reset();
+        desc.to.reset();
         desc.from_resolved = None;
         0
     }
@@ -1004,8 +1062,9 @@ mod win_iconv {
         };
 
         while !inbuf.is_empty() {
+            let from = desc.from;
             match decode_one(desc, inbuf) {
-                StepResult::SkipBom(consumed) => {
+                StepResult::SkipBom(consumed) | StepResult::Shift(consumed) => {
                     *inbuf = &inbuf[consumed..];
                 }
                 StepResult::Held(ch, consumed) => {
@@ -1013,21 +1072,17 @@ mod win_iconv {
                     *inbuf = &inbuf[consumed..];
                 }
                 StepResult::Char(ch, consumed) => {
-                    if outbuf.is_empty() {
-                        os_set_errno(E2BIG);
-                        return usize::MAX;
-                    }
-                    let mut encoded = [0u8; 8];
-                    let Some(enc_len) = encode_one(desc.to, ch, &mut encoded) else {
-                        os_set_errno(EILSEQ);
-                        return usize::MAX;
+                    let emitted = if outbuf.is_empty() {
+                        Err(E2BIG)
+                    } else {
+                        emit(&mut desc.to, ch, outbuf)
                     };
-                    if enc_len > outbuf.len() {
-                        os_set_errno(E2BIG);
+                    if let Err(errno) = emitted {
+                        // Leave any escape sequences before the character unread.
+                        desc.from = from;
+                        os_set_errno(errno);
                         return usize::MAX;
                     }
-                    outbuf[..enc_len].copy_from_slice(&encoded[..enc_len]);
-                    *outbuf = &mut std::mem::take(outbuf)[enc_len..];
                     *inbuf = &inbuf[consumed..];
                     desc.held = None;
                 }
@@ -1039,12 +1094,16 @@ mod win_iconv {
                     os_set_errno(EILSEQ);
                     return usize::MAX;
                 }
+                StepResult::InvalidAfter(consumed) => {
+                    *inbuf = &inbuf[consumed..];
+                    os_set_errno(EILSEQ);
+                    return usize::MAX;
+                }
             }
         }
 
         0
     }
-
     pub fn close(cd: iconv_t) -> i32 {
         if cd != -1 && cd != 0 {
             unsafe {
@@ -1299,6 +1358,48 @@ mod win_iconv {
             assert_eq!(unencodable, (usize::MAX, EILSEQ, 0, vec![]));
             assert_eq!(first, (usize::MAX, EILSEQ, vec![]));
             assert_eq!(second, (usize::MAX, EILSEQ, vec![]));
+        }
+
+        #[test]
+        fn reads_iso_2022_jp_escapes_with_the_character_after_them() {
+            let cd = open(c"UTF-8", c"ISO-2022-JP");
+            assert_ne!(cd, -1);
+            let full = step(cd, b"\x1b$B0!", 2);
+            let ascii = step(cd, b"0!", 8);
+            let kanji = step(cd, b"\x1b$B0!", 8);
+            let invalid = step(cd, b"\x1b(J\x1b$B\x7f\x21", 8);
+            let partial = step(cd, b"\x1b(J\x5c\x1b(", 8);
+            let roman = step(cd, b"\x5c", 8);
+            close(cd);
+            assert_eq!(full, (usize::MAX, E2BIG, 0, vec![]));
+            assert_eq!(ascii, (0, 0, 2, b"0!".to_vec()));
+            assert_eq!(kanji, (0, 0, 5, "\u{4e9c}".as_bytes().to_vec()));
+            assert_eq!(invalid, (usize::MAX, EILSEQ, 6, vec![]));
+            assert_eq!(
+                partial,
+                (usize::MAX, EINVAL, 4, "\u{a5}".as_bytes().to_vec())
+            );
+            assert_eq!(roman, (0, 0, 1, "\u{a5}".as_bytes().to_vec()));
+        }
+
+        #[test]
+        fn writes_iso_2022_jp_escapes_only_with_their_character() {
+            let cd = open(c"ISO-2022-JP", c"UTF-8");
+            assert_ne!(cd, -1);
+            let kanji = "\u{4e9c}".as_bytes();
+            let full = step(cd, kanji, 4);
+            let first = step(cd, kanji, 5);
+            let second = step(cd, kanji, 2);
+            let no_room = finish_into(cd, 2);
+            let end = finish_into(cd, 3);
+            let again = finish_into(cd, 3);
+            close(cd);
+            assert_eq!(full, (usize::MAX, E2BIG, 0, vec![]));
+            assert_eq!(first, (0, 0, 3, b"\x1b$B0!".to_vec()));
+            assert_eq!(second, (0, 0, 3, b"0!".to_vec()));
+            assert_eq!(no_room, (usize::MAX, E2BIG, vec![]));
+            assert_eq!(end, (0, 0, b"\x1b(B".to_vec()));
+            assert_eq!(again, (0, 0, vec![]));
         }
     }
 }
