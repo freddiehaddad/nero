@@ -4516,7 +4516,7 @@ mod tests {
             let mut out = Vec::new();
             assert!(vim_regsub(&rm, b"a", b"", Some(&expr), 0, &mut out));
             assert!(out.is_empty());
-            assert_eq!(get_vim_var_str(VV_ERRMSG), c"E1192: Empty function name");
+            assert_eq!(get_vim_var_str(VV_ERRMSG), E_EMPTY_FUNCTION_NAME);
             assert_eq!(RE_STATE.with(|s| s.regsub_nesting.get()), 0);
             assert!(RE_STATE.with(|s| s.rsm.get()).is_none());
             msg_state().did_emsg.set(0);
