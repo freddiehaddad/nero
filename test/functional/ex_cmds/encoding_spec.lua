@@ -255,6 +255,35 @@ describe("'fileencoding'", function()
     eq({ euro .. '!', '' }, n.fn.readfile(path, 'b'))
   end)
 
+  it('reads and writes GB18030 as each edition defines it on Windows', function()
+    if t.skip(not t.is_os('win'), 'other platforms use their system iconv mappings') then
+      return
+    end
+    local path = t.tmpname()
+    t.finally(function()
+      os.remove(path)
+    end)
+    -- ¥ and 😀, then a pair and a sequence that GB 18030-2022 gives to
+    -- private-use characters.
+    local text = '\129\048\132\054\148\057\252\054\254\081\130\053\144\055'
+    local private = '\238\160\150\238\160\158'
+    for _, case in ipairs({
+      -- The 2005 edition writes the characters it reads there elsewhere.
+      { 'gb18030', '¥😀𠂇龴', '\129\048\132\054\148\057\252\054\149\050\144\049\254\089' },
+      { 'gb18030:2022', '¥😀' .. private, text },
+    }) do
+      eq(0, n.fn.writefile({ text, '' }, path, 'b'))
+      n.command('edit! ++enc=' .. case[1] .. ' ' .. n.fn.fnameescape(path))
+      eq({ case[1], 0, case[2] }, eval('[&l:fileencoding, &l:readonly, getline(1)]'))
+      n.command('write')
+      eq({ case[3], '' }, n.fn.readfile(path, 'b'))
+    end
+    -- No character has the first sequence.
+    eq(0, n.fn.writefile({ '\132\049\165\048', '' }, path, 'b'))
+    n.command('edit! ++enc=gb18030')
+    eq({ 'gb18030', 1, '?1?0' }, eval('[&l:fileencoding, &l:readonly, getline(1)]'))
+  end)
+
   it('composes pointed Hebrew letters in a CP1255 file on Windows', function()
     if t.skip(not t.is_os('win'), 'other platforms use their system iconv mappings') then
       return

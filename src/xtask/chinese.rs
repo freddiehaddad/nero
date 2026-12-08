@@ -12,18 +12,27 @@ const WINDOWS: (&str, &str) = (
     "b86f601c575e9ab457380b6f7abef03c75499cc6075bdc8b4b27f3f2de74bf6a",
 );
 
-pub fn generate(root: &Path, local: Option<&Path>) -> Result<(), String> {
-    let mut small =
-        dbcs_table::parse_roundtrip_ucm(EUC.0, &crate::codec_source::read(EUC.0, EUC.1, local)?)?;
-    let mut large = dbcs_table::parse(
+/// Returns GBK's pairs, which GB18030 shares: CP936's, without its single
+/// bytes.
+pub fn gbk(local: Option<&Path>) -> Result<Table, String> {
+    let mut table = dbcs_table::parse(
         WINDOWS.0,
         &crate::codec_source::read(WINDOWS.0, WINDOWS.1, local)?,
     )?;
     for b in 0..=127 {
-        assert_eq!(small.remove(&b), Some(b));
-        assert_eq!(large.remove(&b), Some(b));
+        assert_eq!(table.remove(&b), Some(b));
     }
-    assert_eq!(large.remove(&0x80), Some(0x20ac));
+    assert_eq!(table.remove(&0x80), Some(0x20ac));
+    Ok(table)
+}
+
+pub fn generate(root: &Path, local: Option<&Path>) -> Result<(), String> {
+    let mut small =
+        dbcs_table::parse_roundtrip_ucm(EUC.0, &crate::codec_source::read(EUC.0, EUC.1, local)?)?;
+    let large = gbk(local)?;
+    for b in 0..=127 {
+        assert_eq!(small.remove(&b), Some(b));
+    }
     let mut membership = [[0u8; 12]; 94];
     let mut overrides = Table::new();
     for (&code, &scalar) in &small {

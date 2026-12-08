@@ -3,15 +3,21 @@ use std::path::Path;
 use std::process::Command;
 
 fn url(path: &str) -> Result<String, String> {
-    if let Some((kind @ ("ICU" | "ICU-DATA"), rest)) = path.split_once('/') {
+    if let Some((kind @ ("ICU" | "ICU-DATA" | "ICU-CHARSET"), rest)) = path.split_once('/') {
         let (rev, file) = rest.split_once('/').ok_or("missing ICU revision")?;
-        if rev.len() != 40 || !rev.bytes().all(|b| b.is_ascii_hexdigit()) || file.contains('/') {
+        // ICU-CHARSET names any file below icu-data's charset directory.
+        let nested = kind == "ICU-CHARSET";
+        if rev.len() != 40
+            || !rev.bytes().all(|b| b.is_ascii_hexdigit())
+            || (!nested && file.contains('/'))
+            || file.split('/').any(|part| part.is_empty() || part == "..")
+        {
             return Err(format!("invalid ICU source: {path}"));
         }
-        let (repo, dir) = if kind == "ICU" {
-            ("icu", "icu4c/source/data/mappings")
-        } else {
-            ("icu-data", "charset/data/ucm")
+        let (repo, dir) = match kind {
+            "ICU" => ("icu", "icu4c/source/data/mappings"),
+            "ICU-DATA" => ("icu-data", "charset/data/ucm"),
+            _ => ("icu-data", "charset"),
         };
         Ok(format!(
             "https://raw.githubusercontent.com/unicode-org/{repo}/{rev}/{dir}/{file}"

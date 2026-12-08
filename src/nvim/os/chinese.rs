@@ -55,6 +55,29 @@ fn private_pair(cp: u16) -> Option<[u8; 2]> {
     Some([lead + (i / width) as u8, trail])
 }
 
+/// Returns the GBK pair of `cp`, which GB18030 shares.
+pub(super) fn gbk_code(cp: u16) -> Option<u16> {
+    dbcs::reverse(cp, &data::PAGE, data::ENCODE)
+}
+
+/// Returns the column of `trail` in a row of GBK pairs.
+#[inline]
+fn column(trail: u8) -> Option<u8> {
+    match trail {
+        0x40..=0x7e => Some(trail - 0x40),
+        0x80..=0xfe => Some(trail - 0x41),
+        _ => None,
+    }
+}
+
+/// Returns the character of the GBK pair `lead`, `trail`, which GB18030
+/// shares. Inlined, as GB18030 reads most text through it.
+#[inline]
+pub(super) fn gbk_char(lead: u8, trail: u8) -> Option<u16> {
+    let row = data::GBK.get(usize::from(lead.checked_sub(0x81)?))?;
+    NonZeroU16::new(row[usize::from(column(trail)?)]).map(NonZeroU16::get)
+}
+
 impl Chinese {
     fn standard(self) -> bool {
         matches!(self, Self::Gb2312 | Self::EucCn)
@@ -88,21 +111,14 @@ impl Chinese {
         if self.standard() && !standard_cell(pair) {
             return Err(DecodeError::Invalid);
         }
-        let col = match trail {
-            0x40..=0x7e => trail - 0x40,
-            0x80..=0xfe => trail - 0x41,
-            _ => return Err(DecodeError::Invalid),
-        };
+        let col = column(trail).ok_or(DecodeError::Invalid)?;
         let alternative = match self {
             Self::Gb2312 | Self::EucCn => data::standard_scalar(u16::from_be_bytes(pair)),
             Self::Cp936 => private_scalar(lead, trail, col),
             Self::Gbk => None,
         };
         let cp = alternative
-            .or_else(|| {
-                NonZeroU16::new(data::GBK[usize::from(lead - 0x81)][usize::from(col)])
-                    .map(NonZeroU16::get)
-            })
+            .or_else(|| gbk_char(lead, trail))
             .ok_or(DecodeError::Invalid)?;
         Ok((char::from_u32(u32::from(cp)).unwrap(), 2))
     }
@@ -123,7 +139,7 @@ impl Chinese {
                 return Some(Encoded::Pair(pair));
             }
         }
-        let common = || dbcs::reverse(cp, &data::PAGE, data::ENCODE);
+        let common = || gbk_code(cp);
         let code = if self.standard() {
             data::standard_code(cp).or_else(|| {
                 common().filter(|&v| {

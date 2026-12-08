@@ -599,37 +599,13 @@ mod win_iconv {
     use super::*;
     use crate::os::composing::{self, Composing, Decoded};
     use crate::os::dbcs::{Dbcs, DecodeError};
+    use crate::os::gb18030::Gb18030;
     use crate::os::iso2022_jp::{self, Cp50221, Iso2022Jp};
     use crate::os::single_byte::{Encoded, SingleByte};
 
     const E2BIG: i32 = 7;
     const EINVAL: i32 = 22;
     const EILSEQ: i32 = 42;
-    const MB_ERR_INVALID_CHARS: u32 = 0x08;
-    const WC_ERR_INVALID_CHARS: u32 = 0x80;
-    const WC_NO_BEST_FIT_CHARS: u32 = 0x0400;
-
-    unsafe extern "system" {
-        fn IsDBCSLeadByteEx(CodePage: u32, TestChar: u8) -> i32;
-        fn MultiByteToWideChar(
-            CodePage: u32,
-            dwFlags: u32,
-            lpMultiByteStr: *const u8,
-            cbMultiByte: i32,
-            lpWideCharStr: *mut u16,
-            cchWideChar: i32,
-        ) -> i32;
-        fn WideCharToMultiByte(
-            CodePage: u32,
-            dwFlags: u32,
-            lpWideCharStr: *const u16,
-            cchWideChar: i32,
-            lpMultiByteStr: *mut u8,
-            cbMultiByte: i32,
-            lpDefaultChar: *const u8,
-            lpUsedDefaultChar: *mut i32,
-        ) -> i32;
-    }
 
     #[derive(Clone, Copy)]
     enum ByteOrder {
@@ -684,10 +660,6 @@ mod win_iconv {
     #[derive(Clone, Copy)]
     struct Ucs4(ByteOrder);
 
-    /// A code page converted by Windows.
-    #[derive(Clone, Copy)]
-    struct CodePage(u32);
-
     #[derive(Clone, Copy)]
     enum WinEnc {
         Utf8(Utf8),
@@ -698,9 +670,9 @@ mod win_iconv {
         Single(SingleByte),
         Composing(Composing),
         Dbcs(Dbcs),
+        Gb18030(Gb18030),
         Iso2022Jp(Iso2022Jp),
         Cp50221(Cp50221),
-        CodePage(CodePage),
     }
 
     /// Evaluates `$body` with `$codec` bound to the codec in `$enc`, so the
@@ -716,9 +688,9 @@ mod win_iconv {
                 WinEnc::Single($codec) => $body,
                 WinEnc::Composing($codec) => $body,
                 WinEnc::Dbcs($codec) => $body,
+                WinEnc::Gb18030($codec) => $body,
                 WinEnc::Iso2022Jp($codec) => $body,
                 WinEnc::Cp50221($codec) => $body,
-                WinEnc::CodePage($codec) => $body,
             }
         };
     }
@@ -768,11 +740,11 @@ mod win_iconv {
             }
             "ucs-4" | "ucs4" | "ucs-4be" | "ucs4be" | "utf-32" | "utf32" | "utf-32be"
             | "utf32be" => Some(WinEnc::Ucs4(Ucs4(ByteOrder::Big))),
-            "gb18030" | "cp54936" => Some(WinEnc::CodePage(CodePage(54936))),
             _ => SingleByte::from_name(s)
                 .map(WinEnc::Single)
                 .or_else(|| Composing::from_name(s).map(WinEnc::Composing))
                 .or_else(|| Dbcs::from_name(s).map(WinEnc::Dbcs))
+                .or_else(|| Gb18030::from_name(s).map(WinEnc::Gb18030))
                 .or_else(|| Iso2022Jp::from_name(s).map(WinEnc::Iso2022Jp))
                 .or_else(|| Cp50221::from_name(s).map(WinEnc::Cp50221)),
         }
@@ -1017,6 +989,24 @@ mod win_iconv {
         }
     }
 
+    impl Decoder for Gb18030 {
+        #[inline(always)]
+        fn decode_char(&mut self, _: Option<char>, src: &[u8]) -> StepResult {
+            match self.decode(src) {
+                Ok((ch, n)) => StepResult::Char(ch, n),
+                Err(DecodeError::Invalid) => StepResult::Invalid,
+                Err(DecodeError::Incomplete) => StepResult::Incomplete,
+            }
+        }
+    }
+
+    impl Encoder for Gb18030 {
+        #[inline(always)]
+        fn encode_char(&mut self, ch: char, buf: &mut [u8; 8]) -> Option<usize> {
+            self.encode(ch, buf)
+        }
+    }
+
     impl From<iso2022_jp::Decoded> for StepResult {
         #[inline(always)]
         fn from(decoded: iso2022_jp::Decoded) -> Self {
@@ -1054,113 +1044,6 @@ mod win_iconv {
         #[inline(always)]
         fn encode_char(&mut self, ch: char, buf: &mut [u8; 8]) -> Option<usize> {
             self.encode(ch, buf)
-        }
-    }
-
-    impl Decoder for CodePage {
-        #[inline(always)]
-        fn decode_char(&mut self, _: Option<char>, src: &[u8]) -> StepResult {
-            let cp = self.0;
-            let b0 = src[0];
-            let len = if cp == 54936 {
-                if b0 < 0x80 {
-                    1
-                } else if (0x81..=0xFE).contains(&b0) {
-                    if src.len() < 2 {
-                        return StepResult::Incomplete;
-                    }
-                    let b1 = src[1];
-                    if (0x40..=0xFE).contains(&b1) && b1 != 0x7F {
-                        2
-                    } else if (0x30..=0x39).contains(&b1) {
-                        if src.len() < 4 {
-                            if src.len() == 3 && !(0x81..=0xFE).contains(&src[2]) {
-                                return StepResult::Invalid;
-                            }
-                            return StepResult::Incomplete;
-                        }
-                        if (0x81..=0xFE).contains(&src[2]) && (0x30..=0x39).contains(&src[3]) {
-                            4
-                        } else {
-                            return StepResult::Invalid;
-                        }
-                    } else {
-                        return StepResult::Invalid;
-                    }
-                } else {
-                    return StepResult::Invalid;
-                }
-            } else if unsafe { IsDBCSLeadByteEx(cp, b0) } != 0 {
-                if src.len() < 2 {
-                    return StepResult::Incomplete;
-                }
-                2
-            } else {
-                1
-            };
-
-            let mut wide = [0u16; 2];
-            let wlen = unsafe {
-                MultiByteToWideChar(
-                    cp,
-                    MB_ERR_INVALID_CHARS,
-                    src.as_ptr().cast(),
-                    len,
-                    wide.as_mut_ptr(),
-                    2,
-                )
-            };
-            if wlen <= 0 {
-                return StepResult::Invalid;
-            }
-            let mut iter = char::decode_utf16(wide[..wlen as usize].iter().copied());
-            match iter.next() {
-                Some(Ok(ch)) => StepResult::Char(ch, len as usize),
-                _ => StepResult::Invalid,
-            }
-        }
-    }
-
-    impl Encoder for CodePage {
-        #[inline(always)]
-        fn encode_char(&mut self, ch: char, buf: &mut [u8; 8]) -> Option<usize> {
-            let cp = self.0;
-            let mut wide = [0u16; 2];
-            let wlen = ch.encode_utf16(&mut wide).len() as i32;
-            if cp == 54936 {
-                let n = unsafe {
-                    WideCharToMultiByte(
-                        cp,
-                        WC_ERR_INVALID_CHARS,
-                        wide.as_ptr(),
-                        wlen,
-                        buf.as_mut_ptr().cast(),
-                        8,
-                        ptr::null(),
-                        ptr::null_mut(),
-                    )
-                };
-                if n <= 0 { None } else { Some(n as usize) }
-            } else {
-                let mut used_def: i32 = 0;
-                let n = unsafe {
-                    WideCharToMultiByte(
-                        cp,
-                        WC_NO_BEST_FIT_CHARS,
-                        wide.as_ptr(),
-                        wlen,
-                        buf.as_mut_ptr().cast(),
-                        8,
-                        ptr::null(),
-                        &raw mut used_def,
-                    )
-                };
-                if n <= 0 || used_def != 0 {
-                    None
-                } else {
-                    Some(n as usize)
-                }
-            }
         }
     }
 
@@ -1367,7 +1250,7 @@ mod win_iconv {
         #[test]
         fn rejects_code_pages_outside_the_reference_converter() {
             for name in [
-                c"cp037", c"cp65001", c"cp20127", c"932", c"936", c"949", c"950",
+                c"cp037", c"cp65001", c"cp20127", c"cp54936", c"932", c"936", c"949", c"950",
             ] {
                 assert_eq!(open(name, c"UTF-8"), -1, "{name:?}");
             }
@@ -1477,6 +1360,75 @@ mod win_iconv {
                     assert_eq!(write(encoding, text), expected, "{encoding:?} {text:?}");
                 }
             }
+        }
+
+        #[test]
+        fn gb18030_editions_read_each_sequence_as_libiconv_does() {
+            let read = |encoding: &CStr, bytes: &[u8]| {
+                let cd = open(c"UTF-8", encoding);
+                assert_ne!(cd, -1, "{encoding:?}");
+                let (_, error, _, out) = step(cd, bytes, 8);
+                close(cd);
+                (error, String::from_utf8(out).unwrap())
+            };
+            for (bytes, v2005, v2022) in [
+                (&b"\xa2\xe3"[..], (0, "\u{20ac}"), (0, "\u{20ac}")),
+                (b"\xaa\xa1", (0, "\u{e000}"), (0, "\u{e000}")),
+                (b"\x81\x30\x84\x36", (0, "\u{a5}"), (0, "\u{a5}")),
+                (b"\x94\x39\xfc\x36", (0, "\u{1f600}"), (0, "\u{1f600}")),
+                (b"\xe3\x32\x9a\x35", (0, "\u{10ffff}"), (0, "\u{10ffff}")),
+                (b"\xfe\x51", (0, "\u{20087}"), (0, "\u{e816}")),
+                (b"\x82\x35\x90\x37", (0, "\u{9fb4}"), (0, "\u{e81e}")),
+                (b"\x84\x31\x82\x37", (0, "\u{fe11}"), (0, "\u{e78f}")),
+                (b"\x81\x30\x81", (EINVAL, ""), (EINVAL, "")),
+                (b"\x85\x30", (EILSEQ, ""), (EILSEQ, "")),
+                (b"\x84\x31\xa5\x30", (EILSEQ, ""), (EILSEQ, "")),
+                (b"\xe3\x32\x9a\x36", (EILSEQ, ""), (EILSEQ, "")),
+                (b"\x80", (EILSEQ, ""), (EILSEQ, "")),
+            ] {
+                for (encoding, expected) in [
+                    (c"GB18030", v2005),
+                    (c"GB18030:2005", v2005),
+                    (c"GB18030:2022", v2022),
+                ] {
+                    let (error, text) = read(encoding, bytes);
+                    assert_eq!(
+                        (error, text.as_str()),
+                        expected,
+                        "{encoding:?} {bytes:02x?}"
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn gb18030_editions_write_characters_where_libiconv_does() {
+            let write = |encoding: &CStr, text: &str, room| {
+                let cd = open(encoding, c"UTF-8");
+                assert_ne!(cd, -1, "{encoding:?}");
+                let (_, error, _, out) = step(cd, text.as_bytes(), room);
+                close(cd);
+                (error, out)
+            };
+            for (text, v2005, v2022) in [
+                ("\u{20ac}", &b"\xa2\xe3"[..], &b"\xa2\xe3"[..]),
+                ("\u{e5e5}", b"\xa3\xa0", b"\xa3\xa0"),
+                ("\u{a5}", b"\x81\x30\x84\x36", b"\x81\x30\x84\x36"),
+                ("\u{1f600}", b"\x94\x39\xfc\x36", b"\x94\x39\xfc\x36"),
+                // Unlike the other codecs, GB18030 can write tags.
+                ("\u{e0041}", b"\xd3\x36\x9c\x33", b"\xd3\x36\x9c\x33"),
+                ("\u{20087}", b"\x95\x32\x90\x31", b"\x95\x32\x90\x31"),
+                ("\u{e816}", b"\x95\x32\x90\x31", b"\xfe\x51"),
+                ("\u{9fb4}", b"\xfe\x59", b"\xfe\x59"),
+                ("\u{e81e}", b"\xfe\x59", b"\x82\x35\x90\x37"),
+                ("\u{e78e}", b"\xa6\xda", b"\x84\x31\x82\x38"),
+            ] {
+                for (encoding, bytes) in [(c"GB18030", v2005), (c"GB18030:2022", v2022)] {
+                    let expected = (0, bytes.to_vec());
+                    assert_eq!(write(encoding, text, 8), expected, "{encoding:?} {text:?}");
+                }
+            }
+            assert_eq!(write(c"GB18030", "\u{1f600}", 3), (E2BIG, Vec::new()));
         }
 
         #[test]
