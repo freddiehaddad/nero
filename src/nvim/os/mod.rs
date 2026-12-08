@@ -39,6 +39,8 @@ pub use pty_proc_win as pty_proc;
 pub mod shell;
 #[allow(unsafe_code)]
 pub mod signal;
+#[cfg(windows)]
+mod single_byte;
 pub mod stdpaths;
 #[allow(unsafe_code)]
 pub mod time;

@@ -1,0 +1,51 @@
+#![forbid(unsafe_code)]
+
+#[path = "single_byte_data.rs"]
+mod data;
+
+struct Mapping {
+    identity_prefix: usize,
+    high: &'static [Option<char>],
+    by_scalar: &'static [u8],
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct SingleByte(u8);
+
+pub(super) enum Encoded {
+    Byte(u8),
+    IgnoredTag,
+}
+
+impl SingleByte {
+    pub(super) fn from_name(name: &str) -> Option<Self> {
+        let i = data::ALIASES
+            .binary_search_by_key(&name, |&(n, _)| n)
+            .ok()?;
+        Some(data::ALIASES[i].1)
+    }
+
+    pub(super) fn decode(self, b: u8) -> Option<char> {
+        let m = &data::TABLES[usize::from(self.0)];
+        if usize::from(b) < m.identity_prefix {
+            Some(char::from(b))
+        } else {
+            m.high[usize::from(b) - m.identity_prefix]
+        }
+    }
+
+    pub(super) fn encode(self, ch: char) -> Option<Encoded> {
+        let m = &data::TABLES[usize::from(self.0)];
+        if (ch as usize) < m.identity_prefix {
+            return Some(Encoded::Byte(ch as u8));
+        }
+        if ('\u{e0000}'..='\u{e007f}').contains(&ch) {
+            return Some(Encoded::IgnoredTag);
+        }
+        let i = m
+            .by_scalar
+            .binary_search_by_key(&Some(ch), |&b| m.high[usize::from(b) - m.identity_prefix])
+            .ok()?;
+        Some(Encoded::Byte(m.by_scalar[i]))
+    }
+}

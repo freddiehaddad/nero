@@ -8,6 +8,8 @@ use std::process::{Command, ExitCode};
 mod bench;
 #[path = "../branding.rs"]
 mod branding;
+mod codec_source;
+mod single_byte;
 use branding::{DISPLAY_NAME, EXECUTABLE_NAME};
 
 #[path = "../deps_build.rs"]
@@ -1316,6 +1318,7 @@ fn print_help() {
         "Usage: cargo xtask <subcommand> [options]\n\n\
          Subcommands:\n\
          \x20 deps [--force]              Download and compile bundled C dependencies (.deps)\n\
+         \x20 gen-single-byte [map-dir]   Regenerate the pinned Windows single-byte character mappings\n\
          \x20 build [--release]           Compile binaries and stage runtime in target/nvim-build/\n\
          \x20 runtime [--release]         Generate runtime files (tags, generated.vim) in target/nvim-build/\n\
          \x20 install [--prefix <dir>]    Build release and install {DISPLAY_NAME} (default: %LOCALAPPDATA%\\Programs\\{DISPLAY_NAME} on Windows, ~/.local on Unix)\n\
@@ -1440,6 +1443,16 @@ fn main() -> ExitCode {
         "deps" => {
             let deps_prefix = default_deps_prefix(&root);
             deps_build::ensure_deps(&root, &deps_prefix, prefer_lua, force);
+        }
+        "gen-single-byte" => {
+            if extra_args.len() > 1 {
+                eprintln!("Supply at most one local mapping directory.");
+                return ExitCode::FAILURE;
+            }
+            if let Err(err) = single_byte::generate(&root, extra_args.first().map(Path::new)) {
+                eprintln!("{err}");
+                return ExitCode::FAILURE;
+            }
         }
         "runtime" => {
             let profile = if release { "release" } else { "debug" };

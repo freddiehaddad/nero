@@ -42,6 +42,86 @@ end)
 describe("'fileencoding'", function()
   before_each(clear)
 
+  it('keeps the original file when the requested encoding is unsupported', function()
+    local path = t.tmpname()
+    t.finally(function()
+      os.remove(path)
+    end)
+    eq(0, n.fn.writefile({ 'old', '' }, path, 'b'))
+    n.command('edit ' .. n.fn.fnameescape(path))
+    n.api.nvim_set_current_line('ABC')
+    -- CP037 exists in Windows but not in Neovim's Windows converter.
+    n.api.nvim_set_option_value('fileencoding', t.is_os('win') and 'cp037' or 'unknown-codec', {})
+    t.matches('E213:', pcall_err(n.command, 'write'))
+    eq({ 'old', '' }, n.fn.readfile(path, 'b'))
+    eq(1, eval('&modified'))
+    n.command('setlocal fileencoding=utf-8')
+    n.command('write')
+    eq({ 'ABC', '' }, n.fn.readfile(path, 'b'))
+  end)
+
+  it('preserves Romanian text when editing an ISO-8859-16 file', function()
+    if
+      not t.is_os('win') and n.exec_lua([[return vim.iconv('A', 'utf-8', 'iso-8859-16') == nil]])
+    then
+      t.skip(true, 'system iconv has no ISO-8859-16 codec')
+      return
+    end
+    local path = t.tmpname()
+    t.finally(function()
+      os.remove(path)
+    end)
+    local bytes = '\170tiin\254\227 \186i \254ar\227 \164 \195\227 \206\238'
+    eq(0, n.fn.writefile({ bytes, '' }, path, 'b'))
+    n.command('edit ++enc=iso-8859-16 ' .. n.fn.fnameescape(path))
+    eq({ 'iso-8859-16', 0 }, eval('[&l:fileencoding, &l:readonly]'))
+    local text = 'Știință și țară € Ăă Îî'
+    eq(text, n.api.nvim_get_current_line())
+    n.api.nvim_set_current_line(text .. '!')
+    n.command('write')
+    eq({ bytes .. '!', '' }, n.fn.readfile(path, 'b'))
+    n.command('edit! ++enc=iso-8859-16')
+    eq(text .. '!', n.api.nvim_get_current_line())
+  end)
+
+  it('writes the canonical Windows ARMSCII-8 punctuation bytes', function()
+    if t.skip(not t.is_os('win'), 'other platforms use their system iconv mappings') then
+      return
+    end
+    local path = t.tmpname()
+    t.finally(function()
+      os.remove(path)
+    end)
+    local price, dram = '\182\199\221', '\185\241\179\217'
+    eq(0, n.fn.writefile({ price .. ' (' .. dram .. ').', '' }, path, 'b'))
+    n.command('edit ++enc=armscii-8 ' .. n.fn.fnameescape(path))
+    local text = 'Գին (դրամ).'
+    eq(text, n.api.nvim_get_current_line())
+    n.api.nvim_set_current_line(text .. '!')
+    n.command('write')
+    eq({ price .. ' \165' .. dram .. '\164\169!', '' }, n.fn.readfile(path, 'b'))
+    n.command('edit! ++enc=armscii-8')
+    eq(text .. '!', n.api.nvim_get_current_line())
+  end)
+
+  it('edits yen prices in the Japanese and Chinese ISO 646 variants on Windows', function()
+    if t.skip(not t.is_os('win'), 'other platforms use their system iconv mappings') then
+      return
+    end
+    local path = t.tmpname()
+    t.finally(function()
+      os.remove(path)
+    end)
+    for _, case in ipairs({ { 'iso646-jp', '\\' }, { 'iso646-cn', '$' } }) do
+      eq(0, n.fn.writefile({ case[2] .. '500', '' }, path, 'b'))
+      n.command('edit! ++enc=' .. case[1] .. ' ' .. n.fn.fnameescape(path))
+      eq('¥500', n.api.nvim_get_current_line())
+      n.api.nvim_set_current_line('¥600')
+      n.command('write')
+      eq({ case[2] .. '600', '' }, n.fn.readfile(path, 'b'))
+    end
+  end)
+
   it('keeps the 8bit-/2byte- prefix unless the name is known', function()
     local expected = {
       ['8bit-latin1'] = 'latin1',

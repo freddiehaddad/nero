@@ -597,6 +597,7 @@ pub fn call_iconv_open(tocode: &CStr, fromcode: &CStr) -> iconv_t {
 #[cfg(windows)]
 mod win_iconv {
     use super::*;
+    use crate::os::single_byte::{Encoded, SingleByte};
 
     const E2BIG: i32 = 7;
     const EINVAL: i32 = 22;
@@ -606,7 +607,6 @@ mod win_iconv {
     const WC_NO_BEST_FIT_CHARS: u32 = 0x0400;
 
     unsafe extern "system" {
-        fn IsValidCodePage(CodePage: u32) -> i32;
         fn IsDBCSLeadByteEx(CodePage: u32, TestChar: u8) -> i32;
         fn MultiByteToWideChar(
             CodePage: u32,
@@ -638,6 +638,7 @@ mod win_iconv {
         Ucs2Be,
         Ucs4Le,
         Ucs4Be,
+        Single(SingleByte),
         CodePage(u32),
     }
 
@@ -660,39 +661,17 @@ mod win_iconv {
             "ucs-4le" | "ucs4le" | "utf-32le" | "utf32le" => Some(WinEnc::Ucs4Le),
             "ucs-4" | "ucs4" | "ucs-4be" | "ucs4be" | "utf-32" | "utf32" | "utf-32be"
             | "utf32be" => Some(WinEnc::Ucs4Be),
-            "ascii" | "us-ascii" => Some(WinEnc::CodePage(20127)),
-            "latin1" | "iso-8859-1" => Some(WinEnc::CodePage(28591)),
-            "latin2" | "iso-8859-2" => Some(WinEnc::CodePage(28592)),
-            "latin3" | "iso-8859-3" => Some(WinEnc::CodePage(28593)),
-            "latin4" | "iso-8859-4" => Some(WinEnc::CodePage(28594)),
-            "cyrillic" | "iso-8859-5" => Some(WinEnc::CodePage(28595)),
-            "arabic" | "iso-8859-6" => Some(WinEnc::CodePage(28596)),
-            "greek" | "iso-8859-7" => Some(WinEnc::CodePage(28597)),
-            "hebrew" | "iso-8859-8" => Some(WinEnc::CodePage(28598)),
-            "latin5" | "turkish" | "iso-8859-9" => Some(WinEnc::CodePage(28599)),
-            "thai" | "iso-8859-11" => Some(WinEnc::CodePage(874)),
-            "latin7" | "iso-8859-13" => Some(WinEnc::CodePage(28603)),
-            "latin9" | "iso-8859-15" => Some(WinEnc::CodePage(28605)),
-            "koi8-r" | "koi8r" => Some(WinEnc::CodePage(20866)),
-            "koi8-u" | "koi8u" => Some(WinEnc::CodePage(21866)),
-            "macroman" | "mac" => Some(WinEnc::CodePage(10000)),
             "sjis" | "shift-jis" | "shift_jis" | "cp932" | "932" => Some(WinEnc::CodePage(932)),
             "euc-jp" | "eucjp" | "ujis" | "japan" => Some(WinEnc::CodePage(20932)),
             "gbk" | "cp936" | "936" | "euc-cn" | "euccn" | "gb2312" => Some(WinEnc::CodePage(936)),
             "gb18030" | "cp54936" => Some(WinEnc::CodePage(54936)),
             "euc-kr" | "euckr" | "cp949" | "949" => Some(WinEnc::CodePage(949)),
             "big5" | "cp950" | "950" => Some(WinEnc::CodePage(950)),
-            _ => {
-                let digits = s.strip_prefix("cp").unwrap_or(s);
-                if let Ok(cp) = digits.parse::<u32>()
-                    && cp > 0
-                    && unsafe { IsValidCodePage(cp) } != 0
-                {
-                    Some(WinEnc::CodePage(cp))
-                } else {
-                    None
-                }
-            }
+            "cp1255" => Some(WinEnc::CodePage(1255)),
+            "cp1258" => Some(WinEnc::CodePage(1258)),
+            "cp1361" => Some(WinEnc::CodePage(1361)),
+            "cp50221" => Some(WinEnc::CodePage(50221)),
+            _ => SingleByte::from_name(s).map(WinEnc::Single),
         }
     }
 
@@ -793,11 +772,12 @@ mod win_iconv {
                     None => StepResult::Invalid,
                 }
             }
+            WinEnc::Single(codec) => match codec.decode(src[0]) {
+                Some(ch) => StepResult::Char(ch, 1),
+                None => StepResult::Invalid,
+            },
             WinEnc::CodePage(cp) => {
                 let b0 = src[0];
-                if cp == 20127 && b0 >= 0x80 {
-                    return StepResult::Invalid;
-                }
                 let mut tmp = [0u8; 4];
                 let (in_ptr, in_len, consumed) = if cp == 54936 {
                     if b0 < 0x80 {
@@ -880,6 +860,13 @@ mod win_iconv {
 
     fn encode_one(to: WinEnc, ch: char, buf: &mut [u8; 8]) -> Option<usize> {
         match to {
+            WinEnc::Single(codec) => match codec.encode(ch)? {
+                Encoded::Byte(b) => {
+                    buf[0] = b;
+                    Some(1)
+                }
+                Encoded::IgnoredTag => Some(0),
+            },
             WinEnc::Utf8 => Some(ch.encode_utf8(buf).len()),
             WinEnc::Utf16Le | WinEnc::Utf16Be | WinEnc::Utf16Auto => {
                 let le = to == WinEnc::Utf16Le;
@@ -916,17 +903,9 @@ mod win_iconv {
                 Some(4)
             }
             WinEnc::CodePage(cp) => {
-                if cp == 20127 {
-                    let u = ch as u32;
-                    if u < 0x80 {
-                        buf[0] = u as u8;
-                        return Some(1);
-                    }
-                    return None;
-                }
                 let mut wide = [0u16; 2];
                 let wlen = ch.encode_utf16(&mut wide).len() as i32;
-                if cp == 54936 || cp == 65001 {
+                if cp == 54936 {
                     let n = unsafe {
                         WideCharToMultiByte(
                             cp,
@@ -1007,6 +986,10 @@ mod win_iconv {
                     *inbuf = &inbuf[consumed..];
                 }
                 StepResult::Char(ch, consumed) => {
+                    if outbuf.is_empty() {
+                        os_set_errno(E2BIG);
+                        return usize::MAX;
+                    }
                     let mut encoded = [0u8; 8];
                     let Some(enc_len) = encode_one(desc.to, ch, &mut encoded) else {
                         os_set_errno(EILSEQ);
@@ -1041,6 +1024,67 @@ mod win_iconv {
             }
         }
         0
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn retries_ignored_tags_after_the_output_buffer_fills() {
+            let cd = open(c"CP1252", c"UTF-8");
+            assert_ne!(cd, -1);
+            let mut input = "A\u{e0040}".as_bytes();
+            let mut first = [0];
+            let mut out = first.as_mut_slice();
+            let rc = convert(cd, Some(&mut input), &mut out);
+            let error = os_errno();
+            let pending = input;
+            let mut next = [0];
+            let mut out = next.as_mut_slice();
+            let retry = convert(cd, Some(&mut input), &mut out);
+            let room = out.len();
+            close(cd);
+
+            assert_eq!((rc, error, first), (usize::MAX, E2BIG, *b"A"));
+            assert_eq!(pending, "\u{e0040}".as_bytes());
+            assert_eq!((retry, input.len(), room), (0, 0, 1));
+        }
+
+        #[test]
+        fn distinguishes_bad_input_from_no_output_space() {
+            let cd = open(c"CP1252", c"UTF-8");
+            assert_ne!(cd, -1);
+            let result = |bytes: &[u8], mut room: &mut [u8]| {
+                let mut input = bytes;
+                let rc = convert(cd, Some(&mut input), &mut room);
+                (rc, os_errno(), bytes.len() - input.len())
+            };
+            let unmappable = "\u{1f642}".as_bytes();
+            let full = result(unmappable, &mut []);
+            let unmapped = result(unmappable, &mut [0]);
+            let invalid = result(b"\xff", &mut []);
+            let incomplete = result(b"\xe2\x82", &mut []);
+            close(cd);
+            assert_eq!(full, (usize::MAX, E2BIG, 0));
+            assert_eq!(unmapped, (usize::MAX, EILSEQ, 0));
+            assert_eq!(invalid, (usize::MAX, EILSEQ, 0));
+            assert_eq!(incomplete, (usize::MAX, EINVAL, 0));
+        }
+
+        #[test]
+        fn rejects_code_pages_outside_the_reference_converter() {
+            for name in [c"cp037", c"cp65001", c"cp20127"] {
+                assert_eq!(open(name, c"UTF-8"), -1, "{name:?}");
+            }
+            for name in [
+                c"cp1255", c"cp1258", c"cp1361", c"cp50221", c"cp437", c"CP-GR",
+            ] {
+                let cd = open(name, c"UTF-8");
+                assert_ne!(cd, -1, "{name:?}");
+                close(cd);
+            }
+        }
     }
 }
 
