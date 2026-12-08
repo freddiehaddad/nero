@@ -24,6 +24,39 @@ fn trail_index(byte: u8) -> Option<u8> {
     }
 }
 
+/// Returns the JIS X 0208 character at the 1-based `row` and `cell`.
+pub(super) fn jis_x0208(row: u8, cell: u8) -> Option<char> {
+    if !(1..=94).contains(&row) || !(1..=94).contains(&cell) {
+        return None;
+    }
+    // Shift-JIS packs two rows into each lead byte and skips the
+    // single-byte katakana leads.
+    let lead = 0x81 + (row - 1) / 2;
+    let lead = if lead < 0xa0 { lead } else { lead + 0x40 };
+    if extension(lead) {
+        return None;
+    }
+    let index = 94 * usize::from((row - 1) % 2) + usize::from(cell - 1);
+    let cp = NonZeroU16::new(data::PAIRS[usize::from(data::ROW[usize::from(lead)])][index])?;
+    char::from_u32(u32::from(cp.get()))
+}
+
+/// Returns the 1-based row and cell of `ch` in JIS X 0208.
+pub(super) fn jis_x0208_position(ch: char) -> Option<(u8, u8)> {
+    let cp = u16::try_from(u32::from(ch)).ok()?;
+    let [lead, trail] = dbcs::reverse(cp, &data::PAGE, data::ENCODE)?.to_be_bytes();
+    if extension(lead) {
+        return None;
+    }
+    let index = trail_index(trail)?;
+    let pair = if lead < 0xe0 {
+        lead - 0x81
+    } else {
+        lead - 0xc1
+    };
+    Some((2 * pair + 1 + index / 94, index % 94 + 1))
+}
+
 impl ShiftJis {
     pub(super) fn decode(self, src: &[u8]) -> Result<(char, usize), DecodeError> {
         let (&lead, rest) = src.split_first().ok_or(DecodeError::Incomplete)?;

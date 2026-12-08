@@ -43,6 +43,8 @@ mod composing;
 #[cfg(windows)]
 mod dbcs;
 #[cfg(windows)]
+mod jis;
+#[cfg(windows)]
 mod korean;
 pub mod shell;
 #[cfg(windows)]

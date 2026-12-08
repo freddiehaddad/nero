@@ -667,7 +667,6 @@ mod win_iconv {
             "ucs-4le" | "ucs4le" | "utf-32le" | "utf32le" => Some(WinEnc::Ucs4Le),
             "ucs-4" | "ucs4" | "ucs-4be" | "ucs4be" | "utf-32" | "utf32" | "utf-32be"
             | "utf32be" => Some(WinEnc::Ucs4Be),
-            "euc-jp" | "eucjp" | "ujis" | "japan" => Some(WinEnc::CodePage(20932)),
             "gb18030" | "cp54936" => Some(WinEnc::CodePage(54936)),
             "big5" | "cp950" | "950" => Some(WinEnc::CodePage(950)),
             "cp50221" => Some(WinEnc::CodePage(50221)),
@@ -793,17 +792,16 @@ mod win_iconv {
             },
             WinEnc::CodePage(cp) => {
                 let b0 = src[0];
-                let mut tmp = [0u8; 4];
-                let (in_ptr, in_len, consumed) = if cp == 54936 {
+                let len = if cp == 54936 {
                     if b0 < 0x80 {
-                        (src.as_ptr(), 1, 1)
+                        1
                     } else if (0x81..=0xFE).contains(&b0) {
                         if src.len() < 2 {
                             return StepResult::Incomplete;
                         }
                         let b1 = src[1];
                         if (0x40..=0xFE).contains(&b1) && b1 != 0x7F {
-                            (src.as_ptr(), 2, 2)
+                            2
                         } else if (0x30..=0x39).contains(&b1) {
                             if src.len() < 4 {
                                 if src.len() == 3 && !(0x81..=0xFE).contains(&src[2]) {
@@ -812,7 +810,7 @@ mod win_iconv {
                                 return StepResult::Incomplete;
                             }
                             if (0x81..=0xFE).contains(&src[2]) && (0x30..=0x39).contains(&src[3]) {
-                                (src.as_ptr(), 4, 4)
+                                4
                             } else {
                                 return StepResult::Invalid;
                             }
@@ -822,31 +820,13 @@ mod win_iconv {
                     } else {
                         return StepResult::Invalid;
                     }
-                } else if cp == 20932 {
-                    if b0 < 0x80 {
-                        (src.as_ptr(), 1, 1)
-                    } else if b0 == 0x8E || (0xA1..=0xFE).contains(&b0) {
-                        if src.len() < 2 {
-                            return StepResult::Incomplete;
-                        }
-                        (src.as_ptr(), 2, 2)
-                    } else if b0 == 0x8F {
-                        if src.len() < 3 {
-                            return StepResult::Incomplete;
-                        }
-                        tmp[0] = src[1];
-                        tmp[1] = src[2] & 0x7F;
-                        (tmp.as_ptr(), 2, 3)
-                    } else {
-                        return StepResult::Invalid;
-                    }
                 } else if unsafe { IsDBCSLeadByteEx(cp, b0) } != 0 {
                     if src.len() < 2 {
                         return StepResult::Incomplete;
                     }
-                    (src.as_ptr(), 2, 2)
+                    2
                 } else {
-                    (src.as_ptr(), 1, 1)
+                    1
                 };
 
                 let mut wide = [0u16; 2];
@@ -854,8 +834,8 @@ mod win_iconv {
                     MultiByteToWideChar(
                         cp,
                         MB_ERR_INVALID_CHARS,
-                        in_ptr.cast(),
-                        in_len,
+                        src.as_ptr().cast(),
+                        len,
                         wide.as_mut_ptr(),
                         2,
                     )
@@ -865,7 +845,7 @@ mod win_iconv {
                 }
                 let mut iter = char::decode_utf16(wide[..wlen as usize].iter().copied());
                 match iter.next() {
-                    Some(Ok(ch)) => StepResult::Char(ch, consumed),
+                    Some(Ok(ch)) => StepResult::Char(ch, len as usize),
                     _ => StepResult::Invalid,
                 }
             }
@@ -962,11 +942,6 @@ mod win_iconv {
                     };
                     if n <= 0 || used_def != 0 {
                         None
-                    } else if cp == 20932 && n == 2 && (buf[0] >= 0x80 && buf[1] < 0x80) {
-                        buf[2] = buf[1] | 0x80;
-                        buf[1] = buf[0];
-                        buf[0] = 0x8F;
-                        Some(3)
                     } else {
                         Some(n as usize)
                     }
@@ -1232,6 +1207,28 @@ mod win_iconv {
             assert_eq!(error_after_ascii(c"CP932", b"A\xff\x40"), EILSEQ);
             assert_eq!(error_after_ascii(c"SHIFT_JIS", b"A\xff"), EILSEQ);
             assert_eq!(error_after_ascii(c"SHIFT_JIS", b"A\x87\x40"), EILSEQ);
+        }
+
+        #[test]
+        fn waits_for_more_jis_bytes_only_where_a_character_can_follow() {
+            let first_error = |encoding: &CStr, mut bytes: &[u8]| {
+                let cd = open(c"UTF-8", encoding);
+                assert_ne!(cd, -1, "{encoding:?}");
+                let mut out = [0; 8];
+                let rc = convert(cd, Some(&mut bytes), &mut out.as_mut_slice());
+                let error = os_errno();
+                close(cd);
+                assert_eq!(rc, usize::MAX);
+                (error, bytes.len())
+            };
+            assert_eq!(first_error(c"JIS_X0208", b"\x30"), (EINVAL, 1));
+            assert_eq!(first_error(c"JIS_X0208", b"\x29"), (EILSEQ, 1));
+            assert_eq!(first_error(c"JIS_X0212", b"\x22"), (EINVAL, 1));
+            assert_eq!(first_error(c"JIS_X0212", b"\x23"), (EILSEQ, 1));
+            assert_eq!(first_error(c"EUC-JP", b"\x8f\xa1"), (EINVAL, 2));
+            assert_eq!(first_error(c"EUC-JP", b"\x8f\xa1\x41"), (EILSEQ, 3));
+            // Row 13 holds NEC symbols in Windows code page 20932, not in JIS X 0208.
+            assert_eq!(first_error(c"EUC-JP", b"\xad\xa1"), (EILSEQ, 2));
         }
 
         fn step(cd: iconv_t, bytes: &[u8], room: usize) -> (usize, i32, usize, Vec<u8>) {

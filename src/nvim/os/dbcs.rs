@@ -1,12 +1,13 @@
 #![forbid(unsafe_code)]
 
-use super::{chinese::Chinese, korean::Korean, shift_jis::ShiftJis};
+use super::{chinese::Chinese, jis::Jis, korean::Korean, shift_jis::ShiftJis};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Dbcs {
     Chinese(Chinese),
-    Japanese(ShiftJis),
+    Jis(Jis),
     Korean(Korean),
+    ShiftJis(ShiftJis),
 }
 
 impl Dbcs {
@@ -21,9 +22,21 @@ impl Dbcs {
             "gbk" => Some(Self::Chinese(Chinese::Gbk)),
             "cp936" | "ms936" | "windows-936" => Some(Self::Chinese(Chinese::Cp936)),
             "sjis" | "shift-jis" | "shift_jis" | "ms_kanji" | "csshiftjis" => {
-                Some(Self::Japanese(ShiftJis::Standard))
+                Some(Self::ShiftJis(ShiftJis::Standard))
             }
-            "cp932" => Some(Self::Japanese(ShiftJis::Cp932)),
+            "cp932" => Some(Self::ShiftJis(ShiftJis::Cp932)),
+            "euc-jp"
+            | "eucjp"
+            | "extended_unix_code_packed_format_for_japanese"
+            | "cseucpkdfmtjapanese" => Some(Self::Jis(Jis::EucJp)),
+            "iso-ir-87" | "jis0208" | "jis_c6226-1983" | "jis_x0208" | "jis_x0208-1983"
+            | "jis_x0208-1990" | "x0208" | "csiso87jisx0208" => Some(Self::Jis(Jis::X0208)),
+            "iso-ir-159"
+            | "jis_x0212"
+            | "jis_x0212-1990"
+            | "jis_x0212.1990-0"
+            | "x0212"
+            | "csiso159jisx02121990" => Some(Self::Jis(Jis::X0212)),
             "euc-kr" | "euckr" | "cseuckr" => Some(Self::Korean(Korean::EucKr)),
             "cp949" | "uhc" => Some(Self::Korean(Korean::Cp949)),
             "johab" | "cp1361" => Some(Self::Korean(Korean::Johab)),
@@ -36,16 +49,18 @@ impl Dbcs {
     pub(super) fn decode(self, src: &[u8]) -> Result<(char, usize), DecodeError> {
         match self {
             Self::Chinese(codec) => codec.decode(src),
-            Self::Japanese(codec) => codec.decode(src),
+            Self::Jis(codec) => codec.decode(src),
             Self::Korean(codec) => codec.decode(src),
+            Self::ShiftJis(codec) => codec.decode(src),
         }
     }
 
     pub(super) fn encode(self, ch: char) -> Option<Encoded> {
         match self {
             Self::Chinese(codec) => codec.encode(ch),
-            Self::Japanese(codec) => codec.encode(ch),
+            Self::Jis(codec) => codec.encode(ch),
             Self::Korean(codec) => codec.encode(ch),
+            Self::ShiftJis(codec) => codec.encode(ch),
         }
     }
 }
@@ -59,6 +74,7 @@ pub(super) enum DecodeError {
 pub(super) enum Encoded {
     Byte(u8),
     Pair([u8; 2]),
+    Triple([u8; 3]),
     IgnoredTag,
 }
 
@@ -72,6 +88,10 @@ impl Encoded {
             Self::Pair(pair) => {
                 out[..2].copy_from_slice(&pair);
                 2
+            }
+            Self::Triple(triple) => {
+                out[..3].copy_from_slice(&triple);
+                3
             }
             Self::IgnoredTag => 0,
         }

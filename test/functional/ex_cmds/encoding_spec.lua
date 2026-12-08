@@ -266,6 +266,35 @@ describe("'fileencoding'", function()
     end
   end)
 
+  it('edits EUC-JP text from all three JIS character sets on Windows', function()
+    if t.skip(not t.is_os('win'), 'other platforms use their system iconv mappings') then
+      return
+    end
+    local path = t.tmpname()
+    t.finally(function()
+      os.remove(path)
+    end)
+    -- JIS X 0208 kanji, a JIS X 0212 kanji and a half-width katakana.
+    local bytes = '\178\193\179\202: \143\176\161 \142\182 ~'
+    eq(0, n.fn.writefile({ bytes, '' }, path, 'b'))
+    n.command('edit ++enc=euc-jp ' .. n.fn.fnameescape(path))
+    eq({ 'euc-jp', 0 }, eval('[&l:fileencoding, &l:readonly]'))
+    eq('価格: 丂 ｶ ~', n.api.nvim_get_current_line())
+    n.api.nvim_set_current_line('価格: 丂 ｶ ~ ¥100 ‾ ～')
+    n.command('write')
+    eq({ bytes .. ' \\100 ~ \143\162\183', '' }, n.fn.readfile(path, 'b'))
+    eq({ '亜', '丂' }, eval([=[[iconv('0!', 'x0208', 'utf-8'), iconv('0!', 'x0212', 'utf-8')]]=]))
+
+    local symbol = '\178\193\179\202: \173\161'
+    eq(0, n.fn.writefile({ symbol, '' }, path, 'b'))
+    n.command('edit! ++enc=euc-jp')
+    eq({ 'euc-jp', 1 }, eval('[&l:fileencoding, &l:readonly]'))
+    eq('価格: ??', n.api.nvim_get_current_line())
+    n.api.nvim_set_current_line('changed')
+    t.matches('E45:', pcall_err(n.command, 'write'))
+    eq({ symbol, '' }, n.fn.readfile(path, 'b'))
+  end)
+
   it('keeps the 8bit-/2byte- prefix unless the name is known', function()
     local expected = {
       ['8bit-latin1'] = 'latin1',
