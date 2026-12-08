@@ -67,7 +67,6 @@ pub(super) const CTRL_V_CONST: i32 = 0x16;
 pub(super) const MAXCOL: Colnr = 0x7fffffff;
 pub(super) const NUMBUFLEN: usize = 65;
 pub(super) const MB_MAXBYTES: i32 = 30;
-pub(super) const MAX_MCO: usize = 6;
 pub(super) const GRAPHEME_STATE_INIT: GraphemeState = 0;
 pub(super) const K_MARK_BUF_LOCAL: i32 = 0;
 pub(super) const K_CPO_LITERAL: i32 = b'l' as i32;
@@ -2892,6 +2891,43 @@ fn mb_decompose(c: i32) -> (i32, i32, i32) {
     } else {
         (c, 0, 0)
     }
+}
+
+fn codepoints(mut bytes: &[u8]) -> impl Iterator<Item = i32> + Clone + '_ {
+    std::iter::from_fn(move || {
+        (!bytes.is_empty()).then(|| crate::mbyte::mb_cslice2char_adv(&mut bytes))
+    })
+}
+
+/// After matching the first codepoint, only its combining marks may be reordered or
+/// omitted from the pattern. Each subsequent structural codepoint starts its own mark group.
+fn cluster_tail_matches(
+    pattern: impl Iterator<Item = i32>,
+    text: &[u8],
+    ignore_marks: bool,
+    ignore_case: bool,
+) -> bool {
+    let mut input = codepoints(text);
+    for wanted in pattern {
+        if utf_iscomposing_legacy(wanted) {
+            if !ignore_marks
+                && !input
+                    .clone()
+                    .take_while(|&c| utf_iscomposing_legacy(c))
+                    .any(|c| c == wanted)
+            {
+                return false;
+            }
+        } else {
+            let Some(actual) = input.find(|&c| !utf_iscomposing_legacy(c)) else {
+                return false;
+            };
+            if actual != wanted && !(ignore_case && utf_fold(actual) == utf_fold(wanted)) {
+                return false;
+            }
+        }
+    }
+    input.all(utf_iscomposing_legacy)
 }
 
 impl Regexec<'_> {

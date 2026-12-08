@@ -3647,19 +3647,15 @@ fn find_match_text(
 fn match_composing(
     rex: &Regexec<'_>,
     states: &[NfaState],
-    mut sta: Option<usize>,
+    sta: Option<usize>,
     curc: i32,
     clen: i32,
 ) -> bool {
-    let mut len = utf_char2len(curc);
-    let mut cchars: [i32; MAX_MCO] = [0; MAX_MCO];
-    let mut ccount: usize = 0;
-
     let Some(sta_idx) = sta else {
         return false;
     };
     if !rex.reg_icombine
-        && len >= clen
+        && utf_char2len(curc) >= clen
         && states[sta_idx]
             .out
             .is_some_and(|next| states[next].c != NFA_END_COMPOSING)
@@ -3668,43 +3664,29 @@ fn match_composing(
         return false;
     }
     let base = states[sta_idx].c;
-    if !utf_iscomposing_legacy(base) {
+    let has_base = !utf_iscomposing_legacy(base);
+    if has_base {
         if !char_matches(base, curc, rex.reg_ic) {
             return false;
         }
         if rex.reg_icombine {
             return true;
         }
-        sta = states[sta_idx].out;
     }
-
-    while len < clen {
-        let mc = utf_ptr2char(rex.line_from(rex.input + len as usize));
-        cchars[ccount] = mc;
-        ccount += 1;
-        len += utf_char2len(mc);
-        if ccount == MAX_MCO {
-            break;
-        }
+    let Some(text) = rex.rest().get(..clen as usize) else {
+        return false;
+    };
+    let tail = &text[crate::mbyte::utf_slice2len(text)..];
+    let first = if has_base { states[sta_idx].out } else { sta };
+    let mut pattern = std::iter::successors(first, |&i| states[i].out)
+        .map(|i| states[i].c)
+        .take_while(|&c| c != NFA_END_COMPOSING);
+    if has_base {
+        cluster_tail_matches(pattern, tail, false, rex.reg_ic)
+    } else {
+        // A leading composing mark searches *within* the character, even with \Z.
+        pattern.all(|need| codepoints(tail).any(|got| got == need))
     }
-
-    while let Some(s_idx) = sta {
-        if states[s_idx].c == NFA_END_COMPOSING {
-            break;
-        }
-        let mut found = false;
-        for &cc in cchars.iter().take(ccount) {
-            if cc == states[s_idx].c {
-                found = true;
-                break;
-            }
-        }
-        if !found {
-            return false;
-        }
-        sta = states[s_idx].out;
-    }
-    true
 }
 
 fn nfa_did_time_out(rex: &mut Regexec<'_>) -> bool {
@@ -4156,7 +4138,12 @@ fn nfa_regmatch_ctx(
                             curc,
                             rex.reg_ic,
                             &rex.env,
-                            |first| match_composing(rex, &prog.state, first, curc, clen),
+                            |first| {
+                                // The parser emits a composing collection item only for a base
+                                // plus a tail; a one-byte input cannot contain that tail.
+                                (clen > 1 || rex.reg_icombine)
+                                    && match_composing(rex, &prog.state, first, curc, clen)
+                            },
                         )
                     {
                         add_state = t_st.out1.and_then(|o1| (&prog.state)[o1].out);

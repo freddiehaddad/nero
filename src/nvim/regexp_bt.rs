@@ -83,6 +83,7 @@ const RE_VCOL: i32 = 206;
 const RE_MARK: i32 = 207;
 const RE_VISUAL: i32 = 208;
 const RE_COMPOSING: i32 = 209;
+const CLUSTER_LITERAL: i32 = 210;
 
 const HASWIDTH: i32 = 0x1;
 const SIMPLE: i32 = 0x2;
@@ -370,8 +371,12 @@ fn composing_match_len(rest: &[u8], marks: &[u8]) -> Option<usize> {
     Some(len)
 }
 
-/// The character of a MULTIBYTECODE operand, with its composing characters.
-fn multibytecode_char(opnd: &[u8]) -> Option<&[u8]> {
+fn character_operand(op: i32, opnd: &[u8]) -> Option<&[u8]> {
+    if op == CLUSTER_LITERAL {
+        // The compiler already delimited this entire literal; only the input needs segmentation.
+        return Some(crate::memory::bytes_until_nul(opnd));
+    }
+    debug_assert_eq!(op, MULTIBYTECODE);
     // Safety check (just in case 'encoding' was changed since compiling the program).
     let len = crate::mbyte::utfc_slice2len(opnd);
     (len >= 2).then(|| &opnd[..len])
@@ -404,6 +409,25 @@ fn multibytecode_len(rex: &Regexec<'_>, rest: &[u8], c: &[u8]) -> Option<usize> 
     }
     let mut n = c.len() as i32;
     (rex.cstrncmp(c, rest, &mut n) == 0).then_some(n as usize)
+}
+
+fn character_match_len(rex: &Regexec<'_>, op: i32, rest: &[u8], literal: &[u8]) -> Option<usize> {
+    if op != CLUSTER_LITERAL || rex.reg_icombine {
+        return multibytecode_len(rex, rest, literal);
+    }
+    let base = crate::mbyte::utf_slice2char(literal);
+    let input = crate::mbyte::utf_slice2char(rest);
+    if base != input && !(rex.reg_ic && utf_fold(base) == utf_fold(input)) {
+        return None;
+    }
+    let len = crate::mbyte::utfc_slice2len(rest);
+    let text = &rest[..len];
+    if text == literal {
+        return Some(len);
+    }
+    let wanted = codepoints(&literal[crate::mbyte::utf_slice2len(literal)..]);
+    let tail = &text[crate::mbyte::utf_slice2len(text)..];
+    cluster_tail_matches(wanted, tail, false, rex.reg_ic).then_some(len)
 }
 
 /// What the literal after a repeat starts with, to skip positions where it cannot match: its first
@@ -530,20 +554,9 @@ fn regmbc_composing(c: i32) {
     }
 }
 
-/// Whether a multi follows character `c`, just read, and its composing characters.
-fn multi_follows_char(c: i32) -> bool {
-    let mut len = re_st().regparse_composing_len(utf_char2len(c) as usize);
-    if len == 0 {
-        return re_multi_type(peekchr()) != NOT_MULTI;
-    }
-    let mut ps = ParseState::new();
-    save_parse_state(&mut ps);
-    while len > 0 {
-        len = len.saturating_sub(utf_char2len(getchr()) as usize);
-    }
-    let multi = re_multi_type(peekchr()) != NOT_MULTI;
-    restore_parse_state(&mut ps);
-    multi
+/// Such a literal cannot be part of a byte-exact run or a required-literal prefilter.
+fn has_cluster_tail(base: i32) -> bool {
+    re_st().regparse_composing_len(utf_char2len(base) as usize) != 0
 }
 
 #[rustfmt::skip]
@@ -1686,6 +1699,8 @@ fn regatom(flagp: &mut i32) -> Option<usize> {
                 ret = regnode(ANYOF + extra);
             }
 
+            let header = bt_st(|st| st.regcode_idx.get());
+            regc(0);
             let mut classes = CaseClasses::default();
             let mut marked = Vec::new();
             if re_st().regparse_byte() == b']' || re_st().regparse_byte() == b'-' {
@@ -1941,9 +1956,14 @@ fn regatom(flagp: &mut i32) -> Option<usize> {
                     RE_STATE.with(|s| s.regparse_off.set(s.regparse_off.get() + len));
                 }
             }
+            if header != JUST_CALC_SIZE {
+                bt_st(|st| {
+                    let len = st.regcode_idx.get() - header - 1;
+                    st.reg_program.borrow_mut()[header] =
+                        Collection::header(len, classes, !marked.is_empty());
+                });
+            }
             regc(NUL as i32);
-            let flags = classes.to_byte() | if marked.is_empty() { 0 } else { MARKED_MEMBERS };
-            regc(i32::from(flags));
             if !marked.is_empty() {
                 for b in marked {
                     regc(i32::from(b));
@@ -1984,12 +2004,12 @@ fn regatom(flagp: &mut i32) -> Option<usize> {
         return ret;
     }
 
-    // A character with composing characters before a multi is the multi's operand as a whole.
     let base = no_magic(c);
-    if re_st().regparse_composing_len(utf_char2len(base) as usize) > 0 && multi_follows_char(base) {
-        ret = regnode(MULTIBYTECODE);
+    if has_cluster_tail(base) {
+        ret = regnode(CLUSTER_LITERAL);
         regmbc(base);
         regmbc_composing(base);
+        regc(NUL as i32);
         *flagp |= HASWIDTH | SIMPLE;
         return ret;
     }
@@ -1997,7 +2017,7 @@ fn regatom(flagp: &mut i32) -> Option<usize> {
     ret = regnode(EXACTLY);
     let mut len: i32 = 0;
     // Append characters, each with its composing characters, as long as:
-    // - no multi follows it; the character is then the multi's operand
+    // - the character does not require its own atom
     // - not running into a Magic character
     // - "one_exactly" is not set
     // But always emit at least one character. Might be a Multi, e.g., a "[" without matching "]".
@@ -2005,7 +2025,8 @@ fn regatom(flagp: &mut i32) -> Option<usize> {
         && (len == 0
             || (!RE_STATE.with(|s| s.one_exactly.get())
                 && !is_magic_fn(c)
-                && !multi_follows_char(c)))
+                && !has_cluster_tail(c)
+                && re_multi_type(peekchr()) == NOT_MULTI))
     {
         c = no_magic(c);
         regmbc(c);
@@ -2466,7 +2487,7 @@ pub(super) fn bt_regcomp(expr: &[u8], re_flags: i32) -> Option<BtRegprog> {
 
         if let Some(s_idx) = scan {
             let first_op = op_fn(&r.program, scan);
-            if first_op == EXACTLY {
+            if matches!(first_op, EXACTLY | CLUSTER_LITERAL) {
                 r.regstart = crate::mbyte::utf_slice2char(&r.program[operand_idx(s_idx)..]);
             } else if matches!(
                 first_op,
@@ -2475,7 +2496,7 @@ pub(super) fn bt_regcomp(expr: &[u8], re_flags: i32) -> Option<BtRegprog> {
                 let regnext_scan = regnext(&r.program, scan);
                 if let Some(rn_idx) = regnext_scan {
                     let next_op = op_fn(&r.program, regnext_scan);
-                    if next_op == EXACTLY {
+                    if matches!(next_op, EXACTLY | CLUSTER_LITERAL) {
                         r.regstart =
                             crate::mbyte::utf_slice2char(&r.program[operand_idx(rn_idx)..]);
                     } else {
@@ -2751,8 +2772,8 @@ impl CaseClasses {
 
 const MARKED_MEMBERS: u8 = 4;
 
-/// ANYOF and ANYBUT store ordinary members together, followed by flags. When present,
-/// NUL-separated marked members follow the flags; an empty member terminates the list.
+/// The byte before the members stores their ordinary byte length when it fits alongside
+/// the three flags. Long lists use their terminator. Marked members follow as separate strings.
 struct Collection<'a> {
     members: &'a [u8],
     classes: CaseClasses,
@@ -2760,42 +2781,59 @@ struct Collection<'a> {
 }
 
 impl<'a> Collection<'a> {
+    const LONG: usize = (u8::MAX >> 3) as usize;
+
+    fn header(len: usize, classes: CaseClasses, marked: bool) -> u8 {
+        ((len.min(Self::LONG) as u8) << 3)
+            | classes.to_byte()
+            | if marked { MARKED_MEMBERS } else { 0 }
+    }
+
+    #[inline]
     fn from_operand(operand: &'a [u8]) -> Self {
-        let members = crate::memory::bytes_until_nul(operand);
-        let flags = operand[members.len() + 1];
+        let flags = operand[0];
+        let body = &operand[1..];
+        let len = usize::from(flags >> 3);
+        let members = if len == Self::LONG {
+            crate::memory::bytes_until_nul(body)
+        } else {
+            &body[..len]
+        };
         Self {
             members,
             classes: CaseClasses::from_byte(flags),
             marked: if flags & MARKED_MEMBERS == 0 {
                 &[]
             } else {
-                &operand[members.len() + 2..]
+                &body[members.len() + 1..]
             },
         }
     }
 
+    #[inline]
     fn contains(&self, rex: &Regexec<'_>, c: i32, rest: &[u8]) -> bool {
         self.classes.contains(c, rex.env.casemap(), rex.reg_ic)
             || rex.cstrchr(self.members, c).is_some()
-            || (!self.marked.is_empty() && self.contains_marked(rex, c, rest))
+            || (!self.marked.is_empty()
+                && (rex.reg_icombine || c >= 0x80 || rest.get(1).is_some_and(|&b| b >= 0x80))
+                && self.contains_marked(rex, c, rest))
     }
 
     fn contains_marked(&self, rex: &Regexec<'_>, c: i32, rest: &[u8]) -> bool {
-        fn codepoints(mut bytes: &[u8]) -> impl Iterator<Item = i32> + '_ {
-            std::iter::from_fn(move || {
-                (!bytes.is_empty()).then(|| crate::mbyte::mb_cslice2char_adv(&mut bytes))
-            })
-        }
-        let text = &rest[..crate::mbyte::utfc_slice2len(rest)];
-        let marks = &text[crate::mbyte::utf_slice2len(text)..];
+        let mut input_tail = None;
         self.marked
             .split(|&b| b == 0)
             .take_while(|item| !item.is_empty())
             .any(|mut item| {
                 let base = crate::mbyte::mb_cslice2char_adv(&mut item);
-                (base == c || (rex.reg_ic && utf_fold(base) == utf_fold(c)))
-                    && (rex.reg_icombine
-                        || codepoints(item).all(|need| codepoints(marks).any(|got| got == need)))
+                if base != c && !(rex.reg_ic && utf_fold(base) == utf_fold(c)) {
+                    return false;
+                }
+                let tail = input_tail.get_or_insert_with(|| {
+                    let text = &rest[..crate::mbyte::utfc_slice2len(rest)];
+                    &text[crate::mbyte::utf_slice2len(text)..]
+                });
+                cluster_tail_matches(codepoints(item), tail, rex.reg_icombine, rex.reg_ic)
             })
     }
 }
@@ -2959,10 +2997,10 @@ fn regrepeat(rex: &mut Regexec<'_>, prog: &[u8], p: usize, maxcount: i64) -> i32
                 }
             }
         }
-        MULTIBYTECODE => {
-            if let Some(c) = multibytecode_char(opnd) {
+        MULTIBYTECODE | CLUSTER_LITERAL => {
+            if let Some(c) = character_operand(base_op, opnd) {
                 while count < maxcount {
-                    match multibytecode_len(rex, rex.line_from(scan), c) {
+                    match character_match_len(rex, base_op, rex.line_from(scan), c) {
                         Some(len) if len > 0 => scan += len,
                         _ => break,
                     }
@@ -3823,10 +3861,10 @@ fn regmatch_inner(
                                 advance_reginput(rex);
                             }
                         }
-                        MULTIBYTECODE => {
+                        MULTIBYTECODE | CLUSTER_LITERAL => {
                             let opnd = &prog[operand_idx(scan_idx)..];
-                            match multibytecode_char(opnd)
-                                .and_then(|c| multibytecode_len(rex, rex.rest(), c))
+                            match character_operand(op, opnd)
+                                .and_then(|c| character_match_len(rex, op, rex.rest(), c))
                             {
                                 Some(len) => rex.advance_input(len),
                                 None => status = RegAction::NoMatch,

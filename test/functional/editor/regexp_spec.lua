@@ -535,6 +535,42 @@ describe('regexp engine', function()
     end
   end)
 
+  for _, engine in ipairs({ 1, 2 }) do
+    it('replaces only the requested joined characters in engine ' .. engine, function()
+      local p = [[\%#=]] .. engine
+      local woman, girl, boy, join = '👩', '👧', '👦', n.fn.nr2char(0x200d)
+      local short = woman .. join .. girl
+      local family, other = short .. join .. boy, woman .. join .. boy .. join .. girl
+      local file = n.fn.tempname()
+      t.finally(function()
+        os.remove(file)
+      end)
+      n.command('edit ' .. n.fn.fnameescape(file))
+      local function replace(atom, expected)
+        n.api.nvim_buf_set_lines(0, 0, -1, false, { family, other, short, 'x', family .. family })
+        n.command('silent %s/' .. p .. atom .. '/YES/ge')
+        n.command('write')
+        eq(expected, n.fn.readfile(file))
+      end
+      replace(family, { 'YES', other, short, 'x', 'YESYES' })
+      replace('[' .. family .. 'x]', { 'YES', other, short, 'YES', 'YESYES' })
+      replace('[^' .. family .. 'x]', { family, 'YES', 'YES', 'x', family .. family })
+      replace('[' .. family .. [[x]\+]], { 'YES', other, short, 'YES', 'YES' })
+      replace('[' .. short .. ']', { family, other, 'YES', 'x', family .. family })
+
+      local acute, tilde = n.fn.nr2char(0x301), n.fn.nr2char(0x303)
+      local function joined(before, after)
+        return woman .. before .. join .. girl .. after
+      end
+      local pat = p .. '[' .. joined(acute .. tilde, '') .. ']'
+      local right = joined(tilde .. acute .. acute, '')
+      eq({ right, 1, 1 + #right }, n.fn.matchstrpos('!' .. right, pat))
+      eq('', n.fn.matchstr(joined(tilde, acute), pat))
+      -- Explicit \Z literals compare bases, as in the pinned engines.
+      eq(other, n.fn.matchstr(other, p .. [[\Z]] .. family))
+    end)
+  end
+
   it('limits a look-behind to its character count in both engines', function()
     for _, engine in ipairs({ 1, 2 }) do
       eq(
@@ -572,6 +608,77 @@ describe('regexp engine', function()
           }
         end, [[\%#=]] .. engine)
       )
+    end
+  end)
+
+  it('repeats a joined literal without cutting another character in two', function()
+    local join, acute, tilde = n.fn.nr2char(0x200d), n.fn.nr2char(0x301), n.fn.nr2char(0x303)
+    local short = '👩' .. join .. '👧'
+    local long = short .. join .. '👦'
+    local file = n.fn.tempname()
+    t.finally(function()
+      os.remove(file)
+    end)
+    n.command('edit ' .. n.fn.fnameescape(file))
+    for _, engine in ipairs({ 1, 2 }) do
+      local p = [[\%#=]] .. engine
+      for _, repeat_pat in ipairs({ [[\+]], [[\{1,2}]] }) do
+        n.api.nvim_buf_set_lines(0, 0, -1, false, { long, short .. short, short .. long })
+        n.command('silent %s/' .. p .. short .. repeat_pat .. '/YES/ge')
+        n.command('write')
+        eq({ long, 'YES', 'YES' .. long }, n.fn.readfile(file))
+      end
+      local pat = p .. '👩' .. acute .. join .. '👧'
+      local marked = '👩' .. tilde .. acute .. join .. '👧'
+      eq(marked, n.fn.matchstr(marked, pat))
+      eq('', n.fn.matchstr(short .. acute, pat))
+    end
+  end)
+
+  it('matches all requested marks on a literal in any order', function()
+    local acute, tilde = n.fn.nr2char(0x301), n.fn.nr2char(0x303)
+    local marked = 'e' .. tilde .. acute
+    for _, engine in ipairs({ 1, 2 }) do
+      local p = [[\%#=]] .. engine
+      for _, pattern in ipairs({ 'e' .. acute, 'e' .. acute .. tilde }) do
+        eq({ marked, 1, 1 + #marked }, n.fn.matchstrpos('!' .. marked, p .. pattern))
+        eq(
+          '[' .. marked .. marked .. '!]',
+          n.fn.substitute(marked .. marked .. '!', p .. pattern .. [[\+!]], '[&]', '')
+        )
+      end
+      eq(
+        '[' .. marked .. ']!',
+        n.fn.substitute(marked .. '!', p .. [[\(e]] .. acute .. [[\)!]], [[[\1]!]], '')
+      )
+      eq('', n.fn.matchstr('e' .. acute .. 'x' .. tilde, p .. 'e' .. acute .. tilde))
+      eq('', n.fn.matchstr('o' .. tilde .. acute, p .. 'e' .. acute))
+      eq('', n.fn.matchstr(marked, p .. 'e'))
+    end
+  end)
+
+  it('replaces an accented literal without leaving extra marks in the file', function()
+    local acute, tilde = n.fn.nr2char(0x301), n.fn.nr2char(0x303)
+    local file = n.fn.tempname()
+    t.finally(function()
+      os.remove(file)
+    end)
+    n.command('edit ' .. n.fn.fnameescape(file))
+    for _, engine in ipairs({ 1, 2 }) do
+      local missing = 'menu: cafe' .. tilde .. '!'
+      n.api.nvim_buf_set_lines(
+        0,
+        0,
+        -1,
+        false,
+        { 'header', 'menu: cafe' .. tilde .. acute .. '!', missing }
+      )
+      n.api.nvim_win_set_cursor(0, { 1, 0 })
+      local pat = [[\%#=]] .. engine .. 'cafe' .. acute .. '!'
+      eq({ 2, 7 }, n.fn.searchpos(pat, 'W'))
+      n.command('%s/' .. pat .. '/tea!/')
+      n.command('write')
+      eq({ 'header', 'menu: tea!', missing }, n.fn.readfile(file))
     end
   end)
 
@@ -765,7 +872,7 @@ describe('regexp engine', function()
       eq('X' .. folded .. '[E]', sub('X' .. folded .. 'E', [[\c[^x]] .. e .. ']'))
       eq('[x]' .. e .. '[e]', sub('x' .. e .. 'e', '[^' .. e .. ']'))
       eq('[ex]' .. e .. '[y]', sub('ex' .. e .. 'y', '[^' .. e .. [[]\+]]))
-      for _, alt in ipairs({ '0-9', '[:digit:]' }) do
+      for _, alt in ipairs({ '0-9', '[:digit:]', '!-?', '!-@' }) do
         eq('[2][' .. e .. ']e', sub('2' .. e .. 'e', '[' .. e .. alt .. ']'))
       end
       eq('[e][' .. e .. ']', sub('e' .. e, '[' .. e .. 'e]'))
@@ -847,6 +954,21 @@ describe('regexp engine', function()
           }
         end, [[\%#=]] .. engine)
       )
+    end
+  end)
+
+  it('substitutes every complete flag in a run of adjacent flags', function()
+    local flag = n.fn.nr2char(0x1f1e6) .. n.fn.nr2char(0x1f1e7)
+    local file = n.fn.tempname()
+    t.finally(function()
+      os.remove(file)
+    end)
+    n.command('edit ' .. n.fn.fnameescape(file))
+    for _, engine in ipairs({ 1, 2 }) do
+      n.api.nvim_buf_set_lines(0, 0, -1, false, { flag:rep(3), flag .. ' ' .. flag })
+      n.command('silent %s/' .. [[\%#=]] .. engine .. flag .. '/X/g')
+      n.command('write')
+      eq({ 'XXX', 'X X' }, n.fn.readfile(file))
     end
   end)
 
