@@ -3736,7 +3736,7 @@ fn nfa_regmatch(
     NFA_STATE.with(|nfa_s| nfa_regmatch_ctx(rex, nfa_s, prog, lastlist, start, submatch, m, None))
 }
 
-/// Visit the interior of a character only if a literal might advance there. A zero-width
+/// Visit the interior of a character only if a literal or replay might end there. A zero-width
 /// assertion can expose another state at the current position through addstate_here().
 #[inline]
 fn input_step(rex: &Regexec<'_>, prog: &NfaRegprog, list: &NfaList, curc: i32, clen: i32) -> i32 {
@@ -3754,9 +3754,9 @@ fn input_step(rex: &Regexec<'_>, prog: &NfaRegprog, list: &NfaList, curc: i32, c
                 | NFA_START_COLL
                 | NFA_START_NEG_COLL
                 | NFA_COMPOSING
-                | NFA_SKIP
                 | NFA_NEWL
                 | NFA_IDENT..=NFA_NUPPER_IC => false,
+                NFA_SKIP => t.count < clen,
                 c if c > 0 => char_matches(c, curc, rex.reg_ic),
                 _ => true,
             }
@@ -4301,13 +4301,18 @@ fn nfa_regmatch_ctx(
                         if bytelen == 0 {
                             add_here = true;
                             add_state = out_out;
-                        } else if bytelen <= clen {
-                            add_state = out_out;
-                            add_off = clen;
                         } else {
-                            add_state = t_st.out;
-                            add_off = bytelen;
-                            add_count = bytelen - clen;
+                            add_off = if (1..clen).contains(&bytelen) {
+                                step
+                            } else {
+                                clen
+                            };
+                            if bytelen <= add_off {
+                                add_state = out_out;
+                            } else {
+                                add_state = t_st.out;
+                                add_count = bytelen - add_off;
+                            }
                         }
                     }
                 }
@@ -4328,13 +4333,14 @@ fn nfa_regmatch_ctx(
                             add_state = Some(t_state_idx);
                             add_count = t_count - 1;
                         }
-                    } else if t_count - clen <= 0 {
-                        add_state = t_st.out;
-                        add_off = clen;
                     } else {
-                        add_state = Some(t_state_idx);
-                        add_off = 0;
-                        add_count = t_count - clen;
+                        add_off = if t_count < clen { step } else { clen };
+                        if t_count <= add_off {
+                            add_state = t_st.out;
+                        } else {
+                            add_state = Some(t_state_idx);
+                            add_count = t_count - add_off;
+                        }
                     }
                 }
                 NFA_LNUM | NFA_LNUM_GT | NFA_LNUM_LT => {

@@ -748,6 +748,48 @@ describe('regexp engine', function()
     end
   end)
 
+  it('keeps uncaptured marks when rewriting repeated fields in a file', function()
+    local mark = n.fn.nr2char(0x301)
+    local marked = 'source:fin|copy:fin' .. mark .. '!'
+    local file = n.fn.tempname()
+    t.finally(function()
+      os.remove(file)
+    end)
+    n.command('edit ' .. n.fn.fnameescape(file))
+    for _, engine in ipairs({ 1, 2 }) do
+      n.api.nvim_buf_set_lines(0, 0, -1, true, { 'header', marked, 'source:fin|copy:fin!' })
+      local pattern = [[silent %s/\%#=]] .. engine .. [[source:\(fin\)|copy:\1]]
+      n.command(pattern .. [[!/changed/e]])
+      n.command('write')
+      eq({ 'header', marked, 'changed' }, n.fn.readfile(file))
+
+      n.command(pattern .. [[\(\%C\)!/[\2]/e]])
+      n.command('write')
+      eq({ 'header', '[' .. mark .. ']', 'changed' }, n.fn.readfile(file))
+    end
+  end)
+
+  it('resumes a backreference at its measured byte endpoint', function()
+    local acute, grave = n.fn.nr2char(0x301), n.fn.nr2char(0x300)
+    for _, engine in ipairs({ 1, 2 }) do
+      local p = [[\%#=]] .. engine .. [[source:\(.\+\)|copy:]]
+      for _, captured in ipairs({ 'n', 'fin', 'n' .. acute }) do
+        local text = 'source:' .. captured .. '|copy:' .. captured .. grave .. '!'
+        eq(text, n.fn.substitute(text, p .. [[\1!]], 'changed', ''))
+        eq('[' .. grave .. ']', n.fn.substitute(text, p .. [[\1\(\%C\)!]], '[\\2]', ''))
+      end
+      local text = 'source:n|copy:n' .. grave .. '!'
+      eq(
+        '<' .. grave .. '>/<>',
+        n.fn.substitute(text, p .. [[\%(\1\(\%C\)\|\(.\)\)!]], [[<\2>/<\3>]], '')
+      )
+      eq(
+        '<n' .. grave .. '>/<>',
+        n.fn.substitute(text, p .. [[\%(\(.\)\|\1\(\%C\)\)!]], [[<\2>/<\3>]], '')
+      )
+    end
+  end)
+
   it('matches a decomposed character as one character in both engines', function()
     -- "é" written as "e" and a combining acute accent; a combining tilde.
     local e, tilde = 'e\204\129', '\204\131'
