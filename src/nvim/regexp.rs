@@ -16,7 +16,7 @@ use crate::globals::*;
 use crate::keycodes::{BS, CAR, ESC, K_SPECIAL, NL, NUL, TAB};
 use crate::mark::mark_get;
 use crate::mbyte::{
-    CaseMap, GraphemeState, mb_get_class_tab, mb_ptr2char_adv, mb_strnicmp, mb_tolower, mb_toupper,
+    CaseMap, GraphemeState, mb_get_class_tab, mb_ptr2char_adv, mb_tolower, mb_toupper,
     utf_char2bytes, utf_char2len, utf_composinglike, utf_fold, utf_iscomposing_legacy,
     utf_ptr2char, utf_ptr2len, utf_slice2legal_char, utf_strnicmp, utfc_ptr2len,
 };
@@ -102,6 +102,11 @@ pub(super) enum RegAction {
     Break,
     Match,
     NoMatch,
+}
+
+enum ReplayError {
+    Mismatch,
+    Interrupted,
 }
 
 pub(super) const CLASS_ALNUM: i32 = 0;
@@ -872,7 +877,7 @@ impl ThreadTarget {
 #[derive(Clone, Copy)]
 pub(super) struct NfaThread {
     pub target: ThreadTarget,
-    pub count: i32,
+    pub skip_end: Lpos,
     pub pim: NfaPim,
     pub subs: Regsubs,
 }
@@ -882,7 +887,7 @@ impl NfaThread {
     pub(super) const fn new(target: ThreadTarget) -> Self {
         Self {
             target,
-            count: 0,
+            skip_end: Lpos::new(),
             pim: NfaPim::new(),
             subs: Regsubs::new(),
         }
@@ -2839,58 +2844,55 @@ impl Regexec<'_> {
         true
     }
 
-    /// Matches the text from line `start_lnum`, column `start_col` to line `end_lnum`, column
-    /// `end_col` at the current position, for a backreference in buffer lines; `bytelen` is
-    /// set to the length matched in the last line.
-    pub(super) fn match_with_backref(
-        &mut self,
-        start_lnum: Linenr,
-        start_col: Colnr,
-        end_lnum: Linenr,
-        end_col: Colnr,
-        bytelen: &mut i32,
-    ) -> RegAction {
-        let mut clnum = start_lnum;
-        let mut ccol = start_col;
-
-        *bytelen = 0;
+    /// Returns the end of the replay without moving the engine's cursor or its other NFA threads.
+    fn replay_end(&self, mut capture: Lpos, end: Lpos) -> Result<Lpos, ReplayError> {
+        let mut replay = self.cur_pos();
+        let mut text = self.line.clone();
         loop {
-            let line = self
-                .getline(clnum)
-                .expect("a backreference is in a line the match has read");
-            let mut len = if clnum == end_lnum {
-                end_col - ccol
+            let line = self.getline(capture.lnum).ok_or(ReplayError::Mismatch)?;
+            let sub = line
+                .bytes()
+                .get(capture.col as usize..)
+                .ok_or(ReplayError::Mismatch)?;
+            let input = text
+                .bytes()
+                .get(replay.col as usize..)
+                .ok_or(ReplayError::Mismatch)?;
+            let mut len = if capture.lnum == end.lnum {
+                end.col - capture.col
             } else {
-                self.getline_len(clnum) - ccol
+                sub.len() as i32
             };
-
-            let sub = line.bytes().get(ccol as usize..).unwrap_or(&[]);
-            let input = self.rest();
-            let different = if self.reg_ic && !self.reg_icombine {
-                mb_strnicmp(sub, input, len as usize) != 0
-            } else {
-                self.cstrncmp(sub, input, &mut len) != 0
-            };
-            if different {
-                return RegAction::NoMatch;
+            if self.cstrncmp(sub, input, &mut len) != 0 {
+                return Err(ReplayError::Mismatch);
             }
-            *bytelen += len;
-            if clnum == end_lnum {
-                break;
+            if capture.lnum == end.lnum {
+                replay.col = replay
+                    .col
+                    .saturating_add(len)
+                    .clamp(0, text.bytes().len() as i32);
+                return Ok(replay);
             }
-            if self.lnum >= self.reg_maxline {
-                return RegAction::NoMatch;
+            if capture.lnum > end.lnum
+                || len as usize != input.len()
+                || replay.lnum >= self.reg_maxline
+            {
+                return Err(ReplayError::Mismatch);
             }
-
-            self.nextline();
-            *bytelen = 0;
-            clnum += 1;
-            ccol = 0;
+            self.breakcheck();
             if self.got_int() {
-                return RegAction::Fail;
+                return Err(ReplayError::Interrupted);
             }
+            capture = Lpos {
+                lnum: capture.lnum + 1,
+                col: 0,
+            };
+            replay = Lpos {
+                lnum: replay.lnum + 1,
+                col: 0,
+            };
+            text = self.getline(replay.lnum).ok_or(ReplayError::Mismatch)?;
         }
-        RegAction::Match
     }
 }
 pub(super) fn re_mult_next(what: &std::ffi::CStr) -> bool {

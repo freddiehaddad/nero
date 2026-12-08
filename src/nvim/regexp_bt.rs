@@ -3953,11 +3953,21 @@ fn regmatch_inner(
                                             status = RegAction::NoMatch;
                                         }
                                     } else {
-                                        let r = rex.match_with_backref(
-                                            spos.lnum, spos.col, epos.lnum, epos.col, &mut len,
-                                        );
-                                        if r != RegAction::Match {
-                                            status = r;
+                                        match rex.replay_end(spos, epos) {
+                                            Ok(end) => {
+                                                if rex.lnum != end.lnum {
+                                                    rex.lnum = end.lnum;
+                                                    rex.line =
+                                                        rex.getline(end.lnum).unwrap_or_default();
+                                                }
+                                                rex.set_input(end.col as usize);
+                                            }
+                                            Err(ReplayError::Mismatch) => {
+                                                status = RegAction::NoMatch
+                                            }
+                                            Err(ReplayError::Interrupted) => {
+                                                status = RegAction::Fail
+                                            }
                                         }
                                     }
                                 }

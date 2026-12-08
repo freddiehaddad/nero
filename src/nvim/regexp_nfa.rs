@@ -2986,7 +2986,7 @@ fn addstate_eps(
 #[inline(always)]
 fn copy_thread(rex: &Regexec<'_>, dst: &mut NfaThread, src: &mut NfaThread) {
     dst.target = src.target;
-    dst.count = src.count;
+    dst.skip_end = src.skip_end;
     if src.pim.result == NFA_PIM_UNUSED {
         dst.pim.result = NFA_PIM_UNUSED;
     } else {
@@ -3305,67 +3305,53 @@ fn check_char_class(cls: i32, c: i32, env: &MatchEnv) -> bool {
     false
 }
 
-fn match_backref(rex: &mut Regexec<'_>, sub: &Regsub, subidx: i32, bytelen: &mut i32) -> bool {
+fn line_replay_end(rex: &Regexec<'_>, text: &[u8], mut len: i32) -> Option<Lpos> {
+    (rex.cstrncmp(text, rex.rest(), &mut len) == 0).then(|| Lpos {
+        lnum: rex.lnum,
+        col: rex.input_col().saturating_add(len),
+    })
+}
+
+fn match_backref(rex: &Regexec<'_>, sub: &Regsub, subidx: i32) -> Option<Lpos> {
     if sub.in_use <= subidx {
-        // The backref was not set: match an empty string.
-        *bytelen = 0;
-        return true;
+        return Some(rex.cur_pos());
     }
     let mpos = sub.list[subidx as usize];
     if mpos.start_lnum < 0 || mpos.end_lnum < 0 {
-        *bytelen = 0;
-        return true;
+        return Some(rex.cur_pos());
     }
     if mpos.start_lnum == rex.lnum && mpos.end_lnum == rex.lnum {
-        let mut len = mpos.end_col - mpos.start_col;
-        if rex.cstrncmp(rex.line_from(mpos.start_col as usize), rex.rest(), &mut len) == 0 {
-            *bytelen = len;
-            return true;
-        }
-    } else if rex.reg_multi()
-        && rex.match_with_backref(
-            mpos.start_lnum,
-            mpos.start_col,
-            mpos.end_lnum,
-            mpos.end_col,
-            bytelen,
-        ) == RegAction::Match
-    {
-        return true;
+        return line_replay_end(
+            rex,
+            rex.line_from(mpos.start_col as usize),
+            mpos.end_col - mpos.start_col,
+        );
     }
-    false
+    if !rex.reg_multi() {
+        return None;
+    }
+    rex.replay_end(
+        Lpos {
+            lnum: mpos.start_lnum,
+            col: mpos.start_col,
+        },
+        Lpos {
+            lnum: mpos.end_lnum,
+            col: mpos.end_col,
+        },
+    )
+    .ok()
 }
 
-/// How many steps `NFA_SKIP` takes from the current position to `end`: one per byte and one per
-/// line break.
-fn skip_len(rex: &Regexec<'_>, end: Lpos) -> i32 {
-    if end.lnum <= rex.lnum {
-        return end.col - rex.input_col();
-    }
-    // The rest of this line and its line break, then each line up to `end`.
-    let mut len = rex.line().len() as i32 - rex.input_col() + 1;
-    for lnum in rex.lnum + 1..end.lnum {
-        len += rex.getline_len(lnum) + 1;
-    }
-    len + end.col
-}
-
-fn match_zref(rex: &mut Regexec<'_>, subidx: i32, bytelen: &mut i32) -> bool {
+fn match_zref(rex: &mut Regexec<'_>, subidx: i32) -> Option<Lpos> {
     rex.cleanup_zsubexpr();
     let Some(ref em) = RE_STATE.with(|s| s.re_extmatch_in.get()) else {
-        *bytelen = 0;
-        return true;
+        return Some(rex.cur_pos());
     };
     let Some(ref m_cstr) = em.matches[subidx as usize] else {
-        *bytelen = 0;
-        return true;
+        return Some(rex.cur_pos());
     };
-    let mut len = m_cstr.as_bytes().len() as i32;
-    if rex.cstrncmp(m_cstr.to_bytes(), rex.rest(), &mut len) == 0 {
-        *bytelen = len;
-        return true;
-    }
-    false
+    line_replay_end(rex, m_cstr.to_bytes(), m_cstr.as_bytes().len() as i32)
 }
 fn nfa_save_listids(lastlist: &mut [[i32; 2]], list: &mut [i32]) {
     for (dst, st) in list.iter_mut().zip(lastlist.iter_mut()) {
@@ -3756,7 +3742,7 @@ fn input_step(rex: &Regexec<'_>, prog: &NfaRegprog, list: &NfaList, curc: i32, c
                 | NFA_COMPOSING
                 | NFA_NEWL
                 | NFA_IDENT..=NFA_NUPPER_IC => false,
-                NFA_SKIP => t.count < clen,
+                NFA_SKIP => t.skip_end.lnum == rex.lnum && t.skip_end.col < rex.input_col() + clen,
                 c if c > 0 => char_matches(c, curc, rex.reg_ic),
                 _ => true,
             }
@@ -3779,7 +3765,7 @@ fn queue_transition(
     subs: &mut Regsubs,
     pim: Option<&mut NfaPim>,
     off: i32,
-    count: i32,
+    skip_end: Option<Lpos>,
     after_character: bool,
 ) -> Result<(), TooExpensive> {
     if after_character {
@@ -3789,11 +3775,14 @@ fn queue_transition(
                 capture_col: rex.input_col() + off,
             },
         };
-        push_thread(rex, next, target, subs, pim)?.count = count;
+        let thread = push_thread(rex, next, target, subs, pim)?;
+        if let Some(end) = skip_end {
+            thread.skip_end = end;
+        }
     } else {
         addstate_idx(rex, states, lastlist, next, state, subs, pim, off, 0)?;
-        if count > 0 {
-            next.t[(next.n - 1) as usize].count = count;
+        if let Some(end) = skip_end {
+            next.t[(next.n - 1) as usize].skip_end = end;
         }
     }
     Ok(())
@@ -3982,7 +3971,7 @@ fn nfa_regmatch_ctx(
                         &mut t.subs,
                         pim,
                         (capture_col - rex.input_col()).max(0),
-                        t.count,
+                        (prog.state[t_state_idx].c == NFA_SKIP).then_some(t.skip_end),
                         step < clen,
                     );
                     if let Err(why) = r {
@@ -4004,7 +3993,8 @@ fn nfa_regmatch_ctx(
 
             let mut add_state: Option<usize> = None;
             let mut add_here = false;
-            let mut add_count: i32 = 0;
+            let mut skip = None;
+            let mut next_skip_end = None;
             let mut add_off: i32 = 0;
 
             match t_st.c {
@@ -4132,7 +4122,6 @@ fn nfa_regmatch_ctx(
                 }
                 NFA_START_PATTERN => {
                     let out1_out = t_st.out1.and_then(|o1| (&prog.state)[o1].out);
-                    let out1_out_out = out1_out.and_then(|oo| (&prog.state)[oo].out);
                     // As for a look-around, match on a copy of this thread's submatches.
                     let mut sub_m = thislist.t[t_idx].subs;
                     let mut atom_end = Lpos::default();
@@ -4156,28 +4145,7 @@ fn nfa_regmatch_ctx(
                     };
                     if res {
                         thislist.t[t_idx].subs = sub_m;
-                        let bytelen = skip_len(rex, atom_end);
-                        if bytelen == 0 {
-                            add_here = true;
-                            add_state = out1_out_out;
-                        } else if curc == NUL as i32 && rex.reg_multi() {
-                            // The atom's match goes on in the next line.
-                            go_to_nextline = true;
-                            add_off = -1;
-                            if bytelen == 1 {
-                                add_state = out1_out_out;
-                            } else {
-                                add_state = out1_out;
-                                add_count = bytelen - 1;
-                            }
-                        } else if bytelen <= clen {
-                            add_state = out1_out_out;
-                            add_off = clen;
-                        } else {
-                            add_state = out1_out;
-                            add_off = bytelen;
-                            add_count = bytelen - clen;
-                        }
+                        skip = out1_out.map(|state| (state, atom_end));
                     }
                 }
                 NFA_BOL => {
@@ -4288,60 +4256,17 @@ fn nfa_regmatch_ctx(
                     }
                 }
                 c @ NFA_BACKREF1..=NFA_ZREF9 => {
-                    let mut bytelen: i32 = 0;
-                    let matched = if (NFA_BACKREF1..=NFA_BACKREF9).contains(&c) {
+                    let end = if (NFA_BACKREF1..=NFA_BACKREF9).contains(&c) {
                         let subidx = c - NFA_BACKREF1 + 1;
-                        match_backref(rex, &thislist.t[t_idx].subs.norm, subidx, &mut bytelen)
+                        match_backref(rex, &thislist.t[t_idx].subs.norm, subidx)
                     } else {
                         let subidx = c - NFA_ZREF1 + 1;
-                        match_zref(rex, subidx, &mut bytelen)
+                        match_zref(rex, subidx)
                     };
-                    if matched {
-                        let out_out = t_st.out.and_then(|o| (&prog.state)[o].out);
-                        if bytelen == 0 {
-                            add_here = true;
-                            add_state = out_out;
-                        } else {
-                            add_off = if (1..clen).contains(&bytelen) {
-                                step
-                            } else {
-                                clen
-                            };
-                            if bytelen <= add_off {
-                                add_state = out_out;
-                            } else {
-                                add_state = t_st.out;
-                                add_count = bytelen - add_off;
-                            }
-                        }
-                    }
+                    skip = t_st.out.zip(end);
                 }
                 NFA_SKIP => {
-                    let t_count = thislist.t[t_idx].count;
-                    if curc == NUL as i32
-                        && !rex.reg_line_lbr
-                        && rex.reg_multi()
-                        && rex.lnum <= rex.reg_maxline
-                    {
-                        // Skipping the match of a "\@>" that spans lines: the line break counts
-                        // as one.
-                        go_to_nextline = true;
-                        add_off = -1;
-                        if t_count <= 1 {
-                            add_state = t_st.out;
-                        } else {
-                            add_state = Some(t_state_idx);
-                            add_count = t_count - 1;
-                        }
-                    } else {
-                        add_off = if t_count < clen { step } else { clen };
-                        if t_count <= add_off {
-                            add_state = t_st.out;
-                        } else {
-                            add_state = Some(t_state_idx);
-                            add_count = t_count - add_off;
-                        }
-                    }
+                    skip = Some((t_state_idx, thislist.t[t_idx].skip_end));
                 }
                 NFA_LNUM | NFA_LNUM_GT | NFA_LNUM_LT => {
                     if rex.reg_multi()
@@ -4466,6 +4391,36 @@ fn nfa_regmatch_ctx(
                 }
             }
 
+            if let Some((state, end)) = skip {
+                let here = rex.cur_pos();
+                if here.lnum == end.lnum && here.col == end.col {
+                    add_state = prog.state[state].out;
+                    add_here = true;
+                } else {
+                    let reaches_end = if curc == NUL as i32 {
+                        if !rex.reg_multi() || rex.reg_line_lbr || here.lnum >= end.lnum {
+                            listidx += 1;
+                            continue;
+                        }
+                        go_to_nextline = true;
+                        add_off = -1;
+                        here.lnum + 1 == end.lnum && end.col == 0
+                    } else {
+                        add_off = if here.lnum == end.lnum && end.col < here.col + clen {
+                            step
+                        } else {
+                            clen
+                        };
+                        here.lnum == end.lnum && here.col + add_off >= end.col
+                    };
+                    if reaches_end {
+                        add_state = prog.state[state].out;
+                    } else {
+                        add_state = Some(state);
+                        next_skip_end = Some(end);
+                    }
+                }
+            }
             if let Some(add_state_idx) = add_state {
                 let mut has_pim = thislist.t[t_idx].pim.result != NFA_PIM_UNUSED;
 
@@ -4568,7 +4523,7 @@ fn nfa_regmatch_ctx(
                         &mut thislist.t[t_idx].subs,
                         pim_arg,
                         add_off,
-                        add_count,
+                        next_skip_end,
                         step < clen && add_off != step,
                     )
                 };

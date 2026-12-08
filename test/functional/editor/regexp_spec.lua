@@ -996,6 +996,61 @@ describe('regexp engine', function()
     end)
   end
 
+  it('requires each captured newline when replacing a multiline backreference', function()
+    local file = n.fn.tempname()
+    t.finally(function()
+      os.remove(file)
+    end)
+    n.command('edit ' .. n.fn.fnameescape(file))
+    local kelvin = n.fn.nr2char(0x212a)
+    local acute = n.fn.nr2char(0x301)
+    for _, engine in ipairs({ 1, 2 }) do
+      local function replay(pattern, lines, result)
+        n.api.nvim_buf_set_lines(0, 0, -1, true, lines)
+        n.command([[silent %s/\%#=]] .. engine .. pattern .. '/same/e')
+        n.command('write')
+        eq(result or lines, n.fn.readfile(file))
+      end
+      local pattern = [[source:\(.*\n.*\)|copy:\1!]]
+      replay(pattern, { 'source:cafe', 'fin|copy:cafeteria', 'fin!tail' })
+      replay(pattern, { 'source:cafe', 'fin|copy:cafe', 'fin!tail' }, { 'sametail' })
+      replay(pattern, { 'source:', 'fin|copy:', 'fin!tail' }, { 'sametail' })
+      replay(pattern, { 'source:', 'fin|copy:extra', 'fin!tail' })
+      replay([[\c]] .. pattern, { 'source:k', 'fin|copy:' .. kelvin, 'FIN!tail' }, { 'sametail' })
+      replay(
+        [[\c\Z]] .. pattern,
+        { 'source:k', 'fin|copy:' .. kelvin .. acute, 'FIN!tail' },
+        { 'sametail' }
+      )
+      local three = [[source:\(.*\n\n.*\)|copy:\1!]]
+      replay(three, { 'source:x', '', 'z|copy:x', 'extra', 'z!' })
+      replay(three, { 'source:x', '', 'z|copy:x', '', 'z!' }, { 'same' })
+    end
+  end)
+
+  it('preserves other paths while testing a multiline backreference', function()
+    for _, engine in ipairs({ 1, 2 }) do
+      n.api.nvim_buf_set_lines(0, 0, -1, true, { 'source:cafe', 'fin|copy:cafe', 'other?' })
+      n.command(
+        [[silent %s/\%#=]] .. engine .. [[source:\(.*\n.*\)|copy:\%(\1!\|cafe\nother?\)/ok/e]]
+      )
+      eq({ 'ok' }, n.api.nvim_buf_get_lines(0, 0, -1, true))
+    end
+  end)
+
+  it('resumes a multiline replay before uncaptured composing marks', function()
+    local acute = n.fn.nr2char(0x301)
+    for _, engine in ipairs({ 1, 2 }) do
+      local lines = { 'source:cafe', 'e|copy:cafe', 'e' .. acute .. '!' }
+      n.api.nvim_buf_set_lines(0, 0, -1, true, lines)
+      local p = [[silent %s/\%#=]] .. engine .. [[source:\(.*\n.*\)|copy:\1]]
+      n.command(p .. [[!/changed/e]])
+      eq(lines, n.api.nvim_buf_get_lines(0, 0, -1, true))
+      n.command(p .. [[\(\%C\)!/[\2]/e]])
+      eq({ '[' .. acute .. ']' }, n.api.nvim_buf_get_lines(0, 0, -1, true))
+    end
+  end)
+
   it('matches case-folded letters in and after repeats in both engines', function()
     local kelvin = '\226\132\170' -- KELVIN SIGN, which folds to "k"
     for _, engine in ipairs({ 1, 2 }) do
