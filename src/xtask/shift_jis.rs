@@ -3,7 +3,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 
-const SOURCES: [(&str, &str, &str); 2] = [
+pub const SOURCES: [(&str, &str, &str); 2] = [
     (
         "shift_jis",
         "OBSOLETE/EASTASIA/JIS/SHIFTJIS.TXT",
@@ -16,7 +16,7 @@ const SOURCES: [(&str, &str, &str); 2] = [
     ),
 ];
 
-fn extension(lead: u8) -> bool {
+pub fn extension(lead: u8) -> bool {
     matches!(lead, 0x87 | 0xed | 0xee | 0xfa..=0xfc)
 }
 
@@ -35,7 +35,7 @@ fn priority(code: u16) -> (u8, u16) {
     )
 }
 
-fn load(name: &str, text: &str) -> Result<(Table, Table), String> {
+pub fn load(name: &str, text: &str) -> Result<(Table, Table), String> {
     let mut pairs = dbcs_table::parse(name, text)?;
     let mut aliases = Table::new();
     for line in include_str!("shift_jis_overrides.txt").lines() {

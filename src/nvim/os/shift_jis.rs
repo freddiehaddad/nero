@@ -24,8 +24,10 @@ fn trail_index(byte: u8) -> Option<u8> {
     }
 }
 
-/// Returns the JIS X 0208 character at the 1-based `row` and `cell`.
-pub(super) fn jis_x0208(row: u8, cell: u8) -> Option<char> {
+/// Returns the CP932 character at the 1-based JIS `row` and `cell`, if
+/// `accept` admits the lead byte that holds them.
+#[inline(always)]
+fn cp932_char(row: u8, cell: u8, accept: impl FnOnce(u8) -> bool) -> Option<char> {
     if !(1..=94).contains(&row) || !(1..=94).contains(&cell) {
         return None;
     }
@@ -33,12 +35,23 @@ pub(super) fn jis_x0208(row: u8, cell: u8) -> Option<char> {
     // single-byte katakana leads.
     let lead = 0x81 + (row - 1) / 2;
     let lead = if lead < 0xa0 { lead } else { lead + 0x40 };
-    if extension(lead) {
+    if !accept(lead) {
         return None;
     }
     let index = 94 * usize::from((row - 1) % 2) + usize::from(cell - 1);
     let cp = NonZeroU16::new(data::PAIRS[usize::from(data::ROW[usize::from(lead)])][index])?;
     char::from_u32(u32::from(cp.get()))
+}
+
+/// Returns the JIS X 0208 character at the 1-based `row` and `cell`.
+pub(super) fn jis_x0208(row: u8, cell: u8) -> Option<char> {
+    cp932_char(row, cell, |lead| !extension(lead))
+}
+
+/// Returns the CP932 character at the 1-based `row` and `cell` of rows 89
+/// to 92, which hold NEC's selection of IBM's extensions.
+pub(super) fn nec_selected(row: u8, cell: u8) -> Option<char> {
+    cp932_char(row, cell, |lead| matches!(lead, 0xed | 0xee))
 }
 
 /// Returns the 1-based row and cell of `ch` in JIS X 0208.

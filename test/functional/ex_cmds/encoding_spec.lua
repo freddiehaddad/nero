@@ -345,6 +345,27 @@ describe("'fileencoding'", function()
     eq('\27$(Cli\27(B', n.fn.iconv(korean, 'utf-8', 'csiso2022jp2'))
   end)
 
+  it('edits CP50221 text with its Windows extensions on Windows', function()
+    if t.skip(not t.is_os('win'), 'other platforms use their system iconv mappings') then
+      return
+    end
+    local path = t.tmpname()
+    t.finally(function()
+      os.remove(path)
+    end)
+    -- JIS X 0208 with NEC row 13, JIS X 0212 with IBM's extensions, and
+    -- JIS X 0201 katakana.
+    local bytes = '\27$B2A3J-!\27(B \27$(Ds!tc\27(B \27(I6E\27(B'
+    eq(0, n.fn.writefile({ bytes, '' }, path, 'b'))
+    n.command('edit ++enc=cp50221 ' .. n.fn.fnameescape(path))
+    eq({ 'cp50221', 0 }, eval('[&l:fileencoding, &l:readonly]'))
+    eq('価格① ⅰ靍 ｶﾅ', n.api.nvim_get_current_line())
+    n.command('write')
+    eq({ bytes, '' }, n.fn.readfile(path, 'b'))
+    -- CP50222 writes katakana as JIS X 0201 Roman shifted out.
+    eq('ｶﾅ¥', n.fn.iconv('\27(J\0146E\015\\\27(B', 'iso-2022-jp-ms', 'utf-8'))
+  end)
+
   it('keeps the 8bit-/2byte- prefix unless the name is known', function()
     local expected = {
       ['8bit-latin1'] = 'latin1',

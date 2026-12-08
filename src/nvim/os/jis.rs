@@ -17,13 +17,13 @@ pub(super) enum Jis {
     X0212,
 }
 
-/// EUC-JP rows from here on hold user-defined characters, which map to
-/// consecutive private-use scalars.
-const USER_ROWS: u8 = 85;
+/// EUC-JP and CP50221 rows from here on hold user-defined characters,
+/// which map to consecutive private-use scalars.
+pub(super) const USER_ROWS: u8 = 85;
 /// Private-use scalars of the JIS X 0208 user-defined rows, then those of
 /// JIS X 0212.
-const USER_CHARS: u32 = 0xe000;
-const USER_CHARS_PER_SET: u32 = 94 * (94 - USER_ROWS as u32 + 1);
+pub(super) const USER_CHARS: u32 = 0xe000;
+pub(super) const USER_CHARS_PER_SET: u32 = 94 * (94 - USER_ROWS as u32 + 1);
 
 /// Returns the JIS X 0212 character at the 1-based `row` and `cell`.
 pub(super) fn jis_x0212(row: u8, cell: u8) -> Option<char> {

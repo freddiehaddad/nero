@@ -7,7 +7,8 @@ const SOURCE: (&str, &str) = (
     "477820bb3055bbcc90880d788cd95607d221dc94457bae249231adecf13c12e6",
 );
 
-pub fn generate(root: &Path, local: Option<&Path>) -> Result<(), String> {
+/// Reads JIS X 0212 as libiconv maps it.
+pub fn load(local: Option<&Path>) -> Result<Table, String> {
     let mut table = dbcs_table::parse(
         SOURCE.0,
         &crate::codec_source::read(SOURCE.0, SOURCE.1, local)?,
@@ -21,6 +22,11 @@ pub fn generate(root: &Path, local: Option<&Path>) -> Result<(), String> {
             return Err(format!("source disagrees with override: {line}"));
         }
     }
+    Ok(table)
+}
+
+pub fn generate(root: &Path, local: Option<&Path>) -> Result<(), String> {
+    let table = load(local)?;
     let mut rows = [[0u16; 94]; 94];
     let mut reverse = Table::new();
     for (&code, &cp) in &table {

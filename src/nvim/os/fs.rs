@@ -599,7 +599,7 @@ mod win_iconv {
     use super::*;
     use crate::os::composing::{self, Composing, Decoded};
     use crate::os::dbcs::{Dbcs, DecodeError};
-    use crate::os::iso2022_jp::{self, Iso2022Jp};
+    use crate::os::iso2022_jp::{self, Cp50221, Iso2022Jp};
     use crate::os::single_byte::{Encoded, SingleByte};
 
     const E2BIG: i32 = 7;
@@ -699,6 +699,7 @@ mod win_iconv {
         Composing(Composing),
         Dbcs(Dbcs),
         Iso2022Jp(Iso2022Jp),
+        Cp50221(Cp50221),
         CodePage(CodePage),
     }
 
@@ -716,6 +717,7 @@ mod win_iconv {
                 WinEnc::Composing($codec) => $body,
                 WinEnc::Dbcs($codec) => $body,
                 WinEnc::Iso2022Jp($codec) => $body,
+                WinEnc::Cp50221($codec) => $body,
                 WinEnc::CodePage($codec) => $body,
             }
         };
@@ -727,6 +729,7 @@ mod win_iconv {
         fn reset_sequence(self) -> &'static [u8] {
             match self {
                 Self::Iso2022Jp(codec) => codec.reset_sequence(),
+                Self::Cp50221(codec) => codec.reset_sequence(),
                 _ => &[],
             }
         }
@@ -735,6 +738,7 @@ mod win_iconv {
             match self {
                 Self::Utf16Auto(codec) => codec.0 = None,
                 Self::Iso2022Jp(codec) => codec.reset(),
+                Self::Cp50221(codec) => codec.reset(),
                 _ => {}
             }
         }
@@ -766,12 +770,12 @@ mod win_iconv {
             | "utf32be" => Some(WinEnc::Ucs4(Ucs4(ByteOrder::Big))),
             "gb18030" | "cp54936" => Some(WinEnc::CodePage(CodePage(54936))),
             "big5" | "cp950" | "950" => Some(WinEnc::CodePage(CodePage(950))),
-            "cp50221" => Some(WinEnc::CodePage(CodePage(50221))),
             _ => SingleByte::from_name(s)
                 .map(WinEnc::Single)
                 .or_else(|| Composing::from_name(s).map(WinEnc::Composing))
                 .or_else(|| Dbcs::from_name(s).map(WinEnc::Dbcs))
-                .or_else(|| Iso2022Jp::from_name(s).map(WinEnc::Iso2022Jp)),
+                .or_else(|| Iso2022Jp::from_name(s).map(WinEnc::Iso2022Jp))
+                .or_else(|| Cp50221::from_name(s).map(WinEnc::Cp50221)),
         }
     }
 
@@ -1014,19 +1018,40 @@ mod win_iconv {
         }
     }
 
-    impl Decoder for Iso2022Jp {
+    impl From<iso2022_jp::Decoded> for StepResult {
         #[inline(always)]
-        fn decode_char(&mut self, _: Option<char>, src: &[u8]) -> StepResult {
-            match self.decode(src) {
-                iso2022_jp::Decoded::Char(ch, n) => StepResult::Char(ch, n),
-                iso2022_jp::Decoded::Shift(n) => StepResult::Shift(n),
-                iso2022_jp::Decoded::Incomplete => StepResult::Incomplete,
-                iso2022_jp::Decoded::Invalid(n) => StepResult::InvalidAfter(n),
+        fn from(decoded: iso2022_jp::Decoded) -> Self {
+            match decoded {
+                iso2022_jp::Decoded::Char(ch, n) => Self::Char(ch, n),
+                iso2022_jp::Decoded::Shift(n) => Self::Shift(n),
+                iso2022_jp::Decoded::Incomplete => Self::Incomplete,
+                iso2022_jp::Decoded::Invalid(n) => Self::InvalidAfter(n),
             }
         }
     }
 
+    impl Decoder for Iso2022Jp {
+        #[inline(always)]
+        fn decode_char(&mut self, _: Option<char>, src: &[u8]) -> StepResult {
+            self.decode(src).into()
+        }
+    }
+
     impl Encoder for Iso2022Jp {
+        #[inline(always)]
+        fn encode_char(&mut self, ch: char, buf: &mut [u8; 8]) -> Option<usize> {
+            self.encode(ch, buf)
+        }
+    }
+
+    impl Decoder for Cp50221 {
+        #[inline(always)]
+        fn decode_char(&mut self, _: Option<char>, src: &[u8]) -> StepResult {
+            self.decode(src).into()
+        }
+    }
+
+    impl Encoder for Cp50221 {
         #[inline(always)]
         fn encode_char(&mut self, ch: char, buf: &mut [u8; 8]) -> Option<usize> {
             self.encode(ch, buf)
@@ -1622,6 +1647,37 @@ mod win_iconv {
             .as_bytes();
             assert_eq!(written, (0, 0, text.len(), expected.to_vec()));
             assert_eq!(end, (0, 0, vec![]));
+        }
+
+        #[test]
+        fn reads_cp50221_extensions_and_shifted_out_katakana() {
+            let cd = open(c"UTF-8", c"CP50221");
+            assert_ne!(cd, -1);
+            let x0208 = step(cd, b"\x1b$B-!-`z6u!", 16);
+            let x0212 = step(cd, b"\x1b$(Dtc", 8);
+            let empty = step(cd, b"t#", 8);
+            let shifted = step(cd, b"\x1b(J\x0e6\x0f\\", 8);
+            close(cd);
+            let text = "\u{2460}\u{301e}\u{663b}\u{e000}";
+            assert_eq!(x0208, (0, 0, 11, text.as_bytes().to_vec()));
+            assert_eq!(x0212, (0, 0, 6, "\u{974d}".as_bytes().to_vec()));
+            assert_eq!(empty, (usize::MAX, EILSEQ, 0, vec![]));
+            assert_eq!(shifted, (0, 0, 7, "\u{ff76}\u{a5}".as_bytes().to_vec()));
+        }
+
+        #[test]
+        fn writes_cp50221_extensions_in_their_sets() {
+            let cd = open(c"CP50221", c"UTF-8");
+            assert_ne!(cd, -1);
+            let text = "\u{2460}\u{301d}\u{ffe4}\u{2170}\u{974d}\u{e3ac}\u{ff76}";
+            let written = step(cd, text.as_bytes(), 32);
+            let yen = step(cd, "\u{a5}".as_bytes(), 8);
+            let end = finish_into(cd, 8);
+            close(cd);
+            let expected = b"\x1b$B-!-`||\x1b$(Ds!tcu!\x1b(I6";
+            assert_eq!(written, (0, 0, text.len(), expected.to_vec()));
+            assert_eq!(yen, (usize::MAX, EILSEQ, 0, vec![]));
+            assert_eq!(end, (0, 0, b"\x1b(B".to_vec()));
         }
     }
 }
