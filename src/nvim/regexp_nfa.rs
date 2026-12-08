@@ -2508,7 +2508,7 @@ fn has_state_with_pos(
     let has_zsub = rex.nfa_has_zsubexpr;
     for (i, thread) in l.t[..l.n as usize].iter().enumerate() {
         if !skip.contains(&i)
-            && thread.state == Some(state)
+            && thread.target == ThreadTarget::at_input(state)
             && (l.expanding == Some(i)
                 || (sub_equal(rex, &thread.subs.norm, &subs.norm)
                     && (!has_zsub || sub_equal(rex, &thread.subs.synt, &subs.synt))))
@@ -2673,7 +2673,9 @@ fn addstate_idx(
                     // When called from addstate_here() do insert before existing states.
                     let found = here.is_some_and(|listindex| {
                         let limit = (l.n as usize).min(listindex);
-                        l.t[..limit].iter().any(|t| t.state == Some(state_idx))
+                        l.t[..limit]
+                            .iter()
+                            .any(|t| t.target == ThreadTarget::at_input(state_idx))
                     });
                     if here.is_none() || found {
                         return Ok(());
@@ -2689,41 +2691,14 @@ fn addstate_idx(
                 }
             }
 
-            if l.n as usize == l.len {
-                let newlen = l.len * 3 / 2 + 50;
-                if rex
-                    .env
-                    .exceeds_maxmempattern(newlen * size_of::<NfaThread>())
-                {
-                    return Err(TooExpensive::MaxMemPattern);
-                }
-                if let Some(h) = l.expanding.take() {
-                    l.t[h].subs = *subs;
-                }
-                l.len = newlen;
-                l.t.reserve(newlen.saturating_sub(l.t.len()));
-            }
-
+            push_thread(
+                rex,
+                l,
+                ThreadTarget::at_input(state_idx),
+                subs,
+                pim.as_deref_mut(),
+            )?;
             lastlist[state_idx][ll_idx] = l.id;
-            let thread_idx = l.n as usize;
-            l.n += 1;
-            if thread_idx == l.t.len() {
-                l.t.push(NfaThread::new());
-            }
-            let thread = &mut l.t[thread_idx];
-            thread.state = Some(state_idx);
-            if let Some(ref mut pim_ref) = pim {
-                copy_pim(rex, &mut thread.pim, pim_ref);
-                l.has_pim = true;
-            } else {
-                thread.pim.result = NFA_PIM_UNUSED;
-            }
-
-            copy_sub(rex, &mut thread.subs.norm, &mut subs.norm);
-
-            if rex.nfa_has_zsubexpr {
-                copy_sub(rex, &mut thread.subs.synt, &mut subs.synt);
-            }
 
             if matches!(
                 st_c,
@@ -2749,6 +2724,48 @@ fn addstate_idx(
             Ok(())
         }
     }
+}
+
+#[inline(always)]
+fn push_thread<'a>(
+    rex: &Regexec<'_>,
+    l: &'a mut NfaList,
+    target: ThreadTarget,
+    subs: &mut Regsubs,
+    pim: Option<&mut NfaPim>,
+) -> Result<&'a mut NfaThread, TooExpensive> {
+    if l.n as usize == l.len {
+        let newlen = l.len * 3 / 2 + 50;
+        if rex
+            .env
+            .exceeds_maxmempattern(newlen * size_of::<NfaThread>())
+        {
+            return Err(TooExpensive::MaxMemPattern);
+        }
+        if let Some(h) = l.expanding.take() {
+            l.t[h].subs = *subs;
+        }
+        l.len = newlen;
+        l.t.reserve(newlen.saturating_sub(l.t.len()));
+    }
+    let idx = l.n as usize;
+    l.n += 1;
+    if idx == l.t.len() {
+        l.t.push(NfaThread::new(target));
+    }
+    let thread = &mut l.t[idx];
+    thread.target = target;
+    if let Some(pim) = pim {
+        copy_pim(rex, &mut thread.pim, pim);
+        l.has_pim = true;
+    } else {
+        thread.pim.result = NFA_PIM_UNUSED;
+    }
+    copy_sub(rex, &mut thread.subs.norm, &mut subs.norm);
+    if rex.nfa_has_zsubexpr {
+        copy_sub(rex, &mut thread.subs.synt, &mut subs.synt);
+    }
+    Ok(thread)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2968,7 +2985,7 @@ fn addstate_eps(
 
 #[inline(always)]
 fn copy_thread(rex: &Regexec<'_>, dst: &mut NfaThread, src: &mut NfaThread) {
-    dst.state = src.state;
+    dst.target = src.target;
     dst.count = src.count;
     if src.pim.result == NFA_PIM_UNUSED {
         dst.pim.result = NFA_PIM_UNUSED;
@@ -3051,7 +3068,7 @@ fn addstate_here(
             l.len = newlen;
         }
         if needed > l.t.len() {
-            l.t.resize(needed, NfaThread::new());
+            l.t.resize(needed, l.t[listidx as usize]);
         }
         l.t.copy_within(
             (listidx as usize + 1)..(l.n as usize),
@@ -3719,6 +3736,69 @@ fn nfa_regmatch(
     NFA_STATE.with(|nfa_s| nfa_regmatch_ctx(rex, nfa_s, prog, lastlist, start, submatch, m, None))
 }
 
+/// Visit the interior of a character only if a literal might advance there. A zero-width
+/// assertion can expose another state at the current position through addstate_here().
+#[inline]
+fn input_step(rex: &Regexec<'_>, prog: &NfaRegprog, list: &NfaList, curc: i32, clen: i32) -> i32 {
+    if clen <= 1 || rex.reg_icombine {
+        return clen;
+    }
+    let base_len = utf_ptr2len(rex.rest());
+    if base_len < clen
+        && list.t[..list.n as usize].iter().any(|t| {
+            if t.target.arrival != Arrival::AtInput {
+                return false;
+            }
+            match prog.state[t.target.state].c {
+                NFA_ANY
+                | NFA_START_COLL
+                | NFA_START_NEG_COLL
+                | NFA_COMPOSING
+                | NFA_SKIP
+                | NFA_NEWL
+                | NFA_IDENT..=NFA_NUPPER_IC => false,
+                c if c > 0 => char_matches(c, curc, rex.reg_ic),
+                _ => true,
+            }
+        })
+    {
+        base_len
+    } else {
+        clen
+    }
+}
+
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn queue_transition(
+    rex: &Regexec<'_>,
+    states: &[NfaState],
+    lastlist: &mut [[i32; 2]],
+    next: &mut NfaList,
+    state: usize,
+    subs: &mut Regsubs,
+    pim: Option<&mut NfaPim>,
+    off: i32,
+    count: i32,
+    after_character: bool,
+) -> Result<(), TooExpensive> {
+    if after_character {
+        let target = ThreadTarget {
+            state,
+            arrival: Arrival::AfterCharacter {
+                capture_col: rex.input_col() + off,
+            },
+        };
+        push_thread(rex, next, target, subs, pim)?.count = count;
+    } else {
+        addstate_idx(rex, states, lastlist, next, state, subs, pim, off, 0)?;
+        if count > 0 {
+            next.t[(next.n - 1) as usize].count = count;
+        }
+    }
+    Ok(())
+}
+
 /// Runs the NFA from `start` with the submatches in `m`. A match of the whole pattern is stored
 /// in `submatch`. A match of a look-around or `\@>` sub-pattern replaces `m` and stores where
 /// it ended in `m_end`.
@@ -3737,6 +3817,7 @@ fn nfa_regmatch_ctx(
         return Ok(false);
     };
     let mut flag: usize = 0;
+    let mut character_end: Option<usize> = None;
     let mut go_to_nextline = false;
     let mut loop_count: u32 = 0;
     let mut listids: Vec<i32> = Vec::new();
@@ -3821,12 +3902,16 @@ fn nfa_regmatch_ctx(
     }
 
     loop {
-        let (curc, mut clen) = match rex.rest() {
-            [] => (NUL as i32, 0),
-            [b0, after @ ..] if *b0 < 0x80 && after.first().is_none_or(|&b| b < 0x80) => {
-                (i32::from(*b0), 1)
+        let (curc, mut clen) = if let Some(end) = character_end {
+            (utf_ptr2char(rex.rest()), (end - rex.input) as i32)
+        } else {
+            match rex.rest() {
+                [] => (NUL as i32, 0),
+                [b0, after @ ..] if *b0 < 0x80 && after.first().is_none_or(|&b| b < 0x80) => {
+                    (i32::from(*b0), 1)
+                }
+                rest => (utf_ptr2char(rest), utfc_ptr2len(rest)),
             }
-            rest => (utf_ptr2char(rest), utfc_ptr2len(rest)),
         };
         if curc == NUL as i32 {
             clen = 0;
@@ -3852,6 +3937,7 @@ fn nfa_regmatch_ctx(
         if thislist.n == 0 {
             break;
         }
+        let step = input_step(rex, prog, thislist, curc, clen);
 
         let mut goto_nextchar = false;
         let mut listidx: i32 = 0;
@@ -3881,7 +3967,39 @@ fn nfa_regmatch_ctx(
                 break;
             }
             let t_idx = listidx as usize;
-            let t_state_idx = thislist.t[t_idx].state.unwrap();
+            let t_state_idx = thislist.t[t_idx].target.state;
+            // Only a step into this character can have queued a delayed successor.
+            if character_end.is_some() {
+                if let Arrival::AfterCharacter { capture_col } = thislist.t[t_idx].target.arrival {
+                    let t = &mut thislist.t[t_idx];
+                    let pim = (t.pim.result != NFA_PIM_UNUSED).then_some(&mut t.pim);
+                    let r = queue_transition(
+                        rex,
+                        &prog.state,
+                        lastlist,
+                        nextlist,
+                        t_state_idx,
+                        &mut t.subs,
+                        pim,
+                        (capture_col - rex.input_col()).max(0),
+                        t.count,
+                        step < clen,
+                    );
+                    if let Err(why) = r {
+                        rex.nfa_give_up(why);
+                        return finish_nfa_regmatch(rex, nfa_s, &mut list);
+                    }
+                    listidx += 1;
+                    continue;
+                }
+                if matches!(
+                    prog.state[t_state_idx].c,
+                    NFA_ANY | NFA_START_COLL | NFA_START_NEG_COLL | NFA_IDENT..=NFA_NUPPER_IC
+                ) {
+                    listidx += 1;
+                    continue;
+                }
+            }
             let t_st = &prog.state[t_state_idx];
 
             let mut add_state: Option<usize> = None;
@@ -4335,13 +4453,9 @@ fn nfa_regmatch_ctx(
                 }
                 NFA_MOPEN1..=NFA_MOPEN9 | NFA_ZOPEN..=NFA_ZOPEN9 | NFA_NOPEN | NFA_ZSTART => {}
                 c => {
-                    let matched = char_matches(c, curc, rex.reg_ic);
-                    if matched && !rex.reg_icombine {
-                        clen = utf_ptr2len(rex.rest());
-                    }
-                    if matched {
+                    if char_matches(c, curc, rex.reg_ic) {
                         add_state = t_st.out;
-                        add_off = clen;
+                        add_off = step;
                     }
                 }
             }
@@ -4439,22 +4553,18 @@ fn nfa_regmatch_ctx(
                         &mut listidx,
                     )
                 } else {
-                    let r = addstate_idx(
+                    queue_transition(
                         rex,
                         &prog.state,
                         lastlist,
-                        &mut *nextlist,
+                        nextlist,
                         add_state_idx,
                         &mut thislist.t[t_idx].subs,
                         pim_arg,
                         add_off,
-                        0,
-                    );
-                    if add_count > 0 && r.is_ok() {
-                        let last_idx = (nextlist.n - 1) as usize;
-                        (&mut nextlist.t)[last_idx].count = add_count;
-                    }
-                    r
+                        add_count,
+                        step < clen && add_off != step,
+                    )
                 };
                 if let Err(why) = r {
                     rex.nfa_give_up(why);
@@ -4465,7 +4575,9 @@ fn nfa_regmatch_ctx(
             listidx += 1;
         }
 
-        if !goto_nextchar
+        let inside = step < clen && nextlist.n != 0;
+        if !inside
+            && !goto_nextchar
             && rex.nfa_match == Ok(false)
             && ((toplevel
                 && rex.lnum == 0
@@ -4568,8 +4680,9 @@ fn nfa_regmatch_ctx(
             }
         }
 
+        character_end = inside.then(|| rex.input + clen as usize);
         if clen != 0 {
-            rex.advance_input(clen as usize);
+            rex.advance_input(if inside { step } else { clen } as usize);
         } else if go_to_nextline
             || (rex.reg_multi()
                 && rex

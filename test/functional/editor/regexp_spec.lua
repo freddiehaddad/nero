@@ -714,6 +714,40 @@ describe('regexp engine', function()
     end
   end)
 
+  it('keeps NFA alternatives and new searches on character boundaries', function()
+    local acute = n.fn.nr2char(0x301)
+    local e = 'e' .. acute
+    local p = [[\%#=2]]
+    for _, pat in ipairs({ [[e\|.]], [[.\|e]], [[\(e\)\|\(.\)]] }) do
+      eq({ e, 0, #e }, n.fn.matchstrpos(e .. 'x', p .. pat))
+    end
+    eq({ e .. 'x', 0, #e + 1 }, n.fn.matchstrpos(e .. 'x', p .. [[e\|[e]x]]))
+    eq('', n.fn.matchstr(e .. 'x', p .. 'e.'))
+    eq(e .. 'x', n.fn.matchstr(e .. 'x', p .. [[\Ze.]]))
+    eq({ acute, 1, #e }, n.fn.matchstrpos(e, p .. [[e\zs\%C]]))
+    eq('[' .. acute .. ']', n.fn.substitute(e .. 'x', p .. [[e\(\%C\)x]], '[\\1]', ''))
+    eq('<' .. e .. '>/<>', n.fn.substitute(e, p .. [[\(.\)\|\(e\%C\)]], '<\\1>/<\\2>', ''))
+    eq('<' .. e .. '>/<>', n.fn.substitute(e, p .. [[\(e\%C\)\|\(.\)]], '<\\1>/<\\2>', ''))
+  end)
+
+  it('leaves accented values intact when substituting a plain letter and dot', function()
+    local accented = 'id=e' .. n.fn.nr2char(0x301) .. 'x'
+    local file = n.fn.tempname()
+    t.finally(function()
+      os.remove(file)
+    end)
+    n.command('edit ' .. n.fn.fnameescape(file))
+    for _, engine in ipairs({ 1, 2 }) do
+      n.api.nvim_buf_set_lines(0, 0, -1, false, { '---', accented, 'id=ex' })
+      n.api.nvim_win_set_cursor(0, { 1, 0 })
+      local pat = [[\%#=]] .. engine .. 'e.'
+      eq({ 3, 4 }, n.fn.searchpos(pat, 'W'))
+      n.command('%s/' .. pat .. '/X/g')
+      n.command('write')
+      eq({ '---', accented, 'id=X' }, n.fn.readfile(file))
+    end
+  end)
+
   it('matches a decomposed character as one character in both engines', function()
     -- "é" written as "e" and a combining acute accent; a combining tilde.
     local e, tilde = 'e\204\129', '\204\131'

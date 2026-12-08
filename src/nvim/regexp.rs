@@ -845,9 +845,33 @@ impl Default for NfaPim {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Arrival {
+    AtInput,
+    /// Keep a whole-character transition in priority order while a sibling visits the marks.
+    AfterCharacter {
+        capture_col: i32,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct ThreadTarget {
+    pub state: usize,
+    pub arrival: Arrival,
+}
+
+impl ThreadTarget {
+    pub(super) const fn at_input(state: usize) -> Self {
+        Self {
+            state,
+            arrival: Arrival::AtInput,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct NfaThread {
-    pub state: Option<usize>,
+    pub target: ThreadTarget,
     pub count: i32,
     pub pim: NfaPim,
     pub subs: Regsubs,
@@ -855,19 +879,13 @@ pub(super) struct NfaThread {
 
 impl NfaThread {
     #[inline(always)]
-    pub(super) const fn new() -> Self {
+    pub(super) const fn new(target: ThreadTarget) -> Self {
         Self {
-            state: None,
+            target,
             count: 0,
             pim: NfaPim::new(),
             subs: Regsubs::new(),
         }
-    }
-}
-
-impl Default for NfaThread {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
