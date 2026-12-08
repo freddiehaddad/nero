@@ -682,6 +682,38 @@ describe('regexp engine', function()
     end
   end)
 
+  it('does not finish a look-around or atomic group inside an accented character', function()
+    local accented = 'xe' .. n.fn.nr2char(0x301)
+    for _, engine in ipairs({ 1, 2 }) do
+      local p = [[\%#=]] .. engine
+      eq('', n.fn.matchstr(accented, p .. [[xe\@=]]))
+      eq('x', n.fn.matchstr(accented, p .. [[xe\@!]]))
+      eq('', n.fn.matchstr(accented, p .. [[x\(e\)\@>]]))
+      eq('', n.fn.matchstr(accented, p .. [[xe\@=e\%C]]))
+      eq(accented, n.fn.matchstr(accented, p .. [[xe\@!e\%C]]))
+      eq('x', n.fn.matchstr(accented, p .. [[x\(e\%C\)\@=]]))
+      eq('x', n.fn.matchstr('xe', p .. [[xe\@=]]))
+    end
+  end)
+
+  it('does not replace text based on a partial-character look-ahead', function()
+    local accented = 'id=xe' .. n.fn.nr2char(0x301)
+    local file = n.fn.tempname()
+    t.finally(function()
+      os.remove(file)
+    end)
+    n.command('edit ' .. n.fn.fnameescape(file))
+    for _, engine in ipairs({ 1, 2 }) do
+      n.api.nvim_buf_set_lines(0, 0, -1, false, { '---', accented, 'id=xe' })
+      n.api.nvim_win_set_cursor(0, { 1, 0 })
+      local pat = [[\%#=]] .. engine .. [[xe\@=]]
+      eq({ 3, 4 }, n.fn.searchpos(pat, 'W'))
+      n.command('%s/' .. pat .. '/X/g')
+      n.command('write')
+      eq({ '---', accented, 'id=Xe' }, n.fn.readfile(file))
+    end
+  end)
+
   it('matches a decomposed character as one character in both engines', function()
     -- "é" written as "e" and a combining acute accent; a combining tilde.
     local e, tilde = 'e\204\129', '\204\131'

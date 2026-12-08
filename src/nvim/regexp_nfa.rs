@@ -3890,11 +3890,9 @@ fn nfa_regmatch_ctx(
             let mut add_off: i32 = 0;
 
             match t_st.c {
+                NFA_MATCH | NFA_END_INVISIBLE | NFA_END_INVISIBLE_NEG | NFA_END_PATTERN
+                    if !rex.reg_icombine && rex.input != 0 && utf_iscomposing_legacy(curc) => {}
                 NFA_MATCH => {
-                    if !rex.reg_icombine && rex.input != 0 && utf_iscomposing_legacy(curc) {
-                        listidx += 1;
-                        continue;
-                    }
                     rex.nfa_match = Ok(true);
                     copy_sub(rex, &mut submatch.norm, &mut thislist.t[t_idx].subs.norm);
                     if rex.nfa_has_zsubexpr {
