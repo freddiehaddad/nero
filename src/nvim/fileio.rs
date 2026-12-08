@@ -1023,6 +1023,19 @@ pub fn readfile(
                 fenc_owned = Some(next_fenc(&mut fenc_next));
             }
 
+            let mut file_lines = Vec::new();
+            let flush_file_lines =
+                |bytes: &[u8], lines: &mut Vec<std::ops::Range<usize>>, lnum: &mut Linenr| {
+                    if lines.is_empty() {
+                        return true;
+                    }
+                    let from = *lnum - lines.len() as Linenr;
+                    let added = crate::memline::ml_append_file_lines(from, bytes, lines);
+                    *lnum = from + added as Linenr;
+                    let ok = added == lines.len();
+                    lines.clear();
+                    ok
+                };
             'retry: loop {
                 if file_rewind {
                     if read_buffer {
@@ -1821,7 +1834,9 @@ pub fn readfile(
                                 if skip_count == 0 {
                                     buffer_vec[ptr_idx] = 0;
                                     let len = ((ptr_idx - line_start_idx) + 1) as Colnr;
-                                    if !ml_append(
+                                    if newfile {
+                                        file_lines.push(line_start_idx..ptr_idx + 1);
+                                    } else if !ml_append(
                                         lnum,
                                         &buffer_vec[line_start_idx..=ptr_idx],
                                         len,
@@ -1873,6 +1888,14 @@ pub fn readfile(
                                             && !read_stdin
                                             && (read_buffer || vim_lseek(fd, 0, SEEK_SET) == 0)
                                         {
+                                            if !flush_file_lines(
+                                                &buffer_vec,
+                                                &mut file_lines,
+                                                &mut lnum,
+                                            ) {
+                                                error = true;
+                                                break;
+                                            }
                                             fileformat = EOL_UNIX;
                                             if set_options {
                                                 set_fileformat(EOL_UNIX, OPT_LOCAL);
@@ -1884,7 +1907,9 @@ pub fn readfile(
                                         ff_error = EOL_DOS;
                                     }
                                 }
-                                if !ml_append(
+                                if newfile {
+                                    file_lines.push(line_start_idx..line_start_idx + len as usize);
+                                } else if !ml_append(
                                     lnum,
                                     &buffer_vec[line_start_idx..line_start_idx + len as usize],
                                     len,
@@ -1913,6 +1938,10 @@ pub fn readfile(
                             ptr_idx += 1;
                         }
                         size = -1;
+                    }
+                    if !flush_file_lines(&buffer_vec, &mut file_lines, &mut lnum) {
+                        error = true;
+                        break;
                     }
                     linerest = (ptr_idx as isize) - (line_start_idx as isize);
 

@@ -56,6 +56,36 @@ describe('fileio', function()
   end)
 
   local args = { '--clean', '--cmd', 'set nofsync directory=Xtest_startup_swapdir' }
+
+  it('keeps decoded lines and undo across first edits of a loaded file', function()
+    clear()
+    local path = 'Xtest_startup_file1'
+    local lines = {}
+    for i = 1, 1500 do
+      lines[i] = ('%04d'):format(i) .. string.rep('x', 90)
+    end
+    lines[400], lines[800], lines[1200] = '', 'a\0b', string.rep('z', 70000)
+    local file = assert(io.open(path, 'wb'))
+    file:write(table.concat(lines, '\r\n'))
+    file:close()
+    command('edit ' .. path)
+    eq('dos', n.eval('&fileformat'))
+    eq(lines, api.nvim_buf_get_lines(0, 0, -1, true))
+    for _, edit in ipairs({
+      { 399, 400, { 'replaced' } },
+      { 799, 799, { 'inserted', '' } },
+      { 1198, 1201, {} },
+    }) do
+      api.nvim_buf_set_lines(0, edit[1], edit[2], true, edit[3])
+      eq(edit[3], api.nvim_buf_get_lines(0, edit[1], edit[1] + #edit[3], true))
+      command('undo')
+      eq(lines, api.nvim_buf_get_lines(0, 0, -1, true))
+    end
+    command('setlocal nofixendofline')
+    command('write! Xtest_startup_file2')
+    eq(read_file(path), read_file('Xtest_startup_file2'))
+  end)
+
   --- Starts a new nvim session and returns an attached screen.
   local function startup()
     local argv = vim.iter({ args, '--embed' }):flatten():totable()

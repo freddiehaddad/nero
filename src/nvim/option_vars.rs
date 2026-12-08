@@ -27,10 +27,81 @@ pub(crate) fn rc_cstr_from_clean_bytes(clean: &[u8]) -> std::sync::Arc<std::ffi:
     }
 }
 
+/// A NUL-terminated line in an immutable snapshot of a packed text page.
+#[derive(Clone)]
+pub struct PackedText {
+    page: std::sync::Arc<[u8]>,
+    start: u32,
+    end: u32,
+}
+
+impl PackedText {
+    #[inline]
+    pub(crate) fn new(page: std::sync::Arc<[u8]>, start: u32, end: u32) -> Self {
+        Self { page, start, end }
+    }
+
+    #[inline(always)]
+    pub(crate) fn bytes_with_nul(&self) -> &[u8] {
+        &self.page[self.start as usize..self.end as usize]
+    }
+
+    // The accessors below stay out of line: `RcCStr` and `RcSlice` inline
+    // every arm of their accessors at each of thousands of call sites.
+
+    /// The text from byte `offset`, without its NUL.
+    #[inline(never)]
+    fn text_from(&self, offset: usize) -> &[u8] {
+        let b = self.bytes_with_nul();
+        &b[offset.min(b.len() - 1)..b.len() - 1]
+    }
+
+    /// The text from byte `offset`, with its NUL.
+    #[inline(never)]
+    fn text_with_nul_from(&self, offset: usize) -> &[u8] {
+        let b = self.bytes_with_nul();
+        &b[offset.min(b.len() - 1)..]
+    }
+
+    #[inline(never)]
+    fn cstr_from(&self, offset: usize) -> &std::ffi::CStr {
+        std::ffi::CStr::from_bytes_with_nul(self.text_with_nul_from(offset))
+            .expect("packed line is NUL terminated")
+    }
+
+    #[inline(never)]
+    fn slice_from(&self, start: u32, offset: usize) -> RcCStr {
+        let start = start
+            .saturating_add(u32::try_from(offset).unwrap_or(u32::MAX))
+            .min(self.end - self.start - 1);
+        RcCStr::Packed(self.clone(), start)
+    }
+
+    fn same_line(&self, other: &Self) -> bool {
+        self.start == other.start
+            && self.end == other.end
+            && std::sync::Arc::ptr_eq(&self.page, &other.page)
+    }
+}
+
+impl PartialEq for PackedText {
+    fn eq(&self, other: &Self) -> bool {
+        self.same_line(other) || self.bytes_with_nul() == other.bytes_with_nul()
+    }
+}
+impl Eq for PackedText {}
+
+impl std::fmt::Debug for PackedText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.bytes_with_nul().fmt(f)
+    }
+}
+
 #[derive(Clone)]
 pub enum RcCStr {
     Static(&'static std::ffi::CStr),
     Shared(std::sync::Arc<std::ffi::CStr>, usize),
+    Packed(PackedText, u32),
 }
 
 impl RcCStr {
@@ -68,9 +139,19 @@ impl RcCStr {
         }
     }
 
+    /// The page handle of a packed line, to reuse for another line of the page.
+    #[inline]
+    pub(crate) fn into_page(self) -> Option<std::sync::Arc<[u8]>> {
+        match self {
+            Self::Packed(line, _) => Some(line.page),
+            _ => None,
+        }
+    }
+
     #[inline(always)]
     pub fn slice(&self, offset: usize) -> Self {
         match self {
+            Self::Packed(line, start) => line.slice_from(*start, offset),
             Self::Static(s) => {
                 let len = s.to_bytes().len();
                 Self::Static(&s[offset.min(len)..])
@@ -85,6 +166,7 @@ impl RcCStr {
     #[inline(always)]
     pub fn as_cstr(&self) -> &std::ffi::CStr {
         match self {
+            Self::Packed(line, start) => line.cstr_from(*start as usize),
             Self::Static(s) => s,
             Self::Shared(s, 0) => s,
             Self::Shared(s, start) => {
@@ -97,6 +179,7 @@ impl RcCStr {
     #[inline(always)]
     pub fn to_bytes(&self) -> &[u8] {
         match self {
+            Self::Packed(line, start) => line.text_from(*start as usize),
             Self::Static(s) => s.to_bytes(),
             Self::Shared(s, 0) => s.to_bytes(),
             Self::Shared(s, start) => {
@@ -109,6 +192,7 @@ impl RcCStr {
     #[inline(always)]
     pub fn to_bytes_with_nul(&self) -> &[u8] {
         match self {
+            Self::Packed(line, start) => line.text_with_nul_from(*start as usize),
             Self::Static(s) => s.to_bytes_with_nul(),
             Self::Shared(s, 0) => s.to_bytes_with_nul(),
             Self::Shared(s, start) => {
@@ -126,6 +210,11 @@ impl RcCStr {
     #[inline(always)]
     pub fn to_bytes_slice(&self) -> RcSlice {
         match self {
+            Self::Packed(line, start) => RcSlice {
+                buf: RcSliceBuf::Packed(line.clone()),
+                start: *start as usize,
+                with_nul: false,
+            },
             Self::Static(s) => RcSlice {
                 buf: RcSliceBuf::Static(s),
                 start: 0,
@@ -142,6 +231,11 @@ impl RcCStr {
     #[inline(always)]
     pub fn into_bytes_slice(self) -> RcSlice {
         match self {
+            Self::Packed(line, start) => RcSlice {
+                buf: RcSliceBuf::Packed(line),
+                start: start as usize,
+                with_nul: false,
+            },
             Self::Static(s) => RcSlice {
                 buf: RcSliceBuf::Static(s),
                 start: 0,
@@ -158,6 +252,11 @@ impl RcCStr {
     #[inline(always)]
     pub fn to_bytes_with_nul_slice(&self) -> RcSlice {
         match self {
+            Self::Packed(line, start) => RcSlice {
+                buf: RcSliceBuf::Packed(line.clone()),
+                start: *start as usize,
+                with_nul: true,
+            },
             Self::Static(s) => RcSlice {
                 buf: RcSliceBuf::Static(s),
                 start: 0,
@@ -174,6 +273,11 @@ impl RcCStr {
     #[inline(always)]
     pub fn into_bytes_with_nul_slice(self) -> RcSlice {
         match self {
+            Self::Packed(line, start) => RcSlice {
+                buf: RcSliceBuf::Packed(line),
+                start: start as usize,
+                with_nul: true,
+            },
             Self::Static(s) => RcSlice {
                 buf: RcSliceBuf::Static(s),
                 start: 0,
@@ -280,6 +384,7 @@ enum RcSliceBuf {
     Null,
     Static(&'static std::ffi::CStr),
     SharedCStr(std::sync::Arc<std::ffi::CStr>),
+    Packed(PackedText),
     SharedBytes(std::rc::Rc<[u8]>),
 }
 
@@ -364,6 +469,7 @@ impl RcSlice {
     #[inline(always)]
     pub fn shares_buf(&self, other: &Self) -> bool {
         match (&self.buf, &other.buf) {
+            (RcSliceBuf::Packed(a), RcSliceBuf::Packed(b)) => a.same_line(b),
             (RcSliceBuf::Static(a), RcSliceBuf::Static(b)) => {
                 std::ptr::eq(a.as_ptr(), b.as_ptr())
                     && a.to_bytes_with_nul().len() == b.to_bytes_with_nul().len()
@@ -385,6 +491,7 @@ impl RcSlice {
     #[inline(always)]
     fn raw_buf(&self) -> &[u8] {
         match self.buf {
+            RcSliceBuf::Packed(ref s) => s.bytes_with_nul(),
             RcSliceBuf::Null => &[],
             RcSliceBuf::Static(s) => s.to_bytes_with_nul(),
             RcSliceBuf::SharedCStr(ref s) => s.to_bytes_with_nul(),
@@ -401,6 +508,7 @@ impl RcSlice {
     #[inline(always)]
     pub fn as_bytes(&self) -> &[u8] {
         match self.buf {
+            RcSliceBuf::Packed(ref s) => s.text_from(self.start),
             RcSliceBuf::Null => &[],
             RcSliceBuf::Static(s) => {
                 let b = s.to_bytes();
@@ -428,6 +536,7 @@ impl RcSlice {
     #[inline(always)]
     pub fn as_cstr(&self) -> &std::ffi::CStr {
         match self.buf {
+            RcSliceBuf::Packed(ref s) => s.cstr_from(self.start),
             RcSliceBuf::Null => c"",
             RcSliceBuf::Static(s) => {
                 let len = s.to_bytes().len();
@@ -468,6 +577,9 @@ impl RcSlice {
     #[inline]
     pub fn cstr_buf_mut(&mut self) -> &mut [u8] {
         match self.buf {
+            RcSliceBuf::Packed(ref s) => {
+                self.buf = RcSliceBuf::SharedBytes(std::rc::Rc::from(s.bytes_with_nul()))
+            }
             RcSliceBuf::Null => return &mut [],
             RcSliceBuf::Static(s) => {
                 self.buf = RcSliceBuf::SharedBytes(std::rc::Rc::from(s.to_bytes_with_nul()));
@@ -507,6 +619,9 @@ impl RcSlice {
         }
         match self.buf {
             RcSliceBuf::Null => unreachable!(),
+            RcSliceBuf::Packed(ref s) => {
+                self.buf = RcSliceBuf::SharedBytes(std::rc::Rc::from(s.bytes_with_nul()))
+            }
             RcSliceBuf::Static(s) => {
                 self.buf = RcSliceBuf::SharedBytes(std::rc::Rc::from(s.to_bytes_with_nul()));
             }

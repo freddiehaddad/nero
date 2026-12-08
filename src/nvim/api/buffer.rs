@@ -1722,6 +1722,10 @@ fn push_linestr(
     idx: i32,
     replace_nl: bool,
 ) {
+    if !lstate.is_null() {
+        push_lua_line(lstate, line.as_bytes(), idx, replace_nl);
+        return;
+    }
     if line.as_bytes().is_empty() {
         line = NvimString::new();
     } else if replace_nl && line.as_bytes().contains(&b'\n') {
@@ -1731,12 +1735,20 @@ fn push_linestr(
             }
         }
     }
-    if lstate.is_null() {
-        add_c(a, string_obj(line));
+    add_c(a, string_obj(line));
+}
+
+fn push_lua_line(lstate: *mut lua_State, line: &[u8], idx: i32, replace_nl: bool) {
+    if replace_nl && line.contains(&b'\n') {
+        let text: Vec<u8> = line
+            .iter()
+            .map(|&b| if b == b'\n' { 0 } else { b })
+            .collect();
+        lua_push_bytes(lstate, &text);
     } else {
-        lua_push_bytes(lstate, line.as_bytes());
-        crate::lua::converter::lua_rawseti_safe(lstate, -2, idx + 1);
+        lua_push_bytes(lstate, line);
     }
+    crate::lua::converter::lua_rawseti_safe(lstate, -2, idx + 1);
 }
 
 /// Collects `n` buffer lines into array `l` and/or lua_State `lstate`, optionally replacing
@@ -1764,8 +1776,15 @@ pub fn buf_collect_lines(
 ) {
     for i in 0..n {
         let lnum = start + (i as Linenr);
-        let line = crate::memline::ml_get_buf_shared(buf, lnum);
-        push_linestr(lstate, l, line.into(), start_idx + i as i32, replace_nl);
+        let idx = start_idx + i as i32;
+        if lstate.is_null() {
+            let line = crate::memline::ml_get_buf_shared(buf, lnum);
+            push_linestr(lstate, l, line.into(), idx, replace_nl);
+        } else {
+            // Lua copies the text: hold the line without taking a snapshot.
+            let line = crate::memline::ml_get_buf_held(buf, lnum);
+            push_lua_line(lstate, line.to_bytes(), idx, replace_nl);
+        }
     }
 }
 

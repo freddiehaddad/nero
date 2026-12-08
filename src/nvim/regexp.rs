@@ -4224,7 +4224,7 @@ fn dfa_lines(
         return None;
     }
     let reg_ic = nfa_reg_ic(nfa.regflags, rmp.rmm_ic);
-    let line = crate::memline::ml_get_buf(buf, lnum);
+    let line = crate::memline::ml_get_buf_held(buf, lnum);
     let text = line.to_bytes();
     if rmp.rmm_maxcol > 0 && text.len() >= rmp.rmm_maxcol as usize {
         return None;
