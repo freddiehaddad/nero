@@ -4154,7 +4154,7 @@ pub fn ml_try_mark_global_lines(
                             }
                             let line_bytes = entry.text().to_bytes();
                             let matched = if let Some(off) =
-                                crate::regexp::cstrchr_ic(line_bytes, regstart, reg_ic)
+                                crate::regexp::find_regstart(line_bytes, regstart, reg_ic)
                             {
                                 let mut mcol = off as Colnr;
                                 crate::regexp::find_match_text_in_bytes(
@@ -4347,7 +4347,7 @@ pub fn ml_try_vimgrep_lines(
                         let mut col: Colnr = 0;
                         loop {
                             let start_off = (col as usize).min(line_bytes.len());
-                            let Some(off) = crate::regexp::cstrchr_ic(
+                            let Some(off) = crate::regexp::find_regstart(
                                 &line_bytes[start_off..],
                                 regstart,
                                 reg_ic,

@@ -3553,7 +3553,7 @@ fn failure_chance(states: &[NfaState], state: Option<usize>, depth: i32) -> i32 
 }
 
 fn skip_to_start(rex: &Regexec<'_>, c: i32, colp: &mut Colnr) -> bool {
-    let Some(off) = rex.cstrchr(rex.line_from(*colp as usize), c) else {
+    let Some(off) = find_regstart(rex.line_from(*colp as usize), c, rex.reg_ic) else {
         return false;
     };
     *colp += off as Colnr;
@@ -3600,19 +3600,13 @@ pub(crate) fn find_match_text_in_bytes(
                 s2_off += c2_len;
             }
         }
-        if matched {
-            let next_c = line_bytes
-                .get(s2_off..)
-                .filter(|s| !s.is_empty())
-                .map_or(0, crate::mbyte::utf_slice2char);
-            if !utf_iscomposing_legacy(next_c) {
-                return Some(s2_off as Colnr);
-            }
+        if matched && at_literal_end(&line_bytes[cur_off..], s2_off - cur_off) {
+            return Some(s2_off as Colnr);
         }
 
-        *col += regstart_len2 as Colnr;
+        *col += crate::mbyte::utfc_slice2len(&line_bytes[cur_off..]) as Colnr;
         let next_off = (*col as usize).min(line_bytes.len());
-        let off = crate::regexp::cstrchr_ic(&line_bytes[next_off..], regstart, reg_ic)?;
+        let off = find_regstart(&line_bytes[next_off..], regstart, reg_ic)?;
         *col += off as Colnr;
     }
 }
@@ -5030,7 +5024,7 @@ pub(crate) fn nfa_match_line_slice(
 
     if prog.regstart != NUL as i32 {
         let start_off = (col as usize).min(line.len());
-        let Some(off) = crate::regexp::cstrchr_ic(&line[start_off..], prog.regstart, reg_ic) else {
+        let Some(off) = find_regstart(&line[start_off..], prog.regstart, reg_ic) else {
             return Ok(None);
         };
         col += off as Colnr;

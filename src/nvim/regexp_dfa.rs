@@ -495,7 +495,7 @@ impl Dfa {
                 // No threads: like the NFA engine, skip to a character the match can start
                 // with.
                 if self.regstart != NUL as i32 {
-                    let Some(off) = cstrchr_ic(&text[p..], self.regstart, reg_ic) else {
+                    let Some(off) = find_regstart(&text[p..], self.regstart, reg_ic) else {
                         break;
                     };
                     if off > 0 {

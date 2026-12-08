@@ -17,8 +17,8 @@ use crate::keycodes::{BS, CAR, ESC, K_SPECIAL, NL, NUL, TAB};
 use crate::mark::mark_get;
 use crate::mbyte::{
     CaseMap, GraphemeState, mb_get_class_tab, mb_ptr2char_adv, mb_tolower, mb_toupper,
-    utf_char2bytes, utf_char2len, utf_composinglike, utf_fold, utf_iscomposing_legacy,
-    utf_ptr2char, utf_ptr2len, utf_slice2legal_char, utf_strnicmp, utfc_ptr2len,
+    utf_char2bytes, utf_char2len, utf_fold, utf_iscomposing_legacy, utf_ptr2char, utf_ptr2len,
+    utf_slice2legal_char, utf_strnicmp, utfc_ptr2len,
 };
 use crate::memline::ml_get_buf_len;
 use crate::message::{emsg, iemsg, internal_error, msg_puts, semsg, verbose_enter, verbose_leave};
@@ -3047,8 +3047,35 @@ impl Regexec<'_> {
     }
 }
 
+/// A literal cannot finish before a legacy composing mark, even after a control
+/// character which has a grapheme break before that mark.
+#[inline]
+fn at_literal_end(text: &[u8], end: usize) -> bool {
+    let Some(rest) = text.get(end..) else {
+        return false;
+    };
+    rest.first().is_none_or(u8::is_ascii)
+        || (!utf_iscomposing_legacy(crate::mbyte::utf_slice2char(rest))
+            && crate::mbyte::utf_head_off_slice(text, end) == 0)
+}
+
+/// A byte hit is only a possible match start. An interior hit excludes its entire
+/// character, not the next character (which may start with the same codepoint).
+#[inline]
+pub(crate) fn find_regstart(mut text: &[u8], c: i32, reg_ic: bool) -> Option<usize> {
+    let len = text.len();
+    loop {
+        let at = cstrchr_ic(text, c, reg_ic)?;
+        let next = crate::mbyte::ceil_cluster_boundary(text, at);
+        if next == at {
+            return Some(len - text.len() + at);
+        }
+        text = &text[next..];
+    }
+}
+
 #[inline(always)]
-pub(crate) fn cstrchr_ic(s_bytes: &[u8], c: i32, reg_ic: bool) -> Option<usize> {
+fn cstrchr_ic(s_bytes: &[u8], c: i32, reg_ic: bool) -> Option<usize> {
     if !reg_ic {
         return crate::strings::vim_strchr_pos(s_bytes, c);
     }
@@ -3988,7 +4015,7 @@ fn dfa_regmatch(rmp: &mut Regmatch, line: &[u8], col: Colnr) -> Option<i32> {
             return Some(0);
         }
         if nfa.regstart != NUL as i32 {
-            match cstrchr_ic(&line[col..], nfa.regstart, reg_ic) {
+            match find_regstart(&line[col..], nfa.regstart, reg_ic) {
                 Some(off) => col += off,
                 None => return Some(0),
             }
@@ -4106,7 +4133,7 @@ fn exec_regmmatch_multi(
                     let reg_icombine = (nfa.regflags & RF_ICOMBINE) != 0;
                     let pre = crate::memline::with_ml_buf_line(buf, lnum, |line_bytes| {
                         let start_off = (col as usize).min(line_bytes.len());
-                        let off = cstrchr_ic(&line_bytes[start_off..], nfa.regstart, reg_ic)?;
+                        let off = find_regstart(&line_bytes[start_off..], nfa.regstart, reg_ic)?;
                         let mut mcol = col + off as Colnr;
                         if let Some(ref mt) = nfa.match_text
                             && !mt.as_bytes().is_empty()
@@ -4204,7 +4231,7 @@ fn dfa_lines(
     }
     let mut start = usize::try_from(col).ok().filter(|&c| c <= text.len())?;
     if nfa.regstart != NUL as i32 {
-        match cstrchr_ic(&text[start..], nfa.regstart, reg_ic) {
+        match find_regstart(&text[start..], nfa.regstart, reg_ic) {
             Some(off) => start += off,
             None => return Some(None),
         }
@@ -4488,6 +4515,30 @@ impl RegexpState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn regstart_preserves_flag_parity_far_from_ascii() {
+        let a = '\u{1f1e6}';
+        let b = '\u{1f1e7}';
+        for n in [1, 2, 15, 16, 17, 32, 33] {
+            let prefix = format!(" {}\u{301}", a.to_string().repeat(n));
+            let text = format!("{prefix}{b} {b}");
+            // A mark breaks the run of adjacent indicators before the first B.
+            assert_eq!(
+                find_regstart(text.as_bytes(), b as i32, false),
+                Some(prefix.len())
+            );
+
+            let prefix = format!(" {}", a.to_string().repeat(n));
+            let text = format!("{prefix}{b} {b}");
+            let at = if n % 2 == 0 {
+                prefix.len()
+            } else {
+                text.len() - b.len_utf8()
+            };
+            assert_eq!(find_regstart(text.as_bytes(), b as i32, false), Some(at));
+        }
+    }
 
     #[test]
     fn magic_helpers_round_trip() {

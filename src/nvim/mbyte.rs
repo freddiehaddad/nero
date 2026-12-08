@@ -2975,6 +2975,27 @@ pub fn utf_head_off(base: &[u8], idx: usize) -> i32 {
     utf_head_off_slice(base, idx)
 }
 
+/// Rounds a candidate byte offset up to a character boundary in this subject.
+pub(crate) fn ceil_cluster_boundary(text: &[u8], at: usize) -> usize {
+    let (prefix, rest) = text.split_at(at);
+    if prefix.is_empty() || rest.first().is_none_or(u8::is_ascii) {
+        return at;
+    }
+
+    // An ASCII byte is a known head. Probe only a cache line for one:
+    // on long non-ASCII lines, seek by grapheme context, not line length.
+    let from = at.saturating_sub(64);
+    let mut pos = match prefix[from..].iter().rposition(u8::is_ascii) {
+        Some(i) => from + i,
+        None if from == 0 => 0,
+        None => at - utf_head_off_slice(text, at) as usize,
+    };
+    while pos < at {
+        pos += utfc_slice2len(&text[pos..]).max(1);
+    }
+    pos
+}
+
 pub fn utf_cluster_info_impl<'a>(base: StrCharInfo<'a>, max_len: &mut i32) -> ClusterInfo<'a> {
     let (mut cells, first_compose, mut prev_bc, mut prev_icb) = if base.chr.value < 0 {
         (4, false, UTF8PROC_BOUNDCLASS_OTHER, 0)

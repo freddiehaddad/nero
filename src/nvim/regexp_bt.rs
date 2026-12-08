@@ -3428,6 +3428,7 @@ fn regmatch_inner(
         let mut status: RegAction;
         let mut tm_count: i32 = 0;
         let mut break_tick: u32 = 0;
+        let start = rex.input;
 
         regstack.clear();
 
@@ -3838,8 +3839,7 @@ fn regmatch_inner(
                                 if status != RegAction::NoMatch
                                     && {
                                         let rest = rex.rest();
-                                        let after = rest.get(len as usize..).unwrap_or(&[]);
-                                        utf_composinglike(rest, after, None)
+                                        crate::mbyte::utf_head_off_slice(rest, len as usize) != 0
                                     }
                                     && op_fn(prog, next) != RE_COMPOSING
                                 {
@@ -4131,11 +4131,17 @@ fn regmatch_inner(
                             // As in the NFA engine, the match does not end inside a character,
                             // before a composing character, unless "\Z" ignores them or the
                             // match ends at the start of a line.
+                            // Earlier matches on this line are not part of this grapheme scan.
+                            let from = if rex.lnum == 0 && start <= rex.input {
+                                start
+                            } else {
+                                0
+                            };
                             status = if is_pattern_end(prog, scan_idx)
                                 && !rex.reg_icombine
                                 && rex.input != 0
                                 && rex.input_byte() >= 0x80
-                                && utf_iscomposing_legacy(utf_ptr2char(rex.rest()))
+                                && !at_literal_end(rex.line_from(from), rex.input - from)
                             {
                                 RegAction::NoMatch
                             } else {
@@ -4581,7 +4587,8 @@ pub(super) fn bt_regexec_both(
         while !rex.got_int() {
             if prog.regstart != NUL as i32 {
                 // Skip to the character the match must start with.
-                let Some(found_off) = rex.cstrchr(rex.line_from(col as usize), prog.regstart)
+                let Some(found_off) =
+                    find_regstart(rex.line_from(col as usize), prog.regstart, rex.reg_ic)
                 else {
                     retval = 0;
                     break;

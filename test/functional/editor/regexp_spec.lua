@@ -611,6 +611,87 @@ describe('regexp engine', function()
     end
   end)
 
+  it('does not start a literal search inside a joined character', function()
+    local join = n.fn.nr2char(0x200d)
+    local pair = '👩' .. join .. '👧'
+    local family = '👨' .. join .. pair
+    local a, b, c = n.fn.nr2char(0x1f1e6), n.fn.nr2char(0x1f1e7), n.fn.nr2char(0x1f1e8)
+    local file = n.fn.tempname()
+    t.finally(function()
+      os.remove(file)
+    end)
+    n.command('edit ' .. n.fn.fnameescape(file))
+    for _, engine in ipairs({ 1, 2 }) do
+      local p = [[\%#=]] .. engine
+      for _, row in ipairs({ { family, pair }, { family, '👧' }, { a .. b .. c .. a, b .. c } }) do
+        local whole, target = unpack(row)
+        local line = whole .. ' ' .. target
+        for _, suffix in ipairs({ '', [[\+]] }) do
+          local pat = p .. target .. suffix
+          n.api.nvim_buf_set_lines(0, 0, -1, false, { whole, line })
+          n.command('silent %s/' .. pat .. '/YES/ge')
+          n.command('write')
+          eq({ whole, whole .. ' YES' }, n.fn.readfile(file))
+          eq({ target, #whole + 1, #line }, n.fn.matchstrpos(line, pat))
+        end
+      end
+      -- An explicitly supplied byte start can select the suffix as its own search subject.
+      eq({ pair, 7, #family }, n.fn.matchstrpos(family, p .. pair, 7))
+    end
+  end)
+
+  it('does not end a literal search in the middle of a family or flag', function()
+    local join = n.fn.nr2char(0x200d)
+    local a, b = n.fn.nr2char(0x1f1e6), n.fn.nr2char(0x1f1e7)
+    local file = n.fn.tempname()
+    t.finally(function()
+      os.remove(file)
+    end)
+    n.command('edit ' .. n.fn.fnameescape(file))
+    for _, engine in ipairs({ 1, 2 }) do
+      for _, row in ipairs({ { '👩', '👩' .. join .. '👧' }, { a, a .. b } }) do
+        local target, whole = unpack(row)
+        local pat = [[\%#=]] .. engine .. 'x' .. target
+        n.api.nvim_buf_set_lines(0, 0, -1, false, { 'x' .. whole .. ' x' .. target })
+        n.command('silent %s/' .. pat .. '/YES/ge')
+        n.command('write')
+        eq({ 'x' .. whole .. ' YES' }, n.fn.readfile(file))
+      end
+    end
+  end)
+
+  it('keeps the explicit composing atom after a control character', function()
+    local mark = n.fn.nr2char(0x301)
+    local text = 'x\t' .. mark .. '!'
+    for _, engine in ipairs({ 1, 2 }) do
+      local p = [[\%#=]] .. engine
+      eq('', n.fn.matchstr(text, p .. 'x\t'))
+      eq({ '\t' .. mark, 1, 4 }, n.fn.matchstrpos(text, p .. '\t' .. [[\%C]]))
+    end
+  end)
+
+  it('uses the same literal boundaries in parallel global and vimgrep', function()
+    eq(
+      { 1, { { 9000, 3 } } },
+      n.exec_lua(function()
+        local lines = vim.fn['repeat']({ 'filler' }, 9000)
+        lines[1] = '👩' .. vim.fn.nr2char(0x200d) .. '👧!'
+        lines[9000] = 'x 👧!'
+        vim.api.nvim_buf_set_lines(0, 0, -1, false, lines)
+        vim.api.nvim_buf_set_name(0, 'Xregexp_literal_boundary')
+        vim.g.n = 0
+        vim.cmd([[silent g/\%#=2👧!/let g:n += 1]])
+        vim.cmd([[silent vimgrep /\%#=2👧!/j %]])
+        return {
+          vim.g.n,
+          vim.tbl_map(function(e)
+            return { e.lnum, e.col }
+          end, vim.fn.getqflist()),
+        }
+      end)
+    )
+  end)
+
   it('repeats a joined literal without cutting another character in two', function()
     local join, acute, tilde = n.fn.nr2char(0x200d), n.fn.nr2char(0x301), n.fn.nr2char(0x303)
     local short = '👩' .. join .. '👧'
