@@ -226,7 +226,6 @@ const E_VARIABLE_NESTED_TOO_DEEP_FOR_MAKING_COPY: &CStr =
 const E_EXPRESSION_TOO_RECURSIVE_STR: &CStr = c"E1169: Expression too recursive: %s";
 const E_DOT_CAN_ONLY_BE_USED_ON_DICTIONARY_STR: &CStr =
     c"E1203: Dot can only be used on a dictionary: %s";
-const E_EMPTY_FUNCTION_NAME: &CStr = c"E1192: Empty function name";
 const E_CANNOT_USE_PARTIAL_HERE: &CStr = c"E1265: Cannot use a partial here";
 const NAMESPACE_CHAR: &CStr = c"abglstvw";
 

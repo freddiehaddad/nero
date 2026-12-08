@@ -8,8 +8,8 @@ use crate::cursor::{Colnr, Linenr, Lpos, lt};
 use crate::errors::*;
 use crate::eval::eval_to_string;
 use crate::eval::typval::{
-    TvList, TypVal, VarType, tv_clear, tv_list_alloc, tv_list_alloc_static, tv_list_free_contents,
-    tv_list_init_static10, tv_set_string, unref_var_list,
+    TvList, TvValue, TypVal, VarType, tv_clear, tv_list_alloc, tv_list_alloc_static,
+    tv_list_free_contents, tv_list_init_static10, tv_set_string, unref_var_list,
 };
 use crate::eval::userfunc::{Funcexe, UserFunc};
 use crate::globals::*;
@@ -3254,7 +3254,12 @@ fn vim_regsub_both(
                 fe_basetv: None,
                 fe_found_var: false,
             };
-            if expr.var_type() == VarType::VarFunc {
+            if matches!(&expr.value, TvValue::Func(None))
+                || matches!(&expr.value, TvValue::Partial(partial) if partial.is_null())
+            {
+                emsg(tr(E_EMPTY_FUNCTION_NAME));
+                rettv.value = TvValue::Unknown;
+            } else if expr.var_type() == VarType::VarFunc {
                 let s_bytes = expr.value.string_bytes();
                 call_func(s_bytes, -1, &mut rettv, 1, &mut argv, &mut funcexe);
             } else if expr.var_type() == VarType::VarPartial {
@@ -4488,6 +4493,34 @@ mod tests {
         assert_eq!(rm.match_start(), 2);
         assert_eq!(rm.match_end(), 5);
         assert!(!vim_regexec(&mut rm, &line_buf[..4], 0));
+        rm.free_prog();
+    }
+
+    #[test]
+    fn substitute_rejects_null_function_values() {
+        use crate::eval::typval::{PartialId, TvValue};
+        use crate::eval::vars::{VV_ERRMSG, get_vim_var_str, set_vim_var_string};
+
+        let _editor = crate::main_init::test_editor();
+        let _silent = ScopedCellDeltaGuard::new(&msg_state().emsg_silent, 1);
+        let mut rm = Regmatch::new();
+        rm.set_prog(vim_regcomp(b"a", RE_MAGIC + RE_STRING));
+        assert!(vim_regexec(&mut rm, b"a", 0));
+
+        for value in [TvValue::NULL_FUNC, TvValue::Partial(PartialId::NULL)] {
+            let expr = TypVal {
+                value,
+                ..TypVal::new()
+            };
+            set_vim_var_string(VV_ERRMSG, Some(c""), -1);
+            let mut out = Vec::new();
+            assert!(vim_regsub(&rm, b"a", b"", Some(&expr), 0, &mut out));
+            assert!(out.is_empty());
+            assert_eq!(get_vim_var_str(VV_ERRMSG), c"E1192: Empty function name");
+            assert_eq!(RE_STATE.with(|s| s.regsub_nesting.get()), 0);
+            assert!(RE_STATE.with(|s| s.rsm.get()).is_none());
+            msg_state().did_emsg.set(0);
+        }
         rm.free_prog();
     }
 
