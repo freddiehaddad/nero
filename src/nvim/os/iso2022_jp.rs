@@ -12,7 +12,7 @@ use super::dbcs::{DecodeError, Encoded};
 use super::jis::{USER_CHARS, USER_CHARS_PER_SET, USER_ROWS, jis_x0212, jis_x0212_position};
 use super::korean::Korean;
 use super::shift_jis::{jis_x0208, jis_x0208_position, nec_selected};
-use super::single_byte::{self, SingleByte};
+use super::single_byte::SingleByte;
 use std::num::NonZeroU16;
 
 const ESC: u8 = 0x1b;
@@ -182,7 +182,7 @@ impl G2 {
 
     fn encode(self, ch: char) -> Option<u8> {
         match self.set().encode(ch)? {
-            single_byte::Encoded::Byte(byte @ 0x80..) => Some(byte - 0x80),
+            byte @ 0x80.. => Some(byte - 0x80),
             _ => None,
         }
     }

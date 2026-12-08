@@ -84,7 +84,6 @@ pub(super) enum Encoded {
     Byte(u8),
     Pair([u8; 2]),
     Triple([u8; 3]),
-    IgnoredTag,
 }
 
 impl Encoded {
@@ -102,7 +101,6 @@ impl Encoded {
                 out[..3].copy_from_slice(&triple);
                 3
             }
-            Self::IgnoredTag => 0,
         }
     }
 }

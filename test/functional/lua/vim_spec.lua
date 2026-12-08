@@ -2780,6 +2780,23 @@ describe('lua stdlib', function()
       eq({ '+AKM-', '+AKM-' }, encoded)
     end)
 
+    it('replaces characters that UCS-2 cannot hold as libiconv does on Windows', function()
+      if t.skip(not t.is_os('win'), 'other platforms use their system iconv') then
+        return
+      end
+      -- U+1F600 becomes U+FFFD, and the language tag U+E0041 is dropped.
+      eq(
+        { '\0A\255\253\0B', 'A\0\253\255B\0', '\0A\0B' },
+        exec_lua(function()
+          return {
+            vim.iconv('A\240\159\152\128B', 'utf-8', 'ucs-2'),
+            vim.iconv('A\240\159\152\128B', 'utf-8', 'ucs-2le'),
+            vim.iconv('A\243\160\129\129B', 'utf-8', 'ucs-2'),
+          }
+        end)
+      )
+    end)
+
     it('can convert strings', function()
       eq(
         'hello',

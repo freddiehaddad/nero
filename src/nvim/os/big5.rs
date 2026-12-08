@@ -96,9 +96,6 @@ impl Big5 {
         if ch.is_ascii() {
             return Some(Encoded::Byte(ch as u8));
         }
-        if ('\u{e0000}'..='\u{e007f}').contains(&ch) {
-            return Some(Encoded::IgnoredTag);
-        }
         if self == Self::Cp950
             && let Some(pair) = user_pair(ch)
         {

@@ -35,7 +35,6 @@ pub(super) enum Decoded {
 pub(super) enum Encoded {
     Byte(u8),
     Sequence(&'static [u8]),
-    IgnoredTag,
 }
 
 impl Composing {
@@ -83,9 +82,6 @@ impl Composing {
             && t.decode[usize::from(b)] == Some(ch)
         {
             return Some(Encoded::Byte(b));
-        }
-        if ('\u{e0000}'..='\u{e007f}').contains(&ch) {
-            return Some(Encoded::IgnoredTag);
         }
         if let Ok(i) = t.encode.binary_search_by_key(&ch, |&(c, _)| c) {
             return Some(Encoded::Byte(t.encode[i].1));

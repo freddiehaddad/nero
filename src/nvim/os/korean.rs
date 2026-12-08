@@ -96,9 +96,6 @@ impl Korean {
         if ch.is_ascii() && self != Self::KsX1001 {
             return Some(Encoded::Byte(ch as u8));
         }
-        if ('\u{e0000}'..='\u{e007f}').contains(&ch) {
-            return Some(Encoded::IgnoredTag);
-        }
         let cp = u16::try_from(u32::from(ch)).ok()?;
         if self == Self::Cp949 {
             if (0xe000..=0xe0bb).contains(&cp) {

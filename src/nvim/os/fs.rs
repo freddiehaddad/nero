@@ -601,7 +601,7 @@ mod win_iconv {
     use crate::os::dbcs::{Dbcs, DecodeError};
     use crate::os::gb18030::Gb18030;
     use crate::os::iso2022_jp::{self, Cp50221, Iso2022Jp};
-    use crate::os::single_byte::{Encoded, SingleByte};
+    use crate::os::single_byte::SingleByte;
 
     const E2BIG: i32 = 7;
     const EINVAL: i32 = 22;
@@ -719,8 +719,18 @@ mod win_iconv {
     struct WinIconvDesc {
         from: WinEnc,
         to: WinEnc,
+        state: LoopState,
+    }
+
+    /// What the conversion loop keeps besides the codec states.
+    #[derive(Default)]
+    struct LoopState {
         /// A decoded character waiting for a combining mark.
         held: Option<char>,
+        /// How many characters the current call replaced. The loop counts
+        /// here instead of returning the count: a 16-byte result is returned
+        /// through memory on Windows, which would cost the loops a register.
+        replaced: usize,
     }
 
     fn parse_win_enc(name: &str) -> Option<WinEnc> {
@@ -933,13 +943,8 @@ mod win_iconv {
     impl Encoder for SingleByte {
         #[inline(always)]
         fn encode_char(&mut self, ch: char, buf: &mut [u8; 8]) -> Option<usize> {
-            match self.encode(ch)? {
-                Encoded::Byte(b) => {
-                    buf[0] = b;
-                    Some(1)
-                }
-                Encoded::IgnoredTag => Some(0),
-            }
+            buf[0] = self.encode(ch)?;
+            Some(1)
         }
     }
 
@@ -966,7 +971,6 @@ mod win_iconv {
                     buf[..bytes.len()].copy_from_slice(bytes);
                     Some(bytes.len())
                 }
-                composing::Encoded::IgnoredTag => Some(0),
             }
         }
     }
@@ -1077,24 +1081,60 @@ mod win_iconv {
         let boxed = Box::new(WinIconvDesc {
             from,
             to,
-            held: None,
+            state: LoopState::default(),
         });
         Box::into_raw(boxed) as iconv_t
     }
 
-    /// Writes `ch` in the target encoding. The target keeps its state if `ch`
-    /// cannot be written.
+    /// Writes `ch` in the target encoding. As in libiconv, a tag character
+    /// that the target cannot write is dropped, and any other is replaced by
+    /// U+FFFD, if the target can write that, and counted in `replaced`. The
+    /// target keeps its state if nothing is written.
     #[inline(always)]
-    fn emit<E: Encoder>(to: &mut E, ch: char, outbuf: &mut &mut [u8]) -> Result<(), i32> {
+    fn emit<E: Encoder>(
+        to: &mut E,
+        ch: char,
+        outbuf: &mut &mut [u8],
+        replaced: &mut usize,
+    ) -> Result<(), i32> {
         let mut next = *to;
         let mut encoded = [0u8; 8];
-        let len = next.encode_char(ch, &mut encoded).ok_or(EILSEQ)?;
-        if len > outbuf.len() {
+        match next.encode_char(ch, &mut encoded) {
+            Some(len) => {
+                write(outbuf, &encoded[..len])?;
+                *to = next;
+                Ok(())
+            }
+            None if ('\u{e0000}'..='\u{e007f}').contains(&ch) => Ok(()),
+            None => emit_replacement(to, outbuf, replaced),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn emit_replacement<E: Encoder>(
+        to: &mut E,
+        outbuf: &mut &mut [u8],
+        replaced: &mut usize,
+    ) -> Result<(), i32> {
+        let mut next = *to;
+        let mut encoded = [0u8; 8];
+        let len = next
+            .encode_char(char::REPLACEMENT_CHARACTER, &mut encoded)
+            .ok_or(EILSEQ)?;
+        write(outbuf, &encoded[..len])?;
+        *to = next;
+        *replaced += 1;
+        Ok(())
+    }
+
+    #[inline(always)]
+    fn write(outbuf: &mut &mut [u8], bytes: &[u8]) -> Result<(), i32> {
+        if bytes.len() > outbuf.len() {
             return Err(E2BIG);
         }
-        outbuf[..len].copy_from_slice(&encoded[..len]);
-        *outbuf = &mut std::mem::take(outbuf)[len..];
-        *to = next;
+        outbuf[..bytes.len()].copy_from_slice(bytes);
+        *outbuf = &mut std::mem::take(outbuf)[bytes.len()..];
         Ok(())
     }
 
@@ -1103,32 +1143,32 @@ mod win_iconv {
     fn run<D: Decoder, E: Encoder>(
         from: &mut D,
         to: &mut E,
-        held: &mut Option<char>,
+        state: &mut LoopState,
         inbuf: &mut &[u8],
         outbuf: &mut &mut [u8],
     ) -> Result<(), i32> {
         while !inbuf.is_empty() {
             let before = *from;
-            match from.decode_char(*held, inbuf) {
+            match from.decode_char(state.held, inbuf) {
                 StepResult::Shift(consumed) => *inbuf = &inbuf[consumed..],
                 StepResult::Held(ch, consumed) => {
-                    *held = Some(ch);
+                    state.held = Some(ch);
                     *inbuf = &inbuf[consumed..];
                 }
                 StepResult::Char(ch, consumed) => {
                     let emitted = if outbuf.is_empty() {
                         Err(E2BIG)
                     } else {
-                        emit(to, ch, outbuf)
+                        emit(to, ch, outbuf, &mut state.replaced)
                     };
                     if let Err(errno) = emitted {
-                        // Read the character again, with any escape sequences
-                        // before it.
+                        // Read the character again, with any escape
+                        // sequences before it.
                         *from = before;
                         return Err(errno);
                     }
                     *inbuf = &inbuf[consumed..];
-                    *held = None;
+                    state.held = None;
                 }
                 StepResult::Incomplete => return Err(EINVAL),
                 StepResult::Invalid => return Err(EILSEQ),
@@ -1144,23 +1184,22 @@ mod win_iconv {
     /// Emits the held character, if any, and returns to the initial state.
     /// As in libiconv, a character that cannot be emitted stays held.
     fn finish(desc: &mut WinIconvDesc, outbuf: &mut &mut [u8]) -> usize {
-        if let Some(ch) = desc.held {
-            if let Err(errno) = emit(&mut desc.to, ch, outbuf) {
+        let state = &mut desc.state;
+        state.replaced = 0;
+        if let Some(ch) = state.held {
+            if let Err(errno) = emit(&mut desc.to, ch, outbuf, &mut state.replaced) {
                 os_set_errno(errno);
                 return usize::MAX;
             }
-            desc.held = None;
+            state.held = None;
         }
-        let reset = desc.to.reset_sequence();
-        if reset.len() > outbuf.len() {
-            os_set_errno(E2BIG);
+        if let Err(errno) = write(outbuf, desc.to.reset_sequence()) {
+            os_set_errno(errno);
             return usize::MAX;
         }
-        outbuf[..reset.len()].copy_from_slice(reset);
-        *outbuf = &mut std::mem::take(outbuf)[reset.len()..];
         desc.from.reset();
         desc.to.reset();
-        0
+        desc.state.replaced
     }
 
     pub fn convert(cd: iconv_t, inbuf: Option<&mut &[u8]>, outbuf: &mut &mut [u8]) -> usize {
@@ -1172,20 +1211,21 @@ mod win_iconv {
         let Some(inbuf) = inbuf else {
             return finish(desc, outbuf);
         };
-        let WinIconvDesc { from, to, held } = desc;
+        let WinIconvDesc { from, to, state } = desc;
+        state.replaced = 0;
         // Files are converted between their encoding and UTF-8, the only
         // 'encoding'. Each such pair runs a copy of the loop compiled for its
         // codecs, so code for other encodings cannot change how it is
         // optimized. Other pairs, which only iconv() converts, share a loop.
         let converted = match (from, to) {
             (from, WinEnc::Utf8(to)) => {
-                with_codec!(from, |from| run(from, to, held, inbuf, outbuf))
+                with_codec!(from, |from| run(from, to, state, inbuf, outbuf))
             }
-            (WinEnc::Utf8(from), to) => with_codec!(to, |to| run(from, to, held, inbuf, outbuf)),
-            (from, to) => run(from, to, held, inbuf, outbuf),
+            (WinEnc::Utf8(from), to) => with_codec!(to, |to| run(from, to, state, inbuf, outbuf)),
+            (from, to) => run(from, to, state, inbuf, outbuf),
         };
         match converted {
-            Ok(()) => 0,
+            Ok(()) => state.replaced,
             Err(errno) => {
                 os_set_errno(errno);
                 usize::MAX
@@ -1245,6 +1285,21 @@ mod win_iconv {
             assert_eq!(unmapped, (usize::MAX, EILSEQ, 0));
             assert_eq!(invalid, (usize::MAX, EILSEQ, 0));
             assert_eq!(incomplete, (usize::MAX, EINVAL, 0));
+        }
+
+        #[test]
+        fn replaces_characters_the_target_cannot_write_as_libiconv_does() {
+            let cd = open(c"UCS-2BE", c"UTF-8");
+            assert_ne!(cd, -1);
+            let text = "A\u{10000}\u{e0041}B\u{1f642}";
+            let replaced = step(cd, text.as_bytes(), 16);
+            let no_room = step(cd, "\u{10000}".as_bytes(), 1);
+            close(cd);
+            assert_eq!(
+                replaced,
+                (2, 0, text.len(), b"\0A\xff\xfd\0B\xff\xfd".to_vec())
+            );
+            assert_eq!(no_room, (usize::MAX, E2BIG, 0, vec![]));
         }
 
         #[test]

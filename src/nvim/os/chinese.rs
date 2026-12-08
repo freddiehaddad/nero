@@ -127,9 +127,6 @@ impl Chinese {
         if ch.is_ascii() && self != Self::Gb2312 {
             return Some(Encoded::Byte(ch as u8));
         }
-        if ('\u{e0000}'..='\u{e007f}').contains(&ch) {
-            return Some(Encoded::IgnoredTag);
-        }
         let cp = u16::try_from(u32::from(ch)).ok()?;
         if self == Self::Cp936 {
             if cp == 0x20ac {

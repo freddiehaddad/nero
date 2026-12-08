@@ -118,7 +118,6 @@ impl ShiftJis {
                     trail + if trail < 63 { 0x40 } else { 0x41 },
                 ]));
             }
-            '\u{e0000}'..='\u{e007f}' => return Some(Encoded::IgnoredTag),
             _ => {}
         }
         let cp = u16::try_from(u32::from(ch)).ok()?;

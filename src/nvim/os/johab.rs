@@ -101,7 +101,6 @@ pub(super) fn encode(ch: char) -> Option<Encoded> {
         '\\' => return None,
         '\u{20a9}' => return Some(Encoded::Byte(b'\\')),
         ch if ch.is_ascii() => return Some(Encoded::Byte(ch as u8)),
-        '\u{e0000}'..='\u{e007f}' => return Some(Encoded::IgnoredTag),
         _ => {}
     }
     let cp = u16::try_from(u32::from(ch)).ok()?;

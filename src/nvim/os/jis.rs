@@ -141,9 +141,6 @@ impl Jis {
     }
 
     pub(super) fn encode(self, ch: char) -> Option<Encoded> {
-        if ('\u{e0000}'..='\u{e007f}').contains(&ch) {
-            return Some(Encoded::IgnoredTag);
-        }
         let (row, cell) = match self {
             Self::EucJp => return encode_euc_jp(ch),
             Self::X0208 => jis_x0208_position(ch)?,
