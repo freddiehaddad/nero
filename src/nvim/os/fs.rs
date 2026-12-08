@@ -597,6 +597,7 @@ pub fn call_iconv_open(tocode: &CStr, fromcode: &CStr) -> iconv_t {
 #[cfg(windows)]
 mod win_iconv {
     use super::*;
+    use crate::os::dbcs::{Dbcs, DecodeError};
     use crate::os::single_byte::{Encoded, SingleByte};
 
     const E2BIG: i32 = 7;
@@ -639,6 +640,7 @@ mod win_iconv {
         Ucs4Le,
         Ucs4Be,
         Single(SingleByte),
+        Dbcs(Dbcs),
         CodePage(u32),
     }
 
@@ -661,17 +663,15 @@ mod win_iconv {
             "ucs-4le" | "ucs4le" | "utf-32le" | "utf32le" => Some(WinEnc::Ucs4Le),
             "ucs-4" | "ucs4" | "ucs-4be" | "ucs4be" | "utf-32" | "utf32" | "utf-32be"
             | "utf32be" => Some(WinEnc::Ucs4Be),
-            "sjis" | "shift-jis" | "shift_jis" | "cp932" | "932" => Some(WinEnc::CodePage(932)),
             "euc-jp" | "eucjp" | "ujis" | "japan" => Some(WinEnc::CodePage(20932)),
-            "gbk" | "cp936" | "936" | "euc-cn" | "euccn" | "gb2312" => Some(WinEnc::CodePage(936)),
             "gb18030" | "cp54936" => Some(WinEnc::CodePage(54936)),
-            "euc-kr" | "euckr" | "cp949" | "949" => Some(WinEnc::CodePage(949)),
             "big5" | "cp950" | "950" => Some(WinEnc::CodePage(950)),
             "cp1255" => Some(WinEnc::CodePage(1255)),
             "cp1258" => Some(WinEnc::CodePage(1258)),
-            "cp1361" => Some(WinEnc::CodePage(1361)),
             "cp50221" => Some(WinEnc::CodePage(50221)),
-            _ => SingleByte::from_name(s).map(WinEnc::Single),
+            _ => SingleByte::from_name(s)
+                .map(WinEnc::Single)
+                .or_else(|| Dbcs::from_name(s).map(WinEnc::Dbcs)),
         }
     }
 
@@ -776,6 +776,11 @@ mod win_iconv {
                 Some(ch) => StepResult::Char(ch, 1),
                 None => StepResult::Invalid,
             },
+            WinEnc::Dbcs(codec) => match codec.decode(src) {
+                Ok((ch, n)) => StepResult::Char(ch, n),
+                Err(DecodeError::Invalid) => StepResult::Invalid,
+                Err(DecodeError::Incomplete) => StepResult::Incomplete,
+            },
             WinEnc::CodePage(cp) => {
                 let b0 = src[0];
                 let mut tmp = [0u8; 4];
@@ -867,6 +872,7 @@ mod win_iconv {
                 }
                 Encoded::IgnoredTag => Some(0),
             },
+            WinEnc::Dbcs(codec) => Some(codec.encode(ch)?.write_to(buf)),
             WinEnc::Utf8 => Some(ch.encode_utf8(buf).len()),
             WinEnc::Utf16Le | WinEnc::Utf16Be | WinEnc::Utf16Auto => {
                 let le = to == WinEnc::Utf16Le;
@@ -1074,7 +1080,7 @@ mod win_iconv {
 
         #[test]
         fn rejects_code_pages_outside_the_reference_converter() {
-            for name in [c"cp037", c"cp65001", c"cp20127"] {
+            for name in [c"cp037", c"cp65001", c"cp20127", c"932", c"936", c"949"] {
                 assert_eq!(open(name, c"UTF-8"), -1, "{name:?}");
             }
             for name in [
@@ -1084,6 +1090,101 @@ mod win_iconv {
                 assert_ne!(cd, -1, "{name:?}");
                 close(cd);
             }
+        }
+
+        #[test]
+        fn johab_does_not_encode_a_backslash_as_a_won_sign() {
+            let cd = open(c"CP1361", c"UTF-8");
+            assert_ne!(cd, -1);
+            let mut input = "\u{ac00}\u{20a9}\\".as_bytes();
+            let mut bytes = [0; 4];
+            let mut out = bytes.as_mut_slice();
+            let rc = convert(cd, Some(&mut input), &mut out);
+            let err = os_errno();
+            let remaining = out.len();
+            close(cd);
+            assert_eq!((rc, err, input), (usize::MAX, EILSEQ, &b"\\"[..]));
+            assert_eq!((bytes, remaining), ([0x88, 0x61, 0x5c, 0], 1));
+        }
+
+        #[test]
+        fn only_cp936_writes_private_rows_after_the_shared_gbk_prefix() {
+            let encode = |name| {
+                let cd = open(name, c"UTF-8");
+                assert_ne!(cd, -1);
+                let mut input = "\u{4e02}\u{e000}".as_bytes();
+                let mut bytes = [0; 4];
+                let mut out = bytes.as_mut_slice();
+                let rc = convert(cd, Some(&mut input), &mut out);
+                let err = (rc == usize::MAX).then(os_errno);
+                let written = 4 - out.len();
+                close(cd);
+                (err, input, bytes, written)
+            };
+            assert_eq!(
+                encode(c"GBK"),
+                (Some(EILSEQ), "\u{e000}".as_bytes(), [0x81, 0x40, 0, 0], 2)
+            );
+            assert_eq!(
+                encode(c"CP936"),
+                (None, &b""[..], [0x81, 0x40, 0xaa, 0xa1], 4)
+            );
+        }
+
+        #[test]
+        fn raw_korean_rows_do_not_accept_euc_kr_bytes() {
+            let cd = open(c"UTF-8", c"KSC_5601");
+            assert_ne!(cd, -1);
+            let mut input: &[u8] = b"\x30\x21\xb0\xa1";
+            let mut first = [0; 8];
+            let mut out = first.as_mut_slice();
+            let rc = convert(cd, Some(&mut input), &mut out);
+            let error = os_errno();
+            let room = out.len();
+            close(cd);
+
+            assert_eq!((rc, error, input), (usize::MAX, EILSEQ, &b"\xb0\xa1"[..]));
+            assert_eq!(&first[..first.len() - room], "\u{ac00}".as_bytes());
+        }
+
+        #[test]
+        fn retries_a_cp932_character_without_consuming_half_a_pair() {
+            let cd = open(c"UTF-8", c"CP932");
+            assert_ne!(cd, -1);
+            let mut input: &[u8] = b"A\x87\x40";
+            let mut first = [0; 2];
+            let mut out = first.as_mut_slice();
+            let rc = convert(cd, Some(&mut input), &mut out);
+            let first_result = (rc, os_errno(), out.len(), input);
+            let mut next = [0; 3];
+            let mut out = next.as_mut_slice();
+            let retry = convert(cd, Some(&mut input), &mut out);
+            let remaining = out.len();
+            close(cd);
+
+            assert_eq!(first_result, (usize::MAX, E2BIG, 1, &b"\x87\x40"[..]));
+            assert_eq!(first, *b"A\0");
+            assert_eq!((retry, input.len(), remaining), (0, 0, 0));
+            assert_eq!(next.as_slice(), "\u{2460}".as_bytes());
+        }
+
+        #[test]
+        fn distinguishes_an_incomplete_cp932_lead_from_an_invalid_shift_jis_byte() {
+            let error_after_ascii = |encoding: &CStr, mut bytes: &[u8]| {
+                let cd = open(c"UTF-8", encoding);
+                assert_ne!(cd, -1);
+                let mut first = [0];
+                let size = bytes.len();
+                let rc = convert(cd, Some(&mut bytes), &mut first.as_mut_slice());
+                let error = os_errno();
+                close(cd);
+                assert_eq!((rc, first, size - bytes.len()), (usize::MAX, *b"A", 1));
+                error
+            };
+            assert_eq!(error_after_ascii(c"CP932", b"A\xff"), EINVAL);
+            assert_eq!(error_after_ascii(c"CP932", b"A\xff\x40"), EILSEQ);
+            assert_eq!(error_after_ascii(c"SHIFT_JIS", b"A\xff"), EILSEQ);
+            assert_eq!(error_after_ascii(c"SHIFT_JIS", b"A\x87\x40"), EILSEQ);
         }
     }
 }

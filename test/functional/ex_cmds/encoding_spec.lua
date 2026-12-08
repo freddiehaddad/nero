@@ -122,6 +122,107 @@ describe("'fileencoding'", function()
     end
   end)
 
+  it('distinguishes Shift-JIS yen prices from CP932 backslashes on Windows', function()
+    if t.skip(not t.is_os('win'), 'other platforms use their system iconv mappings') then
+      return
+    end
+    local path = t.tmpname()
+    t.finally(function()
+      os.remove(path)
+    end)
+    local bytes = '\137\191\138\105: \\100 ~ \182'
+    for _, case in ipairs({
+      { 'sjis', '価格: ¥100 ‾ ｶ' },
+      { 'cp932', '価格: \\100 ~ ｶ' },
+    }) do
+      eq(0, n.fn.writefile({ bytes, '' }, path, 'b'))
+      n.command('edit! ++enc=' .. case[1] .. ' ' .. n.fn.fnameescape(path))
+      eq(case[2], n.api.nvim_get_current_line())
+      n.api.nvim_set_current_line(case[2] .. '!')
+      n.command('write')
+      eq({ bytes .. '!', '' }, n.fn.readfile(path, 'b'))
+    end
+  end)
+
+  it('protects EUC-KR files containing CP949-only characters on Windows', function()
+    if t.skip(not t.is_os('win'), 'other platforms use their system iconv mappings') then
+      return
+    end
+    local path = t.tmpname()
+    t.finally(function()
+      os.remove(path)
+    end)
+    local price = '\176\161\176\221: '
+    for _, case in ipairs({
+      { '\129\065', '갂', '?A' },
+      { '\201\161', n.fn.nr2char(0xe000), '??' },
+    }) do
+      local bytes = price .. case[1]
+      eq(0, n.fn.writefile({ bytes, '' }, path, 'b'))
+      n.command('edit! ++enc=euc-kr ' .. n.fn.fnameescape(path))
+      eq({ 'euc-kr', 1 }, eval('[&l:fileencoding, &l:readonly]'))
+      eq('가격: ' .. case[3], n.api.nvim_get_current_line())
+      n.api.nvim_set_current_line('changed')
+      t.matches('E45:', pcall_err(n.command, 'write'))
+      eq({ bytes, '' }, n.fn.readfile(path, 'b'))
+
+      n.command('edit! ++enc=cp949')
+      eq({ 'cp949', 0 }, eval('[&l:fileencoding, &l:readonly]'))
+      eq('가격: ' .. case[2], n.api.nvim_get_current_line())
+      n.api.nvim_set_current_line('가격: ' .. case[2] .. '!')
+      n.command('write')
+      eq({ bytes .. '!', '' }, n.fn.readfile(path, 'b'))
+    end
+  end)
+
+  it('edits a Korean price in both spellings of Johab on Windows', function()
+    if t.skip(not t.is_os('win'), 'other platforms use their system iconv mappings') then
+      return
+    end
+    local path = t.tmpname()
+    t.finally(function()
+      os.remove(path)
+    end)
+    local price = '\136\097\137\098: \\'
+    for _, name in ipairs({ 'johab', 'cp1361' }) do
+      eq(0, n.fn.writefile({ price .. '500', '' }, path, 'b'))
+      n.command('edit! ++enc=' .. name .. ' ' .. n.fn.fnameescape(path))
+      eq({ name, 0, '가격: ₩500' }, eval('[&l:fileencoding, &l:readonly, getline(1)]'))
+      n.api.nvim_set_current_line('가격: ₩600')
+      n.command('write')
+      eq({ price .. '600', '' }, n.fn.readfile(path, 'b'))
+    end
+  end)
+
+  it('reads GB2312 punctuation without accepting a CP936-only file on Windows', function()
+    if t.skip(not t.is_os('win'), 'other platforms use their system iconv mappings') then
+      return
+    end
+    local path = t.tmpname()
+    t.finally(function()
+      os.remove(path)
+    end)
+    local price = '\188\219\184\241: '
+    local punctuation = price .. '\161\164\161\170'
+    eq(0, n.fn.writefile({ punctuation, '' }, path, 'b'))
+    for _, case in ipairs({ { 'gb2312', '价格: ・―' }, { 'cp936', '价格: ·—' } }) do
+      n.command('edit! ++enc=' .. case[1] .. ' ' .. n.fn.fnameescape(path))
+      eq(case[2], n.api.nvim_get_current_line())
+      n.api.nvim_set_current_line(case[2] .. '!')
+      n.command('write')
+      eq({ punctuation .. '!', '' }, n.fn.readfile(path, 'b'))
+      eq(0, n.fn.writefile({ punctuation, '' }, path, 'b'))
+    end
+    local extension = price .. '\129\064'
+    eq(0, n.fn.writefile({ extension, '' }, path, 'b'))
+    n.command('edit! ++enc=gb2312')
+    eq({ 'euc-cn', 1 }, eval('[&l:fileencoding, &l:readonly]'))
+    eq('价格: ?@', n.api.nvim_get_current_line())
+    n.api.nvim_set_current_line('changed')
+    t.matches('E45:', pcall_err(n.command, 'write'))
+    eq({ extension, '' }, n.fn.readfile(path, 'b'))
+  end)
+
   it('keeps the 8bit-/2byte- prefix unless the name is known', function()
     local expected = {
       ['8bit-latin1'] = 'latin1',

@@ -36,7 +36,15 @@ pub mod scandir;
 pub use pty_proc_unix as pty_proc;
 #[cfg(windows)]
 pub use pty_proc_win as pty_proc;
+#[cfg(windows)]
+mod chinese;
+#[cfg(windows)]
+mod dbcs;
+#[cfg(windows)]
+mod korean;
 pub mod shell;
+#[cfg(windows)]
+mod shift_jis;
 #[allow(unsafe_code)]
 pub mod signal;
 #[cfg(windows)]

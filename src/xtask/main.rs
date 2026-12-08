@@ -8,7 +8,11 @@ use std::process::{Command, ExitCode};
 mod bench;
 #[path = "../branding.rs"]
 mod branding;
+mod chinese;
 mod codec_source;
+mod dbcs_table;
+mod korean;
+mod shift_jis;
 mod single_byte;
 use branding::{DISPLAY_NAME, EXECUTABLE_NAME};
 
@@ -1319,6 +1323,9 @@ fn print_help() {
          Subcommands:\n\
          \x20 deps [--force]              Download and compile bundled C dependencies (.deps)\n\
          \x20 gen-single-byte [map-dir]   Regenerate the pinned Windows single-byte character mappings\n\
+         \x20 gen-shift-jis [map-dir]     Regenerate the pinned Windows Shift-JIS and CP932 mappings\n\
+         \x20 gen-korean [map-dir]        Regenerate the pinned Windows Korean character mappings\n\
+         \x20 gen-chinese [map-dir]       Regenerate the pinned Windows GB2312, GBK and CP936 mappings\n\
          \x20 build [--release]           Compile binaries and stage runtime in target/nvim-build/\n\
          \x20 runtime [--release]         Generate runtime files (tags, generated.vim) in target/nvim-build/\n\
          \x20 install [--prefix <dir>]    Build release and install {DISPLAY_NAME} (default: %LOCALAPPDATA%\\Programs\\{DISPLAY_NAME} on Windows, ~/.local on Unix)\n\
@@ -1444,12 +1451,18 @@ fn main() -> ExitCode {
             let deps_prefix = default_deps_prefix(&root);
             deps_build::ensure_deps(&root, &deps_prefix, prefer_lua, force);
         }
-        "gen-single-byte" => {
+        "gen-single-byte" | "gen-shift-jis" | "gen-korean" | "gen-chinese" => {
             if extra_args.len() > 1 {
                 eprintln!("Supply at most one local mapping directory.");
                 return ExitCode::FAILURE;
             }
-            if let Err(err) = single_byte::generate(&root, extra_args.first().map(Path::new)) {
+            let generate = match subcmd {
+                "gen-single-byte" => single_byte::generate,
+                "gen-shift-jis" => shift_jis::generate,
+                "gen-korean" => korean::generate,
+                _ => chinese::generate,
+            };
+            if let Err(err) = generate(&root, extra_args.first().map(Path::new)) {
                 eprintln!("{err}");
                 return ExitCode::FAILURE;
             }
