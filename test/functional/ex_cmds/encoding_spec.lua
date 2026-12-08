@@ -317,6 +317,34 @@ describe("'fileencoding'", function()
     eq('丂', n.fn.iconv('\27$(D0!\27(B', 'iso-2022-jp-1', 'utf-8'))
   end)
 
+  it('edits ISO-2022-JP-2 text across its character sets on Windows', function()
+    if t.skip(not t.is_os('win'), 'other platforms use their system iconv mappings') then
+      return
+    end
+    local path = t.tmpname()
+    t.finally(function()
+      os.remove(path)
+    end)
+    -- JIS X 0208, KS C 5601, GB 2312 and JIS X 0201 katakana, and single
+    -- shifts into ISO-8859-7 and ISO-8859-1, which a new line designates again.
+    local bytes = {
+      '\27$B2A3J\27(B \27.F\27N$5 \27.A\27N=',
+      '\27$(CGQ19>n\27(B \27.A\27N+\27$AUb\27$BP$\27N;\27(B \27(I6E\27(B \27.F\27N$',
+      '',
+    }
+    eq(0, n.fn.writefile(bytes, path, 'b'))
+    n.command('edit ++enc=iso-2022-jp-2 ' .. n.fn.fnameescape(path))
+    eq({ 'iso-2022-jp-2', 0 }, eval('[&l:fileencoding, &l:readonly]'))
+    local text = { '価格 €5 ½', '한국어 «这个» ｶﾅ €' }
+    eq(text, n.api.nvim_buf_get_lines(0, 0, -1, true))
+    n.command('write')
+    eq(bytes, n.fn.readfile(path, 'b'))
+    -- The language tag "ko" prefers KS C 5601 to JIS X 0208.
+    local korean = '\243\160\128\129\243\160\129\171\243\160\129\175一'
+    eq('\27$(Cli\27(B', n.fn.iconv(korean, 'utf-8', 'iso-2022-jp-2'))
+    eq('\27$(Cli\27(B', n.fn.iconv(korean, 'utf-8', 'csiso2022jp2'))
+  end)
+
   it('keeps the 8bit-/2byte- prefix unless the name is known', function()
     local expected = {
       ['8bit-latin1'] = 'latin1',

@@ -25,6 +25,29 @@ impl SingleByte {
         Some(data::ALIASES[i].1)
     }
 
+    /// The table named `name`, for constants of codecs built on one.
+    pub(super) const fn named(name: &str) -> Self {
+        let name = name.as_bytes();
+        let mut i = 0;
+        'aliases: while i < data::ALIASES.len() {
+            let (alias, set) = data::ALIASES[i];
+            let alias = alias.as_bytes();
+            i += 1;
+            if alias.len() != name.len() {
+                continue;
+            }
+            let mut j = 0;
+            while j < name.len() {
+                if alias[j] != name[j] {
+                    continue 'aliases;
+                }
+                j += 1;
+            }
+            return set;
+        }
+        panic!("unknown single-byte table");
+    }
+
     pub(super) fn decode(self, b: u8) -> Option<char> {
         let m = &data::TABLES[usize::from(self.0)];
         if usize::from(b) < m.identity_prefix {

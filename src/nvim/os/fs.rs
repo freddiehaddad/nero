@@ -1582,6 +1582,47 @@ mod win_iconv {
             assert_eq!(end, (0, 0, b"\x1b(B".to_vec()));
             assert_eq!(again, (0, 0, vec![]));
         }
+
+        #[test]
+        fn reads_iso_2022_jp_2_single_shifts_until_a_new_line() {
+            let cd = open(c"UTF-8", c"ISO-2022-JP-2");
+            assert_ne!(cd, -1);
+            let designated = step(cd, b"\x1b.A\x1bNi", 8);
+            let kept = step(cd, b"\x1b$B0!\x1bNi\x1b(B\r", 16);
+            let ended = step(cd, b"\x1bNi", 8);
+            let greek = step(cd, b"\x1b.F\x1bNa", 8);
+            close(cd);
+            assert_eq!(designated, (0, 0, 6, "\u{e9}".as_bytes().to_vec()));
+            assert_eq!(kept, (0, 0, 12, "\u{4e9c}\u{e9}\r".as_bytes().to_vec()));
+            assert_eq!(ended, (usize::MAX, EILSEQ, 0, vec![]));
+            assert_eq!(greek, (0, 0, 6, "\u{3b1}".as_bytes().to_vec()));
+        }
+
+        #[test]
+        fn writes_iso_2022_jp_2_in_the_language_of_its_tags() {
+            let cd = open(c"ISO-2022-JP-2", c"UTF-8");
+            assert_ne!(cd, -1);
+            let text = concat!(
+                "\u{4e00}",
+                "\u{e0001}\u{e006b}\u{e006f}\u{4e00}",
+                "\u{e0001}\u{e007a}\u{e0068}\u{4e00}",
+                "\u{e0001}\u{e006b}\u{4e00}\u{e006f}\u{4e00}",
+                "\u{a0}\u{a0}\n\u{a0}",
+            );
+            let written = step(cd, text.as_bytes(), 64);
+            let end = finish_into(cd, 8);
+            close(cd);
+            let expected: &[u8] = concat!(
+                "\x1b$B0l",
+                "\x1b$(Cli",
+                "\x1b$AR;",
+                "\x1b$B0l0l",
+                "\x1b.A\x1bN \x1bN \x1b(B\n\x1b.A\x1bN ",
+            )
+            .as_bytes();
+            assert_eq!(written, (0, 0, text.len(), expected.to_vec()));
+            assert_eq!(end, (0, 0, vec![]));
+        }
     }
 }
 
