@@ -597,6 +597,7 @@ pub fn call_iconv_open(tocode: &CStr, fromcode: &CStr) -> iconv_t {
 #[cfg(windows)]
 mod win_iconv {
     use super::*;
+    use crate::os::composing::{self, Composing, Decoded};
     use crate::os::dbcs::{Dbcs, DecodeError};
     use crate::os::single_byte::{Encoded, SingleByte};
 
@@ -640,6 +641,7 @@ mod win_iconv {
         Ucs4Le,
         Ucs4Be,
         Single(SingleByte),
+        Composing(Composing),
         Dbcs(Dbcs),
         CodePage(u32),
     }
@@ -648,6 +650,8 @@ mod win_iconv {
         from: WinEnc,
         to: WinEnc,
         from_resolved: Option<WinEnc>,
+        /// A decoded character waiting for a combining mark.
+        held: Option<char>,
     }
 
     fn parse_win_enc(name: &str) -> Option<WinEnc> {
@@ -666,17 +670,18 @@ mod win_iconv {
             "euc-jp" | "eucjp" | "ujis" | "japan" => Some(WinEnc::CodePage(20932)),
             "gb18030" | "cp54936" => Some(WinEnc::CodePage(54936)),
             "big5" | "cp950" | "950" => Some(WinEnc::CodePage(950)),
-            "cp1255" => Some(WinEnc::CodePage(1255)),
-            "cp1258" => Some(WinEnc::CodePage(1258)),
             "cp50221" => Some(WinEnc::CodePage(50221)),
             _ => SingleByte::from_name(s)
                 .map(WinEnc::Single)
+                .or_else(|| Composing::from_name(s).map(WinEnc::Composing))
                 .or_else(|| Dbcs::from_name(s).map(WinEnc::Dbcs)),
         }
     }
 
     enum StepResult {
         Char(char, usize),
+        /// Consume the bytes and hold the character for a combining mark.
+        Held(char, usize),
         SkipBom(usize),
         Incomplete,
         Invalid,
@@ -776,6 +781,11 @@ mod win_iconv {
                 Some(ch) => StepResult::Char(ch, 1),
                 None => StepResult::Invalid,
             },
+            WinEnc::Composing(codec) => match codec.decode(desc.held, src[0]) {
+                Some(Decoded::Held(ch)) => StepResult::Held(ch, 1),
+                Some(Decoded::Char(ch, consumed)) => StepResult::Char(ch, consumed),
+                None => StepResult::Invalid,
+            },
             WinEnc::Dbcs(codec) => match codec.decode(src) {
                 Ok((ch, n)) => StepResult::Char(ch, n),
                 Err(DecodeError::Invalid) => StepResult::Invalid,
@@ -871,6 +881,17 @@ mod win_iconv {
                     Some(1)
                 }
                 Encoded::IgnoredTag => Some(0),
+            },
+            WinEnc::Composing(codec) => match codec.encode(ch)? {
+                composing::Encoded::Byte(b) => {
+                    buf[0] = b;
+                    Some(1)
+                }
+                composing::Encoded::Sequence(bytes) => {
+                    buf[..bytes.len()].copy_from_slice(bytes);
+                    Some(bytes.len())
+                }
+                composing::Encoded::IgnoredTag => Some(0),
             },
             WinEnc::Dbcs(codec) => Some(codec.encode(ch)?.write_to(buf)),
             WinEnc::Utf8 => Some(ch.encode_utf8(buf).len()),
@@ -971,8 +992,30 @@ mod win_iconv {
             from,
             to,
             from_resolved: None,
+            held: None,
         });
         Box::into_raw(boxed) as iconv_t
+    }
+
+    /// Emits the held character, if any, and returns to the initial state.
+    /// As in libiconv, a character that cannot be emitted stays held.
+    fn finish(desc: &mut WinIconvDesc, outbuf: &mut &mut [u8]) -> usize {
+        if let Some(ch) = desc.held {
+            let mut encoded = [0u8; 8];
+            let Some(enc_len) = encode_one(desc.to, ch, &mut encoded) else {
+                os_set_errno(EILSEQ);
+                return usize::MAX;
+            };
+            if enc_len > outbuf.len() {
+                os_set_errno(E2BIG);
+                return usize::MAX;
+            }
+            outbuf[..enc_len].copy_from_slice(&encoded[..enc_len]);
+            *outbuf = &mut std::mem::take(outbuf)[enc_len..];
+            desc.held = None;
+        }
+        desc.from_resolved = None;
+        0
     }
 
     pub fn convert(cd: iconv_t, inbuf: Option<&mut &[u8]>, outbuf: &mut &mut [u8]) -> usize {
@@ -982,13 +1025,16 @@ mod win_iconv {
         }
         let desc = unsafe { &mut *(cd as *mut WinIconvDesc) };
         let Some(inbuf) = inbuf else {
-            desc.from_resolved = None;
-            return 0;
+            return finish(desc, outbuf);
         };
 
         while !inbuf.is_empty() {
             match decode_one(desc, inbuf) {
                 StepResult::SkipBom(consumed) => {
+                    *inbuf = &inbuf[consumed..];
+                }
+                StepResult::Held(ch, consumed) => {
+                    desc.held = Some(ch);
                     *inbuf = &inbuf[consumed..];
                 }
                 StepResult::Char(ch, consumed) => {
@@ -1008,6 +1054,7 @@ mod win_iconv {
                     outbuf[..enc_len].copy_from_slice(&encoded[..enc_len]);
                     *outbuf = &mut std::mem::take(outbuf)[enc_len..];
                     *inbuf = &inbuf[consumed..];
+                    desc.held = None;
                 }
                 StepResult::Incomplete => {
                     os_set_errno(EINVAL);
@@ -1185,6 +1232,76 @@ mod win_iconv {
             assert_eq!(error_after_ascii(c"CP932", b"A\xff\x40"), EILSEQ);
             assert_eq!(error_after_ascii(c"SHIFT_JIS", b"A\xff"), EILSEQ);
             assert_eq!(error_after_ascii(c"SHIFT_JIS", b"A\x87\x40"), EILSEQ);
+        }
+
+        fn step(cd: iconv_t, bytes: &[u8], room: usize) -> (usize, i32, usize, Vec<u8>) {
+            let mut input = bytes;
+            let mut buf = vec![0; room];
+            let mut out = buf.as_mut_slice();
+            let rc = convert(cd, Some(&mut input), &mut out);
+            let written = room - out.len();
+            let error = if rc == usize::MAX { os_errno() } else { 0 };
+            buf.truncate(written);
+            (rc, error, bytes.len() - input.len(), buf)
+        }
+
+        fn finish_into(cd: iconv_t, room: usize) -> (usize, i32, Vec<u8>) {
+            let mut buf = vec![0; room];
+            let mut out = buf.as_mut_slice();
+            let rc = convert(cd, None, &mut out);
+            let written = room - out.len();
+            let error = if rc == usize::MAX { os_errno() } else { 0 };
+            buf.truncate(written);
+            (rc, error, buf)
+        }
+
+        #[test]
+        fn composes_marks_that_arrive_in_later_calls() {
+            let cd = open(c"UTF-8", c"CP1255");
+            assert_ne!(cd, -1);
+            let shin = step(cd, b"\xf9", 8);
+            let dagesh = step(cd, b"\xcc", 8);
+            let shin_dot = step(cd, b"\xd1", 8);
+            let end = finish_into(cd, 8);
+            close(cd);
+            assert_eq!(shin, (0, 0, 1, vec![]));
+            assert_eq!(dagesh, (0, 0, 1, vec![]));
+            assert_eq!(shin_dot, (0, 0, 1, "\u{fb2c}".as_bytes().to_vec()));
+            assert_eq!(end, (0, 0, vec![]));
+        }
+
+        #[test]
+        fn keeps_a_held_character_until_it_is_emitted() {
+            let cd = open(c"UTF-8", c"CP1255");
+            assert_ne!(cd, -1);
+            let invalid = step(cd, b"\xf9\xff", 8);
+            let full = step(cd, b"A", 0);
+            let retry = step(cd, b"A\xf9", 8);
+            let no_room = finish_into(cd, 0);
+            let end = finish_into(cd, 8);
+            let again = finish_into(cd, 8);
+            close(cd);
+            assert_eq!(invalid, (usize::MAX, EILSEQ, 1, vec![]));
+            assert_eq!(full, (usize::MAX, E2BIG, 0, vec![]));
+            assert_eq!(retry, (0, 0, 2, "\u{5e9}A".as_bytes().to_vec()));
+            assert_eq!(no_room, (usize::MAX, E2BIG, vec![]));
+            assert_eq!(end, (0, 0, "\u{5e9}".as_bytes().to_vec()));
+            assert_eq!(again, (0, 0, vec![]));
+        }
+
+        #[test]
+        fn keeps_a_held_character_that_the_target_cannot_encode() {
+            let cd = open(c"ASCII", c"CP1255");
+            assert_ne!(cd, -1);
+            let held = step(cd, b"\xf9", 8);
+            let unencodable = step(cd, b"A", 8);
+            let first = finish_into(cd, 8);
+            let second = finish_into(cd, 0);
+            close(cd);
+            assert_eq!(held, (0, 0, 1, vec![]));
+            assert_eq!(unencodable, (usize::MAX, EILSEQ, 0, vec![]));
+            assert_eq!(first, (usize::MAX, EILSEQ, vec![]));
+            assert_eq!(second, (usize::MAX, EILSEQ, vec![]));
         }
     }
 }

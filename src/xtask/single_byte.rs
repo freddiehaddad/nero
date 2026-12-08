@@ -108,6 +108,14 @@ fn mapping<'a>(
     Ok(table)
 }
 
+/// Parses a Unicode, Apple or Microsoft mapping file.
+pub(crate) fn vendor_mapping(path: &str, text: &str) -> Result<[Option<char>; 256], String> {
+    let text = text
+        .trim_end_matches(['\r', '\n'])
+        .trim_end_matches('\u{1a}');
+    mapping(path, text.lines())
+}
+
 fn ucm(path: &str, data: &str) -> Result<[Option<char>; 256], String> {
     let mut lines = data.lines().enumerate().filter_map(|(i, line)| {
         let line = line.split('#').next()?.trim();
@@ -232,10 +240,7 @@ pub fn generate(root: &Path, local: Option<&Path>) -> Result<(), String> {
             }
             table
         } else {
-            let text = text
-                .trim_end_matches(['\r', '\n'])
-                .trim_end_matches('\u{1a}');
-            mapping(path, text.lines())?
+            vendor_mapping(path, &text)?
         };
         apply_overrides(&mut table, &rules.decode);
         let inverse = reverse_mapping(path, &table, rules.encode)?;

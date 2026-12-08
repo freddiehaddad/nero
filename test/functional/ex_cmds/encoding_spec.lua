@@ -223,6 +223,49 @@ describe("'fileencoding'", function()
     eq({ extension, '' }, n.fn.readfile(path, 'b'))
   end)
 
+  it('composes pointed Hebrew letters in a CP1255 file on Windows', function()
+    if t.skip(not t.is_os('win'), 'other platforms use their system iconv mappings') then
+      return
+    end
+    local path = t.tmpname()
+    t.finally(function()
+      os.remove(path)
+    end)
+    -- Shin, shin dot, qamats, lamed, vav, holam, final mem.
+    local bytes = '\249\209\200\236\229\201\237'
+    eq(0, n.fn.writefile({ bytes, '' }, path, 'b'))
+    n.command('edit ++enc=cp1255 ' .. n.fn.fnameescape(path))
+    eq({ 'cp1255', 0 }, eval('[&l:fileencoding, &l:readonly]'))
+    local text = n.fn.list2str({ 0xfb2a, 0x5b8, 0x5dc, 0xfb4b, 0x5dd })
+    eq(text, n.api.nvim_get_current_line())
+    n.api.nvim_set_current_line(text .. '!')
+    n.command('write')
+    eq({ bytes .. '!', '' }, n.fn.readfile(path, 'b'))
+  end)
+
+  it('composes Vietnamese tone marks in CP1258 and TCVN files on Windows', function()
+    if t.skip(not t.is_os('win'), 'other platforms use their system iconv mappings') then
+      return
+    end
+    local path = t.tmpname()
+    t.finally(function()
+      os.remove(path)
+    end)
+    local text = 'Tiếng Việt Ṍ'
+    for _, case in ipairs({
+      { 'cp1258', 'Ti\234\236ng Vi\234\242t \211\222' },
+      { 'tcvn', 'Ti\213ng Vi\214t \149\178' },
+    }) do
+      eq(0, n.fn.writefile({ case[2], '' }, path, 'b'))
+      n.command('edit! ++enc=' .. case[1] .. ' ' .. n.fn.fnameescape(path))
+      eq({ case[1], 0 }, eval('[&l:fileencoding, &l:readonly]'))
+      eq(text, n.api.nvim_get_current_line())
+      n.api.nvim_set_current_line(text .. '!')
+      n.command('write')
+      eq({ case[2] .. '!', '' }, n.fn.readfile(path, 'b'))
+    end
+  end)
+
   it('keeps the 8bit-/2byte- prefix unless the name is known', function()
     local expected = {
       ['8bit-latin1'] = 'latin1',

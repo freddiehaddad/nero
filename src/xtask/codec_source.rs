@@ -20,6 +20,29 @@ fn url(path: &str) -> Result<String, String> {
         Ok(format!(
             "https://www.iana.org/assignments/charset-reg/{file}"
         ))
+    } else if let Some(rest) = path.strip_prefix("UCD/") {
+        let (version, file) = rest.split_once('/').ok_or("missing UCD version")?;
+        if !version
+            .split('.')
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+            || file.contains('/')
+        {
+            return Err(format!("invalid UCD source: {path}"));
+        }
+        Ok(format!(
+            "https://www.unicode.org/Public/{version}/ucd/{file}"
+        ))
+    } else if let Some(rest) = path.strip_prefix("GLIBC/") {
+        let (rev, file) = rest.split_once('/').ok_or("missing glibc revision")?;
+        if rev.len() != 40
+            || !rev.bytes().all(|b| b.is_ascii_hexdigit())
+            || file.split('/').any(|part| part.is_empty() || part == "..")
+        {
+            return Err(format!("invalid glibc source: {path}"));
+        }
+        Ok(format!(
+            "https://raw.githubusercontent.com/bminor/glibc/{rev}/{file}"
+        ))
     } else {
         Ok(format!("https://www.unicode.org/Public/MAPPINGS/{path}"))
     }

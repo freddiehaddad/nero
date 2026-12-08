@@ -39,6 +39,8 @@ pub use pty_proc_win as pty_proc;
 #[cfg(windows)]
 mod chinese;
 #[cfg(windows)]
+mod composing;
+#[cfg(windows)]
 mod dbcs;
 #[cfg(windows)]
 mod korean;
