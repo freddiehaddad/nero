@@ -6082,10 +6082,10 @@ pub fn handle_subscript<'a>(
 }
 
 pub fn set_selfdict(rettv: &mut TypVal, selfdict: &TvDict) {
-    if rettv.var_type() == VarType::VarPartial
-        && let Some(pt) = tv_partial(&*rettv)
-        && !pt.pt_auto.get()
-        && !pt.pt_dict.get().is_null()
+    if let TvValue::Partial(partial) = &rettv.value
+        && partial
+            .opt()
+            .is_none_or(|pt| !pt.pt_auto.get() && !pt.pt_dict.get().is_null())
     {
         return;
     }
@@ -7097,6 +7097,27 @@ mod tests {
         assert_eq!(rettv.var_type(), VarType::VarDict);
         assert!(rettv.value.dict().is_null());
         tv_clear(&mut rettv);
+    }
+
+    #[test]
+    fn null_partial_dictionary_lookup_preserves_kind() {
+        let _editor = crate::main_init::test_editor();
+        let mut partial = TypVal {
+            value: TvValue::Partial(crate::eval::typval::PartialId::NULL),
+            ..TypVal::new()
+        };
+        set_var_const(b"g:NullPartial", &mut partial, false, false);
+
+        for expr in [&b"{'F': g:NullPartial}.F"[..], b"{'F': g:NullPartial}['F']"] {
+            let mut rettv = TypVal::new();
+            let mut evalarg = Evalarg {
+                eval_flags: EVAL_EVALUATE,
+            };
+            assert!(eval0(expr, &mut rettv, None, &mut evalarg));
+            assert!(matches!(&rettv.value, TvValue::Partial(pt) if pt.is_null()));
+            tv_clear(&mut rettv);
+        }
+        crate::ex_docmd::do_cmdline_cmd(b"unlet g:NullPartial");
     }
 
     #[test]
