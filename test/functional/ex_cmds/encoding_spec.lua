@@ -84,6 +84,31 @@ describe("'fileencoding'", function()
     eq(text .. '!', n.api.nvim_get_current_line())
   end)
 
+  it('preserves Macintosh, Lao, and CP853 bytes through an edit on Windows', function()
+    if t.skip(not t.is_os('win'), 'other platforms use their system iconv mappings') then
+      return
+    end
+    local path = t.tmpname()
+    t.finally(function()
+      os.remove(path)
+    end)
+    for _, case in ipairs({
+      { 'machebrew', 0xc7, 'וֹ' },
+      { 'macarabic', 0xc7, 'ا' },
+      { 'macthai', 0xa1, 'ก' },
+      { 'mulelao-1', 0xfc, 'ໜ' },
+      { 'cp853', 0x86, 'ĉ' },
+    }) do
+      local enc, byte, text = case[1], string.char(case[2]), case[3]
+      eq(0, n.fn.writefile({ byte, '' }, path, 'b'))
+      n.command('edit! ++enc=' .. enc .. ' ' .. n.fn.fnameescape(path))
+      eq({ enc, 0, text }, eval("[&l:fileencoding, &l:readonly, getline(1)]"))
+      n.api.nvim_set_current_line(text .. '!')
+      n.command('write')
+      eq({ byte .. '!', '' }, n.fn.readfile(path, 'b'))
+    end
+  end)
+
   it('writes the canonical Windows ARMSCII-8 punctuation bytes', function()
     if t.skip(not t.is_os('win'), 'other platforms use their system iconv mappings') then
       return

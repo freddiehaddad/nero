@@ -3,6 +3,7 @@
 # ICU/<revision>/<file> in unicode-org/icu at icu4c/source/data/mappings/<file>.
 # ICU-DATA/<revision>/<file> is unicode-org/icu-data at charset/data/ucm/<file>.
 # IANA/<file> is https://www.iana.org/assignments/charset-reg/<file>.
+# NETBSD/<revision>/<file> is NetBSD/src at share/i18n/csmapper/<file>.
 2a06a462bf74ae65a77b700f235ac05156ac20f4aaefe39f09cc20d50628bb5e ISO8859/8859-1.TXT cp819 csisolatin1 ibm819 iso-8859-1 iso-ir-100 iso8859-1 iso_8859-1 iso_8859-1:1987 l1 latin1
 020946e114335b17e7d29fe8a8449786cffed714cf409b11d0b3a375197188d1 ISO8859/8859-2.TXT csisolatin2 iso-8859-2 iso-ir-101 iso8859-2 iso_8859-2 iso_8859-2:1987 l2 latin2
 23b2d7815946cb1232c71a1543033afc396c750ffa19a3771662cf23e6194552 ISO8859/8859-3.TXT csisolatin3 iso-8859-3 iso-ir-109 iso8859-3 iso_8859-3 iso_8859-3:1988 l3 latin3
@@ -71,3 +72,8 @@ d4f2671cfae714f2f5021c3fa16a09c76cd6e14d2a8a83e481cf5fed2b687c81 ICU-DATA/6eac2f
 171d77bcba2343f7e3fecba7bec4da625b079c5f27f24c4e54aae15a66e96802 ICU-DATA/6eac2f4d349d9f4a0825103bb41845d8e5ab7add/glibc-KOI8_T-2.3.3.ucm koi8-t
 854bad6ab67c3644c7b60758cff3d0f30eb54dc45a354c3e5ce470da4015f042 VENDORS/MISC/KOI8-U.TXT koi8-ru
 534fb4a28a2465eb1aee2a3656a506188b0a46ce7e8bc3a81b66add6dd7289e3 ICU-DATA/6eac2f4d349d9f4a0825103bb41845d8e5ab7add/glibc-RK1048-2.3.3.ucm kz-1048 rk1048 strk1048-2002 cskz1048
+4a6bfed6d4fa86a7e6cebcdd6d7982ee6f244fcd3d92733bd8858b6927f01838 ICU-DATA/6eac2f4d349d9f4a0825103bb41845d8e5ab7add/windows-10004-2000.ucm macarabic
+86308db4ae074e699895597b6891554edd48fc99c3ddda56d80f3cbb28823db8 ICU-DATA/6eac2f4d349d9f4a0825103bb41845d8e5ab7add/windows-10005-2000.ucm machebrew
+bf9542a6491dc39fca7358a2c6fa491e8bbf2454e9cf4124717eebba28e76fe4 ICU-DATA/6eac2f4d349d9f4a0825103bb41845d8e5ab7add/windows-10021-2000.ucm macthai
+96ec41231a33a30bcae9607ba525ed0137c2fd4083da80de7d4baded491beed7 NETBSD/56f9a9807d7fe73a936d59b53ea40ca42c66df71/CP/CP853%UCS.src cp853
+0596d1956b7d57fed07aa7086692807a05ba188f912c37781b6c5301c8a2cbb5 NETBSD/56f9a9807d7fe73a936d59b53ea40ca42c66df71/MISC/MULELAO-1%UCS.src mulelao-1

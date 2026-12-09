@@ -38,16 +38,21 @@ fn url(path: &str) -> Result<String, String> {
         Ok(format!(
             "https://www.unicode.org/Public/{version}/ucd/{file}"
         ))
-    } else if let Some(rest) = path.strip_prefix("GLIBC/") {
-        let (rev, file) = rest.split_once('/').ok_or("missing glibc revision")?;
+    } else if let Some((kind @ ("GLIBC" | "NETBSD"), rest)) = path.split_once('/') {
+        let (rev, file) = rest.split_once('/').ok_or("missing source revision")?;
         if rev.len() != 40
             || !rev.bytes().all(|b| b.is_ascii_hexdigit())
             || file.split('/').any(|part| part.is_empty() || part == "..")
         {
-            return Err(format!("invalid glibc source: {path}"));
+            return Err(format!("invalid {kind} source: {path}"));
         }
+        let (repo, prefix) = match kind {
+            "GLIBC" => ("bminor/glibc", ""),
+            _ => ("NetBSD/src", "share/i18n/csmapper/"),
+        };
+        let file = file.replace('%', "%25");
         Ok(format!(
-            "https://raw.githubusercontent.com/bminor/glibc/{rev}/{file}"
+            "https://raw.githubusercontent.com/{repo}/{rev}/{prefix}{file}"
         ))
     } else {
         Ok(format!("https://www.unicode.org/Public/MAPPINGS/{path}"))
