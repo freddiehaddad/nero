@@ -57,7 +57,7 @@ mod ir165;
 #[cfg(windows)]
 mod iso2022_jp;
 #[cfg(windows)]
-mod iso2022_kr;
+mod iso2022_shift;
 #[cfg(windows)]
 mod jis;
 #[cfg(windows)]

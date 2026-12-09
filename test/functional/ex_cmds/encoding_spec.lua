@@ -84,6 +84,29 @@ describe("'fileencoding'", function()
     eq(text .. '!', n.api.nvim_get_current_line())
   end)
 
+  it('preserves locking and single shifts when editing ISO-2022-CN files on Windows', function()
+    if t.skip(not t.is_os('win'), 'other platforms use their system iconv') then
+      return
+    end
+    local path = t.tmpname()
+    t.finally(function()
+      os.remove(path)
+    end)
+    local gb, plane2 = '\027$)A\014VP', '\027$*H\027N!!'
+    for _, case in ipairs({
+      { 'iso-2022-cn', '', '' },
+      { 'iso-2022-cn-ext', '\027$+J\027O$l\027$)E+!', '𦍋ᾱ' },
+    }) do
+      local bytes = gb .. plane2 .. case[2] .. '\015'
+      eq(0, n.fn.writefile({ bytes, '' }, path, 'b'))
+      n.command('edit! ++enc=' .. case[1] .. ' ' .. n.fn.fnameescape(path))
+      eq('中乂' .. case[3], n.api.nvim_get_current_line())
+      n.api.nvim_set_current_line('中乂' .. case[3] .. '!')
+      n.command('write')
+      eq({ bytes .. '!', '' }, n.fn.readfile(path, 'b'))
+    end
+  end)
+
   it('edits EUC-TW plane 1 and supplementary text on Windows', function()
     if t.skip(not t.is_os('win'), 'other platforms use their system iconv') then
       return
