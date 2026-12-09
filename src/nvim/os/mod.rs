@@ -47,6 +47,8 @@ mod dbcs;
 #[cfg(windows)]
 mod gb18030;
 #[cfg(windows)]
+mod hz;
+#[cfg(windows)]
 mod iso2022_jp;
 #[cfg(windows)]
 mod jis;

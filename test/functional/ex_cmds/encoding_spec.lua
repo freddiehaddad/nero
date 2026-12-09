@@ -84,6 +84,25 @@ describe("'fileencoding'", function()
     eq(text .. '!', n.api.nvim_get_current_line())
   end)
 
+  it('preserves literal tildes on writing and reopening HZ on Windows', function()
+    if t.skip(not t.is_os('win'), 'other platforms use their system iconv') then
+      return
+    end
+    local path = t.tmpname()
+    t.finally(function()
+      os.remove(path)
+    end)
+    local bytes = 'USD ~~100 ~{VP~}'
+    eq(0, n.fn.writefile({ bytes, '' }, path, 'b'))
+    n.command('edit ++enc=hz ' .. n.fn.fnameescape(path))
+    eq('USD ~100 中', n.api.nvim_get_current_line())
+    n.api.nvim_set_current_line('USD ~200 中~中')
+    n.command('write')
+    eq({ 'USD ~~200 ~{VP~}~~~{VP~}', '' }, n.fn.readfile(path, 'b'))
+    n.command('edit! ++enc=hz')
+    eq({ 'USD ~200 中~中', 0 }, eval('[getline(1), &l:readonly]'))
+  end)
+
   it('preserves Macintosh, Lao, and CP853 bytes through an edit on Windows', function()
     if t.skip(not t.is_os('win'), 'other platforms use their system iconv mappings') then
       return
