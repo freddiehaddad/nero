@@ -961,6 +961,8 @@ mod win_iconv {
 
     /// Reads characters in one encoding.
     trait Decoder: Copy {
+        const IS_UTF8: bool = false;
+
         /// Decodes the start of `src`, which is not empty. `held` is a
         /// decoded character waiting for a combining mark.
         fn decode_char(&mut self, held: Option<char>, src: &[u8]) -> StepResult;
@@ -978,6 +980,13 @@ mod win_iconv {
         /// Encodes `ch`, updating any shift state.
         fn encode_char(&mut self, ch: char, buf: &mut [u8; 8]) -> Option<usize>;
 
+        /// Encodes a direct ASCII prefix when the target can copy it without
+        /// changing its state.
+        #[inline(always)]
+        fn copy_utf8_prefix(&self, _src: &[u8], _out: &mut [u8]) -> usize {
+            0
+        }
+
         /// Encodes a value that is not a character, which only UCS-4 and
         /// UTF-7 can hold.
         #[inline(always)]
@@ -990,6 +999,8 @@ mod win_iconv {
     // character. Calling them out of line made conversions up to 25% slower.
 
     impl Decoder for Utf8 {
+        const IS_UTF8: bool = true;
+
         #[inline(always)]
         fn decode_char(&mut self, _: Option<char>, src: &[u8]) -> StepResult {
             match std::str::from_utf8(&src[..src.len().min(4)]) {
@@ -1320,6 +1331,11 @@ mod win_iconv {
         }
 
         #[inline(always)]
+        fn copy_utf8_prefix(&self, src: &[u8], out: &mut [u8]) -> usize {
+            self.copy_ascii_prefix(src, out)
+        }
+
+        #[inline(always)]
         fn encode_value(&mut self, value: u32, buf: &mut [u8; 8]) -> Option<usize> {
             self.encode(value, buf)
         }
@@ -1459,6 +1475,14 @@ mod win_iconv {
         outbuf: &mut &mut [u8],
     ) -> Result<(), i32> {
         while !inbuf.is_empty() {
+            if D::IS_UTF8 && state.held.is_none() {
+                let consumed = to.copy_utf8_prefix(inbuf, outbuf);
+                if consumed != 0 {
+                    *inbuf = &inbuf[consumed..];
+                    *outbuf = &mut std::mem::take(outbuf)[consumed..];
+                    continue;
+                }
+            }
             let before = *from;
             let (emitted, consumed) = match from.decode_char(state.held, inbuf) {
                 StepResult::Shift(consumed) => {
@@ -2268,6 +2292,20 @@ mod win_iconv {
             close(cd);
             assert_eq!(values, (1, 0, 8, b"+3AD//".to_vec()));
             assert_eq!(values_end, (0, 0, b"Q-".to_vec()));
+        }
+
+        #[test]
+        fn copies_direct_utf_7_ascii_in_output_sized_chunks() {
+            let cd = open(c"UTF-7", c"UTF-8");
+            let first = step(cd, b"abc", 2);
+            let second = step(cd, b"c", 1);
+            let optional = step(cd, b"!", 3);
+            let end = finish_into(cd, 8);
+            close(cd);
+            assert_eq!(first, (usize::MAX, E2BIG, 2, b"ab".to_vec()));
+            assert_eq!(second, (0, 0, 1, b"c".to_vec()));
+            assert_eq!(optional, (0, 0, 1, b"+AC".to_vec()));
+            assert_eq!(end, (0, 0, b"E-".to_vec()));
         }
     }
 }

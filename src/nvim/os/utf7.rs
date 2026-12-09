@@ -159,6 +159,18 @@ pub(super) struct Utf7 {
 }
 
 impl Utf7 {
+    pub(super) fn copy_ascii_prefix(&self, src: &[u8], out: &mut [u8]) -> usize {
+        if self.base64.is_some() {
+            return 0;
+        }
+        let copied = src[..src.len().min(out.len())]
+            .iter()
+            .take_while(|&&byte| contains(DIRECT, byte))
+            .count();
+        out[..copied].copy_from_slice(&src[..copied]);
+        copied
+    }
+
     pub(super) fn reset(&mut self) {
         self.base64 = None;
     }
