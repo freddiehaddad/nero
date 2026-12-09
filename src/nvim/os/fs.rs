@@ -602,6 +602,7 @@ mod win_iconv {
     use crate::os::dbcs::{Dbcs, DecodeError};
     use crate::os::escaped::Escaped;
     use crate::os::gb18030::Gb18030;
+    use crate::os::hkscs::Hkscs;
     use crate::os::hz::Hz;
     use crate::os::iso2022_jp::{self, Cp50221, Iso2022Jp};
     use crate::os::iso2022_shift::Iso2022Shift;
@@ -836,6 +837,7 @@ mod win_iconv {
         Dbcs(Dbcs),
         Gb18030(Gb18030),
         Hz(Hz),
+        Hkscs(Hkscs),
         EucTw(EucTw),
         Iso2022Shift(Iso2022Shift),
         Iso2022Jp(Iso2022Jp),
@@ -863,6 +865,7 @@ mod win_iconv {
                 WinEnc::Dbcs($codec) => $body,
                 WinEnc::Gb18030($codec) => $body,
                 WinEnc::Hz($codec) => $body,
+                WinEnc::Hkscs($codec) => $body,
                 WinEnc::EucTw($codec) => $body,
                 WinEnc::Iso2022Shift($codec) => $body,
                 WinEnc::Iso2022Jp($codec) => $body,
@@ -878,6 +881,7 @@ mod win_iconv {
             match self {
                 Self::Utf7(codec) => codec.reset_sequence(),
                 Self::Hz(codec) => codec.reset_sequence(),
+                Self::Hkscs(codec) => codec.reset_sequence(),
                 Self::Iso2022Shift(codec) => codec.reset_sequence(),
                 Self::Iso2022Jp(codec) => codec.reset_sequence(),
                 Self::Cp50221(codec) => codec.reset_sequence(),
@@ -893,6 +897,7 @@ mod win_iconv {
                 Self::MarkedUtf32(codec) => codec.reset(),
                 Self::Utf7(codec) => codec.reset(),
                 Self::Hz(codec) => *codec = Hz::default(),
+                Self::Hkscs(codec) => codec.reset(),
                 Self::Iso2022Shift(codec) => codec.reset(),
                 Self::Iso2022Jp(codec) => codec.reset(),
                 Self::Cp50221(codec) => codec.reset(),
@@ -958,6 +963,7 @@ mod win_iconv {
         }
         unicode_form(s)
             .or_else(|| Iso2022Shift::from_name(s).map(WinEnc::Iso2022Shift))
+            .or_else(|| Hkscs::from_name(s).map(WinEnc::Hkscs))
             .or_else(|| SingleByte::from_name(s).map(WinEnc::Single))
             .or_else(|| Composing::from_name(s).map(WinEnc::Composing))
             .or_else(|| Dbcs::from_name(s).map(WinEnc::Dbcs))
@@ -1004,6 +1010,12 @@ mod win_iconv {
     trait Encoder<const N: usize = 8>: Copy {
         /// Encodes `ch`, updating any shift state.
         fn encode_char(&mut self, ch: char, buf: &mut [u8; N]) -> Option<usize>;
+
+        /// Space required for already buffered text, even when the next
+        /// character is not representable.
+        fn pending_bytes(&self) -> usize {
+            0
+        }
 
         /// Encodes a direct ASCII prefix when the target can copy it without
         /// changing its state.
@@ -1315,6 +1327,27 @@ mod win_iconv {
         }
     }
 
+    impl Decoder for Hkscs {
+        #[inline(always)]
+        fn decode_char(&mut self, _: Option<char>, src: &[u8]) -> StepResult {
+            match self.decode(src) {
+                Ok((ch, n)) => StepResult::Char(ch, n),
+                Err(DecodeError::Invalid) => StepResult::Invalid,
+                Err(DecodeError::Incomplete) => StepResult::Incomplete,
+            }
+        }
+    }
+
+    impl Encoder for Hkscs {
+        #[inline(always)]
+        fn encode_char(&mut self, ch: char, buf: &mut [u8; 8]) -> Option<usize> {
+            self.encode(ch, buf)
+        }
+        fn pending_bytes(&self) -> usize {
+            self.reset_sequence().len()
+        }
+    }
+
     impl Decoder for EucTw {
         #[inline(always)]
         fn decode_char(&mut self, _: Option<char>, src: &[u8]) -> StepResult {
@@ -1457,6 +1490,13 @@ mod win_iconv {
     }
 
     impl Encoder<12> for WinEnc {
+        fn pending_bytes(&self) -> usize {
+            if let Self::Hkscs(codec) = self {
+                codec.pending_bytes()
+            } else {
+                0
+            }
+        }
         #[inline(always)]
         fn encode_char(&mut self, ch: char, buf: &mut [u8; 12]) -> Option<usize> {
             with_codec!(self, |codec| codec
@@ -1510,6 +1550,7 @@ mod win_iconv {
                 *to = next;
                 Ok(())
             }
+            None if to.pending_bytes() > outbuf.len() => Err(E2BIG),
             None if ('\u{e0000}'..='\u{e007f}').contains(&ch) => Ok(()),
             None => emit_replacement(to, outbuf, replaced),
         }
@@ -1550,6 +1591,7 @@ mod win_iconv {
                 *to = next;
                 Ok(())
             }
+            None if to.pending_bytes() > outbuf.len() => Err(E2BIG),
             None => emit_replacement(to, outbuf, replaced),
         }
     }
@@ -1628,6 +1670,15 @@ mod win_iconv {
     fn finish(desc: &mut WinIconvDesc, outbuf: &mut &mut [u8]) -> usize {
         let state = &mut desc.state;
         state.replaced = 0;
+        if let WinEnc::Hkscs(from) = &mut desc.from
+            && let Some(ch) = from.pending()
+        {
+            if let Err(errno) = emit(&mut desc.to, ch, outbuf, &mut state.replaced) {
+                os_set_errno(errno);
+                return usize::MAX;
+            }
+            from.reset();
+        }
         if let Some(ch) = state.held {
             if let Err(errno) = emit(&mut desc.to, ch, outbuf, &mut state.replaced) {
                 os_set_errno(errno);
@@ -1686,6 +1737,29 @@ mod win_iconv {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn retries_hkscs_vowels_and_tones_without_losing_either() {
+            let cd = open(c"Big5-HKSCS", c"UTF-8");
+            let vowel = step(cd, "Ê".as_bytes(), 1);
+            let small = step(cd, "🙂".as_bytes(), 1);
+            let invalid = step(cd, "🙂".as_bytes(), 2);
+            let composed = step(cd, "\u{304}".as_bytes(), 2);
+            close(cd);
+            assert_eq!(vowel, (0, 0, 2, vec![]));
+            assert_eq!(small, (usize::MAX, E2BIG, 0, vec![]));
+            assert_eq!(invalid, (usize::MAX, EILSEQ, 0, vec![]));
+            assert_eq!(composed, (0, 0, 2, vec![0x88, 0x62]));
+
+            let cd = open(c"UTF-8", c"Big5-HKSCS");
+            let base = step(cd, b"\x88\x62", 2);
+            let short = finish_into(cd, 1);
+            let mark = finish_into(cd, 2);
+            close(cd);
+            assert_eq!(base, (0, 0, 2, "Ê".as_bytes().to_vec()));
+            assert_eq!(short, (usize::MAX, E2BIG, vec![]));
+            assert_eq!(mark, (0, 0, "\u{304}".as_bytes().to_vec()));
+        }
 
         #[test]
         fn retries_ignored_tags_after_the_output_buffer_fills() {

@@ -84,6 +84,29 @@ describe("'fileencoding'", function()
     eq(text .. '!', n.api.nvim_get_current_line())
   end)
 
+  it('edits HKSCS tones and characters added in successive editions on Windows', function()
+    if t.skip(not t.is_os('win'), 'other platforms use their system iconv') then
+      return
+    end
+    local path = t.tmpname()
+    t.finally(function()
+      os.remove(path)
+    end)
+    for _, case in ipairs({
+      { '1999', '', '' },
+      { '2001', '\140\064', '倻' },
+      { '2004', '\135\064', '䏰' },
+      { '2008', '\135\122', '㡵' },
+    }) do
+      eq(0, n.fn.writefile({ case[2] .. '\136\098', '' }, path, 'b'))
+      n.command('edit! ++enc=big5-hkscs:' .. case[1] .. ' ' .. n.fn.fnameescape(path))
+      eq(case[3] .. 'Ê̄', n.api.nvim_get_current_line())
+      n.api.nvim_set_current_line(case[3] .. 'ê̌!')
+      n.command('write')
+      eq({ case[2] .. '\136\165!', '' }, n.fn.readfile(path, 'b'))
+    end
+  end)
+
   it('preserves locking and single shifts when editing ISO-2022-CN files on Windows', function()
     if t.skip(not t.is_os('win'), 'other platforms use their system iconv') then
       return
@@ -197,7 +220,7 @@ describe("'fileencoding'", function()
       local enc, byte, text = case[1], string.char(case[2]), case[3]
       eq(0, n.fn.writefile({ byte, '' }, path, 'b'))
       n.command('edit! ++enc=' .. enc .. ' ' .. n.fn.fnameescape(path))
-      eq({ enc, 0, text }, eval("[&l:fileencoding, &l:readonly, getline(1)]"))
+      eq({ enc, 0, text }, eval('[&l:fileencoding, &l:readonly, getline(1)]'))
       n.api.nvim_set_current_line(text .. '!')
       n.command('write')
       eq({ byte .. '!', '' }, n.fn.readfile(path, 'b'))

@@ -51,6 +51,8 @@ mod escaped;
 #[cfg(windows)]
 mod gb18030;
 #[cfg(windows)]
+mod hkscs;
+#[cfg(windows)]
 mod hz;
 #[cfg(windows)]
 mod ir165;
