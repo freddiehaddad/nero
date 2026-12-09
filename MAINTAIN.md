@@ -322,6 +322,14 @@ then use a clean checkout of that exact commit. Confirm that `cargo metadata`
 reports `nero` version `0.13.0`, `nero --version` reports `Nero v0.13.0`, and
 `nvim_get_api_info()` reports `api_level = 15`, `api_prerelease = false`.
 Check that neither the Nero tag nor release `v0.13.0` already exists.
+An upstream fetch can also create a local `v0.13.0` tag pointing to Neovim.
+Do not push that tag or replace it in place. Use a fresh Nero-only clone
+without inherited tags:
+
+```bash
+git clone --no-tags --branch master https://github.com/freddiehaddad/nero.git nero-release
+cd nero-release
+```
 
 Preview and then create a signed **Nero** tag, never the fetched upstream tag:
 
@@ -329,8 +337,11 @@ Preview and then create a signed **Nero** tag, never the fetched upstream tag:
 cargo release tag -p nero --allow-branch master --isolated --sign-tag --tag-name v0.13.0
 cargo release tag -p nero --allow-branch master --isolated --sign-tag --tag-name v0.13.0 --execute
 git tag --verify v0.13.0
+git rev-parse HEAD 'v0.13.0^{commit}'
 git push origin refs/tags/v0.13.0
 ```
+
+The two `rev-parse` results must be identical before pushing.
 
 The tag push triggers `.github/workflows/release.yml`, which builds Linux,
 macOS, and Windows packages for x86_64 and ARM64, then publishes `v0.13.0`
