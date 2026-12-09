@@ -602,6 +602,7 @@ mod win_iconv {
     use crate::os::gb18030::Gb18030;
     use crate::os::iso2022_jp::{self, Cp50221, Iso2022Jp};
     use crate::os::single_byte::SingleByte;
+    use crate::os::utf7::{self, Utf7};
 
     const E2BIG: i32 = 7;
     const EINVAL: i32 = 22;
@@ -824,6 +825,7 @@ mod win_iconv {
         MarkedUcs2(Marked<Ucs2>),
         MarkedUcs4(Marked<Ucs4>),
         MarkedUtf32(Marked<Utf32>),
+        Utf7(Utf7),
         Single(SingleByte),
         Composing(Composing),
         Dbcs(Dbcs),
@@ -846,6 +848,7 @@ mod win_iconv {
                 WinEnc::MarkedUcs2($codec) => $body,
                 WinEnc::MarkedUcs4($codec) => $body,
                 WinEnc::MarkedUtf32($codec) => $body,
+                WinEnc::Utf7($codec) => $body,
                 WinEnc::Single($codec) => $body,
                 WinEnc::Composing($codec) => $body,
                 WinEnc::Dbcs($codec) => $body,
@@ -861,6 +864,7 @@ mod win_iconv {
         /// initial state.
         fn reset_sequence(self) -> &'static [u8] {
             match self {
+                Self::Utf7(codec) => codec.reset_sequence(),
                 Self::Iso2022Jp(codec) => codec.reset_sequence(),
                 Self::Cp50221(codec) => codec.reset_sequence(),
                 _ => &[],
@@ -873,6 +877,7 @@ mod win_iconv {
                 Self::MarkedUcs2(codec) => codec.reset(),
                 Self::MarkedUcs4(codec) => codec.reset(),
                 Self::MarkedUtf32(codec) => codec.reset(),
+                Self::Utf7(codec) => codec.reset(),
                 Self::Iso2022Jp(codec) => codec.reset(),
                 Self::Cp50221(codec) => codec.reset(),
                 _ => {}
@@ -919,6 +924,7 @@ mod win_iconv {
             "utf-32" => WinEnc::MarkedUtf32(Marked::new()),
             "utf-32be" => WinEnc::Utf32(Utf32(ByteOrder::Big)),
             "utf-32le" => WinEnc::Utf32(Utf32(ByteOrder::Little)),
+            "utf-7" | "unicode-1-1-utf-7" | "csunicode11utf7" => WinEnc::Utf7(Utf7::default()),
             _ => return None,
         })
     }
@@ -937,8 +943,8 @@ mod win_iconv {
 
     enum StepResult {
         Char(char, usize),
-        /// A value that is not a character, which UCS-4 holds and libiconv
-        /// passes on.
+        /// A value that is not a character, which UCS-4 and UTF-7 can hold
+        /// and libiconv passes on.
         Value(u32, usize),
         /// Consume the bytes and hold the character for a combining mark.
         Held(char, usize),
@@ -947,8 +953,9 @@ mod win_iconv {
         Shift(usize),
         Incomplete,
         Invalid,
-        /// Consume escape sequences or byte order marks, then report the
-        /// invalid bytes after them.
+        /// Consume bytes that only change the decoder's state, such as
+        /// escape sequences or byte order marks, then report the invalid
+        /// bytes after them.
         InvalidAfter(usize),
     }
 
@@ -971,7 +978,8 @@ mod win_iconv {
         /// Encodes `ch`, updating any shift state.
         fn encode_char(&mut self, ch: char, buf: &mut [u8; 8]) -> Option<usize>;
 
-        /// Encodes a value that is not a character, which only UCS-4 holds.
+        /// Encodes a value that is not a character, which only UCS-4 and
+        /// UTF-7 can hold.
         #[inline(always)]
         fn encode_value(&mut self, _value: u32, _buf: &mut [u8; 8]) -> Option<usize> {
             None
@@ -1282,6 +1290,38 @@ mod win_iconv {
         #[inline(always)]
         fn encode_char(&mut self, ch: char, buf: &mut [u8; 8]) -> Option<usize> {
             self.encode(ch, buf)
+        }
+    }
+
+    impl From<utf7::Decoded> for StepResult {
+        #[inline(always)]
+        fn from(decoded: utf7::Decoded) -> Self {
+            match decoded {
+                utf7::Decoded::Char(ch, n) => Self::Char(ch, n),
+                utf7::Decoded::Surrogate(value, n) => Self::Value(value, n),
+                utf7::Decoded::Shift(n) => Self::Shift(n),
+                utf7::Decoded::Incomplete => Self::Incomplete,
+                utf7::Decoded::Invalid(n) => Self::InvalidAfter(n),
+            }
+        }
+    }
+
+    impl Decoder for Utf7 {
+        #[inline(always)]
+        fn decode_char(&mut self, _: Option<char>, src: &[u8]) -> StepResult {
+            self.decode(src).into()
+        }
+    }
+
+    impl Encoder for Utf7 {
+        #[inline(always)]
+        fn encode_char(&mut self, ch: char, buf: &mut [u8; 8]) -> Option<usize> {
+            self.encode(u32::from(ch), buf)
+        }
+
+        #[inline(always)]
+        fn encode_value(&mut self, value: u32, buf: &mut [u8; 8]) -> Option<usize> {
+            self.encode(value, buf)
         }
     }
 
@@ -2158,6 +2198,76 @@ mod win_iconv {
             assert_eq!(written, (0, 0, text.len(), expected.to_vec()));
             assert_eq!(yen, (usize::MAX, EILSEQ, 0, vec![]));
             assert_eq!(end, (0, 0, b"\x1b(B".to_vec()));
+        }
+
+        #[test]
+        fn reads_utf_7_as_libiconv_does() {
+            let cd = open(c"UTF-8", c"UTF-7");
+            assert_ne!(cd, -1);
+            let text = step(cd, b"Hi Mom -+Jjo--! 1+-1", 32);
+            let full = step(cd, b"+AKM", 1);
+            let started = step(cd, b"+AK", 8);
+            let continued = step(cd, b"AKM-+2D3eAA-", 16);
+            let ended = step(cd, b"+AKM\xffA", 8);
+            let after = step(cd, b"A", 8);
+            let split = step(cd, b"+AKM-+", 8);
+            let padded = step(cd, b"+AKF-", 8);
+            close(cd);
+            let text_out = "Hi Mom -\u{263a}-! 1+1".as_bytes().to_vec();
+            assert_eq!(text, (0, 0, 20, text_out));
+            assert_eq!(full, (usize::MAX, E2BIG, 0, vec![]));
+            assert_eq!(started, (usize::MAX, EINVAL, 1, vec![]));
+            let continued_out = "\u{a3}\u{1f600}".as_bytes().to_vec();
+            assert_eq!(continued, (0, 0, 12, continued_out));
+            let pound = "\u{a3}".as_bytes().to_vec();
+            assert_eq!(ended, (usize::MAX, EILSEQ, 4, pound.clone()));
+            assert_eq!(after, (0, 0, 1, b"A".to_vec()));
+            assert_eq!(split, (usize::MAX, EINVAL, 5, pound));
+            let inverted = "\u{a1}".as_bytes().to_vec();
+            assert_eq!(padded, (usize::MAX, EILSEQ, 4, inverted));
+
+            let cd = open(c"UTF-8", c"UTF-7");
+            let lone = step(cd, b"+3AA-", 8);
+            let high = step(cd, b"\xc1", 8);
+            let partial = step(cd, b"+AA-", 8);
+            close(cd);
+            assert_eq!(lone, (1, 0, 5, "\u{fffd}".as_bytes().to_vec()));
+            assert_eq!(high, (usize::MAX, EILSEQ, 0, vec![]));
+            assert_eq!(partial, (usize::MAX, EILSEQ, 1, vec![]));
+            let cd = open(c"UCS-4BE", c"UTF-7");
+            let value = step(cd, b"+3AA-", 8);
+            let unpaired = step(cd, b"+2ADYAA-", 8);
+            close(cd);
+            assert_eq!(value, (0, 0, 5, vec![0, 0, 0xdc, 0]));
+            assert_eq!(unpaired, (usize::MAX, EILSEQ, 1, vec![]));
+        }
+
+        #[test]
+        fn writes_utf_7_as_libiconv_does() {
+            let cd = open(c"UTF-7", c"UTF-8");
+            assert_ne!(cd, -1);
+            let full = step(cd, "\u{a3}".as_bytes(), 2);
+            let pound = step(cd, "\u{a3}".as_bytes(), 3);
+            let no_room = finish_into(cd, 1);
+            let end = finish_into(cd, 2);
+            let text = "a+b!\u{a3}+a\u{e9}\u{20ac}.\u{1f600}";
+            let written = step(cd, text.as_bytes(), 32);
+            let text_end = finish_into(cd, 8);
+            close(cd);
+            assert_eq!(full, (usize::MAX, E2BIG, 0, vec![]));
+            assert_eq!(pound, (0, 0, 2, b"+AK".to_vec()));
+            assert_eq!(no_room, (usize::MAX, E2BIG, vec![]));
+            assert_eq!(end, (0, 0, b"M-".to_vec()));
+            let expected = b"a+-b+ACEAowAr-a+AOkgrA.+2D3eA".to_vec();
+            assert_eq!(written, (0, 0, text.len(), expected));
+            assert_eq!(text_end, (0, 0, b"A-".to_vec()));
+
+            let cd = open(c"UTF-7", c"UCS-4BE");
+            let values = step(cd, b"\0\0\xdc\0\0\x11\0\0", 16);
+            let values_end = finish_into(cd, 8);
+            close(cd);
+            assert_eq!(values, (1, 0, 8, b"+3AD//".to_vec()));
+            assert_eq!(values_end, (0, 0, b"Q-".to_vec()));
         }
     }
 }

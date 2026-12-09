@@ -2766,18 +2766,16 @@ describe('lua stdlib', function()
     end)
 
     it('finishes encoding a complete UTF-7 string', function()
-      local encoded = exec_lua(function()
-        local sterling = '\194\163'
-        return {
-          vim.iconv(sterling, 'utf-8', 'utf-7') or false,
-          vim.fn.iconv(sterling, 'utf-8', 'utf-7'),
-        }
-      end)
-      local unsupported = t.is_os('win') and encoded[1] == false
-      if t.skip(unsupported, 'Windows backend does not support UTF-7 (#240)') then
-        return
-      end
-      eq({ '+AKM-', '+AKM-' }, encoded)
+      eq(
+        { '+AKM-', '+AKM-' },
+        exec_lua(function()
+          local sterling = '\194\163'
+          return {
+            vim.iconv(sterling, 'utf-8', 'utf-7'),
+            vim.fn.iconv(sterling, 'utf-8', 'utf-7'),
+          }
+        end)
+      )
     end)
 
     it('replaces characters that UCS-2 cannot hold as libiconv does on Windows', function()

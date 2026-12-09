@@ -455,6 +455,25 @@ describe("'fileencoding'", function()
     eq('ｶﾅ¥', n.fn.iconv('\27(J\0146E\015\\\27(B', 'iso-2022-jp-ms', 'utf-8'))
   end)
 
+  it('edits UTF-7 text on Windows', function()
+    if t.skip(not t.is_os('win'), 'other platforms use their system iconv mappings') then
+      return
+    end
+    local path = t.tmpname()
+    t.finally(function()
+      os.remove(path)
+    end)
+    -- Base64 runs that "-" and other characters end, a surrogate pair, and
+    -- "+-" for "+".
+    eq(0, n.fn.writefile({ 'Hi Mom -+Jjo--!', '+AKM-1 +IKw. +2D3eAA 1+-1', '' }, path, 'b'))
+    n.command('edit ++enc=utf-7 ' .. n.fn.fnameescape(path))
+    eq({ 'utf-7', 0 }, eval('[&l:fileencoding, &l:readonly]'))
+    eq({ 'Hi Mom -☺-!', '£1 €. 😀 1+1' }, n.api.nvim_buf_get_lines(0, 0, -1, true))
+    n.command('write')
+    -- libiconv writes optional direct characters, such as "!", in base64.
+    eq({ 'Hi Mom -+Jjo--+ACE', '+AKM-1 +IKw. +2D3eAA 1+-1', '' }, n.fn.readfile(path, 'b'))
+  end)
+
   it('keeps the 8bit-/2byte- prefix unless the name is known', function()
     local expected = {
       ['8bit-latin1'] = 'latin1',

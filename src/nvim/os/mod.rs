@@ -64,3 +64,5 @@ pub mod stdpaths;
 pub mod time;
 #[allow(unsafe_code)]
 pub mod users;
+#[cfg(windows)]
+mod utf7;
