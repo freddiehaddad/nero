@@ -603,6 +603,47 @@ fn install_prefix(root: &Path, profile_dir: &Path, build_dir: &Path, prefix: &Pa
     install_translations(root, &dst_share);
 }
 
+fn stage_dist_licenses(root: &Path, stage: &Path) -> std::io::Result<()> {
+    let dest = stage.join("share/licenses/nero");
+    for path in [
+        "LICENSE.txt",
+        "src/lpeg/LICENSE",
+        "src/mpack/LICENSE-MIT",
+        "src/nvim/vterm/LICENSE",
+        "src/xdiff/COPYING",
+        "src/xtask/UNICODE-LICENSE.txt",
+    ] {
+        let out = dest.join(path);
+        fs::create_dir_all(out.parent().unwrap())?;
+        fs::copy(root.join(path), out)?;
+    }
+
+    // Externally supplied dependencies may not have a bundled source tree.
+    let sources = default_deps_prefix(root).join("../build/src");
+    if sources.is_dir() {
+        for component in fs::read_dir(sources)? {
+            let component = component?;
+            if !component.file_type()?.is_dir() {
+                continue;
+            }
+            for entry in fs::read_dir(component.path())? {
+                let entry = entry?;
+                let name = entry.file_name();
+                if entry.file_type()?.is_file()
+                    && ["LICENSE", "COPYING", "COPYRIGHT", "NOTICE"]
+                        .iter()
+                        .any(|prefix| name.to_string_lossy().starts_with(prefix))
+                {
+                    let dir = dest.join(component.file_name());
+                    fs::create_dir_all(&dir)?;
+                    fs::copy(entry.path(), dir.join(name))?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn create_symlink_or_junction(src: &Path, dst: &Path) {
     if dst.exists() || dst.symlink_metadata().is_ok() {
         if dst.is_dir() {
@@ -1545,6 +1586,7 @@ fn main() -> ExitCode {
             }
             let tmp_build = out_dir.join("_stage_build");
             install_prefix(&root, &profile_dir, &tmp_build, &stage_root);
+            stage_dist_licenses(&root, &stage_root).expect("stage distribution licenses");
             let _ = fs::remove_dir_all(&tmp_build);
 
             if cfg!(target_os = "windows") {

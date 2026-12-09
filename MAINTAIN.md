@@ -315,10 +315,31 @@ the MSI if WiX is absent. Linux AppImages require the packaging tools used
 by the release workflow. Test extracted packages without a checkout
 `VIMRUNTIME` override.
 
-### Publishing the first release
+Write `.github/releases/v<version>.md` for each stable release. The upstream
+GitHub changelog points to the **message** of the upstream release commit,
+which lists breaking changes, features and fixes. Link to that immutable
+commit, not to the tip of a Nero sync or merge. Summarize Nero-specific
+changes separately. The workflow adds commit-pinned news, benchmarks and
+install instructions, the tested binary's version banner, and checksums.
 
-Land the complete PR stack first. Wait for the final `master` commit's CI,
-then use a clean checkout of that exact commit. Confirm that `cargo metadata`
+### Rehearsing and publishing the first release
+
+The release-preparation PR rehearses the six native builds **without write
+permission or publication**. Check all six build jobs and `candidate`; the
+`publish` job must be skipped. Download the `release-candidate` artifact,
+inspect `notes.md`, and run `sha256sum -c SHA256SUMS`. There must be twelve
+downloads: two Linux tarballs, two AppImages with their two `.zsync` files,
+two macOS tarballs, and two Windows ZIP/MSI pairs. The workflow runs each
+archive, extracted AppImage, and MSI administrative image outside the checkout
+and checks its native architecture, runtime, help, Lua parser and plugin/API
+versions. An MSI administrative extraction tests the payload, not a desktop
+install/upgrade. Check the notices in `share/licenses/nero` before distributing;
+packagers supplying their own dependencies must also supply their notices.
+
+Land the complete PR stack first. Wait for the final `master` commit's CI
+and rehearse that exact tip (`gh workflow run release.yml --ref master`,
+leaving `publish_nightly` false). Verify the run SHA and candidate before
+tagging. Then use a clean checkout of that exact commit. Confirm `cargo metadata`
 reports `nero` version `0.13.0`, `nero --version` reports `Nero v0.13.0`, and
 `nvim_get_api_info()` reports `api_level = 15`, `api_prerelease = false`.
 Check that neither the Nero tag nor release `v0.13.0` already exists.
@@ -341,19 +362,25 @@ git rev-parse HEAD 'v0.13.0^{commit}'
 git push origin refs/tags/v0.13.0
 ```
 
-The two `rev-parse` results must be identical before pushing.
+The two `rev-parse` results must be identical and match the rehearsed final
+commit **before** running the push. Never push `--tags` from a sync checkout.
 
 The tag push triggers `.github/workflows/release.yml`, which builds Linux,
 macOS, and Windows packages for x86_64 and ARM64, then publishes `v0.13.0`
 and refreshes the moving `stable` release. Linux also publishes AppImages
 and `.zsync` files; Windows publishes ZIPs and MSIs. Verify every expected
-asset, the release commit, and the installed version after the workflow
-finishes. Tagging is the publication boundary, not part of a sync PR.
+asset and checksum, the peeled version tag, and the installed version after
+the workflow finishes. `/releases/latest` must resolve to `v0.13.0`, not
+`stable`; both should serve the same twelve binaries and `SHA256SUMS`.
+Tagging is the publication boundary, not part of a sync or release-prep PR.
+Do not rerun publication blindly after a partial failure. Inspect existing
+tags, drafts, assets and checksums. If only the alias failed, repair only
+that alias from the canonical release; never delete or move a version tag.
 
-Avoid manual dispatch for the first stable release: `tag_name` controls the
-release name, but checkout/build uses the selected workflow ref, not that
-input tag. Never rerun publication blindly after a partial failure or move
-an existing version tag.
+Manual dispatch can never publish a versioned release. Publishing the
+moving `nightly` prerelease requires explicitly selecting `publish_nightly`
+on the default branch. A successful rehearsal does not prove GitHub will
+authorize or complete the future write; inspect the tag-triggered run.
 
 ### Starting the next development cycle
 
