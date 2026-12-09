@@ -599,6 +599,7 @@ mod win_iconv {
     use super::*;
     use crate::os::composing::{self, Composing, Decoded};
     use crate::os::dbcs::{Dbcs, DecodeError};
+    use crate::os::escaped::Escaped;
     use crate::os::gb18030::Gb18030;
     use crate::os::hz::Hz;
     use crate::os::iso2022_jp::{self, Cp50221, Iso2022Jp};
@@ -827,6 +828,7 @@ mod win_iconv {
         MarkedUcs4(Marked<Ucs4>),
         MarkedUtf32(Marked<Utf32>),
         Utf7(Utf7),
+        Escaped(Escaped),
         Single(SingleByte),
         Composing(Composing),
         Dbcs(Dbcs),
@@ -851,6 +853,7 @@ mod win_iconv {
                 WinEnc::MarkedUcs4($codec) => $body,
                 WinEnc::MarkedUtf32($codec) => $body,
                 WinEnc::Utf7($codec) => $body,
+                WinEnc::Escaped($codec) => $body,
                 WinEnc::Single($codec) => $body,
                 WinEnc::Composing($codec) => $body,
                 WinEnc::Dbcs($codec) => $body,
@@ -930,6 +933,8 @@ mod win_iconv {
             "utf-32be" => WinEnc::Utf32(Utf32(ByteOrder::Big)),
             "utf-32le" => WinEnc::Utf32(Utf32(ByteOrder::Little)),
             "utf-7" | "unicode-1-1-utf-7" | "csunicode11utf7" => WinEnc::Utf7(Utf7::default()),
+            "c99" => WinEnc::Escaped(Escaped::C99),
+            "java" => WinEnc::Escaped(Escaped::Java),
             _ => return None,
         })
     }
@@ -984,9 +989,9 @@ mod win_iconv {
     }
 
     /// Writes characters in one encoding.
-    trait Encoder: Copy {
+    trait Encoder<const N: usize = 8>: Copy {
         /// Encodes `ch`, updating any shift state.
-        fn encode_char(&mut self, ch: char, buf: &mut [u8; 8]) -> Option<usize>;
+        fn encode_char(&mut self, ch: char, buf: &mut [u8; N]) -> Option<usize>;
 
         /// Encodes a direct ASCII prefix when the target can copy it without
         /// changing its state.
@@ -998,7 +1003,7 @@ mod win_iconv {
         /// Encodes a value that is not a character, which only UCS-4 and
         /// UTF-7 can hold.
         #[inline(always)]
-        fn encode_value(&mut self, _value: u32, _buf: &mut [u8; 8]) -> Option<usize> {
+        fn encode_value(&mut self, _value: u32, _buf: &mut [u8; N]) -> Option<usize> {
             None
         }
     }
@@ -1381,15 +1386,43 @@ mod win_iconv {
         }
     }
 
-    impl Encoder for WinEnc {
+    impl Decoder for Escaped {
         #[inline(always)]
-        fn encode_char(&mut self, ch: char, buf: &mut [u8; 8]) -> Option<usize> {
-            with_codec!(self, |codec| codec.encode_char(ch, buf))
+        fn decode_char(&mut self, _: Option<char>, src: &[u8]) -> StepResult {
+            match self.decode(src) {
+                Ok((v, n)) => match char::from_u32(v) {
+                    Some(ch) => StepResult::Char(ch, n),
+                    None => StepResult::Value(v, n),
+                },
+                Err(DecodeError::Incomplete) => StepResult::Incomplete,
+                Err(DecodeError::Invalid) => StepResult::Invalid,
+            }
+        }
+    }
+
+    impl Encoder<12> for Escaped {
+        #[inline(always)]
+        fn encode_char(&mut self, ch: char, buf: &mut [u8; 12]) -> Option<usize> {
+            self.encode(u32::from(ch), buf)
         }
 
         #[inline(always)]
-        fn encode_value(&mut self, value: u32, buf: &mut [u8; 8]) -> Option<usize> {
-            with_codec!(self, |codec| codec.encode_value(value, buf))
+        fn encode_value(&mut self, value: u32, buf: &mut [u8; 12]) -> Option<usize> {
+            self.encode(value, buf)
+        }
+    }
+
+    impl Encoder<12> for WinEnc {
+        #[inline(always)]
+        fn encode_char(&mut self, ch: char, buf: &mut [u8; 12]) -> Option<usize> {
+            with_codec!(self, |codec| codec
+                .encode_char(ch, buf.first_chunk_mut().unwrap()))
+        }
+
+        #[inline(always)]
+        fn encode_value(&mut self, value: u32, buf: &mut [u8; 12]) -> Option<usize> {
+            with_codec!(self, |codec| codec
+                .encode_value(value, buf.first_chunk_mut().unwrap()))
         }
     }
 
@@ -1419,14 +1452,14 @@ mod win_iconv {
     /// U+FFFD, if the target can write that, and counted in `replaced`. The
     /// target keeps its state if nothing is written.
     #[inline(always)]
-    fn emit<E: Encoder>(
+    fn emit<const N: usize, E: Encoder<N>>(
         to: &mut E,
         ch: char,
         outbuf: &mut &mut [u8],
         replaced: &mut usize,
     ) -> Result<(), i32> {
         let mut next = *to;
-        let mut encoded = [0u8; 8];
+        let mut encoded = [0u8; N];
         match next.encode_char(ch, &mut encoded) {
             Some(len) => {
                 write(outbuf, &encoded[..len])?;
@@ -1440,13 +1473,13 @@ mod win_iconv {
 
     #[cold]
     #[inline(never)]
-    fn emit_replacement<E: Encoder>(
+    fn emit_replacement<const N: usize, E: Encoder<N>>(
         to: &mut E,
         outbuf: &mut &mut [u8],
         replaced: &mut usize,
     ) -> Result<(), i32> {
         let mut next = *to;
-        let mut encoded = [0u8; 8];
+        let mut encoded = [0u8; N];
         let len = next
             .encode_char(char::REPLACEMENT_CHARACTER, &mut encoded)
             .ok_or(EILSEQ)?;
@@ -1459,14 +1492,14 @@ mod win_iconv {
     /// Writes a value that is not a character, like `emit`.
     #[cold]
     #[inline(never)]
-    fn emit_value<E: Encoder>(
+    fn emit_value<const N: usize, E: Encoder<N>>(
         to: &mut E,
         value: u32,
         outbuf: &mut &mut [u8],
         replaced: &mut usize,
     ) -> Result<(), i32> {
         let mut next = *to;
-        let mut encoded = [0u8; 8];
+        let mut encoded = [0u8; N];
         match next.encode_value(value, &mut encoded) {
             Some(len) => {
                 write(outbuf, &encoded[..len])?;
@@ -1489,7 +1522,7 @@ mod win_iconv {
 
     /// Converts `inbuf` until it ends or a character cannot be converted.
     #[inline(never)]
-    fn run<D: Decoder, E: Encoder>(
+    fn run<const N: usize, D: Decoder, E: Encoder<N>>(
         from: &mut D,
         to: &mut E,
         state: &mut LoopState,

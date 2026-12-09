@@ -84,6 +84,25 @@ describe("'fileencoding'", function()
     eq(text .. '!', n.api.nvim_get_current_line())
   end)
 
+  it('edits escaped C99 and Java text without decoding non-hex digits on Windows', function()
+    if t.skip(not t.is_os('win'), 'other platforms use their system iconv') then
+      return
+    end
+    local path = t.tmpname()
+    t.finally(function()
+      os.remove(path)
+    end)
+    for _, case in ipairs({ { 'c99', '\\U0001f642' }, { 'java', '\\ud83d\\ude42' } }) do
+      local bytes = '\\u00e0 ' .. case[2] .. ' \\u00dG'
+      eq(0, n.fn.writefile({ bytes, '' }, path, 'b'))
+      n.command('edit! ++enc=' .. case[1] .. ' ' .. n.fn.fnameescape(path))
+      eq('à 🙂 \\u00dG', n.api.nvim_get_current_line())
+      n.api.nvim_set_current_line('à 🙂 \\u00dG!')
+      n.command('write')
+      eq({ bytes .. '!', '' }, n.fn.readfile(path, 'b'))
+    end
+  end)
+
   it('preserves literal tildes on writing and reopening HZ on Windows', function()
     if t.skip(not t.is_os('win'), 'other platforms use their system iconv') then
       return

@@ -45,6 +45,8 @@ mod composing;
 #[cfg(windows)]
 mod dbcs;
 #[cfg(windows)]
+mod escaped;
+#[cfg(windows)]
 mod gb18030;
 #[cfg(windows)]
 mod hz;
