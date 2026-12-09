@@ -53,6 +53,8 @@ mod gb18030;
 #[cfg(windows)]
 mod hz;
 #[cfg(windows)]
+mod ir165;
+#[cfg(windows)]
 mod iso2022_jp;
 #[cfg(windows)]
 mod iso2022_kr;

@@ -6,6 +6,7 @@ use super::{big5::Big5, chinese::Chinese, jis::Jis, korean::Korean, shift_jis::S
 pub(super) enum Dbcs {
     Big5(Big5),
     Chinese(Chinese),
+    Ir165,
     Jis(Jis),
     Korean(Korean),
     ShiftJis(ShiftJis),
@@ -18,6 +19,7 @@ impl Dbcs {
                 Some(Self::Big5(Big5::Standard))
             }
             "cp950" => Some(Self::Big5(Big5::Cp950)),
+            "cn-gb-isoir165" | "iso-ir-165" => Some(Self::Ir165),
             "chinese" | "gb_2312-80" | "iso-ir-58" | "csiso58gb231280" => {
                 Some(Self::Chinese(Chinese::Gb2312))
             }
@@ -57,6 +59,7 @@ impl Dbcs {
         match self {
             Self::Big5(codec) => codec.decode(src),
             Self::Chinese(codec) => codec.decode(src),
+            Self::Ir165 => super::ir165::decode(src),
             Self::Jis(codec) => codec.decode(src),
             Self::Korean(codec) => codec.decode(src),
             Self::ShiftJis(codec) => codec.decode(src),
@@ -68,6 +71,7 @@ impl Dbcs {
         match self {
             Self::Big5(codec) => codec.encode(ch),
             Self::Chinese(codec) => codec.encode(ch),
+            Self::Ir165 => super::ir165::encode(ch),
             Self::Jis(codec) => codec.encode(ch),
             Self::Korean(codec) => codec.encode(ch),
             Self::ShiftJis(codec) => codec.encode(ch),

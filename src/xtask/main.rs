@@ -16,6 +16,7 @@ mod composing;
 mod cp50221;
 mod dbcs_table;
 mod gb18030;
+mod ir165;
 mod jis_x0212;
 mod korean;
 mod shift_jis;
@@ -1337,6 +1338,7 @@ fn print_help() {
          \x20 gen-cp50221 [map-dir]       Regenerate the pinned Windows CP50221 extension mappings\n\
          \x20 gen-big5 [map-dir]          Regenerate the pinned Windows Big5 and CP950 mappings\n\
          \x20 gen-cns [map-dir]           Regenerate the Windows CNS 11643 mappings\n\
+         \x20 gen-ir165 [map-dir]         Regenerate the Windows ISO-IR-165 extension\n\
          \x20 gen-gb18030 [map-dir]       Regenerate the pinned Windows GB18030 and GB18030:2022 mappings\n\
          \x20 build [--release]           Compile binaries and stage runtime in target/nvim-build/\n\
          \x20 runtime [--release]         Generate runtime files (tags, generated.vim) in target/nvim-build/\n\
@@ -1464,7 +1466,8 @@ fn main() -> ExitCode {
             deps_build::ensure_deps(&root, &deps_prefix, prefer_lua, force);
         }
         "gen-single-byte" | "gen-shift-jis" | "gen-korean" | "gen-chinese" | "gen-composing"
-        | "gen-jis-x0212" | "gen-cp50221" | "gen-big5" | "gen-cns" | "gen-gb18030" => {
+        | "gen-jis-x0212" | "gen-cp50221" | "gen-big5" | "gen-cns" | "gen-ir165"
+        | "gen-gb18030" => {
             if extra_args.len() > 1 {
                 eprintln!("Supply at most one local mapping directory.");
                 return ExitCode::FAILURE;
@@ -1479,6 +1482,7 @@ fn main() -> ExitCode {
                 "gen-cp50221" => cp50221::generate,
                 "gen-big5" => big5::generate,
                 "gen-cns" => cns::generate,
+                "gen-ir165" => ir165::generate,
                 _ => gb18030::generate,
             };
             if let Err(err) = generate(&root, extra_args.first().map(Path::new)) {
