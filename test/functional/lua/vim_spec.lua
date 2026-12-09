@@ -2797,6 +2797,35 @@ describe('lua stdlib', function()
       )
     end)
 
+    it('reads and writes Unicode forms as libiconv does on Windows', function()
+      if t.skip(not t.is_os('win'), 'other platforms use their system iconv') then
+        return
+      end
+      eq(
+        {
+          -- UTF-16 starts with a byte order mark, and marks switch the order.
+          '\254\255\0A\0B',
+          'AB',
+          -- UCS-4 holds any value, which UTF-8 replaces with U+FFFD.
+          '\0\0\17\0',
+          '\239\191\189',
+          -- Only the forms named without a byte order cannot hold U+FFFE.
+          '\255\253',
+          '\255\254',
+        },
+        exec_lua(function()
+          return {
+            vim.iconv('AB', 'utf-8', 'utf-16'),
+            vim.iconv('\255\254A\0\254\255\0B', 'utf-16', 'utf-8'),
+            vim.iconv('\0\17\0\0', 'ucs-4', 'ucs-4le'),
+            vim.iconv('\0\17\0\0', 'ucs-4', 'utf-8'),
+            vim.iconv('\239\191\190', 'utf-8', 'ucs-2'),
+            vim.iconv('\239\191\190', 'utf-8', 'unicodebig'),
+          }
+        end)
+      )
+    end)
+
     it('can convert strings', function()
       eq(
         'hello',

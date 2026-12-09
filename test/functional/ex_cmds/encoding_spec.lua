@@ -284,6 +284,34 @@ describe("'fileencoding'", function()
     eq({ 'gb18030', 1, '?1?0' }, eval('[&l:fileencoding, &l:readonly, getline(1)]'))
   end)
 
+  it('reads and writes the Unicode forms that libiconv names on Windows', function()
+    if t.skip(not t.is_os('win'), 'other platforms use their system iconv mappings') then
+      return
+    end
+    local path = t.tmpname()
+    t.finally(function()
+      os.remove(path)
+    end)
+    for _, case in ipairs({
+      -- Byte order marks switch the order anywhere; writing uses big-endian
+      -- without one.
+      { 'csunicode', '\255\254A\0\254\255\0B\0\n', '\0A\0B\0\n' },
+      { 'unicodelittle', 'A\0B\0\n\0', 'A\0B\0\n\0' },
+      { 'ucs-2-internal', 'A\0B\0\n\0', 'A\0B\0\n\0' },
+      { 'csucs4', '\255\254\0\0A\0\0\0\0\0\254\255\0\0\0B\0\0\0\n', '\0\0\0A\0\0\0B\0\0\0\n' },
+    }) do
+      local file = assert(io.open(path, 'wb'))
+      file:write(case[2])
+      file:close()
+      n.command('edit! ++enc=' .. case[1] .. ' ' .. n.fn.fnameescape(path))
+      eq({ case[1], 0, 'AB' }, eval('[&l:fileencoding, &l:readonly, getline(1)]'))
+      n.command('write')
+      file = assert(io.open(path, 'rb'))
+      eq(case[3], file:read('*a'))
+      file:close()
+    end
+  end)
+
   it('composes pointed Hebrew letters in a CP1255 file on Windows', function()
     if t.skip(not t.is_os('win'), 'other platforms use their system iconv mappings') then
       return

@@ -614,6 +614,31 @@ mod win_iconv {
     }
 
     impl ByteOrder {
+        /// The byte order of this machine, which libiconv's internal forms
+        /// use.
+        const NATIVE: Self = if cfg!(target_endian = "big") {
+            Self::Big
+        } else {
+            Self::Little
+        };
+
+        const SWAPPED: Self = match Self::NATIVE {
+            Self::Little => Self::Big,
+            Self::Big => Self::Little,
+        };
+
+        /// The byte order that `unit` gives if it is a byte order mark.
+        /// libiconv takes a mark read in the other order, as U+FFFE, for a
+        /// switch to that order, so each mark gives one order whatever the
+        /// current one.
+        fn of_mark(unit: &[u8]) -> Option<Self> {
+            match unit {
+                [0xfe, 0xff] | [0, 0, 0xfe, 0xff] => Some(Self::Big),
+                [0xff, 0xfe] | [0xff, 0xfe, 0, 0] => Some(Self::Little),
+                _ => None,
+            }
+        }
+
         fn u16(self, bytes: [u8; 2]) -> u16 {
             match self {
                 Self::Little => u16::from_le_bytes(bytes),
@@ -649,24 +674,156 @@ mod win_iconv {
     #[derive(Clone, Copy)]
     struct Utf16(ByteOrder);
 
-    /// UTF-16 in the byte order of a leading byte order mark, or
-    /// big-endian without one.
-    #[derive(Clone, Copy)]
-    struct Utf16Auto(Option<ByteOrder>);
-
     #[derive(Clone, Copy)]
     struct Ucs2(ByteOrder);
 
+    /// UCS-4, which holds any 32-bit value.
     #[derive(Clone, Copy)]
     struct Ucs4(ByteOrder);
+
+    #[derive(Clone, Copy)]
+    struct Utf32(ByteOrder);
+
+    /// A Unicode form named without a byte order. As in libiconv, text in
+    /// it is read big-endian until a byte order mark, which may appear
+    /// anywhere, gives the order of the text after it. Text is written
+    /// big-endian, after a mark in UTF-16 and UTF-32.
+    #[derive(Clone, Copy)]
+    struct Marked<F> {
+        /// The form in the byte order of the text being read.
+        form: F,
+        /// Whether text has been written since the start or a reset.
+        started: bool,
+    }
+
+    /// A Unicode form that `Marked` reads in either byte order.
+    trait Form: Decoder + Encoder {
+        /// The size of a code unit, and so of a byte order mark.
+        const UNIT: usize;
+        /// Whether written text starts with a byte order mark.
+        const MARKS_TEXT: bool;
+
+        fn in_order(order: ByteOrder) -> Self;
+
+        /// Whether the form holds `value` when named without a byte order.
+        fn holds(_value: u32) -> bool {
+            true
+        }
+    }
+
+    // UCS-2 and UTF-16 named without a byte order cannot hold U+FFFE, which
+    // reads as a byte order mark in the other order.
+
+    impl Form for Ucs2 {
+        const UNIT: usize = 2;
+        const MARKS_TEXT: bool = false;
+
+        fn in_order(order: ByteOrder) -> Self {
+            Self(order)
+        }
+
+        fn holds(value: u32) -> bool {
+            value != 0xfffe
+        }
+    }
+
+    impl Form for Utf16 {
+        const UNIT: usize = 2;
+        const MARKS_TEXT: bool = true;
+
+        fn in_order(order: ByteOrder) -> Self {
+            Self(order)
+        }
+
+        fn holds(value: u32) -> bool {
+            value != 0xfffe
+        }
+    }
+
+    impl Form for Ucs4 {
+        const UNIT: usize = 4;
+        const MARKS_TEXT: bool = false;
+
+        fn in_order(order: ByteOrder) -> Self {
+            Self(order)
+        }
+
+        /// ISO 10646 gives UCS-4 31 bits.
+        fn holds(value: u32) -> bool {
+            value <= 0x7fff_ffff
+        }
+    }
+
+    impl Form for Utf32 {
+        const UNIT: usize = 4;
+        const MARKS_TEXT: bool = true;
+
+        fn in_order(order: ByteOrder) -> Self {
+            Self(order)
+        }
+    }
+
+    impl<F: Form> Marked<F> {
+        fn new() -> Self {
+            Self {
+                form: F::in_order(ByteOrder::Big),
+                started: false,
+            }
+        }
+
+        /// Starts new text, which repeats any byte order mark. As in
+        /// libiconv, the byte order read so far stays.
+        fn reset(&mut self) {
+            self.started = false;
+        }
+
+        /// Writes `value` with `encode`, after the byte order mark that
+        /// starts text in UTF-16 and UTF-32.
+        #[inline(always)]
+        fn write(
+            &mut self,
+            value: u32,
+            buf: &mut [u8; 8],
+            encode: impl FnOnce(&mut F, &mut [u8; 8]) -> Option<usize>,
+        ) -> Option<usize> {
+            if !F::holds(value) {
+                return None;
+            }
+            if F::MARKS_TEXT && !self.started {
+                return self.start(buf, encode);
+            }
+            encode(&mut F::in_order(ByteOrder::Big), buf)
+        }
+
+        /// Writes the byte order mark that starts text, then the first
+        /// character.
+        #[cold]
+        #[inline(never)]
+        fn start(
+            &mut self,
+            buf: &mut [u8; 8],
+            encode: impl FnOnce(&mut F, &mut [u8; 8]) -> Option<usize>,
+        ) -> Option<usize> {
+            let mut unit = [0; 8];
+            let len = encode(&mut F::in_order(ByteOrder::Big), &mut unit)?;
+            buf[..F::UNIT].copy_from_slice(&[0, 0, 0xfe, 0xff][4 - F::UNIT..]);
+            buf[F::UNIT..F::UNIT + len].copy_from_slice(&unit[..len]);
+            self.started = true;
+            Some(F::UNIT + len)
+        }
+    }
 
     #[derive(Clone, Copy)]
     enum WinEnc {
         Utf8(Utf8),
         Utf16(Utf16),
-        Utf16Auto(Utf16Auto),
         Ucs2(Ucs2),
         Ucs4(Ucs4),
+        Utf32(Utf32),
+        MarkedUtf16(Marked<Utf16>),
+        MarkedUcs2(Marked<Ucs2>),
+        MarkedUcs4(Marked<Ucs4>),
+        MarkedUtf32(Marked<Utf32>),
         Single(SingleByte),
         Composing(Composing),
         Dbcs(Dbcs),
@@ -682,9 +839,13 @@ mod win_iconv {
             match $enc {
                 WinEnc::Utf8($codec) => $body,
                 WinEnc::Utf16($codec) => $body,
-                WinEnc::Utf16Auto($codec) => $body,
                 WinEnc::Ucs2($codec) => $body,
                 WinEnc::Ucs4($codec) => $body,
+                WinEnc::Utf32($codec) => $body,
+                WinEnc::MarkedUtf16($codec) => $body,
+                WinEnc::MarkedUcs2($codec) => $body,
+                WinEnc::MarkedUcs4($codec) => $body,
+                WinEnc::MarkedUtf32($codec) => $body,
                 WinEnc::Single($codec) => $body,
                 WinEnc::Composing($codec) => $body,
                 WinEnc::Dbcs($codec) => $body,
@@ -708,7 +869,10 @@ mod win_iconv {
 
         fn reset(&mut self) {
             match self {
-                Self::Utf16Auto(codec) => codec.0 = None,
+                Self::MarkedUtf16(codec) => codec.reset(),
+                Self::MarkedUcs2(codec) => codec.reset(),
+                Self::MarkedUcs4(codec) => codec.reset(),
+                Self::MarkedUtf32(codec) => codec.reset(),
                 Self::Iso2022Jp(codec) => codec.reset(),
                 Self::Cp50221(codec) => codec.reset(),
                 _ => {}
@@ -733,35 +897,49 @@ mod win_iconv {
         replaced: usize,
     }
 
+    /// Finds a Unicode form by the names libiconv gives it.
+    fn unicode_form(name: &str) -> Option<WinEnc> {
+        Some(match name {
+            "utf-8" => WinEnc::Utf8(Utf8),
+            "utf-16" => WinEnc::MarkedUtf16(Marked::new()),
+            "utf-16be" => WinEnc::Utf16(Utf16(ByteOrder::Big)),
+            "utf-16le" => WinEnc::Utf16(Utf16(ByteOrder::Little)),
+            "ucs-2" | "iso-10646-ucs-2" | "csunicode" => WinEnc::MarkedUcs2(Marked::new()),
+            "ucs-2be" | "unicodebig" | "unicode-1-1" | "csunicode11" => {
+                WinEnc::Ucs2(Ucs2(ByteOrder::Big))
+            }
+            "ucs-2le" | "unicodelittle" => WinEnc::Ucs2(Ucs2(ByteOrder::Little)),
+            "ucs-2-internal" => WinEnc::Ucs2(Ucs2(ByteOrder::NATIVE)),
+            "ucs-2-swapped" => WinEnc::Ucs2(Ucs2(ByteOrder::SWAPPED)),
+            "ucs-4" | "iso-10646-ucs-4" | "csucs4" => WinEnc::MarkedUcs4(Marked::new()),
+            "ucs-4be" => WinEnc::Ucs4(Ucs4(ByteOrder::Big)),
+            "ucs-4le" => WinEnc::Ucs4(Ucs4(ByteOrder::Little)),
+            "ucs-4-internal" => WinEnc::Ucs4(Ucs4(ByteOrder::NATIVE)),
+            "ucs-4-swapped" => WinEnc::Ucs4(Ucs4(ByteOrder::SWAPPED)),
+            "utf-32" => WinEnc::MarkedUtf32(Marked::new()),
+            "utf-32be" => WinEnc::Utf32(Utf32(ByteOrder::Big)),
+            "utf-32le" => WinEnc::Utf32(Utf32(ByteOrder::Little)),
+            _ => return None,
+        })
+    }
+
     fn parse_win_enc(name: &str) -> Option<WinEnc> {
         let s = name.trim().to_ascii_lowercase();
         let s = s.split("//").next().unwrap_or(&s);
-        match s {
-            "utf-8" | "utf8" => Some(WinEnc::Utf8(Utf8)),
-            "utf-16le" | "utf16le" => Some(WinEnc::Utf16(Utf16(ByteOrder::Little))),
-            "utf-16be" | "utf16be" => Some(WinEnc::Utf16(Utf16(ByteOrder::Big))),
-            "utf-16" | "utf16" => Some(WinEnc::Utf16Auto(Utf16Auto(None))),
-            "ucs-2le" | "ucs2le" => Some(WinEnc::Ucs2(Ucs2(ByteOrder::Little))),
-            "ucs-2" | "ucs2" | "ucs-2be" | "ucs2be" | "unicode" => {
-                Some(WinEnc::Ucs2(Ucs2(ByteOrder::Big)))
-            }
-            "ucs-4le" | "ucs4le" | "utf-32le" | "utf32le" => {
-                Some(WinEnc::Ucs4(Ucs4(ByteOrder::Little)))
-            }
-            "ucs-4" | "ucs4" | "ucs-4be" | "ucs4be" | "utf-32" | "utf32" | "utf-32be"
-            | "utf32be" => Some(WinEnc::Ucs4(Ucs4(ByteOrder::Big))),
-            _ => SingleByte::from_name(s)
-                .map(WinEnc::Single)
-                .or_else(|| Composing::from_name(s).map(WinEnc::Composing))
-                .or_else(|| Dbcs::from_name(s).map(WinEnc::Dbcs))
-                .or_else(|| Gb18030::from_name(s).map(WinEnc::Gb18030))
-                .or_else(|| Iso2022Jp::from_name(s).map(WinEnc::Iso2022Jp))
-                .or_else(|| Cp50221::from_name(s).map(WinEnc::Cp50221)),
-        }
+        unicode_form(s)
+            .or_else(|| SingleByte::from_name(s).map(WinEnc::Single))
+            .or_else(|| Composing::from_name(s).map(WinEnc::Composing))
+            .or_else(|| Dbcs::from_name(s).map(WinEnc::Dbcs))
+            .or_else(|| Gb18030::from_name(s).map(WinEnc::Gb18030))
+            .or_else(|| Iso2022Jp::from_name(s).map(WinEnc::Iso2022Jp))
+            .or_else(|| Cp50221::from_name(s).map(WinEnc::Cp50221))
     }
 
     enum StepResult {
         Char(char, usize),
+        /// A value that is not a character, which UCS-4 holds and libiconv
+        /// passes on.
+        Value(u32, usize),
         /// Consume the bytes and hold the character for a combining mark.
         Held(char, usize),
         /// Consume bytes, possibly none, that only change the decoder's
@@ -769,7 +947,8 @@ mod win_iconv {
         Shift(usize),
         Incomplete,
         Invalid,
-        /// Consume escape sequences, then report the invalid bytes after them.
+        /// Consume escape sequences or byte order marks, then report the
+        /// invalid bytes after them.
         InvalidAfter(usize),
     }
 
@@ -778,12 +957,25 @@ mod win_iconv {
         /// Decodes the start of `src`, which is not empty. `held` is a
         /// decoded character waiting for a combining mark.
         fn decode_char(&mut self, held: Option<char>, src: &[u8]) -> StepResult;
+
+        /// Returns to the state `before` a character that could not be
+        /// written, so that it is read again.
+        #[inline(always)]
+        fn unread(&mut self, before: Self) {
+            *self = before;
+        }
     }
 
     /// Writes characters in one encoding.
     trait Encoder: Copy {
         /// Encodes `ch`, updating any shift state.
         fn encode_char(&mut self, ch: char, buf: &mut [u8; 8]) -> Option<usize>;
+
+        /// Encodes a value that is not a character, which only UCS-4 holds.
+        #[inline(always)]
+        fn encode_value(&mut self, _value: u32, _buf: &mut [u8; 8]) -> Option<usize> {
+            None
+        }
     }
 
     // `run` calls `decode_char`, `encode_char`, and `emit` for every
@@ -859,34 +1051,6 @@ mod win_iconv {
         }
     }
 
-    impl Decoder for Utf16Auto {
-        #[inline(always)]
-        fn decode_char(&mut self, held: Option<char>, src: &[u8]) -> StepResult {
-            if let Some(order) = self.0 {
-                return Utf16(order).decode_char(held, src);
-            }
-            if src.len() < 2 {
-                return StepResult::Incomplete;
-            }
-            // Choose the byte order in a step of its own, so that it stays
-            // chosen if the first character cannot be converted.
-            let (order, bom) = match [src[0], src[1]] {
-                [0xFE, 0xFF] => (ByteOrder::Big, 2),
-                [0xFF, 0xFE] => (ByteOrder::Little, 2),
-                _ => (ByteOrder::Big, 0),
-            };
-            self.0 = Some(order);
-            StepResult::Shift(bom)
-        }
-    }
-
-    impl Encoder for Utf16Auto {
-        #[inline(always)]
-        fn encode_char(&mut self, ch: char, buf: &mut [u8; 8]) -> Option<usize> {
-            Utf16(ByteOrder::Big).encode_char(ch, buf)
-        }
-    }
-
     impl Decoder for Ucs2 {
         #[inline(always)]
         fn decode_char(&mut self, _: Option<char>, src: &[u8]) -> StepResult {
@@ -915,9 +1079,10 @@ mod win_iconv {
             if src.len() < 4 {
                 return StepResult::Incomplete;
             }
-            match char::from_u32(self.0.u32([src[0], src[1], src[2], src[3]])) {
+            let value = self.0.u32([src[0], src[1], src[2], src[3]]);
+            match char::from_u32(value) {
                 Some(ch) => StepResult::Char(ch, 4),
-                None => StepResult::Invalid,
+                None => StepResult::Value(value, 4),
             }
         }
     }
@@ -925,8 +1090,77 @@ mod win_iconv {
     impl Encoder for Ucs4 {
         #[inline(always)]
         fn encode_char(&mut self, ch: char, buf: &mut [u8; 8]) -> Option<usize> {
+            self.encode_value(u32::from(ch), buf)
+        }
+
+        #[inline(always)]
+        fn encode_value(&mut self, value: u32, buf: &mut [u8; 8]) -> Option<usize> {
+            buf[..4].copy_from_slice(&self.0.u32_bytes(value));
+            Some(4)
+        }
+    }
+
+    impl Decoder for Utf32 {
+        #[inline(always)]
+        fn decode_char(&mut self, _: Option<char>, src: &[u8]) -> StepResult {
+            if src.len() < 4 {
+                return StepResult::Incomplete;
+            }
+            match char::from_u32(self.0.u32([src[0], src[1], src[2], src[3]])) {
+                Some(ch) => StepResult::Char(ch, 4),
+                None => StepResult::Invalid,
+            }
+        }
+    }
+
+    impl Encoder for Utf32 {
+        #[inline(always)]
+        fn encode_char(&mut self, ch: char, buf: &mut [u8; 8]) -> Option<usize> {
             buf[..4].copy_from_slice(&self.0.u32_bytes(u32::from(ch)));
             Some(4)
+        }
+    }
+
+    impl<F: Form> Decoder for Marked<F> {
+        #[inline(always)]
+        fn decode_char(&mut self, held: Option<char>, src: &[u8]) -> StepResult {
+            let mut marks = 0;
+            while let Some(order) = src.get(marks..marks + F::UNIT).and_then(ByteOrder::of_mark) {
+                self.form = F::in_order(order);
+                marks += F::UNIT;
+            }
+            if marks == src.len() {
+                return StepResult::Shift(marks);
+            }
+            match self.form.decode_char(held, &src[marks..]) {
+                StepResult::Char(ch, consumed) => StepResult::Char(ch, marks + consumed),
+                StepResult::Value(value, consumed) if F::holds(value) => {
+                    StepResult::Value(value, marks + consumed)
+                }
+                StepResult::Value(..) | StepResult::Invalid => StepResult::InvalidAfter(marks),
+                StepResult::Incomplete if marks == 0 => StepResult::Incomplete,
+                StepResult::Incomplete => StepResult::Shift(marks),
+                StepResult::Held(..) | StepResult::Shift(_) | StepResult::InvalidAfter(_) => {
+                    unreachable!("Unicode forms read no state of their own")
+                }
+            }
+        }
+
+        /// Keeps the byte order, as libiconv does when it cannot write the
+        /// character after a byte order mark.
+        #[inline(always)]
+        fn unread(&mut self, _: Self) {}
+    }
+
+    impl<F: Form> Encoder for Marked<F> {
+        #[inline(always)]
+        fn encode_char(&mut self, ch: char, buf: &mut [u8; 8]) -> Option<usize> {
+            self.write(u32::from(ch), buf, |form, unit| form.encode_char(ch, unit))
+        }
+
+        #[inline(always)]
+        fn encode_value(&mut self, value: u32, buf: &mut [u8; 8]) -> Option<usize> {
+            self.write(value, buf, |form, unit| form.encode_value(value, unit))
         }
     }
 
@@ -1056,12 +1290,28 @@ mod win_iconv {
         fn decode_char(&mut self, held: Option<char>, src: &[u8]) -> StepResult {
             with_codec!(self, |codec| codec.decode_char(held, src))
         }
+
+        #[inline(always)]
+        fn unread(&mut self, before: Self) {
+            match (self, before) {
+                (Self::MarkedUtf16(codec), Self::MarkedUtf16(before)) => codec.unread(before),
+                (Self::MarkedUcs2(codec), Self::MarkedUcs2(before)) => codec.unread(before),
+                (Self::MarkedUcs4(codec), Self::MarkedUcs4(before)) => codec.unread(before),
+                (Self::MarkedUtf32(codec), Self::MarkedUtf32(before)) => codec.unread(before),
+                (codec, before) => *codec = before,
+            }
+        }
     }
 
     impl Encoder for WinEnc {
         #[inline(always)]
         fn encode_char(&mut self, ch: char, buf: &mut [u8; 8]) -> Option<usize> {
             with_codec!(self, |codec| codec.encode_char(ch, buf))
+        }
+
+        #[inline(always)]
+        fn encode_value(&mut self, value: u32, buf: &mut [u8; 8]) -> Option<usize> {
+            with_codec!(self, |codec| codec.encode_value(value, buf))
         }
     }
 
@@ -1128,6 +1378,27 @@ mod win_iconv {
         Ok(())
     }
 
+    /// Writes a value that is not a character, like `emit`.
+    #[cold]
+    #[inline(never)]
+    fn emit_value<E: Encoder>(
+        to: &mut E,
+        value: u32,
+        outbuf: &mut &mut [u8],
+        replaced: &mut usize,
+    ) -> Result<(), i32> {
+        let mut next = *to;
+        let mut encoded = [0u8; 8];
+        match next.encode_value(value, &mut encoded) {
+            Some(len) => {
+                write(outbuf, &encoded[..len])?;
+                *to = next;
+                Ok(())
+            }
+            None => emit_replacement(to, outbuf, replaced),
+        }
+    }
+
     #[inline(always)]
     fn write(outbuf: &mut &mut [u8], bytes: &[u8]) -> Result<(), i32> {
         if bytes.len() > outbuf.len() {
@@ -1149,26 +1420,26 @@ mod win_iconv {
     ) -> Result<(), i32> {
         while !inbuf.is_empty() {
             let before = *from;
-            match from.decode_char(state.held, inbuf) {
-                StepResult::Shift(consumed) => *inbuf = &inbuf[consumed..],
+            let (emitted, consumed) = match from.decode_char(state.held, inbuf) {
+                StepResult::Shift(consumed) => {
+                    *inbuf = &inbuf[consumed..];
+                    continue;
+                }
                 StepResult::Held(ch, consumed) => {
                     state.held = Some(ch);
                     *inbuf = &inbuf[consumed..];
+                    continue;
+                }
+                StepResult::Char(_, consumed) | StepResult::Value(_, consumed)
+                    if outbuf.is_empty() =>
+                {
+                    (Err(E2BIG), consumed)
                 }
                 StepResult::Char(ch, consumed) => {
-                    let emitted = if outbuf.is_empty() {
-                        Err(E2BIG)
-                    } else {
-                        emit(to, ch, outbuf, &mut state.replaced)
-                    };
-                    if let Err(errno) = emitted {
-                        // Read the character again, with any escape
-                        // sequences before it.
-                        *from = before;
-                        return Err(errno);
-                    }
-                    *inbuf = &inbuf[consumed..];
-                    state.held = None;
+                    (emit(to, ch, outbuf, &mut state.replaced), consumed)
+                }
+                StepResult::Value(value, consumed) => {
+                    (emit_value(to, value, outbuf, &mut state.replaced), consumed)
                 }
                 StepResult::Incomplete => return Err(EINVAL),
                 StepResult::Invalid => return Err(EILSEQ),
@@ -1176,7 +1447,15 @@ mod win_iconv {
                     *inbuf = &inbuf[consumed..];
                     return Err(EILSEQ);
                 }
+            };
+            if let Err(errno) = emitted {
+                // Read the character again, with any escape sequences or
+                // byte order marks before it.
+                from.unread(before);
+                return Err(errno);
             }
+            *inbuf = &inbuf[consumed..];
+            state.held = None;
         }
         Ok(())
     }
@@ -1303,9 +1582,142 @@ mod win_iconv {
         }
 
         #[test]
+        fn reads_byte_order_marks_anywhere_as_libiconv_does() {
+            let cd = open(c"UTF-8", c"UTF-16");
+            assert_ne!(cd, -1);
+            let switched = step(cd, b"\xff\xfeA\0\xfe\xff\0B\xff\xfe", 8);
+            let kept = step(cd, b"C\0", 8);
+            let end = finish_into(cd, 8);
+            let after_reset = step(cd, b"D\0", 8);
+            let consecutive = step(cd, b"\xfe\xff\xff\xfe\xfe\xff\0E", 8);
+            let incomplete = step(cd, b"\xff\xfeF", 8);
+            close(cd);
+            assert_eq!(switched, (0, 0, 10, b"AB".to_vec()));
+            assert_eq!(kept, (0, 0, 2, b"C".to_vec()));
+            assert_eq!(end, (0, 0, vec![]));
+            assert_eq!(after_reset, (0, 0, 2, b"D".to_vec()));
+            assert_eq!(consecutive, (0, 0, 8, b"E".to_vec()));
+            assert_eq!(incomplete, (usize::MAX, EINVAL, 2, vec![]));
+
+            let cd = open(c"UTF-8", c"csUCS4");
+            assert_ne!(cd, -1);
+            let marked = step(cd, b"\xff\xfe\0\0A\0\0\0\0\0\xfe\xff\0\0\0B", 8);
+            let invalid = step(cd, b"\0\0\xfe\xff\x80\0\0\0", 8);
+            close(cd);
+            assert_eq!(marked, (0, 0, 16, b"AB".to_vec()));
+            assert_eq!(invalid, (usize::MAX, EILSEQ, 4, vec![]));
+        }
+
+        #[test]
+        fn keeps_the_byte_order_of_a_character_it_cannot_write() {
+            let cd = open(c"CP1252", c"UCS-2");
+            assert_ne!(cd, -1);
+            let full = step(cd, b"\xff\xfeA\0", 0);
+            let unwritable = step(cd, b"\xff\xfe\x2d\x4e", 8);
+            // The caller skips the character, as Vim's iconv() does.
+            let next = step(cd, b"B\0", 8);
+            close(cd);
+            assert_eq!(full, (usize::MAX, E2BIG, 0, vec![]));
+            assert_eq!(unwritable, (usize::MAX, EILSEQ, 0, vec![]));
+            assert_eq!(next, (0, 0, 2, b"B".to_vec()));
+        }
+
+        #[test]
+        fn writes_unicode_forms_as_libiconv_does() {
+            let write = |name: &CStr, texts: &[&str]| {
+                let cd = open(name, c"UTF-8");
+                assert_ne!(cd, -1, "{name:?}");
+                let mut outcomes = Vec::new();
+                for text in texts {
+                    let (rc, error, _, bytes) = step(cd, text.as_bytes(), 8);
+                    outcomes.push((rc, error, bytes));
+                    if text.is_empty() {
+                        finish_into(cd, 8);
+                    }
+                }
+                close(cd);
+                outcomes
+            };
+            assert_eq!(
+                write(c"UTF-16", &["A", "B", "", "C"]),
+                [
+                    (0, 0, b"\xfe\xff\0A".to_vec()),
+                    (0, 0, b"\0B".to_vec()),
+                    (0, 0, vec![]),
+                    (0, 0, b"\xfe\xff\0C".to_vec()),
+                ]
+            );
+            assert_eq!(
+                write(c"UTF-32", &["A", "B"]),
+                [
+                    (0, 0, b"\0\0\xfe\xff\0\0\0A".to_vec()),
+                    (0, 0, b"\0\0\0B".to_vec()),
+                ]
+            );
+            // Only the forms named without a byte order cannot hold U+FFFE.
+            assert_eq!(
+                write(c"UTF-16", &["\u{fffe}"]),
+                [(1, 0, b"\xfe\xff\xff\xfd".to_vec())]
+            );
+            assert_eq!(
+                write(c"UCS-2", &["\u{fffe}"]),
+                [(1, 0, b"\xff\xfd".to_vec())]
+            );
+            assert_eq!(
+                write(c"UNICODELITTLE", &["\u{fffe}"]),
+                [(0, 0, b"\xfe\xff".to_vec())]
+            );
+
+            let cd = open(c"UTF-16", c"UTF-8");
+            assert_ne!(cd, -1);
+            let short = step(cd, b"A", 3);
+            let retry = step(cd, b"A", 4);
+            close(cd);
+            assert_eq!(short, (usize::MAX, E2BIG, 0, vec![]));
+            assert_eq!(retry, (0, 0, 1, b"\xfe\xff\0A".to_vec()));
+        }
+
+        #[test]
+        fn passes_ucs_4_values_on_as_libiconv_does() {
+            let convert = |to: &CStr, from: &CStr, bytes: &[u8]| {
+                let cd = open(to, from);
+                assert_ne!(cd, -1, "{to:?} {from:?}");
+                let outcome = step(cd, bytes, 8);
+                close(cd);
+                outcome
+            };
+            let beyond = b"\0\x11\0\0";
+            assert_eq!(
+                convert(c"UCS-4LE", c"UCS-4BE", beyond),
+                (0, 0, 4, b"\0\0\x11\0".to_vec())
+            );
+            assert_eq!(
+                convert(c"UCS-4-SWAPPED", c"UCS-4-INTERNAL", b"\0\xd8\0\0"),
+                (0, 0, 4, b"\0\0\xd8\0".to_vec())
+            );
+            assert_eq!(
+                convert(c"UTF-8", c"UCS-4BE", beyond),
+                (1, 0, 4, b"\xef\xbf\xbd".to_vec())
+            );
+            assert_eq!(
+                convert(c"UCS-4", c"UCS-4BE", b"\x80\0\0\0"),
+                (1, 0, 4, b"\0\0\xff\xfd".to_vec())
+            );
+            assert_eq!(
+                convert(c"CP1252", c"UCS-4BE", beyond),
+                (usize::MAX, EILSEQ, 0, vec![])
+            );
+            assert_eq!(
+                convert(c"UTF-8", c"UTF-32BE", beyond),
+                (usize::MAX, EILSEQ, 0, vec![])
+            );
+        }
+
+        #[test]
         fn rejects_code_pages_outside_the_reference_converter() {
             for name in [
                 c"cp037", c"cp65001", c"cp20127", c"cp54936", c"932", c"936", c"949", c"950",
+                c"utf8", c"unicode",
             ] {
                 assert_eq!(open(name, c"UTF-8"), -1, "{name:?}");
             }
