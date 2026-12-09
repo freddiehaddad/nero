@@ -8,7 +8,7 @@ version = "0.0.0"
 
 [[package]]
 name = "nero"
-version = "0.13.0-dev"
+version = "0.13.0"
 
 [[package]]
 name = "xtask"
