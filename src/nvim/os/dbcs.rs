@@ -63,6 +63,7 @@ impl Dbcs {
         }
     }
 
+    #[inline]
     pub(super) fn encode(self, ch: char) -> Option<Encoded> {
         match self {
             Self::Big5(codec) => codec.encode(ch),

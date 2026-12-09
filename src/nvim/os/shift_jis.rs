@@ -55,6 +55,7 @@ pub(super) fn nec_selected(row: u8, cell: u8) -> Option<char> {
 }
 
 /// Returns the 1-based row and cell of `ch` in JIS X 0208.
+#[inline]
 pub(super) fn jis_x0208_position(ch: char) -> Option<(u8, u8)> {
     let cp = u16::try_from(u32::from(ch)).ok()?;
     let [lead, trail] = dbcs::reverse(cp, &data::PAGE, data::ENCODE)?.to_be_bytes();
