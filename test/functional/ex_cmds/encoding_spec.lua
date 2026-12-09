@@ -84,6 +84,23 @@ describe("'fileencoding'", function()
     eq(text .. '!', n.api.nvim_get_current_line())
   end)
 
+  it('designates Korean text on each written ISO-2022-KR line on Windows', function()
+    if t.skip(not t.is_os('win'), 'other platforms use their system iconv') then
+      return
+    end
+    local path = t.tmpname()
+    t.finally(function()
+      os.remove(path)
+    end)
+    local kr = '\027$)C\014GQ\015'
+    eq(0, n.fn.writefile({ 'A' .. kr, kr, '' }, path, 'b'))
+    n.command('edit ++enc=iso-2022-kr ' .. n.fn.fnameescape(path))
+    eq({ 'A한', '한' }, n.api.nvim_buf_get_lines(0, 0, -1, false))
+    n.api.nvim_set_current_line('한A한')
+    n.command('write')
+    eq({ kr .. 'A\014GQ\015', kr, '' }, n.fn.readfile(path, 'b'))
+  end)
+
   it('edits escaped C99 and Java text without decoding non-hex digits on Windows', function()
     if t.skip(not t.is_os('win'), 'other platforms use their system iconv') then
       return

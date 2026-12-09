@@ -603,6 +603,7 @@ mod win_iconv {
     use crate::os::gb18030::Gb18030;
     use crate::os::hz::Hz;
     use crate::os::iso2022_jp::{self, Cp50221, Iso2022Jp};
+    use crate::os::iso2022_kr::Iso2022Kr;
     use crate::os::single_byte::SingleByte;
     use crate::os::utf7::{self, Utf7};
 
@@ -834,6 +835,7 @@ mod win_iconv {
         Dbcs(Dbcs),
         Gb18030(Gb18030),
         Hz(Hz),
+        Iso2022Kr(Iso2022Kr),
         Iso2022Jp(Iso2022Jp),
         Cp50221(Cp50221),
     }
@@ -859,6 +861,7 @@ mod win_iconv {
                 WinEnc::Dbcs($codec) => $body,
                 WinEnc::Gb18030($codec) => $body,
                 WinEnc::Hz($codec) => $body,
+                WinEnc::Iso2022Kr($codec) => $body,
                 WinEnc::Iso2022Jp($codec) => $body,
                 WinEnc::Cp50221($codec) => $body,
             }
@@ -872,6 +875,7 @@ mod win_iconv {
             match self {
                 Self::Utf7(codec) => codec.reset_sequence(),
                 Self::Hz(codec) => codec.reset_sequence(),
+                Self::Iso2022Kr(codec) => codec.reset_sequence(),
                 Self::Iso2022Jp(codec) => codec.reset_sequence(),
                 Self::Cp50221(codec) => codec.reset_sequence(),
                 _ => &[],
@@ -886,6 +890,7 @@ mod win_iconv {
                 Self::MarkedUtf32(codec) => codec.reset(),
                 Self::Utf7(codec) => codec.reset(),
                 Self::Hz(codec) => *codec = Hz::default(),
+                Self::Iso2022Kr(codec) => *codec = Iso2022Kr::default(),
                 Self::Iso2022Jp(codec) => codec.reset(),
                 Self::Cp50221(codec) => codec.reset(),
                 _ => {}
@@ -944,6 +949,9 @@ mod win_iconv {
         let s = s.split("//").next().unwrap_or(&s);
         if matches!(s, "hz" | "hz-gb-2312") {
             return Some(WinEnc::Hz(Hz::default()));
+        }
+        if matches!(s, "iso-2022-kr" | "csiso2022kr") {
+            return Some(WinEnc::Iso2022Kr(Iso2022Kr::default()));
         }
         unicode_form(s)
             .or_else(|| SingleByte::from_name(s).map(WinEnc::Single))
@@ -1286,6 +1294,20 @@ mod win_iconv {
                 iso2022_jp::Decoded::Incomplete => Self::Incomplete,
                 iso2022_jp::Decoded::Invalid(n) => Self::InvalidAfter(n),
             }
+        }
+    }
+
+    impl Decoder for Iso2022Kr {
+        #[inline(always)]
+        fn decode_char(&mut self, _: Option<char>, src: &[u8]) -> StepResult {
+            self.decode(src).into()
+        }
+    }
+
+    impl Encoder for Iso2022Kr {
+        #[inline(always)]
+        fn encode_char(&mut self, ch: char, buf: &mut [u8; 8]) -> Option<usize> {
+            self.encode(ch, buf)
         }
     }
 
