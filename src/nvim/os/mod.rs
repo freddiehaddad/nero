@@ -41,6 +41,8 @@ mod big5;
 #[cfg(windows)]
 mod chinese;
 #[cfg(windows)]
+mod cns;
+#[cfg(windows)]
 mod composing;
 #[cfg(windows)]
 mod dbcs;

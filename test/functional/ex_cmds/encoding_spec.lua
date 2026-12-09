@@ -84,6 +84,23 @@ describe("'fileencoding'", function()
     eq(text .. '!', n.api.nvim_get_current_line())
   end)
 
+  it('edits EUC-TW plane 1 and supplementary text on Windows', function()
+    if t.skip(not t.is_os('win'), 'other platforms use their system iconv') then
+      return
+    end
+    local path = t.tmpname()
+    t.finally(function()
+      os.remove(path)
+    end)
+    local plane15 = '\142\175\161\161'
+    eq(0, n.fn.writefile({ '\194\194' .. plane15, '' }, path, 'b'))
+    n.command('edit ++enc=euc-tw ' .. n.fn.fnameescape(path))
+    eq('€𠀂', n.api.nvim_get_current_line())
+    n.api.nvim_set_current_line('𠀂 €')
+    n.command('write')
+    eq({ plane15 .. ' \194\194', '' }, n.fn.readfile(path, 'b'))
+  end)
+
   it('designates Korean text on each written ISO-2022-KR line on Windows', function()
     if t.skip(not t.is_os('win'), 'other platforms use their system iconv') then
       return

@@ -597,6 +597,7 @@ pub fn call_iconv_open(tocode: &CStr, fromcode: &CStr) -> iconv_t {
 #[cfg(windows)]
 mod win_iconv {
     use super::*;
+    use crate::os::cns::EucTw;
     use crate::os::composing::{self, Composing, Decoded};
     use crate::os::dbcs::{Dbcs, DecodeError};
     use crate::os::escaped::Escaped;
@@ -835,6 +836,7 @@ mod win_iconv {
         Dbcs(Dbcs),
         Gb18030(Gb18030),
         Hz(Hz),
+        EucTw(EucTw),
         Iso2022Kr(Iso2022Kr),
         Iso2022Jp(Iso2022Jp),
         Cp50221(Cp50221),
@@ -861,6 +863,7 @@ mod win_iconv {
                 WinEnc::Dbcs($codec) => $body,
                 WinEnc::Gb18030($codec) => $body,
                 WinEnc::Hz($codec) => $body,
+                WinEnc::EucTw($codec) => $body,
                 WinEnc::Iso2022Kr($codec) => $body,
                 WinEnc::Iso2022Jp($codec) => $body,
                 WinEnc::Cp50221($codec) => $body,
@@ -949,6 +952,9 @@ mod win_iconv {
         let s = s.split("//").next().unwrap_or(&s);
         if matches!(s, "hz" | "hz-gb-2312") {
             return Some(WinEnc::Hz(Hz::default()));
+        }
+        if matches!(s, "euc-tw" | "euctw" | "cseuctw") {
+            return Some(WinEnc::EucTw(EucTw));
         }
         if matches!(s, "iso-2022-kr" | "csiso2022kr") {
             return Some(WinEnc::Iso2022Kr(Iso2022Kr::default()));
@@ -1308,6 +1314,24 @@ mod win_iconv {
         #[inline(always)]
         fn encode_char(&mut self, ch: char, buf: &mut [u8; 8]) -> Option<usize> {
             self.encode(ch, buf)
+        }
+    }
+
+    impl Decoder for EucTw {
+        #[inline(always)]
+        fn decode_char(&mut self, _: Option<char>, src: &[u8]) -> StepResult {
+            match EucTw::decode(src) {
+                Ok((ch, n)) => StepResult::Char(ch, n),
+                Err(DecodeError::Invalid) => StepResult::Invalid,
+                Err(DecodeError::Incomplete) => StepResult::Incomplete,
+            }
+        }
+    }
+
+    impl Encoder for EucTw {
+        #[inline(always)]
+        fn encode_char(&mut self, ch: char, buf: &mut [u8; 8]) -> Option<usize> {
+            EucTw::encode(ch, buf)
         }
     }
 

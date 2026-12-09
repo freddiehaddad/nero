@@ -102,19 +102,22 @@ fn user_pair(cp: u32) -> Option<u32> {
     Some(u32::from(u16::from_be_bytes([lead, trail])))
 }
 
-fn parse_ucm(text: &str) -> Result<(Map, Map), String> {
+pub(crate) fn ucm_rows(
+    name: &str,
+    text: &str,
+    mut add: impl FnMut(u32, u32, &str) -> bool,
+) -> Result<(), String> {
     let rows = text
         .split_once("\nCHARMAP\n")
         .and_then(|(_, data)| data.split_once("\nEND CHARMAP"))
-        .ok_or_else(|| format!("{}: missing CHARMAP", UCM.0))?
+        .ok_or_else(|| format!("{name}: missing CHARMAP"))?
         .0;
-    let (mut decode, mut encode) = (Map::new(), Map::new());
     for line in rows.lines() {
         let line = line.split('#').next().unwrap_or("").trim();
         if line.is_empty() {
             continue;
         }
-        let error = || format!("{}: invalid row: {line}", UCM.0);
+        let error = || format!("{name}: invalid row: {line}");
         let fields: Vec<_> = line.split_whitespace().collect();
         let [scalar, bytes, kind] = fields[..] else {
             return Err(error());
@@ -133,19 +136,25 @@ fn parse_ucm(text: &str) -> Result<(Map, Map), String> {
             .filter(|bytes| matches!(bytes.len(), 1 | 2 | 4))
             .ok_or_else(error)?;
         let code = bytes.iter().fold(0, |code, &b| code << 8 | u32::from(b));
-        // |0 maps both ways, |1 only from the character and |3 only to it.
+        if !add(code, cp, kind) {
+            return Err(error());
+        }
+    }
+    Ok(())
+}
+
+fn parse_ucm(text: &str) -> Result<(Map, Map), String> {
+    let (mut decode, mut encode) = (Map::new(), Map::new());
+    ucm_rows(UCM.0, text, |code, cp, kind| {
         let (decodes, encodes) = match kind {
             "|0" => (true, true),
             "|1" => (false, true),
             "|3" => (true, false),
-            _ => return Err(error()),
+            _ => return false,
         };
-        if decodes && decode.insert(code, cp).is_some()
-            || encodes && encode.insert(cp, code).is_some()
-        {
-            return Err(error());
-        }
-    }
+        (!decodes || decode.insert(code, cp).is_none())
+            && (!encodes || encode.insert(cp, code).is_none())
+    })?;
     Ok((decode, encode))
 }
 
