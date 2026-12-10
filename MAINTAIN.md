@@ -273,7 +273,7 @@ Version metadata lives in a single place at the top of `Cargo.toml`:
 ```toml
 [package]
 name = "nero"
-version = "0.13.0"
+version = "0.14.0-dev"
 edition = "2024"
 
 [package.metadata.nvim]
@@ -285,9 +285,10 @@ api_prerelease = false
 package version. Like upstream's `NVIM_API_LEVEL` and `NVIM_API_PRERELEASE`,
 `api_level` and `api_prerelease` are set independently of the package version:
 a new `-dev` cycle keeps the frozen level stable until its first API change.
-API compatibility defaults to level 0. A stable `0.13.0` package reports
-stable API level 15. Do not set `NVIM_VERSION_*` or `NVIM_API_*` environment
-overrides for release builds.
+API compatibility defaults to level 0. A stable `0.13.0` package and the
+`0.14.0-dev` cycle before its first API change both report stable API level
+15. Do not set `NVIM_VERSION_*` or `NVIM_API_*` environment overrides for
+release builds.
 
 ### Preparing a release
 
