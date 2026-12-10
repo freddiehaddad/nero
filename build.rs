@@ -344,9 +344,16 @@ fn main() {
         .or_else(|| parse_nvim_metadata(&cargo_toml, "api_level"))
         .unwrap_or_else(|| "15".to_string());
     let api_compat = env::var("NVIM_API_LEVEL_COMPAT").unwrap_or_else(|_| "0".to_string());
-    let is_api_prerelease = !ver_prerelease.is_empty() && ver_patch == "0";
-    let api_prerelease =
-        env::var("NVIM_API_PRERELEASE").unwrap_or_else(|_| is_api_prerelease.to_string());
+    // Like upstream's NVIM_API_PRERELEASE, this is independent of the package version: a new
+    // development cycle keeps the frozen API level stable until its first API change.
+    let api_prerelease = env::var("NVIM_API_PRERELEASE").unwrap_or_else(|_| {
+        match parse_nvim_metadata(&cargo_toml, "api_prerelease").as_deref() {
+            Some(value @ ("true" | "false")) => value.to_string(),
+            other => panic!(
+                "Cargo.toml [package.metadata.nvim] api_prerelease must be true or false, got {other:?}"
+            ),
+        }
+    });
 
     println!("cargo:rustc-env=NVIM_VERSION_MAJOR={ver_major}");
     println!("cargo:rustc-env=NVIM_VERSION_MINOR={ver_minor}");

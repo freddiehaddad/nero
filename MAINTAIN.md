@@ -278,12 +278,16 @@ edition = "2024"
 
 [package.metadata.nvim]
 api_level = 15
+api_prerelease = false
 ```
 
-`build.rs` derives `NVIM_VERSION_{MAJOR,MINOR,PATCH,PRERELEASE}` and
-`NVIM_API_PRERELEASE` from the package version; API compatibility defaults to
-level 0. A stable `0.13.0` package reports stable API level 15. Do not set
-`NVIM_VERSION_*` or `NVIM_API_*` environment overrides for release builds.
+`build.rs` derives `NVIM_VERSION_{MAJOR,MINOR,PATCH,PRERELEASE}` from the
+package version. Like upstream's `NVIM_API_LEVEL` and `NVIM_API_PRERELEASE`,
+`api_level` and `api_prerelease` are set independently of the package version:
+a new `-dev` cycle keeps the frozen level stable until its first API change.
+API compatibility defaults to level 0. A stable `0.13.0` package reports
+stable API level 15. Do not set `NVIM_VERSION_*` or `NVIM_API_*` environment
+overrides for release builds.
 
 ### Preparing a release
 
@@ -302,10 +306,10 @@ cargo release version release -p nero --allow-branch '<release-branch>' --isolat
 ```
 
 Commit both `Cargo.toml` and `Cargo.lock`, the upstream API fixture (for a new
-API level), and applicable release documentation/appdata changes. Do not run
-the full `cargo release` command: its publishing, tagging, and pushing steps
-are not Nero's release pipeline, and other workspace packages are not editor
-releases.
+API level, together with `api_prerelease = false`), and applicable release
+documentation/appdata changes. Do not run the full `cargo release` command:
+its publishing, tagging, and pushing steps are not Nero's release pipeline,
+and other workspace packages are not editor releases.
 
 Run release tests and lint, regenerate docs on Linux with `cargo xtask doc`,
 and inspect `cargo xtask dist` packages before publishing. The Windows ZIP
@@ -385,9 +389,9 @@ authorize or complete the future write; inspect the tag-triggered run.
 ### Starting the next development cycle
 
 Use the version-only step with an explicit next `-dev` version and commit
-both Cargo files. Increment `api_level` only when syncing the upstream API
-development cycle. Do not combine 0.14 development changes with the 0.13.0
-release-preparation PR.
+both Cargo files. Keep `api_level` and `api_prerelease = false` until an
+upstream sync bumps `NVIM_API_LEVEL` and sets `NVIM_API_PRERELEASE`; then
+increment `api_level` and set `api_prerelease = true` together.
 
 Deprecating and removing features
 ---------------------------------
