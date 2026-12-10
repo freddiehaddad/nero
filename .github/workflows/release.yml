@@ -160,13 +160,13 @@ jobs:
           sha256sum --strict -c SHA256SUMS
           files=(nero-* SHA256SUMS)
           if [[ $GITHUB_EVENT_NAME == push ]]; then
-            gh release create "$GITHUB_REF_NAME" --verify-tag --latest --title "Nero $GITHUB_REF_NAME" --notes-file notes.md "${files[@]}"
+            gh release create "$GITHUB_REF_NAME" --verify-tag --latest --title "Nero ${GITHUB_REF_NAME#v}" --notes-file notes.md "${files[@]}"
             alias=stable
             title='Nero release build'
             flags=(--latest=false)
           else
             alias=nightly
-            title='Nero development (prerelease) build'
+            title='Nero nightly'
             flags=(--prerelease --latest=false)
           fi
           # Only replace the moving alias, and only after the canonical release succeeded.
