@@ -17,7 +17,7 @@ Syncing with Upstream (`neovim/neovim`)
 
 This repository tracks upstream [`neovim/neovim`](https://github.com/neovim/neovim) to stay 100% feature-, runtime-, and bugfix-compatible. Compatibility means upstream's intended behavior: the upstream bugs Nero fixes are listed in [Intentional differences from upstream](#4-intentional-differences-from-upstream).
 
-* **Last synced upstream commit**: `16d7f0183c` (`v0.13.0`)
+* **Last synced upstream commit**: `8a7d6a827f` (`master`)
 
 ### 1. Inspecting new upstream commits
 
@@ -26,7 +26,7 @@ Ensure the `upstream` remote points to `https://github.com/neovim/neovim.git`:
 ```bash
 git remote add upstream https://github.com/neovim/neovim.git 2>/dev/null || true
 git fetch upstream master
-git log --oneline 16d7f0183c..upstream/master
+git log --oneline 8a7d6a827f..upstream/master
 ```
 
 ### 2. Mapping upstream files to this repository
