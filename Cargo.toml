@@ -53,6 +53,7 @@ path = "test/functional/fixtures/tty-test.rs"
 
 [features]
 vendor-bit = []
+puc-lua = ["vendor-bit"]
 
 [profile.dev]
 codegen-units = 256

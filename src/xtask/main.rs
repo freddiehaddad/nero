@@ -127,7 +127,7 @@ fn build_cargo_bins(root: &Path, release: bool, prefer_lua: bool) -> PathBuf {
         cmd.arg("--release");
     }
     if prefer_lua {
-        cmd.args(["--features", "vendor-bit"]);
+        cmd.args(["--features", "puc-lua"]);
     }
     run_status(&mut cmd, "cargo build --bins");
 
@@ -176,13 +176,13 @@ fn stage_build_dir(root: &Path, profile_dir: &Path, build_dir: &Path) -> PathBuf
             let _ = fs::remove_file(&dst);
             let _ = fs::copy(&pdb, dst);
         }
-        for dep_bin in ["lua51.dll", "win32yank.exe"] {
-            let src = deps_prefix.join("bin").join(dep_bin);
-            if src.exists() {
-                let dst = bin_dir.join(dep_bin);
-                let _ = fs::remove_file(&dst);
-                let _ = fs::copy(&src, dst);
-            }
+        deps_build::stage_lua_dll(&deps_prefix.join("bin"), &bin_dir)
+            .expect("failed to stage the selected Lua runtime");
+        let src = deps_prefix.join("bin").join("win32yank.exe");
+        if src.exists() {
+            let dst = bin_dir.join("win32yank.exe");
+            let _ = fs::remove_file(&dst);
+            let _ = fs::copy(&src, dst);
         }
     }
 
@@ -544,9 +544,10 @@ fn install_prefix(root: &Path, profile_dir: &Path, build_dir: &Path, prefix: &Pa
         }
     }
     if cfg!(target_os = "windows") {
+        deps_build::stage_lua_dll(&build_dir.join("bin"), &dst_bin)
+            .expect("failed to install the selected Lua runtime");
         for f in [
             concat!(branding::executable_name!(), ".pdb"),
-            "lua51.dll",
             "win32yank.exe",
         ] {
             let src = build_dir.join("bin").join(f);
@@ -811,6 +812,7 @@ fn run_lua_tests(
     test_type: &str,
     extra_args: &[String],
     expected_terminfo: Option<bool>,
+    expected_puc_lua: Option<bool>,
 ) {
     let shard = env::var("TEST_SHARD")
         .ok()
@@ -879,6 +881,9 @@ fn run_lua_tests(
                 "NVIM_TEST_EXPECT_TERMINFO",
                 if expected { "1" } else { "0" },
             );
+        }
+        if let Some(expected) = expected_puc_lua {
+            cmd.env("NVIM_TEST_EXPECT_PUC_LUA", if expected { "1" } else { "0" });
         }
         if !cfg!(target_os = "windows") {
             cmd.env("SHELL", "sh");
@@ -1557,14 +1562,7 @@ fn main() -> ExitCode {
             }
         }
         "runtime" => {
-            let profile = if release { "release" } else { "debug" };
-            let profile_dir = target_dir.join(profile);
-            if !profile_dir
-                .join(format!("{EXECUTABLE_NAME}{}", exe_suffix()))
-                .exists()
-            {
-                build_cargo_bins(&root, release, prefer_lua);
-            }
+            let profile_dir = build_cargo_bins(&root, release, prefer_lua);
             stage_build_dir(&root, &profile_dir, &build_dir);
         }
         "build" => {
@@ -1862,8 +1860,6 @@ fn main() -> ExitCode {
                 .args(["fmt", "--all", "--", "--check"]);
             run_status(&mut fmt_cmd, "cargo fmt --check");
 
-            let deps_prefix = default_deps_prefix(&root);
-            deps_build::ensure_deps(&root, &deps_prefix, prefer_lua, false);
             let mut cmd = Command::new(cargo);
             cmd.current_dir(&root).args([
                 "clippy",
@@ -1926,6 +1922,9 @@ fn main() -> ExitCode {
             for step in ["lintrust", "lintlua", "linterrcodes", "lintdoc"] {
                 let mut cmd = Command::new(&exe);
                 cmd.current_dir(&root).arg(step);
+                if prefer_lua {
+                    cmd.arg("--prefer-lua");
+                }
                 run_status(&mut cmd, step);
             }
         }
@@ -1947,7 +1946,7 @@ fn main() -> ExitCode {
                 cmd.arg("--release");
             }
             if prefer_lua {
-                cmd.args(["--features", "vendor-bit"]);
+                cmd.args(["--features", "puc-lua"]);
             }
             for a in &extra_args {
                 cmd.arg(a);
@@ -1995,6 +1994,7 @@ fn main() -> ExitCode {
                 test_type,
                 &extra_args,
                 expected_terminfo,
+                custom_nvim_bin.is_none().then_some(prefer_lua),
             );
         }
         "oldtest" => {
@@ -2034,6 +2034,9 @@ fn main() -> ExitCode {
                 cmd.current_dir(&root).arg(step);
                 if release {
                     cmd.arg("--release");
+                }
+                if prefer_lua {
+                    cmd.arg("--prefer-lua");
                 }
                 run_status(&mut cmd, step);
             }
