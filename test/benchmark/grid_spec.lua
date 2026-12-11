@@ -1,5 +1,6 @@
 local t = require('test.testutil')
 local n = require('test.functional.testnvim')()
+local Screen = require('test.functional.ui.screen')
 
 local describe, it = t.describe, t.it
 local uv = vim.uv
@@ -30,6 +31,7 @@ local function spawn_embed()
       end
     end
   end)
+
   local function request(method, ...)
     stdin:write(session:request(true) .. vim.mpack.encode(method) .. vim.mpack.encode({ ... }))
     sent = sent + 1
@@ -63,6 +65,46 @@ describe('grid resize perf', function()
       close()
       table.sort(times)
       print(('\nresize %dx%d: %.3f ms'):format(width, height, times[5]))
+    end)
+  end
+end)
+
+describe('long-line redraw perf', function()
+  local path
+
+  t.before_each(function()
+    n.clear({ args = { '--clean' } })
+    path = t.tmpname() .. '.min.js'
+  end)
+
+  t.after_each(function()
+    n.command('bwipeout!')
+    os.remove(path)
+  end)
+
+  for _, count in ipairs({ 12000, 48000 }) do
+    it(('redraws a %d-module bundle'):format(count), function()
+      local modules = {}
+      for i = 0, count - 1 do
+        modules[#modules + 1] = ("'module%d':function(value){return value+%d}"):format(i, i)
+      end
+      local text = 'const app={' .. table.concat(modules, ',') .. '};'
+      t.write_file(path, text .. '\n')
+      local screen = Screen.new(100, 30)
+      n.command('edit ' .. n.fn.fnameescape(path))
+      screen:expect({ any = 'module0' })
+      t.eq(#text, n.eval('strlen(getline(1))'))
+      local times = n.exec_lua(function()
+        local samples = {}
+        for i = 1, 9 do
+          local start = vim.uv.hrtime()
+          vim.cmd('redraw!')
+          samples[i] = (vim.uv.hrtime() - start) / 1e6
+        end
+        return samples
+      end)
+      table.sort(times)
+      print(('\nredraw %d-module bundle: %.3f ms'):format(count, times[5]))
     end)
   end
 end)
