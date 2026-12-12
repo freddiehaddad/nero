@@ -12,8 +12,8 @@ use crate::eval::decode::{
     K_MP_EXT, K_MP_INTEGER, K_MP_MAP, decode_create_map_special_dict, decode_string,
 };
 use crate::eval::encode::{
-    K_MP_ARRAY, K_MP_BOOLEAN, K_MP_FLOAT, K_MP_NIL, K_MP_STRING, MPContainerRef, MPConvStackData,
-    MPConvStackVal, encode_vim_list_to_buf,
+    K_MP_ARRAY, K_MP_BOOLEAN, K_MP_FLOAT, K_MP_NIL, K_MP_STRING, MPContainerRef, MPConvStack,
+    MPConvStackData, MPConvStackVal, encode_vim_list_to_buf,
 };
 use crate::eval::typval::{
     TvValue, TypVal, VAR_UNLOCKED, VarType, tv_blob_len, tv_clear, tv_copy, tv_dict_add,
@@ -518,7 +518,7 @@ fn lua_check_self_reference(
     lstate: *mut lua_State,
     container: MPContainerRef,
     val_copy_id: &mut i64,
-    mpstack: &[MPConvStackVal],
+    mpstack: &MPConvStack,
     copy_id: i64,
 ) -> bool {
     if *val_copy_id != copy_id {
@@ -546,7 +546,7 @@ fn lua_check_self_reference(
 
 fn lua_convert_one_value(
     lstate: *mut lua_State,
-    mpstack: &mut Vec<MPConvStackVal>,
+    mpstack: &mut MPConvStack,
     tv: &mut TypVal,
     copy_id: i64,
 ) -> bool {
@@ -862,7 +862,7 @@ fn lua_convert_one_value(
 
 fn encode_vim_to_lua(lstate: *mut lua_State, top_tv: &mut TypVal) -> bool {
     let copy_id = get_copy_id_for(top_tv);
-    let mut mpstack: Vec<MPConvStackVal> = Vec::new();
+    let mut mpstack = MPConvStack::new();
 
     if !lua_convert_one_value(lstate, &mut mpstack, top_tv, copy_id) {
         return false;

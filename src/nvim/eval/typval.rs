@@ -12,8 +12,8 @@ use crate::errors::*;
 
 use crate::buffer::{DO_NOT_FREE_CNT, FileBuf, VAR_FIXED};
 use crate::eval::encode::{
-    ENCODE_BOOL_VAR_NAMES, ENCODE_SPECIAL_VAR_NAMES, MPConvPartialStage, MPConvStackData,
-    MPConvStackVal, encode_tv2echo, encode_tv2string,
+    ENCODE_BOOL_VAR_NAMES, ENCODE_SPECIAL_VAR_NAMES, MPConvPartialStage, MPConvStack,
+    MPConvStackData, MPConvStackVal, encode_tv2echo, encode_tv2string,
 };
 use crate::eval::executor::eexe_mod_op;
 use crate::eval::gc::{gc_register_dict, gc_register_list, gc_unregister_dict, gc_unregister_list};
@@ -4846,11 +4846,7 @@ fn nothing_conv_func_end(pt: PartialId, copy_id: i64) {
     partial_unref(Some(pt));
 }
 
-fn nothing_convert_one_value(
-    mpstack: &mut Vec<MPConvStackVal>,
-    tv: &mut TypVal,
-    copy_id: i64,
-) -> bool {
+fn nothing_convert_one_value(mpstack: &mut MPConvStack, tv: &mut TypVal, copy_id: i64) -> bool {
     tv.v_lock = VAR_UNLOCKED;
     match tv.var_type() {
         VarType::VarString => {
@@ -4958,7 +4954,7 @@ fn nothing_convert_one_value(
 fn encode_vim_to_nothing(top_tv: &mut TypVal) -> bool {
     let copy_id = get_copy_id_for(top_tv);
 
-    let mut mpstack: Vec<MPConvStackVal> = Vec::new();
+    let mut mpstack = MPConvStack::new();
     if !nothing_convert_one_value(&mut mpstack, top_tv, copy_id) {
         return false;
     }
