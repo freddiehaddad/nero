@@ -413,6 +413,9 @@ pub fn nvim_main() -> i32 {
 }
 
 fn nvim_main_inner(mut argv: Vec<std::ffi::CString>) -> i32 {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    crate::os::allocator::init();
+
     if let Some(first) = argv.first_mut() {
         cstring_to_slash_if_needed(first);
         main_init_st(|st| *st.argv0.borrow_mut() = Some(first.clone()));
