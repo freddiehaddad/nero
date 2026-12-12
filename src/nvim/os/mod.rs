@@ -1,5 +1,9 @@
 #![deny(unsafe_code)]
 
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[allow(unsafe_code)]
+pub(crate) mod allocator;
+
 #[allow(unsafe_code)]
 pub mod dl;
 #[allow(unsafe_code)]

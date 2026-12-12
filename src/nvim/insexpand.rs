@@ -54,7 +54,7 @@ use crate::fuzzy::{
     FUZZY_SCORE_NONE, fuzzy_match_str, fuzzy_match_str_in_line, search_for_fuzzy_match,
 };
 use crate::globals::*;
-use crate::highlight_group::{syn_check_group, syn_id2attr, syn_id2name, syn_name2attr};
+use crate::highlight_group::{syn_check_group, syn_id2attr, syn_id2name_shared, syn_name2attr};
 use crate::indent::{get_indent, inindent};
 use crate::indent_c::{KEY_COMPLETE, do_c_expr_indent, in_cinkeys};
 use crate::input::{
@@ -583,8 +583,9 @@ thread_local! {
     static COMPL_MATCH_ARRAY: std::cell::RefCell<std::rc::Rc<[Pumitem]>> = {
         std::cell::RefCell::new(std::rc::Rc::from([]))
     };
-    static COMPL_STRINGS_HT: std::cell::RefCell<crate::memory::FxHashMap<Vec<u8>, i32>> = const {
-        std::cell::RefCell::new(crate::memory::fx_hashmap())
+    // Generated identifiers such as comparable_00000 collide in FxHash's low bits.
+    static COMPL_STRINGS_HT: std::cell::RefCell<std::collections::HashMap<Vec<u8>, i32>> = {
+        std::cell::RefCell::new(std::collections::HashMap::new())
     };
 }
 
@@ -2525,7 +2526,11 @@ fn ins_compl_free() {
     ins_compl_del_pum();
     pum_clear();
 
-    COMPL_STRINGS_HT.with(|cell| cell.borrow_mut().clear());
+    COMPL_STRINGS_HT.with(|cell| {
+        let mut strings = cell.borrow_mut();
+        strings.clear();
+        strings.shrink_to_fit();
+    });
 
     let old_list = COMPL_LIST.with(|c| std::mem::take(&mut *c.borrow_mut()));
     drop(old_list);
@@ -3889,10 +3894,10 @@ fn fill_complete_info_dict(di: &TvDict, match_: &Compl, add_match: bool) {
     );
     tv_dict_add_str(di, c"kind", match_.cp_text[CPT_KIND].as_deref());
     tv_dict_add_str(di, c"info", match_.cp_text[CPT_INFO].as_deref());
-    let abbr_hl = syn_id2name(match_.cp_user_abbr_hl_id);
-    tv_dict_add_str(di, c"abbr_hlgroup", Some(&abbr_hl));
-    let kind_hl = syn_id2name(match_.cp_user_kind_hl_id);
-    tv_dict_add_str(di, c"kind_hlgroup", Some(&kind_hl));
+    let abbr_hl = syn_id2name_shared(match_.cp_user_abbr_hl_id);
+    tv_dict_add_str(di, c"abbr_hlgroup", Some(abbr_hl.as_deref().unwrap_or(c"")));
+    let kind_hl = syn_id2name_shared(match_.cp_user_kind_hl_id);
+    tv_dict_add_str(di, c"kind_hlgroup", Some(kind_hl.as_deref().unwrap_or(c"")));
     if add_match {
         tv_dict_add_bool(di, c"match", if match_.cp_in_match_array { 1 } else { 0 });
     }
@@ -7293,6 +7298,38 @@ pub fn f_preinserted(_argvars: &mut [TypVal], rettv: &mut TypVal, _fptr: EvalFun
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn completion_teardown_releases_duplicate_index() {
+        let _editor = crate::main_init::test_editor();
+        for count in [48000, 512] {
+            for index in 0..count {
+                let word = format!("component_{index:05}");
+                assert_eq!(
+                    ins_compl_add_infercase(
+                        word.as_bytes(),
+                        word.len() as i32,
+                        false,
+                        None,
+                        FORWARD,
+                        false,
+                        0,
+                    ),
+                    Some(true)
+                );
+            }
+            COMPL_STRINGS_HT.with(|cell| assert_eq!(cell.borrow().len(), count));
+            ins_compl_free();
+            assert!(compl_list_is_empty());
+            COMPL_STRINGS_HT.with(|cell| {
+                assert_eq!(
+                    cell.borrow().capacity(),
+                    0,
+                    "completion teardown retained the duplicate index"
+                );
+            });
+        }
+    }
 
     #[test]
     fn strip_caret_numbers_in_place_strips_max_matches_suffixes() {
