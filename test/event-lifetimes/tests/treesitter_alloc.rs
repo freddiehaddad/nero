@@ -1,6 +1,10 @@
 //! Exercise the production Tree-sitter adapter with a controlled allocation family.
 
 #[path = "../../../src/nvim/alloc_count.rs"]
+#[allow(
+    dead_code,
+    reason = "The standalone driver only needs the total allocation counter."
+)]
 mod alloc_count;
 #[path = "../../../src/nvim/lua/treesitter_alloc.rs"]
 mod treesitter_alloc;
