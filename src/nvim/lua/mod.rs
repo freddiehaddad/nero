@@ -9,4 +9,6 @@ pub mod secure;
 pub mod spell;
 pub mod stdlib;
 pub mod treesitter;
+#[allow(unsafe_code)]
+mod treesitter_alloc;
 pub mod xdiff;
