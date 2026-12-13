@@ -2446,7 +2446,7 @@ pub fn grow_string_tv(tv1: &mut TypVal, s2: &[u8]) -> bool {
     }
 
     let joined = concat_str(tv1.value.string_bytes(), s2);
-    crate::eval::typval::tv_set_string(tv1, Some(joined.as_c_str()));
+    tv1.value = crate::eval::typval::TvValue::from_cstring(joined);
     true
 }
 
@@ -2466,7 +2466,7 @@ fn eval_concat_str(tv1: &mut TypVal, tv2: &mut TypVal) -> bool {
     let mut buf1 = [0u8; NUMBUFLEN];
     let s1 = tv_get_string_buf(&*tv1, &mut buf1);
     let p = concat_str(s1.to_bytes(), s2_cstr.to_bytes());
-    crate::eval::typval::tv_set_string(tv1, Some(p.as_c_str()));
+    tv1.value = crate::eval::typval::TvValue::from_cstring(p);
 
     true
 }
