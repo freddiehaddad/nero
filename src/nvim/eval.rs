@@ -3794,7 +3794,9 @@ fn eval_string(arg: &mut &[u8], rettv: &mut TypVal, evaluate: bool, interpolate:
 /// Allocate a variable for a 'str''ing' constant.
 fn eval_lit_string(arg: &mut &[u8], rettv: &mut TypVal, evaluate: bool, interpolate: bool) -> bool {
     let arg_bytes = *arg;
-    let mut reduce: isize = if interpolate { -1 } else { 0 };
+    // How many quotes, or braces in an interpolated string, are doubled to
+    // stand for one.
+    let mut doubled = 0;
     let off: usize = if interpolate { 0 } else { 1 };
 
     let mut idx = off.min(arg_bytes.len());
@@ -3803,7 +3805,7 @@ fn eval_lit_string(arg: &mut &[u8], rettv: &mut TypVal, evaluate: bool, interpol
             if arg_bytes.get(idx + 1) != Some(&b'\'') {
                 break;
             }
-            reduce += 1;
+            doubled += 1;
             idx += 1;
         } else if interpolate {
             if arg_bytes[idx] == b'{' {
@@ -3811,14 +3813,14 @@ fn eval_lit_string(arg: &mut &[u8], rettv: &mut TypVal, evaluate: bool, interpol
                     break;
                 }
                 idx += 1;
-                reduce += 1;
+                doubled += 1;
             } else if arg_bytes[idx] == b'}' {
                 idx += 1;
                 if arg_bytes.get(idx) != Some(&b'}') {
                     semsg!(gettext(E_STRAY_CLOSING_CURLY_STR), arg_bytes);
                     return false;
                 }
-                reduce += 1;
+                doubled += 1;
             }
         }
         idx += crate::mbyte::utfc_slice2len(&arg_bytes[idx.min(arg_bytes.len())..]).max(1);
@@ -3836,26 +3838,28 @@ fn eval_lit_string(arg: &mut &[u8], rettv: &mut TypVal, evaluate: bool, interpol
         return true;
     }
 
-    let alloc_len = ((idx as isize) - reduce) as usize;
-    let mut buf_vec = Vec::with_capacity(alloc_len);
-    let mut rem = &arg_bytes[off.min(arg_bytes.len())..];
-
-    while !rem.is_empty() {
-        if rem[0] == b'\'' {
-            if rem.get(1) != Some(&b'\'') {
-                break;
+    let start = off.min(arg_bytes.len());
+    rettv.value = if doubled == 0 {
+        crate::eval::typval::TvValue::from_bytes(&arg_bytes[start..idx])
+    } else {
+        // Copy the text between the doubled characters, stepping through it
+        // as the loop above did, without the first of each pair.
+        let mut text = Vec::with_capacity(idx - start - doubled + 1);
+        let mut run = start;
+        let mut pos = start;
+        while pos < idx {
+            let b = arg_bytes[pos];
+            if b == b'\'' || (interpolate && (b == b'{' || b == b'}')) {
+                text.extend_from_slice(&arg_bytes[run..pos]);
+                pos += 1;
+                run = pos;
             }
-            rem = &rem[1..];
-        } else if interpolate && (rem[0] == b'{' || rem[0] == b'}') {
-            if rem[0] == b'{' && rem.get(1) != Some(&b'{') {
-                break;
-            }
-            rem = &rem[1..];
+            pos += crate::mbyte::utfc_slice2len(&arg_bytes[pos..]).max(1);
         }
-        mb_copy_char(&mut rem, &mut buf_vec);
-    }
-    buf_vec.push(0);
-    crate::eval::typval::tv_set_string(rettv, Some(crate::memory::bytes_as_cstr(&buf_vec)));
+        text.extend_from_slice(&arg_bytes[run..idx]);
+        // The loop above stops at a NUL, so the text has none.
+        crate::eval::typval::TvValue::from_cstring(std::ffi::CString::new(text).unwrap_or_default())
+    };
     *arg = &arg_bytes[end_off..];
 
     true
@@ -7031,6 +7035,39 @@ mod tests {
         assert!(val.is_infinite() && val.is_sign_negative());
         assert_eq!(string2float(b"nan", &mut val), 3);
         assert!(val.is_nan());
+    }
+
+    #[test]
+    fn literal_strings_drop_the_first_of_doubled_quotes_and_braces() {
+        let _editor = crate::main_init::test_editor();
+        let long = "x".repeat(30);
+        for (expr, expected) in [
+            ("'abc'".to_owned(), "abc".to_owned()),
+            ("''".to_owned(), String::new()),
+            ("'it''s'".to_owned(), "it's".to_owned()),
+            ("''''''".to_owned(), "''".to_owned()),
+            ("'é''x\u{301}'".to_owned(), "é'x\u{301}".to_owned()),
+            ("'''\u{301}'".to_owned(), "'\u{301}".to_owned()),
+            (format!("'{long}''{long}'"), format!("{long}'{long}")),
+            ("$'a{{b}}c'".to_owned(), "a{b}c".to_owned()),
+            ("$'{{''}}'".to_owned(), "{'}".to_owned()),
+            ("$'x{1 + 1}y'".to_owned(), "x2y".to_owned()),
+            (
+                format!("$'{long}}}}}{{{{{long}'"),
+                format!("{long}}}{{{long}"),
+            ),
+        ] {
+            let mut rettv = tv_initial_value();
+            let mut evalarg = Evalarg {
+                eval_flags: EVAL_EVALUATE,
+            };
+            assert!(
+                eval0(expr.as_bytes(), &mut rettv, None, &mut evalarg),
+                "{expr}"
+            );
+            assert_eq!(rettv.value.string_bytes(), expected.as_bytes(), "{expr}");
+            tv_clear(&mut rettv);
+        }
     }
 
     #[test]
