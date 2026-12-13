@@ -1188,11 +1188,12 @@ fn syn_stack_apply_changes_block(
 }
 
 fn syn_stack_cleanup() -> bool {
-    if syn_block_mut().b_sst_array.borrow().len() < 2 {
+    let blk = syn_block_mut();
+    if blk.b_sst_array.borrow().len() < 2 {
         return false;
     }
 
-    let sst_len = syn_block_mut().b_sst_max.get();
+    let sst_len = blk.b_sst_max.get();
     let dist = if sst_len <= screen_state().rows_global.get() {
         999999
     } else {
@@ -1205,13 +1206,14 @@ fn syn_stack_cleanup() -> bool {
             + 1
     };
 
-    let mut tick = syn_block_mut().b_sst_lasttick.get();
+    let lasttick = blk.b_sst_lasttick.get();
+    let mut tick = lasttick;
     let mut above = false;
-    for w in syn_block_mut().b_sst_array.borrow().windows(2) {
+    for w in blk.b_sst_array.borrow().windows(2) {
         let prev = &w[0];
         let p = &w[1];
         if prev.sst_lnum + dist > p.sst_lnum {
-            if p.sst_tick > syn_block_mut().b_sst_lasttick.get() {
+            if p.sst_tick > lasttick {
                 if !above || p.sst_tick < tick {
                     tick = p.sst_tick;
                 }
@@ -1222,26 +1224,50 @@ fn syn_stack_cleanup() -> bool {
         }
     }
 
-    let mut retval = false;
-    let mut idx = 1;
-    let blk = syn_block_mut();
-    let mut arr = blk.b_sst_array.borrow_mut();
-    while idx < arr.len() {
-        let prev_lnum = arr[idx - 1].sst_lnum;
-        let p = &arr[idx];
-        if p.sst_tick == tick && prev_lnum + dist > p.sst_lnum {
-            if blk.b_sst_search.get() == idx {
-                blk.b_sst_search.set(0);
-            } else if blk.b_sst_search.get() > idx {
-                blk.b_sst_search.set(blk.b_sst_search.get() - (1));
-            }
-            arr.remove(idx);
-            retval = true;
-        } else {
-            idx += 1;
+    let (removed, search) = thin_states(
+        &mut blk.b_sst_array.borrow_mut(),
+        tick,
+        dist,
+        blk.b_sst_search.get(),
+    );
+    blk.b_sst_search.set(search);
+    removed
+}
+
+/// Removes each state for display tick `tick`, other than the first, that is
+/// less than `dist` lines after the state kept before it. Returns whether it
+/// removed any, and the index of the state that was at `search`, or 0 when
+/// that state was removed.
+fn thin_states(
+    states: &mut Vec<Synstate>,
+    tick: Disptick,
+    dist: Linenr,
+    search: usize,
+) -> (bool, usize) {
+    let len = states.len();
+    let mut idx = 0;
+    let mut prev_lnum = 0;
+    let mut removed_before_search = 0;
+    let mut search_removed = false;
+    states.retain(|p| {
+        let i = idx;
+        idx += 1;
+        let remove = i > 0 && p.sst_tick == tick && prev_lnum + dist > p.sst_lnum;
+        if !remove {
+            prev_lnum = p.sst_lnum;
+        } else if i == search {
+            search_removed = true;
+        } else if i < search {
+            removed_before_search += 1;
         }
-    }
-    retval
+        !remove
+    });
+    let search = if search_removed {
+        0
+    } else {
+        search - removed_before_search
+    };
+    (states.len() != len, search)
 }
 
 fn syn_stack_find_entry(lnum: Linenr) -> Option<usize> {
@@ -5726,5 +5752,31 @@ mod tests {
         let mut limit = Lpos { lnum: 5, col: 4 };
         limit_pos(&mut pos, &mut limit);
         assert_eq!(pos.col, 4);
+    }
+
+    #[test]
+    fn thinning_states_keeps_spaced_states_and_the_search_index() {
+        let states = || -> Vec<Synstate> {
+            [(1, 1), (2, 1), (3, 2), (5, 1), (20, 1), (25, 1)]
+                .into_iter()
+                .map(|(sst_lnum, sst_tick)| Synstate {
+                    sst_lnum,
+                    sst_tick,
+                    ..Synstate::default()
+                })
+                .collect()
+        };
+        let lnums = |v: &[Synstate]| v.iter().map(|s| s.sst_lnum).collect::<Vec<_>>();
+
+        let mut v = states();
+        assert_eq!(thin_states(&mut v, 1, 10, 4), (true, 2));
+        assert_eq!(lnums(&v), [1, 3, 20]);
+
+        let mut v = states();
+        assert_eq!(thin_states(&mut v, 1, 10, 3), (true, 0));
+
+        let mut v = states();
+        assert_eq!(thin_states(&mut v, 3, 10, 5), (false, 5));
+        assert_eq!(lnums(&v), [1, 2, 3, 5, 20, 25]);
     }
 }
