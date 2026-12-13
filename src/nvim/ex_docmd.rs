@@ -518,7 +518,8 @@ pub struct Cmdmod {
     pub cmod_split: i32,
     pub cmod_tab: i32,
     pub cmod_filter_pat: Option<std::ffi::CString>,
-    pub cmod_filter_regmatch: Regmatch,
+    /// The `:filter` pattern compiled, when it compiled.
+    pub cmod_filter_regmatch: Option<Box<Regmatch>>,
     pub cmod_filter_force: bool,
     pub cmod_verbose: i32,
     pub cmod_save_ei: Option<std::ffi::CString>,
@@ -536,7 +537,7 @@ impl Cmdmod {
             cmod_split: 0,
             cmod_tab: 0,
             cmod_filter_pat: None,
-            cmod_filter_regmatch: Regmatch::new(),
+            cmod_filter_regmatch: None,
             cmod_filter_force: false,
             cmod_verbose: 0,
             cmod_save_ei: None,
@@ -7122,11 +7123,10 @@ pub fn parse_command_modifiers(
                 }
                 if !skip_only {
                     let pat_owned = reg_pat.unwrap_or_default();
-                    cmod.cmod_filter_regmatch.free_prog();
-                    cmod.cmod_filter_regmatch
-                        .set_prog(vim_regcomp(pat_owned.as_bytes(), RE_MAGIC));
+                    cmod.cmod_filter_regmatch = None;
+                    cmod.cmod_filter_regmatch = filter_regmatch(pat_owned.as_bytes());
                     cmod.cmod_filter_pat = Some(pat_owned);
-                    if cmod.cmod_filter_regmatch.regprog.is_null() {
+                    if cmod.cmod_filter_regmatch.is_none() {
                         break;
                     }
                 }
@@ -7370,6 +7370,14 @@ pub fn apply_cmdmod(cmod: &mut Cmdmod) {
     }
 }
 
+/// The `:filter` pattern `pat` compiled, or `None` after an error.
+pub(crate) fn filter_regmatch(pat: &[u8]) -> Option<Box<Regmatch>> {
+    let prog = vim_regcomp(pat, RE_MAGIC)?;
+    let mut regmatch = Box::new(Regmatch::new());
+    regmatch.set_prog(Some(prog));
+    Some(regmatch)
+}
+
 pub fn undo_cmdmod(cmod: &mut Cmdmod) {
     if cmod.cmod_verbose_save > 0 {
         opt_vars().p_verbose.set(cmod.cmod_verbose_save - 1);
@@ -7386,7 +7394,7 @@ pub fn undo_cmdmod(cmod: &mut Cmdmod) {
     }
 
     cmod.cmod_filter_pat = None;
-    cmod.cmod_filter_regmatch.free_prog();
+    cmod.cmod_filter_regmatch = None;
 
     if cmod.cmod_save_msg_silent > 0 {
         if msg_state().did_emsg.get() == 0
