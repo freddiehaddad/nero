@@ -10,6 +10,7 @@ type RowDef = (&'static str, &'static str, &'static str, fn(f64) -> String);
 const BENCH_SPECS: &[&str] = &[
     "test/benchmark/autocmd_spec.lua",
     "test/benchmark/bench_regexp_spec.lua",
+    "test/benchmark/completion_spec.lua",
     "test/benchmark/decor_spec.lua",
     "test/benchmark/extmark_spec.lua",
     "test/benchmark/option_spec.lua",
@@ -18,6 +19,7 @@ const BENCH_SPECS: &[&str] = &[
     "test/benchmark/search_spec.lua",
     "test/benchmark/sort_spec.lua",
     "test/benchmark/treesitter_spec.lua",
+    "test/benchmark/typeahead_spec.lua",
 ];
 
 pub fn resolve_upstream_sha(root: &Path, explicit_rev: Option<&str>) -> String {
@@ -258,6 +260,17 @@ pub fn parse_benchmark_text(raw_text: &str) -> BTreeMap<&'static str, f64> {
     {
         m.insert("treesitter_suite_ms", sum_ms * 100.0);
     }
+    if let Some(v) =
+        extract_after_prefix_f64(&clean, "keyword completion 3000 candidates input-to-UI:")
+    {
+        m.insert("completion_3k_ms", v);
+    }
+    if let Some(v) = extract_bench_report_median(
+        &clean,
+        "nvim_feedkeys() in Insert mode: 22004 keys, time per key",
+    ) {
+        m.insert("insert_typing_us", v);
+    }
 
     m
 }
@@ -474,6 +487,30 @@ pub fn generate_svg(
             "Cold Startup",
             "Launch &amp; exit headless (25-run median)",
             "startup_ms",
+            |v| format!("{v:.1} ms"),
+        ),
+        (
+            "Typing in Insert Mode",
+            "Time per key over 22,004 typed keys",
+            "insert_typing_us",
+            |v| format!("{v:.2} µs"),
+        ),
+        (
+            "Keyword Completion",
+            "CTRL-N until the menu shows 3,000 matches",
+            "completion_3k_ms",
+            |v| format!("{v:.1} ms"),
+        ),
+        (
+            "Scrolling with Syntax Highlighting",
+            "CTRL-F through 4,000 lines of Vim script",
+            "regexp_syntax_scroll_ms",
+            |v| format!("{v:.1} ms"),
+        ),
+        (
+            "Reindenting a File",
+            "gg=G on 1,000 lines of Vim script",
+            "regexp_indent_ms",
             |v| format!("{v:.1} ms"),
         ),
         (
@@ -835,6 +872,18 @@ pub fn format_console_summary(
             |v| format!("{v:.2} ms"),
         ),
         (
+            "Insert-mode typing (time per key)",
+            "Editing",
+            "insert_typing_us",
+            |v| format!("{v:.2} µs"),
+        ),
+        (
+            "Keyword completion (3,000 matches)",
+            "Editing",
+            "completion_3k_ms",
+            |v| format!("{v:.1} ms"),
+        ),
+        (
             "Screen layout & wrapping (240k queries)",
             "Layout",
             "screenpos_suite_s",
@@ -1163,8 +1212,17 @@ mod tests {
             "-------- 8 tests from test/benchmark/treesitter_spec.lua (6666.00 ms total)\n",
         );
 
+        log.push_str(
+            "\nkeyword completion 3000 candidates input-to-UI: 12.500 ms median\n\
+             \nkeyword completion 48000 candidates input-to-UI: 150.000 ms median\n",
+        );
+        log.push_str(
+            "\nnvim_feedkeys() in Insert mode: 22004 keys, time per key\n  min 2.0000  q25 2.1000  median 2.2500  q75 2.3000  max 2.5000  mean 2.2000  (us, n=5)\n\
+             \nnvim_feedkeys() in Insert mode: 352004 keys, time per key\n  min 9.0000  q25 9.1000  median 9.5000  q75 9.6000  max 9.9000  mean 9.4000  (us, n=5)\n",
+        );
+
         let parsed = parse_benchmark_text(&log);
-        assert_eq!(parsed.len(), 24);
+        assert_eq!(parsed.len(), 26);
         assert!((parsed["autocmd_suite_ms"] - 30.75).abs() < 1e-6);
         assert!((parsed["autocmd_del_unique_ms"] - 1.25).abs() < 1e-6);
         assert!((parsed["option_suite_ms"] - 140.0).abs() < 1e-6);
@@ -1182,12 +1240,14 @@ mod tests {
         assert!((parsed["regexp_match_str_100k_ms"] - 22.0).abs() < 1e-6);
         assert!((parsed["regexp_syntax_scroll_ms"] - 420.0).abs() < 1e-6);
         assert!((parsed["regexp_indent_ms"] - 102.0).abs() < 1e-6);
+        assert!((parsed["completion_3k_ms"] - 12.5).abs() < 1e-6);
+        assert!((parsed["insert_typing_us"] - 2.25).abs() < 1e-6);
 
         let runs = vec![parsed];
         let svg = generate_svg("d9a842e291", &runs, &runs, &runs, &runs);
-        assert!(svg.contains("viewBox=\"0 0 960 1094\""));
-        assert!(svg.contains(".d12 { animation-delay:"));
-        assert!(svg.contains(".b12 { animation-delay:"));
+        assert!(svg.contains("viewBox=\"0 0 960 1422\""));
+        assert!(svg.contains(".d16 { animation-delay:"));
+        assert!(svg.contains(".b16 { animation-delay:"));
         assert!(!svg.contains("screenpos_spec.lua"));
         assert!(!svg.contains("autocmd_spec.lua"));
         assert!(!svg.contains("option_spec.lua"));
@@ -1197,6 +1257,10 @@ mod tests {
     fn svg_light_theme_overrides_every_dark_color() {
         let run: BTreeMap<&'static str, f64> = [
             "startup_ms",
+            "insert_typing_us",
+            "completion_3k_ms",
+            "regexp_syntax_scroll_ms",
+            "regexp_indent_ms",
             "screenpos_suite_s",
             "screenpos_utf8_us",
             "vimgrep_100k_ms",
