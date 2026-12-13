@@ -1274,6 +1274,174 @@ fn validate_commit_msg(commit_message: &str) -> Option<String> {
     None
 }
 
+// Names matched case-insensitively by the AI-advertisement check. The
+// words must stand alone; the other names may appear inside a word.
+const AI_TOOLS: &[&str] = &[
+    "aider",
+    "anthropic",
+    "chatgpt",
+    "claude",
+    "cline",
+    "codex",
+    "copilot",
+    "cursor",
+    "devin",
+    "gemini",
+    "openai",
+    "opencode",
+    "windsurf",
+];
+const AI_TOOL_WORDS: &[&str] = &["amp", "ai", "llm", "gpt"];
+const AI_HOSTS: &[&str] = &[
+    "claude.ai",
+    "anthropic.com",
+    "openai.com",
+    "chatgpt.com",
+    "copilot.microsoft.com",
+    "cursor.com",
+    "cursor.sh",
+    "ampcode.com",
+    "codeium.com",
+    "windsurf.com",
+    "gemini.google.com",
+    "aistudio.google.com",
+];
+
+fn is_word_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_' || !c.is_ascii()
+}
+
+/// Whether lowercased `s` names an AI tool. The start of `s` must not
+/// follow a word character.
+fn names_ai_tool(s: &str) -> bool {
+    AI_TOOLS.iter().any(|tool| s.contains(tool))
+        || AI_TOOL_WORDS.iter().any(|word| {
+            s.match_indices(word).any(|(i, _)| {
+                !s[..i].chars().next_back().is_some_and(is_word_char)
+                    && !s[i + word.len()..].chars().next().is_some_and(is_word_char)
+            })
+        })
+}
+
+/// Whether `line` advertises an AI tool instead of using the bare
+/// `AI-assisted` trailer required by AGENTS.md.
+fn is_ai_advertisement(line: &str) -> bool {
+    if line.contains('🤖') {
+        return true;
+    }
+    let s = line.to_ascii_lowercase();
+    let s = s.as_str();
+
+    // "<Verb>-by: <tool>" trailers.
+    let credit_trailer = [
+        "co-authored",
+        "signed-off",
+        "assisted",
+        "helped",
+        "generated",
+        "written",
+        "created",
+        "reviewed",
+        "suggested",
+        "reported",
+        "tested",
+        "debugged",
+    ]
+    .iter()
+    .filter_map(|verb| s.strip_prefix(verb))
+    .filter_map(|rest| {
+        rest.strip_prefix([' ', '-'])
+            .unwrap_or(rest)
+            .strip_prefix("by:")
+    })
+    .any(names_ai_tool);
+
+    // "<verb> by/with <tool>" anywhere in the line.
+    let credit_phrase = [
+        "generated",
+        "written",
+        "assisted",
+        "supported",
+        "powered",
+        "created",
+        "helped",
+    ]
+    .iter()
+    .flat_map(|verb| s.match_indices(verb).map(|(i, verb)| &s[i + verb.len()..]))
+    .filter_map(|rest| rest.strip_prefix([' ', '-']))
+    .filter_map(|rest| {
+        rest.strip_prefix("by")
+            .or_else(|| rest.strip_prefix("with"))
+    })
+    .any(|rest| {
+        let tail = rest.trim_start_matches([':', ' ']);
+        tail.len() < rest.len() && names_ai_tool(tail)
+    });
+
+    // "<tool>-session:" and similar trailers.
+    let session_trailer = AI_TOOLS
+        .iter()
+        .filter_map(|tool| s.strip_prefix(tool))
+        .chain(AI_TOOL_WORDS.iter().filter_map(|word| {
+            s.strip_prefix(word)
+                .filter(|rest| !rest.chars().next().is_some_and(is_word_char))
+        }))
+        .any(|rest| {
+            let end = rest
+                .find(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+                .unwrap_or(rest.len());
+            rest[end..].starts_with(':')
+                && [
+                    "session",
+                    "thread",
+                    "chat",
+                    "conversation",
+                    "link",
+                    "url",
+                    "id",
+                ]
+                .iter()
+                .any(|id| {
+                    rest[..end]
+                        .strip_suffix(id)
+                        .is_some_and(|name| name.ends_with('-'))
+                })
+        });
+
+    // Links to AI services.
+    let service_link = s.match_indices("http").any(|(i, _)| {
+        let rest = &s[i + "http".len()..];
+        rest.strip_prefix('s')
+            .unwrap_or(rest)
+            .strip_prefix("://")
+            .is_some_and(|url| {
+                let url = &url[..url.find(' ').unwrap_or(url.len())];
+                AI_HOSTS.iter().any(|host| url.contains(host))
+            })
+    });
+
+    // The allowed trailer must not name a tool (have a value).
+    let named_trailer = s
+        .strip_prefix("ai-assisted:")
+        .is_some_and(|rest| rest.contains(|c: char| c != ' ' && c != '\t'));
+
+    credit_trailer
+        || credit_phrase
+        || session_trailer
+        || service_link
+        || s.contains("@anthropic.com")
+        || s.contains("@openai.com")
+        || named_trailer
+}
+
+/// Returns `None` if `commit_message` has no AI advertisement, else a failure message.
+fn validate_commit_ai(commit_message: &str) -> Option<String> {
+    commit_message
+        .lines()
+        .find(|line| is_ai_advertisement(line))
+        .map(|line| format!("Remove AI advertisement (see AGENTS.md): \"{line}\""))
+}
+
 fn run_lintcommit(root: &Path) {
     let test_cases = [
         ("ci: normal message", true),
@@ -1334,6 +1502,32 @@ fn run_lintcommit(root: &Path) {
         );
     }
 
+    // message, expected result (true == no AI advertisement)
+    let ai_cases = [
+        ("fix: normal message\n\nAI-assisted", true),
+        ("fix: add claude integration", true),
+        ("fix: m\n\nSigned-off-by: A. Dev <a@example.com>", true),
+        (
+            "fix: m\n\nCo-authored-by: Claude <noreply@anthropic.com>",
+            false,
+        ),
+        ("fix: m\n\nCo-authored-by: Cline", false),
+        ("fix: m\n\nGenerated-by: Copilot", false),
+        ("fix: m\n\nGenerated with ChatGPT", false),
+        ("fix: m\n\nClaude-session: foo", false),
+        ("fix: m\n\nsee https://claude.ai/code/session_1", false),
+        ("fix: m\n\nreported by foo@openai.com", false),
+        ("fix: m\n\nAI-assisted: Claude Opus", false),
+        ("fix: m\n\n🤖 Generated with Claude Code", false),
+    ];
+    for (msg, expected) in ai_cases {
+        let actual = validate_commit_ai(msg).is_none();
+        assert_eq!(
+            actual, expected,
+            "lintcommit AI self-test failed for {msg:?}: expected {expected}, got {actual}"
+        );
+    }
+
     let git_out = |args: &[&str]| -> Option<String> {
         let out = Command::new("git")
             .current_dir(root)
@@ -1359,7 +1553,10 @@ fn run_lintcommit(root: &Path) {
     let mut failed = 0usize;
     for commit_id in commits_str.split_whitespace() {
         if let Some(msg) = git_out(&["show", "-s", "--format=%s", commit_id])
-            && let Some(err) = validate_commit_msg(&msg)
+            && let Some(err) = validate_commit_msg(&msg).or_else(|| {
+                git_out(&["show", "-s", "--format=%B", commit_id])
+                    .and_then(|body| validate_commit_ai(&body))
+            })
         {
             failed += 1;
             eprintln!("Invalid commit message: \"{msg}\"\n    Commit: {commit_id}\n    {err}\n");
