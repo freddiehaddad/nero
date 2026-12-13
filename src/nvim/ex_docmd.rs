@@ -5266,9 +5266,8 @@ pub fn do_cmdline(cmdline: Option<&[u8]>, fgetline: LineGetter, flags: i32) -> b
             }
 
             let mut current_line_before: i32 = 0;
-            let next_cmdline_cstr = crate::memory::bytes_as_cstr(&cmdline_buf);
-            let using_loop_cookie =
-                cstack.cs_looplevel > 0 || has_loop_cmd(next_cmdline_cstr.to_bytes());
+            // has_loop_cmd() stops at the NUL that ends the line.
+            let using_loop_cookie = cstack.cs_looplevel > 0 || has_loop_cmd(&cmdline_buf);
             if using_loop_cookie {
                 {
                     let mut loop_cookie = cmd_loop_cookie.borrow_mut();
@@ -5278,7 +5277,10 @@ pub fn do_cmdline(cmdline: Option<&[u8]>, fgetline: LineGetter, flags: i32) -> b
                         i32::from((current_line as usize) < loop_cookie.lines.len());
 
                     if (current_line as usize) == loop_cookie.lines.len() {
-                        store_loop_line(&mut loop_cookie.lines, next_cmdline_cstr);
+                        store_loop_line(
+                            &mut loop_cookie.lines,
+                            crate::memory::bytes_as_cstr(&cmdline_buf),
+                        );
                     }
                 }
                 cmd_getline = LineGetter::Loop(cmd_loop_cookie.clone());
@@ -5812,15 +5814,14 @@ fn get_wincmd_addr_type(arg: &[u8], eap: &mut Exarg) {
     }
 }
 
-fn skip_colon_white(p: &[u8], skipleadingwhite: bool) -> &[u8] {
-    let mut p_bytes = crate::memory::bytes_until_nul(p);
+fn skip_colon_white(mut p: &[u8], skipleadingwhite: bool) -> &[u8] {
     if skipleadingwhite {
-        p_bytes = crate::charset::skipwhite_slice(p_bytes);
+        p = crate::charset::skipwhite_slice(p);
     }
-    while p_bytes.first() == Some(&b':') {
-        p_bytes = crate::charset::skipwhite_slice(&p_bytes[1..]);
+    while p.first() == Some(&b':') {
+        p = crate::charset::skipwhite_slice(&p[1..]);
     }
-    p_bytes
+    p
 }
 
 pub fn set_cmd_addr_type(eap: &mut Exarg, p: Option<&[u8]>) {
@@ -6544,10 +6545,7 @@ fn do_one_cmd(
     let save_cmdmod = cmdline_state().take_cmdmod();
 
     'doend: {
-        if crate::memory::bytes_as_cstr(cmdline_buf)
-            .to_bytes()
-            .starts_with(b"#!")
-        {
+        if cmdline_buf.starts_with(b"#!") {
             break 'doend;
         }
 
@@ -7903,8 +7901,11 @@ pub fn excmd_get_argt(idx: Cmdidx) -> u32 {
     CMDNAMES[idx as usize].cmd_argt
 }
 
+/// Skips the range at the start of command `cmd_in`, stopping at a NUL as
+/// upstream does.
 pub fn skip_range<'a>(cmd_in: &'a [u8], mut ctx: Option<&mut i32>) -> &'a [u8] {
-    let mut cmd = crate::memory::bytes_until_nul(cmd_in);
+    let at_end = |cmd: &[u8]| matches!(cmd.first(), None | Some(0));
+    let mut cmd = cmd_in;
     while let Some(&b0) = cmd.first() {
         if !b" \t0123456789.$%'/?-+,;\\".contains(&b0) {
             break;
@@ -7918,7 +7919,7 @@ pub fn skip_range<'a>(cmd_in: &'a [u8], mut ctx: Option<&mut i32>) -> &'a [u8] {
             }
         } else if b0 == b'\'' {
             cmd = &cmd[1..];
-            if cmd.is_empty()
+            if at_end(cmd)
                 && let Some(ref mut ctx) = ctx
             {
                 **ctx = EXPAND_NOTHING;
@@ -7929,14 +7930,14 @@ pub fn skip_range<'a>(cmd_in: &'a [u8], mut ctx: Option<&mut i32>) -> &'a [u8] {
                 i32::from(b0),
                 i32::from(opt_vars().p_magic.get()),
             );
-            cmd = &cmd[cmd.len() - rem.len()..];
-            if cmd.is_empty()
+            cmd = &cmd[crate::memory::offset_in(cmd, rem).unwrap_or(cmd.len())..];
+            if at_end(cmd)
                 && let Some(ref mut ctx) = ctx
             {
                 **ctx = EXPAND_NOTHING;
             }
         }
-        if !cmd.is_empty() {
+        if !at_end(cmd) {
             cmd = &cmd[1..];
         }
     }
@@ -7968,7 +7969,7 @@ pub fn get_address(
     address_count: i32,
     errormsg: &mut Option<std::borrow::Cow<'static, std::ffi::CStr>>,
 ) -> Linenr {
-    let orig_opt = cmd_opt.map(crate::memory::bytes_until_nul);
+    let orig_opt = *cmd_opt;
     let mut cmd_cur: Option<&[u8]> = orig_opt.map(crate::charset::skipwhite_slice);
     let mut lnum: Linenr = MAXLNUM;
 
@@ -9181,13 +9182,12 @@ pub fn ends_excmd<C: crate::charset::AsciiInt>(c: C) -> i32 {
 }
 
 pub fn find_nextcmd(p: &[u8]) -> Option<&[u8]> {
-    let bytes = crate::memory::bytes_until_nul(p);
-    let idx = bytes.iter().position(|&b| b == b'|' || b == b'\n')?;
-    Some(&bytes[idx + 1..])
+    let idx = p.iter().position(|&b| matches!(b, b'|' | b'\n' | 0))?;
+    (p[idx] != 0).then(|| &p[idx + 1..])
 }
 
 pub fn check_nextcmd(p: &[u8]) -> Option<&[u8]> {
-    let s = crate::charset::skipwhite_slice(crate::memory::bytes_until_nul(p));
+    let s = crate::charset::skipwhite_slice(p);
     if matches!(s.first(), Some(&b'|' | &b'\n')) {
         return Some(&s[1..]);
     }
@@ -13092,11 +13092,16 @@ mod tests {
         assert_eq!(find_nextcmd(b"echo 1 | echo 2"), Some(&b" echo 2"[..]));
         assert_eq!(find_nextcmd(b"echo 1\necho 2"), Some(&b"echo 2"[..]));
         assert_eq!(find_nextcmd(b"echo 1"), None);
+        assert_eq!(find_nextcmd(b"echo 1\0| echo 2"), None);
 
         assert_eq!(check_nextcmd(b"  | echo 2"), Some(&b" echo 2"[..]));
         assert_eq!(check_nextcmd(b"  echo 2"), None);
+        assert_eq!(check_nextcmd(b"  \0| echo 2"), None);
 
         assert_eq!(skip_colon_white(b"  : :  echo 1", true), b"echo 1");
+        let mut ctx = crate::cmdexpand::EXPAND_COMMANDS;
+        assert_eq!(skip_range(b"1,'\0'a", Some(&mut ctx)), b"\0'a");
+        assert_eq!(ctx, EXPAND_NOTHING);
         assert_eq!(skip_cmd_arg(b"foo\\ bar baz", false), b" baz");
 
         assert_eq!(checkforcmd(&b"hideextra"[..4], b"hide", 3), Some(4));
