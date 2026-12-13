@@ -442,5 +442,6 @@ Automation (CI)
 * CI jobs are defined in `.github/workflows/`:
     * `test.yml`: Runs `cargo fmt --check`, `cargo xtask lintrust`, `cargo xtask unittest`, `cargo xtask lintlua`, `cargo xtask linterrcodes`, `cargo xtask lintcommit`, `cargo xtask doc`, `cargo xtask lintdoc`, and full functional/legacy/install test suites across Linux, macOS, and Windows.
     * `test.yml` also checks the FFI-free event lifetime package under a pinned Miri toolchain; the CI gate requires that job when Rust changes.
+    * `test.yml` installs a pinned StyLua release and checks its SHA-256. Update both values together, after `cargo xtask lintlua` passes with the new release.
     * `release.yml`: Builds and publishes Linux `.tar.gz`/`.appimage`, macOS `.tar.gz`, and Windows `.zip`/`.msi` release assets via `cargo xtask dist`.
     * `zizmor.yml`: Static analysis of GitHub Actions workflows.

@@ -214,10 +214,16 @@ jobs:
 
       - if: needs.changes.outputs.lua == 'true'
         name: Install stylua
+        # Pinned so a StyLua release cannot fail commits that already passed.
+        # v2.7.0 cannot parse test/functional/options/defaults_spec.lua (#516).
+        env:
+          STYLUA_VERSION: v2.6.0
+          STYLUA_SHA256: 8e67539e5fdf7a81cd03cf592b0df18d3bb96ee17a5ea5d9bf67b86387b903b0
         run: |
           mkdir -p "$BIN_DIR"
-          wget --directory-prefix="$BIN_DIR" https://github.com/JohnnyMorganz/StyLua/releases/latest/download/stylua-linux-aarch64.zip
-          (cd "$BIN_DIR"; unzip stylua*.zip)
+          wget --directory-prefix="$BIN_DIR" "https://github.com/JohnnyMorganz/StyLua/releases/download/$STYLUA_VERSION/stylua-linux-aarch64.zip"
+          echo "$STYLUA_SHA256  $BIN_DIR/stylua-linux-aarch64.zip" | sha256sum --check
+          (cd "$BIN_DIR"; unzip stylua-linux-aarch64.zip)
 
       - if: needs.changes.outputs.lua == 'true'
         name: stylua
