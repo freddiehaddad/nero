@@ -652,20 +652,22 @@ pub fn syntax_start(wp: &WinInfoInfo, lnum: Linenr) {
         invalidate_current_state();
     }
 
-    if invalid_state() && !syn_block_mut().b_sst_array.borrow().is_empty() {
-        for (idx, p) in syn_block_mut().b_sst_array.borrow().iter().enumerate() {
+    if invalid_state() {
+        let blk = syn_block_mut();
+        let min_lnum = lnum - blk.b_syn_sync_minlines.get();
+        for (idx, p) in blk.b_sst_array.borrow().iter().enumerate() {
             if p.sst_lnum > lnum {
                 break;
             }
             if p.sst_change_lnum == 0 {
                 last_valid = Some(idx);
-                if p.sst_lnum >= lnum - syn_block_mut().b_syn_sync_minlines.get() {
+                if p.sst_lnum >= min_lnum {
                     last_min_valid = Some(idx);
                 }
             }
         }
         if let Some(idx) = last_min_valid {
-            let st = syn_block_mut().b_sst_array.borrow()[idx].clone();
+            let st = blk.b_sst_array.borrow()[idx].clone();
             load_current_state(&st);
         }
     }
