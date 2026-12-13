@@ -12775,7 +12775,8 @@ pub fn is_loclist_cmd(cmdidx: Cmdidx) -> bool {
 
 fn ex_checkhealth(eap: &mut Exarg) {
     let ok = {
-        let _emsg_off = msg_state().suppress_emsg();
+        // Suppress the Lua error (E5108) so the VIMRUNTIME diagnostic is the primary error.
+        let _emsg_silent = ScopedCellDeltaGuard::new(&msg_state().emsg_silent, 1);
         let cmod = cmdline_state().snapshot_cmdmod();
         nlua_call_excmd(c"vim.health", c"_check", eap, &cmod, None)
     };

@@ -1667,7 +1667,7 @@ pub fn nlua_call_excmd(
     lua_getglobal(lstate, c"require");
     lua_pushstring(lstate, module);
     if lua_pcall_safe(lstate, 1, 1, 0) != 0 {
-        nlua_error(lstate, c"E5108: %s");
+        nlua_error(lstate, c"E5108: %.*s");
         return false;
     }
     lua_getfield(lstate, -1, func);
