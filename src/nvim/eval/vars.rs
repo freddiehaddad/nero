@@ -1399,12 +1399,11 @@ pub fn ex_let_vars(
 
 /// Skip over assignable variable "var" or list of variables "[var, var]".
 pub fn skip_var_list<'a>(
-    arg_in: &'a [u8],
+    arg_bytes: &'a [u8],
     var_count: &mut i32,
     semicolon: &mut i32,
     silent: bool,
 ) -> Option<&'a [u8]> {
-    let arg_bytes = crate::memory::bytes_until_nul(arg_in);
     if arg_bytes.first() == Some(&b'[') {
         let mut p_slice = arg_bytes;
         loop {
@@ -1443,9 +1442,8 @@ pub fn skip_var_list<'a>(
 }
 
 /// Skip one (assignable) variable name, including @r, $VAR, &option, d.key, l[idx].
-fn skip_var_one(arg_in: &[u8]) -> &[u8] {
-    let arg_bytes = crate::memory::bytes_until_nul(arg_in);
-    if arg_bytes.first() == Some(&b'@') && arg_bytes.len() > 1 {
+fn skip_var_one(arg_bytes: &[u8]) -> &[u8] {
+    if arg_bytes.first() == Some(&b'@') && arg_bytes.get(1).is_some_and(|&b| b != 0) {
         return &arg_bytes[2..];
     }
     find_name_end(

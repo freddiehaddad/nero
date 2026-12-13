@@ -1969,15 +1969,14 @@ fn eval_func(
     let evaluate = (flags & EVAL_EVALUATE) != 0;
     let mut len = name_len;
     let mut found_var = false;
-    let name_bytes = crate::memory::bytes_until_nul(name);
 
     if !evaluate {
-        check_vars(&name_bytes[..(len as usize).min(name_bytes.len())]);
+        check_vars(&name[..(len as usize).min(name.len())]);
     }
 
     let mut partial_opt: Option<std::rc::Rc<TvPartial>> = None;
     let deref = deref_func_name(
-        name_bytes,
+        name,
         &mut len,
         Some(&mut partial_opt),
         !evaluate,
@@ -5590,8 +5589,9 @@ pub fn get_env_len(arg: &mut &[u8]) -> i32 {
 
 /// Get the length of the name of a function or internal variable.
 pub fn get_id_len(arg: &mut &[u8]) -> i32 {
-    let bytes = crate::memory::bytes_until_nul(arg);
+    let bytes = *arg;
     let mut idx = 0usize;
+    // eval_isnamec() is false for the NUL that may end "arg".
     while idx < bytes.len() && eval_isnamec(i32::from(bytes[idx])) {
         if bytes[idx] == b':'
             && (idx > 1 || (idx == 1 && vim_strchr(NAMESPACE_CHAR, i32::from(bytes[0])).is_none()))
@@ -5616,8 +5616,7 @@ pub fn get_name_len(
     verbose: bool,
 ) -> i32 {
     *alias = None;
-    let start_arg = crate::memory::bytes_until_nul(arg);
-    *arg = start_arg;
+    let start_arg = *arg;
 
     if start_arg.starts_with(&[K_SPECIAL, KS_EXTRA, KE_SNR]) {
         *arg = &start_arg[3..];
@@ -5674,7 +5673,7 @@ pub fn find_name_end<'a>(
         **er = None;
     }
 
-    let bytes = crate::memory::bytes_until_nul(arg);
+    let bytes = arg;
     if (flags & FNE_CHECK_START) != 0
         && !bytes
             .first()
@@ -5683,13 +5682,15 @@ pub fn find_name_end<'a>(
         return bytes;
     }
 
+    // Like upstream, every step stops at a NUL.
+    let at_end = |idx: usize| matches!(bytes.get(idx), None | Some(0));
     let mut mb_nest: i32 = 0;
     let mut br_nest: i32 = 0;
     let mut expr_start_off: Option<usize> = None;
     let mut expr_end_off: Option<usize> = None;
     let mut idx = 0usize;
 
-    while idx < bytes.len() {
+    while !at_end(idx) {
         let b0 = bytes[idx];
         if !(eval_isnamec(i32::from(b0))
             || b0 == b'{'
@@ -5707,21 +5708,21 @@ pub fn find_name_end<'a>(
 
         if b0 == b'\'' {
             idx += 1;
-            while idx < bytes.len() && bytes[idx] != b'\'' {
+            while !at_end(idx) && bytes[idx] != b'\'' {
                 idx += crate::mbyte::utfc_slice2len(&bytes[idx..]).max(1);
             }
-            if idx >= bytes.len() {
+            if at_end(idx) {
                 break;
             }
         } else if b0 == b'"' {
             idx += 1;
-            while idx < bytes.len() && bytes[idx] != b'"' {
-                if bytes[idx] == b'\\' && idx + 1 < bytes.len() {
+            while !at_end(idx) && bytes[idx] != b'"' {
+                if bytes[idx] == b'\\' && !at_end(idx + 1) {
                     idx += 1;
                 }
                 idx += crate::mbyte::utfc_slice2len(&bytes[idx..]).max(1);
             }
-            if idx >= bytes.len() {
+            if at_end(idx) {
                 break;
             }
         } else if br_nest == 0
@@ -7011,6 +7012,19 @@ mod tests {
         assert!(eval_isdictc(b'9' as i32));
         assert!(eval_isdictc(b'_' as i32));
         assert!(!eval_isdictc(b':' as i32));
+    }
+
+    #[test]
+    fn find_name_end_stops_at_nul() {
+        let _editor = crate::main_init::test_editor();
+        for (text, rest) in [
+            (&b"name\0x"[..], &b"\0x"[..]),
+            (b"l[1\0]x", b"\0]x"),
+            (b"d['a\0']", b"\0']"),
+            (b"d[\"\\\0\"]", b"\0\"]"),
+        ] {
+            assert_eq!(find_name_end(text, None, FNE_INCL_BR), rest);
+        }
     }
 
     #[test]
