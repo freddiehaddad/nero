@@ -6274,7 +6274,7 @@ pub fn ex_echo(eap: &mut Exarg) {
         if ui_has(K_UIMESSAGES)
             && (eap.arg.is_empty() || eap.arg.first_byte() == b'|' || eap.arg.first_byte() == b'\n')
         {
-            msg_puts_len(b"", 0, 0, false);
+            msg_puts_len(b"", 0, false);
         } else if need_clear {
             msg_clr_eos();
         }

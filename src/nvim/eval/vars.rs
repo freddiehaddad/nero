@@ -1595,19 +1595,11 @@ fn list_arg_vars<'a>(eap: &mut Exarg, arg_in: &'a [u8], first: &mut i32) -> &'a 
                             let name_size = if tofree.as_ref().is_some_and(|tf| {
                                 ptr::eq(used_name.as_ptr(), tf.as_bytes().as_ptr())
                             }) {
-                                used_name.len() as isize
+                                used_name.len()
                             } else {
-                                (used_name.len() - arg.len()) as isize
+                                used_name.len() - arg.len()
                             };
-                            let used_name_cstr = bytes_to_cstring(&used_name[..name_size as usize]);
-                            list_one_var_a(
-                                c"",
-                                Some(used_name_cstr.as_c_str()),
-                                name_size,
-                                tv.var_type(),
-                                &s,
-                                first,
-                            );
+                            list_one_var_a(c"", &used_name[..name_size], tv.var_type(), &s, first);
                         }
                         tv_clear(&mut tv);
                     }
@@ -2920,24 +2912,10 @@ fn list_one_var(v: &Dictitem, prefix: &CStr, first: &mut i32) {
     let mut v_tv = v.tv().clone();
     let s = encode_tv2echo(&mut v_tv, None);
     let key_cstr = v.key_cstr();
-    list_one_var_a(
-        prefix,
-        Some(key_cstr),
-        key_cstr.to_bytes().len() as isize,
-        v_tv.var_type(),
-        &s,
-        first,
-    );
+    list_one_var_a(prefix, key_cstr.to_bytes(), v_tv.var_type(), &s, first);
 }
 
-fn list_one_var_a(
-    prefix: &CStr,
-    name: Option<&CStr>,
-    name_len: isize,
-    v_type: VarType,
-    string_in: &CStr,
-    first: &mut i32,
-) {
+fn list_one_var_a(prefix: &CStr, name: &[u8], v_type: VarType, string_in: &CStr, first: &mut i32) {
     let mut string = string_in;
     if *first != 0 {
         msg_ext_set_kind(c"list_cmd");
@@ -2948,9 +2926,7 @@ fn list_one_var_a(
     if !prefix.to_bytes().is_empty() {
         msg_puts(prefix);
     }
-    if let Some(name) = name {
-        msg_puts_len(name.to_bytes(), name_len, 0, false);
-    }
+    msg_puts_len(name, 0, false);
     msg_putchar(b' ' as i32);
     msg_advance(22);
     if v_type == VarType::VarNumber {

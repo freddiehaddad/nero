@@ -5688,17 +5688,13 @@ fn syntime_report() {
         msg_puts(c" ");
 
         msg_advance(69);
-        let mut len = if screen_state().columns_global.get() < 80 {
+        let room = if screen_state().columns_global.get() < 80 {
             20
         } else {
             screen_state().columns_global.get() - 70
         };
-        let pat_ptr = p.pattern.as_deref().unwrap_or(c"");
-        let patlen = p.pattern.as_ref().map_or(0, |s| s.to_bytes().len() as i32);
-        if patlen < len {
-            len = patlen;
-        }
-        msg_outtrans_len(pat_ptr.to_bytes(), len, 0, false);
+        let pat = p.pattern.as_deref().map_or(&b""[..], CStr::to_bytes);
+        msg_outtrans_len(&pat[..pat.len().min(room as usize)], 0, false);
         msg_puts(c"\n");
     }
     if !input_state().got_int.get() {
