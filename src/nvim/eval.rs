@@ -1383,7 +1383,7 @@ fn get_lval_subscript<'a>(
 
 /// Get an lvalue
 pub fn get_lval<'a>(
-    name_in: &'a [u8],
+    name_bytes: &'a [u8],
     rettv: Option<&mut TypVal>,
     lp: &mut Lval,
     unlet: bool,
@@ -1391,7 +1391,6 @@ pub fn get_lval<'a>(
     flags: i32,
     fne_flags: i32,
 ) -> Option<&'a [u8]> {
-    let name_bytes = crate::memory::bytes_until_nul(name_in);
     let quiet = (flags & GLV_QUIET) != 0;
 
     *lp = Lval::new();
@@ -1480,13 +1479,12 @@ pub fn get_lval<'a>(
 /// Set a variable that was parsed by get_lval() to "rettv".
 pub fn set_var_lval(
     lp: &mut Lval,
-    endp: &[u8],
+    endp_bytes: &[u8],
     rettv: &mut TypVal,
     copy: bool,
     is_const: bool,
     op_opt: Option<&CStr>,
 ) {
-    let endp_bytes = crate::memory::bytes_until_nul(endp);
     if lp.ll_tv.is_null() {
         let ll_bytes = lp.ll_name_bytes();
         let full_len = if lp.ll_exp_name.is_some() {
