@@ -318,7 +318,7 @@ pub struct ExMagic {
     pub bar: bool,
 }
 
-pub struct Exarg {
+pub struct Exarg<'a> {
     pub arg: crate::option_vars::RcSlice,
     pub args: Vec<crate::option_vars::RcSlice>,
     pub arglens: Vec<usize>,
@@ -349,11 +349,19 @@ pub struct Exarg {
     pub useridx: i32,
     pub errmsg: Option<std::borrow::Cow<'static, std::ffi::CStr>>,
     pub ea_getline: LineGetter,
-    pub cstack: Option<Box<crate::ex_eval::Cstack>>,
+    cstack: CstackSlot<'a>,
     pub magic: ExMagic,
 }
 
-impl Exarg {
+/// The condition stack a command uses: the one of the `do_cmdline()` that runs
+/// it, or one of its own for a command that runs another way.
+enum CstackSlot<'a> {
+    Unset,
+    Caller(&'a mut crate::ex_eval::Cstack),
+    Own(Box<crate::ex_eval::Cstack>),
+}
+
+impl Exarg<'_> {
     pub const fn new() -> Self {
         Self {
             arg: crate::option_vars::RcSlice::NULL,
@@ -386,7 +394,7 @@ impl Exarg {
             useridx: 0,
             errmsg: None,
             ea_getline: LineGetter::None,
-            cstack: None,
+            cstack: CstackSlot::Unset,
             magic: ExMagic {
                 file: false,
                 bar: false,
@@ -441,15 +449,36 @@ impl Exarg {
     }
 }
 
-impl Exarg {
+impl<'a> Exarg<'a> {
+    /// An `Exarg` for a command that `do_cmdline()` runs with `cstack`.
     #[inline]
-    pub fn cstack(&self) -> &crate::ex_eval::Cstack {
-        self.cstack.as_deref().expect("Exarg::cstack must be set")
+    fn with_cstack(cstack: &'a mut crate::ex_eval::Cstack) -> Self {
+        Self {
+            cstack: CstackSlot::Caller(cstack),
+            ..Self::new()
+        }
     }
 
     #[inline]
+    pub fn cstack(&self) -> &crate::ex_eval::Cstack {
+        match &self.cstack {
+            CstackSlot::Caller(cstack) => cstack,
+            CstackSlot::Own(cstack) => cstack,
+            CstackSlot::Unset => panic!("Exarg::cstack must be set"),
+        }
+    }
+
+    /// The condition stack, a new one when the command has none.
+    #[inline]
     pub fn cstack_mut(&mut self) -> &mut crate::ex_eval::Cstack {
-        self.cstack.get_or_insert_with(Box::default)
+        if matches!(self.cstack, CstackSlot::Unset) {
+            self.cstack = CstackSlot::Own(Box::default());
+        }
+        match &mut self.cstack {
+            CstackSlot::Caller(cstack) => cstack,
+            CstackSlot::Own(cstack) => cstack,
+            CstackSlot::Unset => unreachable!(),
+        }
     }
 
     #[inline]
@@ -476,7 +505,7 @@ impl Exarg {
     }
 }
 
-impl Default for Exarg {
+impl Default for Exarg<'_> {
     #[inline]
     fn default() -> Self {
         Self::new()
@@ -6334,7 +6363,7 @@ pub fn execute_cmd(eap: &mut Exarg, cmod: &mut Cmdmod, preview: bool) -> i32 {
             break 'end;
         }
 
-        eap.cstack = Some(Box::default());
+        eap.cstack = CstackSlot::Own(Box::default());
 
         let _ = execute_cmd0(&mut retv, eap, &mut errormsg, preview);
     }
@@ -6492,17 +6521,16 @@ fn skip_cmd(eap: &Exarg) -> bool {
 fn do_one_cmd(
     cmdline_buf: &mut Vec<u8>,
     flags: i32,
-    cstack: &mut Box<Cstack>,
+    cstack: &mut Cstack,
     fgetline: LineGetter,
 ) -> bool {
     let mut errormsg: Option<std::borrow::Cow<'static, std::ffi::CStr>> = None;
     let save_reg_executing = input_state().reg_executing.get();
     let save_pending_end_reg_executing = input_state().pending_end_reg_executing.get();
 
-    let mut ea: Exarg = Exarg::new();
+    let mut ea = Exarg::with_cstack(cstack);
     ea.line1 = 1;
     ea.line2 = 1;
-    ea.cstack = Some(std::mem::take(cstack));
     exc_state()
         .ex_nesting_level
         .set(exc_state().ex_nesting_level.get() + (1));
@@ -6846,8 +6874,6 @@ fn do_one_cmd(
         after_command(&mut ea, &fgetline);
     }
 
-    *cstack = ea.cstack.take().unwrap();
-
     if curwin().w_cursor.get().lnum == 0 {
         curwin().w_cursor.set_lnum(1);
         curwin().w_cursor.set_col(0);
@@ -6865,11 +6891,9 @@ fn do_one_cmd(
         }
         let _ = emsg(&msg);
     }
-    do_errthrow(
-        Some(&mut *cstack),
-        (ea.cmdidx != Cmdidx::CmdSize && !ea.cmdidx.is_user())
-            .then(|| CMDNAMES[ea.cmdidx as usize].cmd_name),
-    );
+    let cmdname = (ea.cmdidx != Cmdidx::CmdSize && !ea.cmdidx.is_user())
+        .then(|| CMDNAMES[ea.cmdidx as usize].cmd_name);
+    do_errthrow(Some(ea.cstack_mut()), cmdname);
 
     let mut cur_cmod = cmdline_state().take_cmdmod();
     undo_cmdmod(&mut cur_cmod);

@@ -137,7 +137,7 @@ pub(super) enum Ran {
 
 /// The state of `do_cmdline()` a loop run uses.
 pub(super) struct Run<'a> {
-    pub(super) cstack: &'a mut Box<Cstack>,
+    pub(super) cstack: &'a mut Cstack,
     pub(super) cookie: &'a RefCell<LoopCookie>,
     pub(super) current_line: &'a mut i32,
     pub(super) count: &'a mut i32,
@@ -147,7 +147,7 @@ pub(super) struct Run<'a> {
 
 /// The state of `do_cmdline()` a function run uses.
 pub(super) struct FuncRun<'a> {
-    pub(super) cstack: &'a mut Box<Cstack>,
+    pub(super) cstack: &'a mut Cstack,
     pub(super) cookie: &'a RefCell<LoopCookie>,
     pub(super) count: &'a mut i32,
     pub(super) cmdline_buf: &'a mut Vec<u8>,
@@ -206,7 +206,7 @@ fn finish(saved: Saved) {
 /// left the run.
 // As a call from both runs, it made loop lines up to 7% slower on Windows.
 #[inline(always)]
-fn step(line: &Line, cstack: &mut Box<Cstack>, fgetline: &LineGetter, level: i32) -> Flow {
+fn step(line: &Line, cstack: &mut Cstack, fgetline: &LineGetter, level: i32) -> Flow {
     let save_reg_executing = input_state().reg_executing.get();
     let save_pending_end_reg_executing = input_state().pending_end_reg_executing.get();
     if DOCMD_STATE.with(|s| s.quitmore.get()) != 0 && !fgetline.is_func() && !fgetline.is_autocmd()
@@ -221,11 +221,9 @@ fn step(line: &Line, cstack: &mut Box<Cstack>, fgetline: &LineGetter, level: i32
     // do_one_cmd() after the command, which needs the condition stack in a
     // command for what it rarely has to do.
     if exc_state().need_rethrow.get() || DOCMD_STATE.with(|s| s.check_cstack.get()) {
-        let mut ea = Exarg::new();
-        ea.cstack = Some(std::mem::take(cstack));
+        let mut ea = Exarg::with_cstack(cstack);
         ea.ea_getline = fgetline.clone();
         after_command(&mut ea, fgetline);
-        *cstack = ea.cstack.take().unwrap_or_default();
     }
     if curwin().w_cursor.get().lnum == 0 {
         curwin().w_cursor.set_lnum(1);
