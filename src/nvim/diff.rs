@@ -816,9 +816,6 @@ fn diff_write(buf: &FileBuf, din: &mut Diffin, start: Linenr, mut end: Linenr) -
     let Some(ref din_fname) = din.din_fname else {
         return diff_write_buffer(buf, &mut din.din_buf, start, end);
     };
-    if frames_locked() {
-        return false;
-    }
     if end < 0 {
         end = buf.b_ml.ml_line_count.get();
     }
@@ -985,6 +982,12 @@ pub fn diff_internal() -> bool {
 pub fn ex_diffupdate(eap: &mut Exarg) {
     if diff_st(|st| st.diff_busy.get()) {
         diff_st(|st| st.diff_need_update.set(true));
+        return;
+    }
+    // Updating may run autocommands and 'diffexpr', which is not safe while
+    // a window is being removed.  Keep the diff invalid and update later.
+    if frames_locked() {
+        curtab().tp_diff_invalid.set(1);
         return;
     }
     let had_diffs = !curtab().diffs_is_empty();
