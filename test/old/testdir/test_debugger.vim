@@ -1610,4 +1610,11 @@ func Test_breakdel_expr()
   call assert_fails("breakdel expr 'leakwatch'", 'E161:')
 endfunc
 
+" Deleting all breakpoints or all profiled items when there are none is not an
+" error.
+func Test_breakdel_all_without_any()
+  breakdel *
+  profdel *
+endfunc
+
 " vim: shiftwidth=2 sts=2 expandtab

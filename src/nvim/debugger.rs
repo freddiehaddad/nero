@@ -646,7 +646,7 @@ pub fn ex_debuggreedy(eap: &mut Exarg) {
 
 /// `:breakdel` and `:profdel` command (`ex_breakdel`).
 pub fn ex_breakdel(eap: &mut Exarg) {
-    let mut todel: isize = -1;
+    let mut todel: Option<usize> = None;
     let mut del_all = false;
     let mut best_lnum: i32 = 0;
     let is_prof = eap.cmdidx == Cmdidx::CmdProfdel;
@@ -660,12 +660,11 @@ pub fn ex_breakdel(eap: &mut Exarg) {
             } else {
                 st.dbg_breakp.borrow()
             };
-            gap.iter()
-                .position(|bp| bp.dbg_nr == nr)
-                .map_or(-1, |idx| idx as isize)
+            gap.iter().position(|bp| bp.dbg_nr == nr)
         });
     } else if first_byte == b'*' {
-        todel = 0;
+        // Deletes from the first entry, which is none when the list is empty.
+        todel = Some(0);
         del_all = true;
     } else {
         let Some(bp) = dbg_parsearg(eap.arg.as_cstr(), is_prof) else {
@@ -683,26 +682,18 @@ pub fn ex_breakdel(eap: &mut Exarg) {
                     && (bp.dbg_lnum == bpi.dbg_lnum
                         || (bp.dbg_lnum == 0 && (best_lnum == 0 || bpi.dbg_lnum < best_lnum)))
                 {
-                    todel = i as isize;
+                    todel = Some(i);
                     best_lnum = bpi.dbg_lnum;
                 }
             }
         });
     }
 
-    let gap_len = DBG_STATE.with(|st| {
-        if is_prof {
-            st.prof_ga.borrow().len()
-        } else {
-            st.dbg_breakp.borrow().len()
-        }
-    });
-    if todel < 0 || (todel as usize) >= gap_len {
+    let Some(idx) = todel else {
         semsg!(c"E161: Breakpoint not found: %s", eap.arg);
         return;
-    }
+    };
 
-    let idx = todel as usize;
     loop {
         let removed_opt = DBG_STATE.with(|st| {
             let mut gap = if is_prof {
