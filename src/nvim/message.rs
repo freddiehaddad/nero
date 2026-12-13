@@ -927,6 +927,10 @@ pub fn msg_multihl(
         } else {
             msg_hist_add_multihl(std::mem::take(hl_msg), false);
         }
+        // Nothing pending: sent as "empty" (`print()`), so no flush will reset msg_ext_history.
+        if !msg_ext_pending() {
+            MSG_STATE.with(|s| s.msg_ext_history.set(false));
+        }
     }
 
     msg_state().msg_ext_skip_flush.set(false);
@@ -2921,7 +2925,8 @@ fn msg_puts_part(text: &[u8], piece: bool, hl_id: i32, hist: bool) {
 
     // Don't print anything when using ":silent cmd" or empty message.
     if msg_state().msg_silent.get() != 0 || empty {
-        if empty && ui_has(K_UIMESSAGES) {
+        // An empty chunk of a non-empty message is not an "empty" message.
+        if empty && ui_has(K_UIMESSAGES) && !msg_ext_pending() {
             msg_ext_no_fast();
             ui_call_msg_show(
                 cstr_as_string(Some(c"empty")),
@@ -2964,6 +2969,11 @@ fn msg_puts_part(text: &[u8], piece: bool, hl_id: i32, hist: bool) {
     }
 
     msg_state().need_fileinfo.set(false);
+}
+
+/// Whether the current ext message has chunks not yet flushed.
+fn msg_ext_pending() -> bool {
+    MSG_STATE.with(|s| s.msg_ext_last_attr.get() != -1 || s.msg_ext_chunks.with(|c| c.size > 0))
 }
 
 fn msg_ext_emit_chunk() {
