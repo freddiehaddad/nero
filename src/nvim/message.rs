@@ -2932,19 +2932,21 @@ pub fn msg_puts_hl(s: &std::ffi::CStr, hl_id: i32, hist: bool) {
 
 /// Write a message with highlight id.
 pub fn msg_puts_len(str_: &[u8], len: isize, hl_id: i32, hist: bool) {
-    let str_non_nul = crate::memory::bytes_until_nul(str_);
     let slice = if len < 0 {
-        str_non_nul
+        crate::memory::bytes_until_nul(str_)
     } else {
         &str_[..(len as usize).min(str_.len())]
     };
     assert!(len < 0 || !slice.contains(&0));
+    // "str_" may run on to the end of a longer message: only its first byte
+    // tells an empty message from an empty piece of one.
+    let empty = str_.first().is_none_or(|&b| b == 0);
     // If redirection is on, also write to the redirection file.
     redir_write(slice, len);
 
     // Don't print anything when using ":silent cmd" or empty message.
-    if msg_state().msg_silent.get() != 0 || str_non_nul.is_empty() {
-        if str_non_nul.is_empty() && ui_has(K_UIMESSAGES) {
+    if msg_state().msg_silent.get() != 0 || empty {
+        if empty && ui_has(K_UIMESSAGES) {
             msg_ext_no_fast();
             ui_call_msg_show(
                 cstr_as_string(Some(c"empty")),
