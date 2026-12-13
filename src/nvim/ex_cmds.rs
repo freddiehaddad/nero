@@ -4188,6 +4188,11 @@ fn do_sub(eap: &mut Exarg, tm: Proftime, cmdpreview_ns: i32, cmdpreview_bufnr: O
 
                                     opt_vars().p_lz.set(false);
 
+                                    // Start from the match each time: a key that is
+                                    // not an answer comes back here, and the change
+                                    // below must not be added to the cursor again.
+                                    curwin().w_cursor.set_col(regmatch.match_start().col);
+
                                     if !new_start.is_null() {
                                         let lnum_slice = crate::memline::ml_get_slice(lnum);
                                         orig_line = SubBuf::from_cbuf(&lnum_slice);
