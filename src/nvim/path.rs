@@ -3,7 +3,7 @@
 //! Path manipulation, comparison, canonicalization, and wildcard expansion (`src/nvim/path.c`).
 
 use crate::api::private::validate::NvimString;
-use crate::charset::{NUL, backslash_halve, backslash_halve_save, rem_backslash};
+use crate::charset::{NUL, backslash_halve, backslash_halve_save, getdigits_int, rem_backslash};
 use crate::cmdexpand::{WILD_ADD_SLASH, WILD_ICASE, globpath};
 use crate::diff::K_SHELL_OPT_SILENT;
 use crate::eval::eval_to_string;
@@ -775,6 +775,96 @@ fn is_unique(maybe_unique: &[u8], gap: &[std::ffi::CString], i: usize) -> bool {
     true
 }
 
+const FF_MAX_LIMITER_PATHS: i64 = 100;
+
+/// Adds `path` to `gap`, with the path limiter (**N) notation expanded.
+///
+/// That notation is only understood by vim_findfile(), not completion wildcard expansion, so a
+/// path is added for every number of directory levels from 0 to N (up to FF_MAX_LIMITER_PATHS
+/// paths). E.g. "a/**3/b" becomes "a/b", "a/*/b", "a/*/*/b" and "a/*/*/*/b".
+///
+/// `off`: offset in `path` where to start looking for "**N".
+/// `count`: number of paths the item has already been expanded into.
+fn add_path_expand_limiter(
+    gap: &mut Vec<std::ffi::CString>,
+    mut path: Vec<u8>,
+    off: usize,
+    count: i64,
+) {
+    let mut p = off;
+    while p < path.len() {
+        // "**" is only special at the start of a directory name.
+        if path[p] != b'*'
+            || path.get(p + 1) != Some(&b'*')
+            || (p > 0 && !vim_ispathsep(i32::from(path[p - 1])))
+        {
+            p += (utfc_ptr2len(&path[p..]) as usize).max(1);
+            continue;
+        }
+
+        // Get the limit, like vim_findfile_init()
+        let mut end = &path[p + 2..];
+        let limit = i64::from(getdigits_int(&mut end, true, 0));
+        let rest = path.len() - end.len();
+        if rest == p + 2
+            || path
+                .get(rest)
+                .is_some_and(|&c| !vim_ispathsep(i32::from(c)))
+        {
+            // no limit given or not valid, ignore
+            p += 2;
+            continue;
+        }
+
+        if limit == 0 {
+            // "**0" matches zero directory levels, remove it together with the
+            // path separator that follows.
+            path.drain(p..(rest + 1).min(path.len()));
+            continue;
+        }
+
+        if !(0..255).contains(&limit) || count * (limit + 1) > FF_MAX_LIMITER_PATHS {
+            // Ignore
+            path.drain(p + 2..rest);
+            p += 2;
+            continue;
+        }
+
+        // Add a path for every number of directory levels, "**N" in what
+        // follows is handled recursively.
+        let count = count * (limit + 1);
+        let tail = &path[rest..];
+        let mut buf = path[..p].to_vec();
+        for level in 0..=limit {
+            let level_tail = if level == 0 {
+                // zero directory levels: skip the path separator
+                tail.get(1..).unwrap_or_default()
+            } else {
+                if buf.len() + 2 + tail.len() >= MAXPATHL {
+                    break; // path is getting too long
+                }
+                // Use a slash also on MS-Windows, like globpath()
+                if level > 1 {
+                    buf.push(b'/');
+                }
+                buf.push(b'*');
+                tail
+            };
+            let mut next = Vec::with_capacity(buf.len() + level_tail.len());
+            next.extend_from_slice(&buf);
+            next.extend_from_slice(level_tail);
+            add_path_expand_limiter(gap, next, buf.len(), count);
+        }
+        return;
+    }
+
+    gap.push(std::ffi::CString::new(path).unwrap_or_default());
+}
+
+/// Splits 'path' or 'cdpath' into `gap`, expanding relative paths, the "." and empty notations,
+/// and the path limiter (**N) notation.
+///
+/// TODO(vim): handle upward search (;) notation by expanding it into the equivalent path(s).
 fn expand_path_option(curdir: &[u8], path_option: &[u8], gap: &mut Vec<std::ffi::CString>) {
     let mut buf_arr = [0u8; MAXPATHL];
     let mut curdirlen: usize = 0;
@@ -831,7 +921,7 @@ fn expand_path_option(curdir: &[u8], path_option: &[u8], gap: &mut Vec<std::ffi:
             buflen = simplify_filename(&mut buf_arr);
         }
 
-        gap.push(std::ffi::CString::new(&buf_arr[..buflen]).unwrap_or_default());
+        add_path_expand_limiter(gap, buf_arr[..buflen].to_vec(), 0, 1);
     }
 }
 
