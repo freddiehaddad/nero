@@ -22,7 +22,7 @@ use crate::buffer::{
     BLN_LISTED, Bufref, DOBUF_FIRST, DOBUF_GOTO, DOBUF_UNLOAD, FileBuf, GETF_ALT, K_UIMESSAGES,
     MAXLNUM, VALID_TOPLINE, VAR_SCOPE, bt_help, bt_prompt, bt_quickfix, buf_hide, buf_valid,
     buflist_findname_exp, buflist_findnr, buflist_getfile, buflist_new, bufref_valid, close_buffer,
-    do_autochdir, do_buffer, maketitle, set_bufref,
+    do_autochdir, do_buffer, is_autochdir, maketitle, set_bufref,
 };
 use crate::charset::getdigits_int;
 use crate::cmdexpand::{CTRL_N, CTRL_P, Cmdidx};
@@ -45,9 +45,7 @@ use crate::eval::window::win_has_winnr;
 use crate::eval::{get_v_event, restore_v_event};
 use crate::ex_cmds::{BL_FIX, BL_SOL, CTRL_C_CONST, ECMD_HIDE, ECMD_LASTL, do_ecmd};
 use crate::ex_cmds2::{can_abandon, dialog_changed};
-use crate::ex_docmd::{
-    ACTION_SPLIT, CdScope, FIND_ANY, FIND_DEFINE, do_cmdline_cmd, tabpage_close,
-};
+use crate::ex_docmd::{ACTION_SPLIT, FIND_ANY, FIND_DEFINE, do_cmdline_cmd, tabpage_close};
 use crate::ex_eval::aborting;
 use crate::ex_getln::{
     CTRL_B_CONST, CTRL_CONST_CONST, CTRL_D_CONST, CTRL_F_CONST, CTRL_G, CTRL_HAT_CONST,
@@ -55,6 +53,7 @@ use crate::ex_getln::{
     CTRL_W_CONST, CTRL_Z_CONST, compute_cmdrow, curbuf_locked, is_in_cmdwin, text_locked,
     text_locked_msg, text_or_buf_locked,
 };
+use crate::ex_session::K_CD_CAUSE_OTHER;
 use crate::file_search::{do_autocmd_dirchanged, grab_file_name};
 use crate::fileio::shorten_fnames;
 use crate::fold::{
@@ -95,7 +94,6 @@ use crate::option::{
 use crate::option_vars::*;
 use crate::optionstr::Optset;
 use crate::os::fs::{os_chdir, os_dirname};
-use crate::path::{PathCmp, path_equal};
 use crate::plines::{plines_win, plines_win_col, plines_win_nofill, win_text_height};
 use crate::popupmenu::pum_pos_ui_flush;
 use crate::quickfix::{K_OPT_SWB_FLAG_USETAB, copy_loclist_stack, qf_free_all, qf_view_result};
@@ -1327,6 +1325,7 @@ impl TabPageInfo {
 
 use crate::api::vim::K_CD_SCOPE_GLOBAL;
 use crate::api::window::K_CTX_KEEP_CWD;
+use crate::buffer::K_CD_CAUSE_BUFFER;
 use crate::buffer::{BCO_ENTER, BCO_NOHELP};
 use crate::charset::NUL;
 use crate::drawline::{VALID_CROW, VALID_WCOL};
@@ -6445,63 +6444,85 @@ fn win_enter_ext(wp_in: &WinInfoInfo, flags: i32) {
     do_autochdir();
 }
 
-pub fn update_cwd(cause: CdCause) {
-    let new_dir: Option<std::ffi::CString>;
-    let scope: CdScope;
+/// Gets CWD, and repairs `globaldir` and buffer names (shorten_fnames()) in case the
+/// process-global CWD changed without Nvim's knowledge (e.g. "raw" vim.uv.chdir()).
+///
+/// `cwd` gets the CWD, or an error message on failure.
+/// Returns false if CWD is unknown (e.g. deleted).
+pub fn refresh_cwd(cwd: &mut [u8]) -> bool {
+    if !os_dirname(cwd) {
+        return false;
+    }
+    if !crate::fileio::fnames_relative_to(crate::memory::bytes_until_nul(cwd)) {
+        workspace_state()
+            .globaldir
+            .set(Some(crate::memory::cstring_until_nul(cwd)));
+        shorten_fnames(true);
+    }
+    true
+}
 
-    if let Some(ref d) = curbuf().b_localdir.get() {
-        new_dir = Some(d.clone());
-        scope = K_CD_SCOPE_BUFFER;
-    } else if let Some(ref d) = curwin().w_localdir.get() {
-        new_dir = Some(d.clone());
-        scope = K_CD_SCOPE_WINDOW;
-    } else if let Some(d) = curtab().tp_localdir.get() {
-        new_dir = Some(d);
-        scope = K_CD_SCOPE_TABPAGE;
-    } else {
-        new_dir = None;
-        scope = K_CD_SCOPE_GLOBAL;
+/// Changes CWD to the effective dir of curwin (or `cwd_win`). Reformats buffer names
+/// (shorten_fnames).
+///
+/// `cause`: What caused the change, reported by DirChanged. K_CD_CAUSE_OTHER: no DirChanged,
+/// `cwd_win` decides CWD. If entering a win/buf, 'autochdir' decides instead (see do_autochdir()).
+pub fn update_cwd(cause: CdCause) {
+    if cause != K_CD_CAUSE_OTHER {
+        // Entered a window or changed its dirs: CWD follows it.
+        workspace_state().cwd_win.set(0);
+    }
+    if (cause == K_CD_CAUSE_WINDOW || cause == K_CD_CAUSE_BUFFER) && is_autochdir() {
+        return;
     }
 
     let mut cwd = [0u8; MAXPATHL];
-    if !os_dirname(&mut cwd) {
-        cwd[0] = 0;
-    }
+    // Before reading `globaldir`, which it may replace.
+    let known = refresh_cwd(&mut cwd);
 
-    if let Some(ref new_dir_cstr) = new_dir {
-        if workspace_state().globaldir.get().is_none() && cwd[0] != 0 {
-            workspace_state()
-                .globaldir
-                .set(Some(crate::memory::cstring_until_nul(&cwd)));
+    let cwd_win = workspace_state().cwd_win.get();
+    let wp = (cwd_win != 0)
+        .then(|| crate::context::handle_get_window(cwd_win))
+        .flatten()
+        .unwrap_or_else(curwin);
+    let is_curwin = wp == curwin();
+    let buf = if is_curwin {
+        curbuf()
+    } else {
+        wp.w_buffer.get()
+    };
+    let tp = if is_curwin {
+        Some(curtab())
+    } else {
+        win_find_tabpage(&wp)
+    };
+    // An owned copy: DirChangedPre may free the original (e.g. `:cd` replaces `globaldir`).
+    let (new_dir, scope) = if let Some(dir) = buf.b_localdir.get() {
+        (Some(dir), K_CD_SCOPE_BUFFER)
+    } else if let Some(dir) = wp.w_localdir.get() {
+        (Some(dir), K_CD_SCOPE_WINDOW)
+    } else if let Some(dir) = tp.and_then(|tp| tp.tp_localdir.get()) {
+        (Some(dir), K_CD_SCOPE_TABPAGE)
+    } else {
+        (workspace_state().globaldir.get(), K_CD_SCOPE_GLOBAL)
+    };
+
+    if let Some(new_dir) = new_dir
+        && (!known || new_dir.to_bytes() != crate::memory::bytes_until_nul(&cwd))
+    {
+        let events = !opt_vars().p_acd.get() && cause != K_CD_CAUSE_OTHER;
+        if events {
+            do_autocmd_dirchanged(&new_dir, scope, cause, true);
         }
-        let dir_differs = !path_equal(
-            new_dir_cstr.to_bytes(),
-            crate::memory::bytes_until_nul(&cwd),
-            PathCmp::Literal,
-        );
-        if !opt_vars().p_acd.get() && dir_differs {
-            do_autocmd_dirchanged(new_dir_cstr, scope, cause, true);
-        }
-        if os_chdir(new_dir_cstr) == 0 && !opt_vars().p_acd.get() && dir_differs {
-            do_autocmd_dirchanged(new_dir_cstr, scope, cause, false);
-        }
-        workspace_state().last_chdir_reason.set(None);
+        let ok = os_chdir(&new_dir) == 0;
+        // Buffer names are relative to CWD, so must follow it. #41424
+        // Before DirChanged, else its handlers mistake this for a raw chdir (see refresh_cwd()).
         shorten_fnames(true);
-    } else if let Some(gdir) = workspace_state().globaldir.take() {
-        let dir_differs = !path_equal(
-            gdir.as_bytes(),
-            crate::memory::bytes_until_nul(&cwd),
-            PathCmp::Literal,
-        );
-        if !opt_vars().p_acd.get() && dir_differs {
-            do_autocmd_dirchanged(&gdir, K_CD_SCOPE_GLOBAL, cause, true);
+        if ok && events {
+            do_autocmd_dirchanged(&new_dir, scope, cause, false);
         }
-        if os_chdir(&gdir) == 0 && !opt_vars().p_acd.get() && dir_differs {
-            do_autocmd_dirchanged(&gdir, K_CD_SCOPE_GLOBAL, cause, false);
-        }
-        workspace_state().last_chdir_reason.set(None);
-        shorten_fnames(true);
     }
+    workspace_state().last_chdir_reason.set(None);
 }
 
 pub fn buf_jump_open_win(buf_in: &FileBuf) -> Option<crate::globals::WinPtr> {

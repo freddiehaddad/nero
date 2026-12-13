@@ -3484,6 +3484,8 @@ pub fn qf_list(eap: &mut Exarg) {
         }
     }
 
+    let mut cwd = [0u8; crate::os::fs::MAXPATHL];
+    crate::window::refresh_cwd(&mut cwd);
     shorten_fnames(false);
 
     QF_STATE.with(|s| s.qf_file_hl_id.set(syn_name2id(c"qfFileName")));

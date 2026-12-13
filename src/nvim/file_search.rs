@@ -75,7 +75,6 @@ const E_PATH_TOO_LONG_FOR_COMPLETION: &CStr = c"E854: Path too long for completi
 use crate::api::vim::K_CD_SCOPE_GLOBAL;
 use crate::buffer::{K_CD_CAUSE_AUTO, K_CD_CAUSE_BUFFER};
 use crate::eval::fs::{K_CD_SCOPE_BUFFER, K_CD_SCOPE_TABPAGE, K_CD_SCOPE_WINDOW};
-use crate::ex_session::K_CD_CAUSE_OTHER;
 
 pub struct FfStack {
     pub ffs_fix_path: NvimString,
@@ -1568,44 +1567,29 @@ pub fn do_autocmd_dirchanged(new_dir: &std::ffi::CStr, scope: CdScope, cause: Cd
 }
 
 /// Change to a file's directory.
-pub fn vim_chdirfile(fname: &std::ffi::CStr, cause: CdCause) -> bool {
-    {
-        let mut dir: [u8; MAXPATHL] = [0; MAXPATHL];
+/// Caller must call shorten_fnames()!
+pub fn vim_chdirfile(fname: &std::ffi::CStr) -> bool {
+    let mut dir: [u8; MAXPATHL] = [0; MAXPATHL];
 
-        crate::memory::copy_bytes_to_c_buf(&mut dir, fname.to_bytes());
-        let dir_bytes = crate::memory::bytes_until_nul(&dir);
-        let tail_off = dir_bytes.len() - path_tail_with_sep(dir_bytes).len();
-        dir[tail_off] = NUL as u8;
+    crate::memory::copy_bytes_to_c_buf(&mut dir, fname.to_bytes());
+    let dir_bytes = crate::memory::bytes_until_nul(&dir);
+    let tail_off = dir_bytes.len() - path_tail_with_sep(dir_bytes).len();
+    dir[tail_off] = NUL as u8;
 
-        let mut name_buff = [0u8; MAXPATHL];
-        if !os_dirname(&mut name_buff) {
-            name_buff[0] = 0;
-        }
-
-        if path_equal(
-            &dir[..tail_off],
-            crate::memory::bytes_until_nul(&name_buff),
-            PathCmp::Literal,
-        ) {
-            return true;
-        }
-
-        let dir_cstr = crate::memory::bytes_as_cstr(&dir);
-        if cause != K_CD_CAUSE_OTHER {
-            do_autocmd_dirchanged(dir_cstr, K_CD_SCOPE_WINDOW, cause, true);
-        }
-
-        if os_chdir(dir_cstr) != 0 {
-            return false;
-        }
-
-        if cause != K_CD_CAUSE_OTHER {
-            let dir_cstr = crate::memory::bytes_as_cstr(&dir);
-            do_autocmd_dirchanged(dir_cstr, K_CD_SCOPE_WINDOW, cause, false);
-        }
-
-        true
+    let mut name_buff = [0u8; MAXPATHL];
+    if !os_dirname(&mut name_buff) {
+        name_buff[0] = 0;
     }
+
+    if path_equal(
+        &dir[..tail_off],
+        crate::memory::bytes_until_nul(&name_buff),
+        PathCmp::Literal,
+    ) {
+        return true;
+    }
+
+    os_chdir(crate::memory::bytes_as_cstr(&dir)) == 0
 }
 
 /// Change directory to `new_dir`. Search `'cdpath'` for relative directory names.

@@ -372,6 +372,12 @@ fn early_init(paramp: &mut Mparm) {
 
     global_alist_rc().id.set(0);
 
+    // Initialize `globaldir` to the startup CWD.
+    if let Some(cwd) = crate::os::fs::os_dirname_cstr() {
+        workspace_state().globaldir.set(Some(cwd));
+    }
+    shorten_fnames(false);
+
     init_homedir();
     set_init_1(paramp.clean);
     log_init();
@@ -734,6 +740,8 @@ fn nvim_main_inner(mut argv: Vec<std::ffi::CString>) -> i32 {
         }
     }
 
+    let mut cwd = [0u8; crate::os::fs::MAXPATHL];
+    crate::window::refresh_cwd(&mut cwd);
     shorten_fnames(false);
 
     handle_tag(params.tagname.as_deref());

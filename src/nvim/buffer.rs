@@ -26,6 +26,7 @@ use crate::diff::{diff_buf_add, diff_buf_delete, diff_mode_buf, diffopt_hiddenof
 use crate::digraph::keymap_init;
 use crate::drawscreen::{UPD_NOT_VALID, redraw_later, redrawing, status_redraw_all};
 use crate::errors::*;
+use crate::eval::fs::K_CD_SCOPE_WINDOW;
 use crate::eval::typval::{
     TvValue, TypVal, VarType, Varnumber, callback_free, tv_dict_add, tv_dict_alloc, tv_dict_find,
     tv_dict_item_copy, tv_dict_watcher_notify,
@@ -39,7 +40,7 @@ use crate::ex_docmd::{
 use crate::ex_eval::{ExCleanup, aborting, enter_cleanup, leave_cleanup};
 use crate::ex_getln::text_or_buf_locked;
 use crate::extmark::extmark_free_all;
-use crate::file_search::vim_chdirfile;
+use crate::file_search::do_autocmd_dirchanged;
 #[cfg(any(
     target_os = "freebsd",
     target_os = "netbsd",
@@ -88,6 +89,7 @@ use crate::option::{
 use crate::option_vars::*;
 use crate::optionstr::OptIndex;
 use crate::os::env::{home_replace, home_replace_save};
+use crate::os::fs::MAXPATHL;
 #[cfg(unix)]
 use crate::os::fs::os_getperm;
 #[cfg(windows)]
@@ -3240,18 +3242,58 @@ fn enter_buffer(buf_in: &FileBuf) {
 
 /// Change to the directory of the current buffer.
 ///
-/// Returns whether 'autochdir' set the current directory.
+/// Returns whether 'autochdir' applies: CWD is now the directory of the current buffer.
 pub fn do_autochdir() -> bool {
-    if opt_vars().p_acd.get()
-        && starting_val() == 0
-        && curbuf().b_ffname.get().is_some()
-        && vim_chdirfile(&curbuf().ffname_cstr(), K_CD_CAUSE_AUTO)
-    {
-        workspace_state().last_chdir_reason.set(Some(c"autochdir"));
-        shorten_fnames(true);
-        return true;
+    if !is_autochdir() {
+        return false;
     }
-    false
+    let mut dir = [0u8; MAXPATHL];
+    crate::memory::copy_bytes_to_c_buf(&mut dir, curbuf().ffname_cstr().to_bytes());
+    let dir_len = {
+        let dir_bytes = crate::memory::bytes_until_nul(&dir);
+        dir_bytes.len() - crate::path::path_tail_with_sep(dir_bytes).len()
+    };
+    dir[dir_len] = 0;
+    let dir = crate::memory::bytes_as_cstr(&dir);
+    let mut cwd = [0u8; MAXPATHL];
+    let changed = !crate::os::fs::os_dirname(&mut cwd)
+        || !crate::path::path_equal(
+            dir.to_bytes(),
+            crate::memory::bytes_until_nul(&cwd),
+            crate::path::PathCmp::Literal,
+        );
+    if changed {
+        do_autocmd_dirchanged(dir, K_CD_SCOPE_WINDOW, K_CD_CAUSE_AUTO, true);
+        if crate::os::fs::os_chdir(dir) != 0 {
+            return false;
+        }
+    }
+    workspace_state().last_chdir_reason.set(Some(c"autochdir"));
+    let known = crate::os::fs::os_dirname(&mut cwd);
+    if known
+        && curbuf().b_localdir.get().is_none()
+        && curwin().w_localdir.get().is_none()
+        && curtab().tp_localdir.get().is_none()
+    {
+        // No scope-local dir (e.g. unnamed buffer).
+        workspace_state()
+            .globaldir
+            .set(Some(crate::memory::cstring_until_nul(&cwd)));
+    }
+    if !known || !crate::fileio::fnames_relative_to(crate::memory::bytes_until_nul(&cwd)) {
+        // Buffer names are relative to CWD, must reformat.
+        shorten_fnames(true);
+    }
+    if changed {
+        // After the above, else handlers mistake this for a raw chdir (see refresh_cwd()).
+        do_autocmd_dirchanged(dir, K_CD_SCOPE_WINDOW, K_CD_CAUSE_AUTO, false);
+    }
+    true
+}
+
+/// Whether 'autochdir' decides CWD.
+pub fn is_autochdir() -> bool {
+    opt_vars().p_acd.get() && starting_val() == 0 && curbuf().b_ffname.get().is_some()
 }
 
 pub fn no_write_message_buf(buf: &FileBuf) {

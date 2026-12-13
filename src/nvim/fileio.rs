@@ -214,6 +214,10 @@ struct FileioModuleState {
     #[cfg(unix)]
     vim_tempdir_dp: std::cell::RefCell<Option<crate::os::fs::OsLockedDir>>,
     notfound: std::cell::Cell<i32>,
+    /// CWD at the last shorten_fnames(): the parent dir of relative buffer names. Empty if unknown.
+    fnames_dir: std::cell::RefCell<Vec<u8>>,
+    /// PERF: Incremented when `fnames_dir` changes, i.e. Nvim changed CWD. Avoids slow getcwd() check.
+    fnames_gen: std::cell::Cell<u32>,
 }
 
 impl FileioModuleState {
@@ -224,6 +228,8 @@ impl FileioModuleState {
             #[cfg(unix)]
             vim_tempdir_dp: std::cell::RefCell::new(None),
             notfound: std::cell::Cell::new(0),
+            fnames_dir: std::cell::RefCell::new(Vec::new()),
+            fnames_gen: std::cell::Cell::new(0),
         }
     }
 }
@@ -2803,21 +2809,88 @@ pub fn shorten_buf_fname(buf: &FileBuf, dirname: &CStr, force: i32) -> bool {
     changed
 }
 
-/// Shortens filenames for all buffers.
+/// Rebases a relative filename, kept "as-typed" (e.g. a symlink path, |cpo-~|), from `old_dir` onto
+/// `dirname`: "f" in "/a" => "a/f" in "/".
+///
+/// Returns true if `b_fname` changed.
+fn rebase_buf_fname(buf: &FileBuf, old_dir: &[u8], dirname: &CStr) -> bool {
+    let Some(sfname) = buf.b_sfname.get() else {
+        return false;
+    };
+    let sfname = sfname.to_bytes();
+    if buf.b_fname.get() != crate::buffer::BufFname::Short
+        || bt_nofilename(Some(buf))
+        || path_with_url(sfname)
+        || path_is_absolute(sfname)
+    {
+        return false;
+    }
+    let mut full = crate::path::concat_fnames_cstr(old_dir, sfname, true).into_bytes_with_nul();
+    crate::path::simplify_filename(&mut full);
+    let full = crate::memory::bytes_until_nul(&full);
+    let new_fname = path_shorten_fname(Some(full), dirname.to_bytes())
+        .filter(|p| !p.is_empty())
+        .unwrap_or(full);
+    if new_fname == sfname {
+        return false;
+    }
+    buf.set_sfname(Some(crate::memory::bytes_to_cstring(new_fname)));
+    buf.b_fname.set(crate::buffer::BufFname::Short);
+    true
+}
+
+/// Shortens filenames for all(!) buffers: formats absolute filenames as relative to CWD, rebases
+/// "as-typed" names from the previous CWD (unless `force`).
+///
+/// Call refresh_cwd() first, unless Nvim just changed CWD, else `globaldir` misses a "raw" chdir.
+/// Schedules a statusline redraw if any name changed.
+///
+/// `force`: Also recompute names kept as typed from their full name (see shorten_buf_fname()).
 pub fn shorten_fnames(force: bool) {
     let mut dirname: [u8; MAXPATHL] = [0; MAXPATHL];
     let mut changed = false;
 
-    os_dirname(&mut dirname);
+    let known = os_dirname(&mut dirname); // Else names become absolute.
     let dirname_cstr = crate::memory::bytes_as_cstr(&dirname);
+    let dir_changed =
+        !known || with_fio(|st| st.fnames_dir.borrow().as_slice() != dirname_cstr.to_bytes());
+    // Names kept "as-typed" are relative to the previous CWD.
+    let old_dir = if !force && dir_changed {
+        Some(with_fio(|st| st.fnames_dir.borrow().clone())).filter(|dir| !dir.is_empty())
+    } else {
+        None
+    };
     for buf in for_all_buffers_ptr() {
+        if let Some(ref old_dir) = old_dir {
+            changed |= rebase_buf_fname(&buf, old_dir, dirname_cstr);
+        }
         changed |= shorten_buf_fname(&buf, dirname_cstr, i32::from(force));
         mf_fullname(buf.b_ml.mfp_opt().as_deref_mut());
+    }
+    if dir_changed {
+        with_fio(|st| {
+            let mut fnames_dir = st.fnames_dir.borrow_mut();
+            fnames_dir.clear();
+            if known {
+                fnames_dir.extend_from_slice(dirname_cstr.to_bytes());
+            }
+            st.fnames_gen.set(st.fnames_gen.get().wrapping_add(1));
+        });
     }
     if changed {
         status_redraw_all();
         workspace_state().redraw_tabline.set(true);
     }
+}
+
+/// Whether buffer names are relative to `cwd`: false after a raw chdir (see refresh_cwd()).
+pub fn fnames_relative_to(cwd: &[u8]) -> bool {
+    with_fio(|st| st.fnames_dir.borrow().as_slice() == cwd)
+}
+
+/// Changes whenever Nvim changes CWD (see shorten_fnames()).
+pub fn fnames_dir_gen() -> u32 {
+    with_fio(|st| st.fnames_gen.get())
 }
 
 /// Get new filename ended by given extension.

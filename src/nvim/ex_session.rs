@@ -21,7 +21,7 @@ use crate::message::{emsg, semsg};
 use crate::option::{OPT_GLOBAL, OPT_LOCAL, makefoldset, makeset};
 use crate::option_vars::*;
 use crate::os::env::home_replace_save;
-use crate::os::fs::{CFile, MAXPATHL, os_chdir, os_dirname, os_isdir};
+use crate::os::fs::{CFile, MAXPATHL, os_chdir, os_isdir};
 use crate::path::{add_pathsep, vim_full_name, vim_ispathsep};
 use crate::runtime::{DOSO_NONE, do_source};
 use crate::strings::{gettext, vim_strsave_escaped};
@@ -1008,20 +1008,27 @@ pub fn ex_mkrc(eap: &mut Exarg) {
             if eap.cmdidx == Cmdidx::CmdMksession {
                 let mut dirnow_vec: Vec<u8> = vec![0; MAXPATHL];
 
-                if !os_dirname(&mut dirnow_vec)
+                if !crate::window::refresh_cwd(&mut dirnow_vec)
                     || os_chdir(crate::memory::bytes_as_cstr(&dirnow_vec)) != 0
                 {
                     dirnow_vec[0] = 0;
                 }
                 let dirnow_cstr = crate::memory::bytes_as_cstr(&dirnow_vec);
                 let has_dirnow = !dirnow_cstr.to_bytes().is_empty();
+                // A scope-local dir is in effect.
+                let globaldir_differs = || {
+                    workspace_state()
+                        .globaldir
+                        .get()
+                        .filter(|gdir| gdir.to_bytes() != dirnow_cstr.to_bytes())
+                };
                 if has_dirnow && (opt_vars().ssop_flags.get() & K_OPT_SSOP_FLAG_SESDIR) != 0 {
-                    if vim_chdirfile(fname, K_CD_CAUSE_OTHER) {
+                    if vim_chdirfile(fname) {
                         shorten_fnames(true);
                     }
                 } else if has_dirnow
                     && (opt_vars().ssop_flags.get() & K_OPT_SSOP_FLAG_CURDIR) != 0
-                    && let Some(ref gdir) = workspace_state().globaldir.get()
+                    && let Some(ref gdir) = globaldir_differs()
                     && os_chdir(gdir) == 0
                 {
                     shorten_fnames(true);
@@ -1032,7 +1039,7 @@ pub fn ex_mkrc(eap: &mut Exarg) {
                 if has_dirnow
                     && ((opt_vars().ssop_flags.get() & K_OPT_SSOP_FLAG_SESDIR) != 0
                         || ((opt_vars().ssop_flags.get() & K_OPT_SSOP_FLAG_CURDIR) != 0
-                            && workspace_state().globaldir.get().is_some()))
+                            && globaldir_differs().is_some()))
                 {
                     if os_chdir(dirnow_cstr) != 0 {
                         emsg(gettext(E_PREV_DIR));

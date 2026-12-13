@@ -99,7 +99,14 @@ pub struct WorkspaceState {
     pub diff_need_scrollbind: std::cell::Cell<bool>,
     pub need_diff_redraw: std::cell::Cell<bool>,
     pub did_syncbind: std::cell::Cell<bool>,
+    /// Global directory: CWD of a window without a scope-local directory (see update_cwd()), set by
+    /// `:cd`, 'autochdir' or a raw chdir (see refresh_cwd()). None if unknown.
     pub globaldir: CloneCell<Option<std::ffi::CString>>,
+    /// CWD is set to the effective directory of this window (see update_cwd()). 0 = curwin.
+    /// ctx_switch() sets it to the calling window, so CWD ignores the target window:
+    /// - Window target (Vim behavior): `win_execute(w2, 'pwd')` prints the caller's dir, not w2's.
+    /// - Nested switch: CWD stays that of the outermost caller.
+    pub cwd_win: std::cell::Cell<i32>,
     pub last_chdir_reason: std::cell::Cell<Option<&'static std::ffi::CStr>>,
     pub swap_exists_action: std::cell::Cell<i32>,
     pub swap_exists_did_quit: std::cell::Cell<bool>,
@@ -141,6 +148,7 @@ impl WorkspaceState {
             need_diff_redraw: std::cell::Cell::new(false),
             did_syncbind: std::cell::Cell::new(false),
             globaldir: CloneCell::new(None),
+            cwd_win: std::cell::Cell::new(0),
             last_chdir_reason: std::cell::Cell::new(None),
             swap_exists_action: std::cell::Cell::new(SEA_NONE),
             swap_exists_did_quit: std::cell::Cell::new(false),

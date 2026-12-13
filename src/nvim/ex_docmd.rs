@@ -50,7 +50,7 @@ use crate::cmdexpand::{
     WILD_NOERROR, expand_generic, expand_one,
 };
 use crate::cmdhist::ex_history;
-use crate::context::{CdCause, ctx_did_chdir, is_ctx_win};
+use crate::context::{CdCause, is_ctx_win};
 use crate::cursor::{CursorPos, Linenr, check_cursor, check_cursor_col};
 use crate::debugger::{
     dbg_breakpoint, dbg_check_breakpoint, dbg_find_breakpoint, do_debug, ex_breakadd, ex_breakdel,
@@ -9567,6 +9567,9 @@ fn ex_restart(eap: &mut Exarg) {
 
     let env = create_environment(None, false, false, false, None);
     tv_dict_add_str(&env, ENV_STARTREASON, Some(startreason));
+    let mut cwd = [0u8; MAXPATHL];
+    // The new server will use `globaldir` as its CWD.
+    crate::window::refresh_cwd(&mut cwd);
 
     let on_stdout = CallbackReader::none();
     let mut on_err = CallbackReader::none();
@@ -10949,6 +10952,9 @@ fn set_prevdir(scope: CdScope, dir: Option<std::ffi::CString>) {
 }
 
 fn post_chdir(scope: CdScope, trigger_dirchanged: bool) {
+    // Changed the dirs of curwin: CWD follows it.
+    workspace_state().cwd_win.set(0);
+
     if scope == K_CD_SCOPE_BUFFER {
         curbuf().b_localdir.set(None);
     }
@@ -10959,13 +10965,6 @@ fn post_chdir(scope: CdScope, trigger_dirchanged: bool) {
         curtab().tp_localdir.set(None);
     }
 
-    if scope < K_CD_SCOPE_GLOBAL {
-        let pdir = get_prevdir(scope);
-        if workspace_state().globaldir.get().is_none() && pdir.is_some() {
-            workspace_state().globaldir.set(pdir);
-        }
-    }
-
     let mut cwd = [0u8; MAXPATHL];
     if !os_dirname(&mut cwd) {
         return;
@@ -10973,13 +10972,7 @@ fn post_chdir(scope: CdScope, trigger_dirchanged: bool) {
     let cwd_cstr = crate::memory::cstring_until_nul(&cwd);
     match scope {
         K_CD_SCOPE_GLOBAL => {
-            workspace_state()
-                .globaldir
-                .set(if curbuf().b_localdir.get().is_some() {
-                    Some(cwd_cstr)
-                } else {
-                    None
-                });
+            workspace_state().globaldir.set(Some(cwd_cstr));
         }
         K_CD_SCOPE_TABPAGE => {
             curtab().tp_localdir.set(Some(cwd_cstr));
@@ -11031,7 +11024,7 @@ pub fn do_chdir(new_dir: Option<&[u8]>, scope: CdScope) -> bool {
     };
 
     let mut name_buff = [0u8; crate::os::fs::MAXPATHL];
-    let pdir = if os_dirname(&mut name_buff) {
+    let pdir = if crate::window::refresh_cwd(&mut name_buff) {
         Some(crate::memory::cstring_until_nul(&name_buff))
     } else {
         None
@@ -11069,7 +11062,6 @@ pub fn do_chdir(new_dir: Option<&[u8]>, scope: CdScope) -> bool {
         os_chdir(curbuf().b_localdir.get().as_ref().unwrap());
         shorten_fnames(true);
     }
-    ctx_did_chdir();
 
     true
 }
@@ -11092,7 +11084,6 @@ fn chdir_clear(scope: CdScope) {
         curtab().tp_localdir.set(None);
     }
     update_cwd(K_CD_CAUSE_MANUAL);
-    ctx_did_chdir();
 }
 
 pub fn ex_cd(eap: &mut Exarg) {

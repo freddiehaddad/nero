@@ -561,7 +561,10 @@ extern "C-unwind" fn nlua_with(lstate: *mut lua_State) -> i32 {
                     )
                         as i32));
                 }
-                b"keepcwd" => keepcwd = v,
+                b"keepcwd" | b"cwd" => {
+                    // `cwd` is set by chdir(), in any scope: restore all.
+                    keepcwd = keepcwd || v;
+                }
                 b"log_level" => log_level = luaL_checkinteger_safe(lstate, -1) as i32,
                 b"sandbox" if v => flags |= CMOD_SANDBOX,
                 b"silent" if v => flags |= CMOD_SILENT,

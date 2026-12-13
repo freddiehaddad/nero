@@ -928,7 +928,7 @@ pub fn f_getcwd(argvars: &mut [TypVal], rettv: &mut TypVal, _fptr: EvalFuncData)
     let b_localdir_owned = buf.as_ref().and_then(|b| b.b_localdir.get());
     if cur_scope == K_CD_SCOPE_BUFFER {
         // Only a buffer target reaches this with `scope` unchanged: a buffer belongs to no
-        // particular window or tabpage, so it skips those and falls back to global dir.
+        // particular window or tabpage, so it skips those and falls back to `globaldir`.
         from = if scope == K_CD_SCOPE_BUFFER {
             b_localdir_owned.as_deref()
         } else {
@@ -940,7 +940,11 @@ pub fn f_getcwd(argvars: &mut [TypVal], rettv: &mut TypVal, _fptr: EvalFuncData)
     }
     let gdir_owned = workspace_state().globaldir.get();
     if cur_scope == K_CD_SCOPE_GLOBAL {
-        if let Some(ref gdir) = gdir_owned {
+        if os_dirname(&mut cwd)
+            && !crate::fileio::fnames_relative_to(crate::memory::bytes_until_nul(&cwd))
+        {
+            // A raw chdir is the new `globaldir` (see refresh_cwd()).
+        } else if let Some(ref gdir) = gdir_owned {
             from = Some(gdir.as_c_str());
         } else {
             cur_scope = K_CD_SCOPE_INVALID;

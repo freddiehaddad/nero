@@ -18,7 +18,7 @@ use crate::buffer::{
 };
 use crate::buffer_updates::{buf_updates_register, buf_updates_unregister};
 use crate::change::changed_lines;
-use crate::context::{CtxSwitch, ctx_restore, ctx_switch};
+use crate::context::{CtxSwitch, ctx_cwd_changed, ctx_restore, ctx_switch};
 use crate::cursor::{
     Colnr, CursorPos, Linenr, check_cursor_col, check_cursor_lnum, check_visual_pos,
 };
@@ -1210,7 +1210,7 @@ pub fn nvim_buf_set_name(buf: Buffer, name: NvimString) -> Result<(), Error> {
             .and_then(|name| fix_fname(Some(name.to_bytes())));
         let mut aco: CtxSwitch = CtxSwitch::new();
         ctx_switch(&mut aco, None, None, Some(&b), 0);
-        let name = if aco.cs_entered_dir.is_some() {
+        let name = if ctx_cwd_changed(&aco) {
             ffname.as_deref().or(name.as_opt_cstr())
         } else {
             name.as_opt_cstr()

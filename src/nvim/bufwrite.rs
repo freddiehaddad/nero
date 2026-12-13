@@ -14,7 +14,7 @@ use crate::buffer::{
     set_bufref,
 };
 use crate::change::unchanged;
-use crate::context::{CtxSwitch, ctx_restore, ctx_switch};
+use crate::context::{CtxSwitch, ctx_cwd_changed, ctx_restore, ctx_switch};
 use crate::cursor::{CursorPos, Linenr};
 use crate::dialog::ask_yesno;
 use crate::drawscreen::status_redraw_all;
@@ -398,7 +398,7 @@ fn autocmd_write_name<'a>(
     name: Option<&'a CStr>,
     full: Option<&'a CStr>,
 ) -> Option<&'a CStr> {
-    if ctx.cs_entered_dir.is_some()
+    if ctx_cwd_changed(ctx)
         && let Some(full) = full
         && let Some(short) = path_try_shorten_fname(Some(full.to_bytes()))
     {
