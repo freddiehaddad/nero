@@ -2327,10 +2327,7 @@ pub fn skip_regexp_err(start: &[u8], delim: i32, magic: i32) -> Option<&[u8]> {
     let bytes = crate::memory::bytes_until_nul(start);
     let p = skip_regexp_slice(bytes, delim, magic);
     if p.first().copied().unwrap_or(0) as i32 != delim {
-        semsg!(
-            tr(E_MISSING_DELIMITER_AFTER_SEARCH_PATTERN_STR),
-            crate::memory::bytes_to_cstring(bytes).as_c_str(),
-        );
+        semsg!(tr(E_MISSING_DELIMITER_AFTER_SEARCH_PATTERN_STR), bytes);
         return None;
     }
     Some(p)
