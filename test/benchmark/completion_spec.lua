@@ -4,6 +4,22 @@ local Screen = require('test.functional.ui.screen')
 
 local describe, it = t.describe, t.it
 
+--- Whether `screen` shows `needle` on any row, whatever its highlighting.
+local function shows(screen, needle)
+  return function()
+    for _, row in ipairs(screen._grids[1].rows) do
+      local cells = {}
+      for _, cell in ipairs(row) do
+        cells[#cells + 1] = cell.text
+      end
+      if table.concat(cells):find(needle, 1, true) then
+        return
+      end
+    end
+    error(('screen does not show %q'):format(needle))
+  end
+end
+
 describe('keyword completion perf', function()
   for _, count in ipairs({ 1000, 16000 }) do
     it(('shows %d generated candidates'):format(3 * count), function()
@@ -29,7 +45,7 @@ describe('keyword completion perf', function()
 
         local start = vim.uv.hrtime()
         n.feed('<C-n>')
-        screen:expect({ any = 'component_00000', mode = 'insert' })
+        screen:expect({ condition = shows(screen, 'component_00000'), mode = 'insert' })
         local elapsed = (vim.uv.hrtime() - start) / 1e6
         n.exec_lua(function(size)
           local info = vim.fn.complete_info({ 'items', 'selected' })
