@@ -2928,6 +2928,8 @@ fn msg_puts_part(text: &[u8], piece: bool, hl_id: i32, hist: bool) {
         // An empty chunk of a non-empty message is not an "empty" message.
         if empty && ui_has(K_UIMESSAGES) && !msg_ext_pending() {
             msg_ext_no_fast();
+            // In case the ui code emits a different msg kind.
+            let save_kind = with_msg_ext(|ext| ext.msg_ext_kind.borrow().clone());
             ui_call_msg_show(
                 cstr_as_string(Some(c"empty")),
                 Array::new(),
@@ -2937,6 +2939,7 @@ fn msg_puts_part(text: &[u8], piece: bool, hl_id: i32, hist: bool) {
                 Object::Integer(-1),
                 NvimString::new(),
             );
+            with_msg_ext(|ext| *ext.msg_ext_kind.borrow_mut() = save_kind);
             cmdline_state().cmdline_was_last_drawn.set(false);
         }
         return;
