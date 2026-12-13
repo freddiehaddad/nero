@@ -2075,6 +2075,21 @@ describe('completion', function()
     eq({ 'A', 'B', 'C', 'sub1/', 'sub2/' }, fn.getcompletion('find ', 'cmdline'))
   end)
 
+  it("treats an out-of-range **N limit in 'path' as **", function()
+    n.mkdir_p('Xtest/sub1/sub2')
+    t.write_file('Xtest/sub1/sub2/Xdeepfile', '')
+    finally(function()
+      n.rmdir('Xtest')
+    end)
+    local dir = ('%s/Xtest'):format(vim.fs.normalize(vim.uv.cwd()))
+    -- Too large for an int, then for any number.
+    for _, limit in ipairs({ '9999999999', '99999999999999999999' }) do
+      command(('set path=%s/**%s'):format(dir, limit))
+      eq({ 'Xdeepfile' }, fn.getcompletion('Xdeep', 'file_in_path'))
+    end
+    assert_alive()
+  end)
+
   it('complete-items commit_chars', function()
     exec_lua(function()
       _G.Omnifunc = function(findstart, _)

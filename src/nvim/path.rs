@@ -3,7 +3,7 @@
 //! Path manipulation, comparison, canonicalization, and wildcard expansion (`src/nvim/path.c`).
 
 use crate::api::private::validate::NvimString;
-use crate::charset::{NUL, backslash_halve, backslash_halve_save, getdigits_int, rem_backslash};
+use crate::charset::{NUL, backslash_halve, backslash_halve_save, getdigits, rem_backslash};
 use crate::cmdexpand::{WILD_ADD_SLASH, WILD_ICASE, globpath};
 use crate::diff::K_SHELL_OPT_SILENT;
 use crate::eval::eval_to_string;
@@ -802,9 +802,10 @@ fn add_path_expand_limiter(
             continue;
         }
 
-        // Get the limit, like vim_findfile_init()
+        // Get the limit, like vim_findfile_init(): a limit too large for a number becomes 255, so
+        // it is ignored like other out-of-range limits instead of aborting Nero.
         let mut end = &path[p + 2..];
-        let limit = i64::from(getdigits_int(&mut end, true, 0));
+        let limit = getdigits(&mut end, false, 255);
         let rest = path.len() - end.len();
         if rest == p + 2
             || path
