@@ -890,15 +890,7 @@ describe("'scrollback' option", function()
     api.nvim_set_option_value('shell', string.format('"%s" INTERACT', testprg('shell-test')), {})
   end
 
-  local function expect_lines(expected, epsilon)
-    local ep = epsilon and epsilon or 0
-    local actual = eval("line('$')")
-    if expected > actual + ep and expected < actual - ep then
-      error('expected (+/- ' .. ep .. '): ' .. expected .. ', actual: ' .. tostring(actual))
-    end
-  end
-
-  it('set to 0 behaves as 1', function()
+  it('set to 0 behaves as the maximum in a terminal buffer', function()
     local screen
     if is_os('win') then
       screen = tt.setup_screen(nil, { 'cmd.exe' }, 30)
@@ -907,10 +899,11 @@ describe("'scrollback' option", function()
     end
 
     api.nvim_set_option_value('scrollback', 0, {})
+    eq(1000000, api.nvim_get_option_value('scrollback', {}))
     feed_data(('%s REP 31 line%s'):format(testprg('shell-test'), is_os('win') and '\r' or '\n'))
     screen:expect { any = '30: line                      ' }
     retry(nil, nil, function()
-      expect_lines(7)
+      neq(0, fn.search([[^0: line]], 'nw'))
     end)
   end)
 
@@ -933,16 +926,17 @@ describe("'scrollback' option", function()
     screen:expect { any = '30: line                      ' }
 
     retry(nil, nil, function()
-      expect_lines(33, 2)
+      neq(0, fn.search([[^0: line]], 'nw'))
     end)
     api.nvim_set_option_value('scrollback', 10, {})
     poke_eventloop()
     retry(nil, nil, function()
-      expect_lines(16)
+      eq(16, fn.line('$')) -- 10 lines of scrollback and 6 rows
     end)
+    local first_line = fn.getline(1)
     api.nvim_set_option_value('scrollback', 10000, {})
     retry(nil, nil, function()
-      expect_lines(16)
+      eq(16, fn.line('$'))
     end)
     -- Terminal job data is received asynchronously, may happen before the
     -- 'scrollback' option is synchronized with the internal sb_buffer.
@@ -970,7 +964,9 @@ describe("'scrollback' option", function()
         {5:-- TERMINAL --}                |
       ]])
     end
-    expect_lines(58)
+    -- The larger limit kept every line.
+    eq(first_line, fn.getline(1))
+    eq(true, fn.line('$') >= 16 + 41)
 
     -- Verify off-screen state
     eq((is_os('win') and '36: line' or '35: line'), eval("getline(line('w0') - 1)->trim(' ', 2)"))
