@@ -24,7 +24,9 @@ This repository tracks upstream [`neovim/neovim`](https://github.com/neovim/neov
   * neovim/neovim#43215 (`839b903409`): `9b43dd8875`
   * neovim/neovim#43223 (`8edad81445`): `14257b2ff6`, `eda869f87c`
   * neovim/neovim#43225: `37e2ee4b26`
-  * Already ported, so skip these parts: the `did_set_scrollback()` change in `275016ee7a`, which applies a raised `'scrollback'` at once ([#521](https://github.com/freddiehaddad/nero/issues/521)).
+  * Already ported, so skip these parts:
+    * the `did_set_scrollback()` change in `275016ee7a`, which applies a raised `'scrollback'` at once ([#521](https://github.com/freddiehaddad/nero/issues/521)).
+    * the background-only highlight of cells without text in `35fe5de41d`, with the test expectations for those cells and the `testterm.lua` ConPTY helper (`strip_blank_attrs()`) from `0828fb2061` and `e2a8b98b26` ([#529](https://github.com/freddiehaddad/nero/issues/529)). In `tui_spec.lua`, the Windows branch of "has no black flicker when clearing regions" keeps Nero's expectation.
 
 ### 1. Inspecting new upstream commits
 

@@ -1741,9 +1741,12 @@ pub fn terminal_get_line_attributes(term_id: TermId, linenr: i32, term_attrs: &m
         for col in 0..width {
             let mut cell = VTermScreenCell::default();
             let color_valid = fetch_cell(term_id, term, row, col, &mut cell);
+            // As in upstream, a cell without text has only a background: the emulator also keeps
+            // the foreground of the pen that erased it.
+            let blank = cell.schar == 0;
             let fg_type = cell.fg.bytes[0];
             let bg_type = cell.bg.bytes[0];
-            let fg_default = !color_valid || (fg_type & VTERM_COLOR_DEFAULT_FG) != 0;
+            let fg_default = !color_valid || blank || (fg_type & VTERM_COLOR_DEFAULT_FG) != 0;
             let bg_default = !color_valid || (bg_type & VTERM_COLOR_DEFAULT_BG) != 0;
 
             let vt_fg = if fg_default {
@@ -1757,7 +1760,7 @@ pub fn terminal_get_line_attributes(term_id: TermId, linenr: i32, term_attrs: &m
                 with_vterm(term_id, |vt| get_rgb(vt.state_ref(), cell.bg))
             };
 
-            let fg_indexed = (fg_type & VTERM_COLOR_INDEXED) != 0;
+            let fg_indexed = !blank && (fg_type & VTERM_COLOR_INDEXED) != 0;
             let bg_indexed = (bg_type & VTERM_COLOR_INDEXED) != 0;
 
             let vt_fg_idx: i16 = if !fg_default && fg_indexed {

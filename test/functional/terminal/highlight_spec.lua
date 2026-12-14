@@ -129,12 +129,18 @@ end)
 it(':terminal highlight has lower precedence than editor #9964', function()
   clear()
   local screen = Screen.new(30, 4, { rgb = true })
+  local child_blank_attr = is_os('win') and 'N_child' or 'N_child_blank'
+  local child_blank_sep = is_os('win') and '' or '}{N_child_blank:'
   screen:set_default_attr_ids({
     -- "Normal" highlight emitted by the child nvim process.
     N_child = {
       foreground = tonumber('0x4040ff'),
       background = tonumber('0xffff40'),
       fg_indexed = true,
+      bg_indexed = true,
+    },
+    N_child_blank = {
+      background = tonumber('0xffff40'),
       bg_indexed = true,
     },
     -- "Search" highlight in the parent nvim process.
@@ -167,26 +173,48 @@ it(':terminal highlight has lower precedence than editor #9964', function()
       VIMRUNTIME = os.getenv('VIMRUNTIME'),
     },
   })
-  screen:expect([[
-    {N_child:^child nvim                    }|
-    {N_child:line 2                        }|
-    {N_child:                              }|
+  screen:expect(([[
+    {N_child:^child nvim%s                    }|
+    {N_child:line 2%s                        }|
+    {%s:                              }|
                                   |
-  ]])
+  ]]):format(child_blank_sep, child_blank_sep, child_blank_attr))
   command('hi Search gui=italic guifg=Red guibg=Green cterm=italic ctermfg=Red ctermbg=Green')
   feed('/nvim<cr>')
-  screen:expect([[
-    {N_child:child }{S:^nvim}{N_child:                    }|
-    {N_child:line 2                        }|
-    {N_child:                              }|
+  screen:expect(([[
+    {N_child:child }{S:^nvim}{%s:                    }|
+    {N_child:line 2%s                        }|
+    {%s:                              }|
     /nvim                         |
-  ]])
+  ]]):format(child_blank_attr, child_blank_sep, child_blank_attr))
   command('syntax keyword Question line')
-  screen:expect([[
-    {N_child:child }{S:^nvim}{N_child:                    }|
-    {Q:line}{N_child: 2                        }|
-    {N_child:                              }|
+  screen:expect(([[
+    {N_child:child }{S:^nvim}{%s:                    }|
+    {Q:line}{N_child: 2%s                        }|
+    {%s:                              }|
     /nvim                         |
+  ]]):format(child_blank_attr, child_blank_sep, child_blank_attr))
+end)
+
+it(':terminal erased cells have only the background color #529', function()
+  clear()
+  local screen = Screen.new(20, 3, { rgb = true })
+  screen:add_extra_attr_ids({
+    [100] = {
+      foreground = tonumber('0x0000e0'),
+      background = tonumber('0xe0e000'),
+      fg_indexed = true,
+      bg_indexed = true,
+    },
+    [101] = { background = tonumber('0xe0e000'), bg_indexed = true },
+  })
+  local chan = api.nvim_open_term(0, {})
+  -- Erased cells drop the foreground; spaces written by the program keep it.
+  api.nvim_chan_send(chan, '\027[34;43merased\027[K\r\nspaces  \027[K')
+  screen:expect([[
+    {100:^erased}{101:              }|
+    {100:spaces  }{101:            }|
+                        |
   ]])
 end)
 
