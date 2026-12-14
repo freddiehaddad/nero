@@ -2548,8 +2548,17 @@ fn refresh_size(term_id: TermId) -> bool {
     true
 }
 
-pub fn on_scrollback_option_changed(term_id: TermId) {
-    if with_term(term_id, |t| t.sb_allocated) {
+/// Applies a changed 'scrollback' limit. A raised limit applies to the next
+/// line pushed to the scrollback; a lowered one deletes the excess lines now.
+pub fn on_scrollback_option_changed(term_id: TermId, limit: usize, decreased: bool) {
+    // Scrollback may not be allocated yet, e.g. if 'scrollback' is set in a TermOpen autocmd.
+    let allocated = with_term_mut(term_id, |term| {
+        if term.sb_allocated && !decreased {
+            term.sb_size = limit;
+        }
+        term.sb_allocated
+    });
+    if allocated && decreased {
         refresh_terminal(term_id);
     }
 }

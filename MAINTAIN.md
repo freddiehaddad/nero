@@ -24,6 +24,7 @@ This repository tracks upstream [`neovim/neovim`](https://github.com/neovim/neov
   * neovim/neovim#43215 (`839b903409`): `9b43dd8875`
   * neovim/neovim#43223 (`8edad81445`): `14257b2ff6`, `eda869f87c`
   * neovim/neovim#43225: `37e2ee4b26`
+  * Already ported, so skip these parts: the `did_set_scrollback()` change in `275016ee7a`, which applies a raised `'scrollback'` at once ([#521](https://github.com/freddiehaddad/nero/issues/521)).
 
 ### 1. Inspecting new upstream commits
 

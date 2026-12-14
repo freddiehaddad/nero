@@ -3059,9 +3059,12 @@ pub fn did_set_scrollback<'a>(args: &mut Optset<'a>) -> Option<&'a CStr> {
     let value = args.os_newval.as_integer().expect("integer Object");
 
     if let Some(term) = buf.terminal_opt()
-        && value < old_value
+        && (args.os_flags & OPT_GLOBAL) == 0
     {
-        on_scrollback_option_changed(term);
+        let limit = |value: OptInt| if value < 1 { SB_MAX } else { value };
+        let (old_limit, limit) = (limit(old_value), limit(value));
+        buf.b_p_scbk.set(limit);
+        on_scrollback_option_changed(term, limit as usize, limit < old_limit);
     }
     None
 }

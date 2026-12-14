@@ -977,6 +977,52 @@ describe("'scrollback' option", function()
     eq((is_os('win') and '27: line' or '26: line'), eval("getline(line('w0') - 10)->trim(' ', 2)"))
   end)
 
+  --- Opens a terminal in the current buffer with 'scrollback' set to 10.
+  --- @return integer buf
+  --- @return integer chan
+  local function open_full_terminal()
+    Screen.new(80, 24)
+    local buf = api.nvim_get_current_buf()
+    local chan = api.nvim_open_term(buf, {})
+    api.nvim_set_option_value('scrollback', 10, { buf = buf })
+    return buf, chan
+  end
+
+  --- Sends 500 lines in one call, then waits until the buffer shows the last one.
+  local function send_lines(buf, chan, prefix)
+    local lines = {}
+    for i = 1, 500 do
+      lines[i] = prefix .. i
+    end
+    api.nvim_chan_send(chan, table.concat(lines, '\r\n') .. '\r\n')
+    retry(nil, 3000, function()
+      eq({ prefix .. '500', '' }, api.nvim_buf_get_lines(buf, -3, -1, true))
+    end)
+  end
+
+  it('increasing applies to output before the next refresh #521', function()
+    local buf, chan = open_full_terminal()
+    send_lines(buf, chan, 'old')
+    local first_line = api.nvim_buf_get_lines(buf, 0, 1, true)
+    local line_count = api.nvim_buf_line_count(buf)
+
+    api.nvim_set_option_value('scrollback', 2000, { buf = buf })
+    send_lines(buf, chan, 'new')
+    eq(line_count + 500, api.nvim_buf_line_count(buf))
+    eq(first_line, api.nvim_buf_get_lines(buf, 0, 1, true))
+  end)
+
+  it(':setglobal does not increase the current terminal limit', function()
+    local buf, chan = open_full_terminal()
+    send_lines(buf, chan, 'old')
+    local line_count = api.nvim_buf_line_count(buf)
+
+    command('setglobal scrollback=2000')
+    eq(10, api.nvim_get_option_value('scrollback', { buf = buf }))
+    send_lines(buf, chan, 'new')
+    eq(line_count, api.nvim_buf_line_count(buf))
+  end)
+
   it('defaults to 10000 in :terminal buffers', function()
     set_fake_shell()
     command('terminal')
