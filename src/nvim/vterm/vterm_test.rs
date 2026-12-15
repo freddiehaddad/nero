@@ -2156,7 +2156,9 @@ mod tests {
         cursor(1, 1, state);
         push(b"\x1b[L", vt);
         expect(b"scrollrect 1..25,0..80 => -1,+0");
-        cursor(1, 1, state);
+        // libvterm leaves the cursor in its column; xterm, libghostty-vt and ECMA-48 move it to
+        // the left margin (#573).
+        cursor(1, 0, state);
         push(b"\rB", vt);
         cursor(1, 1, state);
         push(b"\x1b[3L", vt);
@@ -2452,6 +2454,42 @@ mod tests {
         expect(b"scrollrect 19..20,9..50 => +0,+1");
         push(b"\x1b[2;60H\x1b[@\x1b[2;2H\x1b[P", vt);
         expect_nothing();
+        vterm_free(vt);
+    }
+
+    #[test]
+    fn spec_13state_edit_ildl_cursor() {
+        // IL and DL move the cursor to the left margin, as in xterm, libghostty-vt and ECMA-48,
+        // which also clears a pending wrap. Outside the region they do nothing (#573).
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let state = wantstate(vt, StateOpts::default());
+        push(b"\x1b[2;3H\x1b[L", vt);
+        cursor(1, 0, state);
+        push(b"\x1b[2;3H\x1b[M", vt);
+        cursor(1, 0, state);
+        // Margins at columns 1-9.
+        push(b"\x1b[?69h\x1b[2;10s\x1b[2;4H\x1b[L", vt);
+        cursor(1, 1, state);
+        push(b"\x1b[2;4H\x1b[M", vt);
+        cursor(1, 1, state);
+        // Above the region at rows 4-9.
+        push(b"\x1b[?69l\x1b[5;10r\x1b[2;3H\x1b[L", vt);
+        cursor(1, 2, state);
+        push(b"\x1b[M", vt);
+        cursor(1, 2, state);
+        push(b"\x1b[r\x1b[3;80HX\x1b[L", vt);
+        cursor(2, 0, state);
+        push(b"Y", vt);
+        cursor(2, 1, state);
+        // In one column the cursor stays put, but the pending wrap is still cleared, so the next
+        // character overwrites the row instead of wrapping.
+        resize(25, 1, vt);
+        push(b"\x1b[2;1HA\x1b[LB", vt);
+        cursor(1, 0, state);
+        push(b"\x1b[2;1HA\x1b[MB", vt);
+        cursor(1, 0, state);
         vterm_free(vt);
     }
 

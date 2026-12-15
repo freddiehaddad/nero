@@ -132,7 +132,7 @@ describe(':terminal mouse', function()
           line29                                            |
           line30                                            |
           mouse enabled                                     |
-             @##^                                            |
+          @##^                                               |
           {5:-- TERMINAL --}                                    |
         ]])
         feed('<LeftDrag><3,2>')
@@ -142,7 +142,7 @@ describe(':terminal mouse', function()
           line29                                            |
           line30                                            |
           mouse enabled                                     |
-                @$#^                                         |
+          @$#^                                               |
           {5:-- TERMINAL --}                                    |
         ]])
         feed('<LeftRelease><3,2>')
@@ -152,7 +152,7 @@ describe(':terminal mouse', function()
           line29                                            |
           line30                                            |
           mouse enabled                                     |
-                   #$#^                                      |
+          #$#^                                               |
           {5:-- TERMINAL --}                                    |
         ]])
       end)
@@ -190,7 +190,7 @@ describe(':terminal mouse', function()
           line29                                            |
           line30                                            |
           mouse enabled                                     |
-             `"#^                                            |
+          `"#^                                               |
           {5:-- TERMINAL --}                                    |
         ]])
         feed('<LeftDrag><2,2>')
@@ -200,7 +200,7 @@ describe(':terminal mouse', function()
           line29                                            |
           line30                                            |
           mouse enabled                                     |
-                @##^                                         |
+          @##^                                               |
           {5:-- TERMINAL --}                                    |
         ]])
         feed('<ScrollWheelUp><2,2>')
@@ -210,7 +210,7 @@ describe(':terminal mouse', function()
           line29                                            |
           line30                                            |
           mouse enabled                                     |
-                   `##^                                      |
+          `##^                                               |
           {5:-- TERMINAL --}                                    |
         ]])
         feed('<LeftRelease><2,2>')
@@ -220,7 +220,7 @@ describe(':terminal mouse', function()
           line29                                            |
           line30                                            |
           mouse enabled                                     |
-                      ###^                                   |
+          ###^                                               |
           {5:-- TERMINAL --}                                    |
         ]])
       end)

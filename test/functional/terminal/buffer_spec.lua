@@ -674,7 +674,7 @@ describe(':terminal buffer', function()
         rows: 6, cols: 25       │rows: 6, cols: 25        |
         mouse enabled           │mouse enabled            |
                                 │                         |*3
-           #!!                  │   #!!^                   |
+        #!!                     │#!!^                      |
         {5:-- TERMINAL --}                                    |
       ]])
       -- Mouse is forwarded after process is resumed.
@@ -2204,6 +2204,33 @@ describe('terminal saved cursor', function()
       { fill .. '\027[2;3r' .. margins .. '\027[1;6H\027[2P', { '01234789  ABCDEF', row, row } },
       { fill .. '\027[2;3r\027[1;6H\027[LZ', { '01234Z6789ABCDEF', row, row } },
     })
+  end)
+
+  -- As in xterm, libghostty-vt and ECMA-48, IL and DL move the cursor to the left margin, which
+  -- also clears a pending wrap. Outside the region they do nothing.
+  it('moves the cursor to the left margin after IL and DL #573', function()
+    local rows = '0123\r\n0123\r\n0123'
+    expect_lines({
+      { rows .. '\027[2;3H\027[LZ', { '0123', 'Z', '0123', '0123' } },
+      { rows .. '\027[2;3H\027[MZ', { '0123', 'Z123', '', '' } },
+      { rows .. '\027[?69h\027[2;10s\027[2;4H\027[LZ', { '0123', '0Z', '0123', ' 123' } },
+      { rows .. '\027[?69h\027[2;10s\027[2;4H\027[MZ', { '0123', '0Z23', '0', '' } },
+      { rows .. '\027[2;3r\027[1;3H\027[LZ', { '01Z3', '0123', '0123', '' } },
+      { 'aaaa\r\n' .. ('x'):rep(80) .. '\027[LZ', { 'aaaa', 'Z', ('x'):rep(80), '' } },
+    })
+    -- In one column the cursor stays put, but the pending wrap is still cleared.
+    for _, case in ipairs({ { '\027[L', { '', 'B', 'A' } }, { '\027[M', { '', 'B', '' } } }) do
+      clear()
+      chan = exec_lua(function()
+        vim.cmd('vnew')
+        vim.cmd('vertical resize 1')
+        return vim.api.nvim_open_term(0, {})
+      end)
+      send('\027[2;1HA' .. case[1] .. 'B')
+      retry(nil, nil, function()
+        eq(case[2], api.nvim_buf_get_lines(0, 0, 3, false), vim.inspect(case[1]))
+      end)
+    end
   end)
 end)
 

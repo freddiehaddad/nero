@@ -1627,7 +1627,8 @@ fn on_csi(
             }
         }
         0x4c => {
-            // IL - ECMA-48 8.3.67
+            // IL - ECMA-48 8.3.67. Moves the cursor to the left margin, as in xterm and
+            // libghostty-vt (#573).
             let count = csi_arg_count(first_arg);
             if is_cursor_in_scrollregion(state) {
                 let rect = VTermRect {
@@ -1637,10 +1638,13 @@ fn on_csi(
                     end_col: scrollregion_right(state),
                 };
                 scroll(state, rect, -count, 0);
+                state.pos.col = scrollregion_left(state);
+                state.at_phantom = 0;
             }
         }
         0x4d => {
-            // DL - ECMA-48 8.3.32
+            // DL - ECMA-48 8.3.32. Moves the cursor to the left margin, as in xterm and
+            // libghostty-vt (#573).
             let count = csi_arg_count(first_arg);
             if is_cursor_in_scrollregion(state) {
                 let rect = VTermRect {
@@ -1650,6 +1654,8 @@ fn on_csi(
                     end_col: scrollregion_right(state),
                 };
                 scroll(state, rect, count, 0);
+                state.pos.col = scrollregion_left(state);
+                state.at_phantom = 0;
             }
         }
         0x50 => {
