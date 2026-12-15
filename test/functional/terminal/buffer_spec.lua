@@ -2132,6 +2132,49 @@ describe('terminal saved cursor', function()
     send('\027P$qs\027\\')
     eq('\027P1$r1;80s\027\\', take_input())
   end)
+
+  -- As in xterm and libghostty-vt, text, IRM, CR and horizontal cursor movement stay within the
+  -- left and right margins. Margins are at columns 5-10, and rows 1-3 are filled first where the
+  -- expected row shows it.
+  local fill = '\027[1;1H0123456789ABCDEF\r\n0123456789ABCDEF\r\n0123456789ABCDEF'
+  local margins = '\027[?69h\027[5;10s'
+  local row = '0123456789ABCDEF'
+
+  it('wraps and inserts text within the left and right margins #564', function()
+    expect_lines({
+      { margins .. '\027[2;5Habcdefghij', { '', '    abcdef', '    ghij' } },
+      { margins .. '\027[2;5Habcdefghijklmnop', { '', '    abcdef', '    ghijkl', '    mnop' } },
+      { margins .. '\027[2;1H0123456789xy', { '', '0123456789', '    xy' } },
+      { margins .. '\027[2;12Habcdefghij', { '', '           abcdefghij' } },
+      { margins .. '\027[2;9H漢字', { '', '        漢', '    字' } },
+      { margins .. '\027[2;10H漢', { '', '', '    漢' } },
+      { margins .. '\027[?7l\027[2;5Habcdefghij', { '', '    abcdej' } },
+      { fill .. margins .. '\027[4h\027[2;6HXY', { row, '01234XY567ABCDEF', row } },
+      { fill .. margins .. '\027[4h\027[2;10HX', { row, '012345678XABCDEF', row } },
+      { fill .. margins .. '\027[4h\027[2;2HXY', { row, '0XY3456789ABCDEF', row } },
+      { fill .. margins .. '\027[4h\027[2;13HXY', { row, '0123456789ABXYEF', row } },
+    })
+  end)
+
+  it('keeps CR and horizontal cursor movement within the left and right margins #564', function()
+    expect_lines({
+      { fill .. margins .. '\027[2;8H\rZ', { row, '0123Z56789ABCDEF', row } },
+      { fill .. margins .. '\027[2;2H\rZ', { row, 'Z123456789ABCDEF', row } },
+      { fill .. margins .. '\027[?6h\027[2;3H\rZ', { row, '0123Z56789ABCDEF', row } },
+      { fill .. margins .. '\027[20h\027[2;8H\nZ', { row, row, '0123Z56789ABCDEF' } },
+      { fill .. margins .. '\027[2;8H\027EZ', { row, row, '0123Z56789ABCDEF' } },
+      { fill .. margins .. '\027[1;8H\027[EZ', { row, '0123Z56789ABCDEF', row } },
+      { fill .. margins .. '\027[3;8H\027[FZ', { row, '0123Z56789ABCDEF', row } },
+      { fill .. margins .. '\027[2;5H\bZ', { row, '0123Z56789ABCDEF', row } },
+      { fill .. margins .. '\027[2;3H\bZ', { row, '0Z23456789ABCDEF', row } },
+      { fill .. margins .. '\027[2;6H\027[5DZ', { row, '0123Z56789ABCDEF', row } },
+      { fill .. margins .. '\027[2;3H\027[5DZ', { row, 'Z123456789ABCDEF', row } },
+      { fill .. margins .. '\027[2;6H\027[10CZ', { row, '012345678ZABCDEF', row } },
+      { fill .. margins .. '\027[2;12H\027[10CZ', { row, '0123456789ABCDEF     Z', row } },
+      { margins .. '\027[2;6H\t\tZ', { '', '         Z' } },
+      { margins .. '\027[2;6H\027[2IZ', { '', '         Z' } },
+    })
+  end)
 end)
 
 describe('terminal mouse input', function()

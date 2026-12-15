@@ -2294,6 +2294,95 @@ mod tests {
     }
 
     #[test]
+    fn spec_13state_edit_lrmargins() {
+        // Text, IRM, CR, LF with LNM, NEL, CNL, CPL, BS, CUB, CUF, HT and CHT respect the left and
+        // right margins, as in xterm and libghostty-vt (#564).
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let state = wantstate(
+            vt,
+            StateOpts {
+                s: true,
+                ..StateOpts::default()
+            },
+        );
+        // Margins at columns 4-9.
+        push(b"\x1b[?69h\x1b[5;10s", vt);
+        // Text wraps at the right margin to the left margin, without continuing the row.
+        push(b"\x1b[2;5Habcdef", vt);
+        cursor(1, 9, state);
+        push(b"g", vt);
+        cursor(2, 5, state);
+        lineinfo(2, false, false, false, state);
+        // Text left of the margins also stops at the right margin.
+        push(b"\x1b[4;1H0123456789", vt);
+        cursor(3, 9, state);
+        push(b"x", vt);
+        cursor(4, 5, state);
+        lineinfo(4, false, false, false, state);
+        // A wrap at the screen edge, from right of the margins, continues the row.
+        push(b"\x1b[6;80Hxy", vt);
+        cursor(6, 5, state);
+        lineinfo(6, false, false, true, state);
+        // A wide character that doesn't fit before the right margin wraps.
+        push(b"\x1b[8;10H\xef\xbc\x90", vt);
+        cursor(8, 6, state);
+        lineinfo(8, false, false, false, state);
+        // Without autowrap, text stops at the right margin.
+        push(b"\x1b[?7l\x1b[10;5Habcdefgh", vt);
+        cursor(9, 9, state);
+        push(b"\x1b[?7h", vt);
+        // IRM shifts up to the right margin, and not at all outside the margins.
+        push(b"\x1b[4h\x1b[12;6HX", vt);
+        expect(b"scrollrect 11..12,5..10 => +0,-1");
+        push(b"\x1b[12;2HX\x1b[12;12HX", vt);
+        expect_nothing();
+        push(b"\x1b[4l", vt);
+        // CR goes to the left margin inside the margins and in origin mode, and to column 0
+        // outside them.
+        push(b"\x1b[3;8H\r", vt);
+        cursor(2, 4, state);
+        push(b"\x1b[3;2H\r", vt);
+        cursor(2, 0, state);
+        push(b"\x1b[3;14H\r", vt);
+        cursor(2, 0, state);
+        push(b"\x1b[?6h\x1b[1;3H\r", vt);
+        cursor(0, 4, state);
+        push(b"\x1b[?6l", vt);
+        // LF with LNM, NEL, CNL and CPL include a CR.
+        push(b"\x1b[20h\x1b[3;8H\n", vt);
+        cursor(3, 4, state);
+        push(b"\x1b[20l\x1b[3;8H\x1bE", vt);
+        cursor(3, 4, state);
+        push(b"\x1b[3;8H\x1b[E", vt);
+        cursor(3, 4, state);
+        push(b"\x1b[3;8H\x1b[F", vt);
+        cursor(1, 4, state);
+        // BS and CUB stop at the left margin unless the cursor is left of it.
+        push(b"\x1b[3;5H\x08", vt);
+        cursor(2, 4, state);
+        push(b"\x1b[3;3H\x08", vt);
+        cursor(2, 1, state);
+        push(b"\x1b[3;6H\x1b[5D", vt);
+        cursor(2, 4, state);
+        push(b"\x1b[3;3H\x1b[5D", vt);
+        cursor(2, 0, state);
+        // CUF, HT and CHT stop at the right margin unless the cursor is right of it.
+        push(b"\x1b[3;6H\x1b[10C", vt);
+        cursor(2, 9, state);
+        push(b"\x1b[3;12H\x1b[10C", vt);
+        cursor(2, 21, state);
+        push(b"\x1b[3;6H\t\t", vt);
+        cursor(2, 9, state);
+        push(b"\x1b[3;6H\x1b[2I", vt);
+        cursor(2, 9, state);
+        push(b"\x1b[3;12H\t", vt);
+        cursor(2, 16, state);
+        vterm_free(vt);
+    }
+
+    #[test]
     fn spec_14state_encoding() {
         let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_test_output();

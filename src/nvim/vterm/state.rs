@@ -210,6 +210,42 @@ fn thisrowwidth(state: &VTermStateFull) -> i32 {
     rowwidth(state, state.pos.row)
 }
 
+/// The column after the last one that text, CUF and HT can reach from the cursor: the right margin,
+/// or the row's edge once the cursor is right of the right margin, as in xterm's `dotext` and
+/// libghostty-vt's `print` (#564).
+#[inline]
+fn cursor_right_limit(state: &VTermStateFull) -> i32 {
+    let row_width = thisrowwidth(state);
+    let right = scrollregion_right(state);
+    if state.pos.col >= right {
+        row_width
+    } else {
+        right.min(row_width)
+    }
+}
+
+/// The first column that BS and CUB can reach from the cursor: the left margin, or column 0 while
+/// the cursor is left of it, as in xterm's `CursorBack` and libghostty-vt's `cursorLeft` (#564).
+#[inline]
+fn cursor_left_limit(state: &VTermStateFull) -> i32 {
+    let left = scrollregion_left(state);
+    if state.pos.col >= left { left } else { 0 }
+}
+
+/// Moves the cursor to the left margin in origin mode or while it is inside the margins, and to
+/// column 0 otherwise, as xterm's `CarriageReturn` does with its default `marginOptions`.
+/// libghostty-vt also moves a cursor right of the right margin to the left margin; that case is
+/// left to the maintainer on #564.
+fn carriage_return(state: &mut VTermStateFull) {
+    let left = scrollregion_left(state);
+    let inside = state.pos.col >= left && state.pos.col < scrollregion_right(state);
+    state.pos.col = if (state.mode & MODE_ORIGIN) != 0 || inside {
+        left
+    } else {
+        0
+    };
+}
+
 #[inline]
 fn set_mode_bit(mode: &mut u32, bit: u32, val: bool) {
     if val {
@@ -483,9 +519,10 @@ fn is_cursor_in_scrollregion(state: &VTermStateFull) -> bool {
 }
 
 fn tab(state: &mut VTermStateFull, mut count: i32, direction: i32) {
+    let right_limit = cursor_right_limit(state);
     while count > 0 {
         if direction > 0 {
-            if state.pos.col >= thisrowwidth(state) - 1 {
+            if state.pos.col >= right_limit - 1 {
                 return;
             }
             state.pos.col += 1;
@@ -587,6 +624,9 @@ fn on_text(bytes: &[u8], state: Option<&mut VTermStateFull>) -> i32 {
         recombine = true;
     }
 
+    // The limit changes only when the cursor moves to another row, so it is computed again only
+    // after a wrap, as in libghostty-vt's `print`.
+    let mut right_limit = cursor_right_limit(state);
     while i < npoints as usize {
         loop {
             if grapheme_len < state.grapheme_buf.len() - 4 {
@@ -609,20 +649,33 @@ fn on_text(bytes: &[u8], state: Option<&mut VTermStateFull>) -> i32 {
 
         let width = utf_cluster_cells(&state.grapheme_buf[..grapheme_len]);
 
-        if state.at_phantom != 0 || state.pos.col + width > thisrowwidth(state) {
+        if state.at_phantom != 0 || state.pos.col + width > right_limit {
+            // Text wraps to the left margin. Only a wrap at the row's edge continues the row; one
+            // at a right margin leaves unrelated text outside the margins on both rows, so it is
+            // not a continuation, as in libghostty-vt's `printWrap` (#564).
+            let continues_row = right_limit == thisrowwidth(state);
             linefeed(state);
-            state.pos.col = 0;
+            state.pos.col = scrollregion_left(state);
             state.at_phantom = 0;
-            let row = state.pos.row as usize;
-            state.with_lineinfo_mut(|li| li[row].set_continuation(true));
+            if continues_row {
+                let row = state.pos.row as usize;
+                state.with_lineinfo_mut(|li| li[row].set_continuation(true));
+            }
+            right_limit = cursor_right_limit(state);
         }
 
-        if (state.mode & MODE_INSERT) != 0 && !recombine {
+        if (state.mode & MODE_INSERT) != 0
+            && !recombine
+            && state.pos.col >= scrollregion_left(state)
+            && state.pos.col < scrollregion_right(state)
+        {
+            // IRM shifts the text up to the right margin, and does nothing outside the margins,
+            // as xterm's `InsertChar` and libghostty-vt's `insertBlanks` do (#564).
             let rect = VTermRect {
                 start_row: state.pos.row,
                 end_row: state.pos.row + 1,
                 start_col: state.pos.col,
-                end_col: thisrowwidth(state),
+                end_col: scrollregion_right(state).min(thisrowwidth(state)),
             };
             scroll(state, rect, 0, -1);
         }
@@ -641,7 +694,7 @@ fn on_text(bytes: &[u8], state: Option<&mut VTermStateFull>) -> i32 {
             recombine = false;
         }
 
-        if state.pos.col + width >= thisrowwidth(state) {
+        if state.pos.col + width >= right_limit {
             if (state.mode & MODE_AUTOWRAP) != 0 {
                 state.at_phantom = 1;
             }
@@ -670,7 +723,7 @@ fn on_control(control: u8, state: Option<&mut VTermStateFull>) -> i32 {
         }
         0x08 => {
             // BS - ECMA-48 8.3.5
-            if state.pos.col > 0 {
+            if state.pos.col > cursor_left_limit(state) {
                 state.pos.col -= 1;
             }
         }
@@ -682,12 +735,12 @@ fn on_control(control: u8, state: Option<&mut VTermStateFull>) -> i32 {
             // LF, VT, FF - ECMA-48 8.3.74
             linefeed(state);
             if (state.mode & MODE_NEWLINE) != 0 {
-                state.pos.col = 0;
+                carriage_return(state);
             }
         }
         0x0d => {
             // CR - ECMA-48 8.3.15
-            state.pos.col = 0;
+            carriage_return(state);
         }
         0x0e => {
             // LS1 - ECMA-48 8.3.76
@@ -704,7 +757,7 @@ fn on_control(control: u8, state: Option<&mut VTermStateFull>) -> i32 {
         0x85 => {
             // NEL - ECMA-48 8.3.86
             linefeed(state);
-            state.pos.col = 0;
+            carriage_return(state);
         }
         0x88 => {
             // HTS - ECMA-48 8.3.62
@@ -1383,28 +1436,32 @@ fn on_csi(
             state.at_phantom = 0;
         }
         0x43 => {
-            // CUF - ECMA-48 8.3.20
+            // CUF - ECMA-48 8.3.20. CUF stops at the right margin unless the cursor is right of it
+            // (#564).
             let count = csi_arg_count(first_arg);
-            state.pos.col += count;
+            let max_col = cursor_right_limit(state) - 1;
+            state.pos.col = state.pos.col.saturating_add(count).min(max_col);
             state.at_phantom = 0;
         }
         0x44 => {
-            // CUB - ECMA-48 8.3.18
+            // CUB - ECMA-48 8.3.18. CUB stops at the left margin unless the cursor is left of it
+            // (#564).
             let count = csi_arg_count(first_arg);
-            state.pos.col -= count;
+            let min_col = cursor_left_limit(state);
+            state.pos.col = state.pos.col.saturating_sub(count).max(min_col);
             state.at_phantom = 0;
         }
         0x45 => {
             // CNL - ECMA-48 8.3.12
             let count = csi_arg_count(first_arg);
-            state.pos.col = 0;
+            carriage_return(state);
             state.pos.row += count;
             state.at_phantom = 0;
         }
         0x46 => {
             // CPL - ECMA-48 8.3.13
             let count = csi_arg_count(first_arg);
-            state.pos.col = 0;
+            carriage_return(state);
             state.pos.row -= count;
             state.at_phantom = 0;
         }
