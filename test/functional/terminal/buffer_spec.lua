@@ -2191,6 +2191,20 @@ describe('terminal saved cursor', function()
       { lines .. '\027[2;3r\027[3;3H\027[5FZ', { 'aaaa', 'Zbbb', 'cccc', 'dddd', '', '' } },
     })
   end)
+
+  -- As in xterm and libghostty-vt, ICH and DCH apply on rows outside the top and bottom margins;
+  -- only the left and right margins limit them. IL still does nothing there.
+  it('inserts and deletes characters outside the top and bottom margins #566', function()
+    expect_lines({
+      { fill .. '\027[2;3r\027[1;6H\027[2@', { '01234  56789ABCDEF', row, row } },
+      { fill .. '\027[2;3r\027[1;6H\027[2P', { '01234789ABCDEF', row, row } },
+      { fill .. '\027[1;2r\027[3;6H\027[2@', { row, row, '01234  56789ABCDEF' } },
+      { fill .. '\027[1;2r\027[3;6H\027[2P', { row, row, '01234789ABCDEF' } },
+      { fill .. '\027[2;3r' .. margins .. '\027[1;6H\027[2@', { '01234  567ABCDEF', row, row } },
+      { fill .. '\027[2;3r' .. margins .. '\027[1;6H\027[2P', { '01234789  ABCDEF', row, row } },
+      { fill .. '\027[2;3r\027[1;6H\027[LZ', { '01234Z6789ABCDEF', row, row } },
+    })
+  end)
 end)
 
 describe('terminal mouse input', function()

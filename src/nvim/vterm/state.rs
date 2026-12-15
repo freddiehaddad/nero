@@ -535,11 +535,15 @@ fn is_cursor_in_scrollregion(state: &VTermStateFull) -> bool {
     if state.pos.row < state.scrollregion_top || state.pos.row >= scrollregion_bottom(state) {
         return false;
     }
-    if state.pos.col < scrollregion_left(state) || state.pos.col >= scrollregion_right(state) {
-        return false;
-    }
+    is_cursor_in_lr_margins(state)
+}
 
-    true
+/// Whether the cursor is between the left and right margins, on any row. ICH and DCH need only
+/// this, as in xterm's `InsertChar` and `DeleteChar` and libghostty-vt's `insertBlanks` and
+/// `deleteChars` (#566).
+#[inline]
+fn is_cursor_in_lr_margins(state: &VTermStateFull) -> bool {
+    state.pos.col >= scrollregion_left(state) && state.pos.col < scrollregion_right(state)
 }
 
 fn tab(state: &mut VTermStateFull, mut count: i32, direction: i32) {
@@ -1430,9 +1434,10 @@ fn on_csi(
 
     match cmd_val {
         0x40 => {
-            // ICH - ECMA-48 8.3.64
+            // ICH - ECMA-48 8.3.64. Applies on any row; only the left and right margins limit it
+            // (#566).
             let count = csi_arg_count(first_arg);
-            if is_cursor_in_scrollregion(state) {
+            if is_cursor_in_lr_margins(state) {
                 let end_col = if (state.mode & MODE_LEFTRIGHTMARGIN) != 0 {
                     scrollregion_right(state)
                 } else {
@@ -1648,9 +1653,10 @@ fn on_csi(
             }
         }
         0x50 => {
-            // DCH - ECMA-48 8.3.26
+            // DCH - ECMA-48 8.3.26. Applies on any row; only the left and right margins limit it
+            // (#566).
             let count = csi_arg_count(first_arg);
-            if is_cursor_in_scrollregion(state) {
+            if is_cursor_in_lr_margins(state) {
                 let end_col = if (state.mode & MODE_LEFTRIGHTMARGIN) != 0 {
                     scrollregion_right(state)
                 } else {

@@ -2423,6 +2423,39 @@ mod tests {
     }
 
     #[test]
+    fn spec_13state_edit_tbmargins() {
+        // ICH and DCH apply on rows outside the top and bottom margins, where IL and DL do
+        // nothing, as in xterm and libghostty-vt (#566).
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let _state = wantstate(
+            vt,
+            StateOpts {
+                s: true,
+                ..StateOpts::default()
+            },
+        );
+        // Margins at rows 4-14.
+        push(b"\x1b[5;15r", vt);
+        push(b"\x1b[2;10H\x1b[2@", vt);
+        expect(b"scrollrect 1..2,9..80 => +0,-2");
+        push(b"\x1b[20;10H\x1b[3P", vt);
+        expect(b"scrollrect 19..20,9..80 => +0,+3");
+        push(b"\x1b[2;10H\x1b[L\x1b[20;10H\x1b[M", vt);
+        expect_nothing();
+        // With left and right margins at columns 4-49, only the columns limit them.
+        push(b"\x1b[?69h\x1b[5;50s", vt);
+        push(b"\x1b[2;10H\x1b[@", vt);
+        expect(b"scrollrect 1..2,9..50 => +0,-1");
+        push(b"\x1b[20;10H\x1b[P", vt);
+        expect(b"scrollrect 19..20,9..50 => +0,+1");
+        push(b"\x1b[2;60H\x1b[@\x1b[2;2H\x1b[P", vt);
+        expect_nothing();
+        vterm_free(vt);
+    }
+
+    #[test]
     fn spec_14state_encoding() {
         let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_test_output();
