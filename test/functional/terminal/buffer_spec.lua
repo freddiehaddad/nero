@@ -1717,6 +1717,186 @@ describe('terminal input', function()
   it('<C-Space> is sent as NUL byte', function()
     feed('aaa<C-Space>bbb')
     eq('aaa\0bbb', exec_lua([[return _G.input_data]]))
+    -- Alt is an ESC prefix for a simplified control key.
+    command('tnoremap <F2> <M-C-a>')
+    feed('<F2>')
+    eq('aaa\0bbb\027\001', exec_lua([[return _G.input_data]]))
+  end)
+
+  it('sends normal-mode keypad keys as generated text', function()
+    feed('<KP0><KP1><KP3><KP5><KP7><KP9>')
+    feed('<KPPeriod><KPDiv><KPMult><KPMinus><KPPlus><KPComma><KPEquals>')
+    eq('013579./*-+,=', exec_lua([[return _G.input_data]]))
+  end)
+
+  it('sends super-modified keys', function()
+    feed('<D-Left>')
+    eq('\027[1;9D', exec_lua([[return _G.input_data]]))
+
+    api.nvim_chan_send(chan, '\027[>1u')
+    poke_eventloop()
+    feed('<D-w>')
+    eq('\027[1;9D\027[119;9u', exec_lua([[return _G.input_data]]))
+  end)
+
+  -- Compares the bytes of 421 keys in 9 keyboard modes, and the reply to `CSI ? u`, with
+  -- test/functional/fixtures/terminal_keys.txt, recorded from upstream. Set
+  -- NVIM_TEST_RECORD_KEYS to a file name to record the rows of the tested binary instead.
+  it('encodes keys like upstream in each keyboard mode', function()
+    local chars = { 'a', 'A', 'z', '1', ';', '[', '/', 'Space', 'Bslash', 'ä' }
+    local char_mods =
+      { '', 'S-', 'C-', 'M-', 'D-', 'T-', 'C-S-', 'M-S-', 'M-C-', 'D-S-', 'D-C-', 'D-M-' }
+    local specials = {
+      'Tab',
+      'CR',
+      'Esc',
+      'BS',
+      'Del',
+      'Insert',
+      'Home',
+      'End',
+      'PageUp',
+      'PageDown',
+      'Up',
+      'Down',
+      'Left',
+      'Right',
+      'F1',
+      'F2',
+      'F4',
+      'F5',
+      'F12',
+      'F13',
+      'F24',
+      'F37',
+    }
+    local special_mods = { '', 'S-', 'C-', 'M-', 'D-', 'T-', 'C-S-', 'M-C-', 'D-S-' }
+    -- Without a mapping, vgetc() turns the first 9 into the characters they type.
+    local keypad = {
+      'k0',
+      'k5',
+      'kPoint',
+      'kPlus',
+      'kMinus',
+      'kMultiply',
+      'kDivide',
+      'kEqual',
+      'kComma',
+      'kEnter',
+      'kHome',
+      'kEnd',
+      'kOrigin',
+      'kUp',
+      'kPageUp',
+      'kInsert',
+      'kDel',
+    }
+    local keypad_mods = { '', 'S-', 'C-', 'M-', 'D-', 'C-S-' }
+    local modes = {
+      { 'legacy', '' },
+      { 'DECCKM', '\027[?1h' },
+      { 'DECKPAM', '\027=' },
+      { 'kitty1', '\027[>1u' },
+      { 'kitty3', '\027[>3u' },
+      { 'kitty8', '\027[>8u' },
+      { 'kitty31', '\027[>31u' },
+      { 'mok2', '\027[>4;2m' },
+      { 'mok1', '\027[>4;1m' },
+    }
+
+    --- @type {key: string, mods: string, char: boolean}[]
+    local keys = {}
+    local function add(names, mods, char)
+      for i, name in ipairs(names) do
+        for _, m in ipairs(mods) do
+          local key = (m == '' and vim.fn.strchars(name) == 1) and name or ('<' .. m .. name .. '>')
+          table.insert(keys, { key = key, mods = m, char = char(i) })
+        end
+      end
+    end
+    add(chars, char_mods, function()
+      return true
+    end)
+    add(specials, special_mods, function()
+      return false
+    end)
+    add(keypad, keypad_mods, function(i)
+      return i <= 9
+    end)
+
+    local function escape(s)
+      return (
+        s:gsub('[%z\1-\32"\\\127-\255]', function(c)
+          return c == '\027' and '\\e' or ('\\x%02x'):format(c:byte())
+        end)
+      )
+    end
+    local function take_input()
+      return exec_lua(function()
+        local data = _G.input_data
+        _G.input_data = ''
+        return data
+      end)
+    end
+
+    local rows = {} --- @type string[]
+    local mac_no_text = {} --- @type table<integer, true>
+    for _, mode in ipairs(modes) do
+      clear()
+      chan = exec_lua(function()
+        _G.input_data = ''
+        return vim.api.nvim_open_term(0, {
+          on_input = function(_, _, _, data)
+            _G.input_data = _G.input_data .. data
+          end,
+        })
+      end)
+      feed('i')
+      poke_eventloop()
+      api.nvim_chan_send(chan, mode[2] .. '\027[?u')
+      poke_eventloop()
+      table.insert(rows, ('%s flags-query "%s"'):format(mode[1], escape(take_input())))
+      for _, k in ipairs(keys) do
+        feed(k.key)
+        table.insert(rows, ('%s %s "%s"'):format(mode[1], k.key, escape(take_input())))
+        -- On macOS, Command (Super) with a character types no text in libghostty-vt's legacy
+        -- encoding (key_encode.zig, legacy()), unless an encoding before it applies.
+        if
+          k.char
+          and (k.mods == 'D-' or k.mods == 'D-S-')
+          and not mode[1]:find('^kitty')
+          and mode[1] ~= 'mok2'
+        then
+          mac_no_text[#rows] = true
+        end
+      end
+    end
+
+    local record = os.getenv('NVIM_TEST_RECORD_KEYS')
+    if record then
+      write_file(record, table.concat(rows, '\n') .. '\n')
+      return
+    end
+
+    local expected = {} --- @type string[]
+    local fixture = t.paths.test_source_path .. '/test/functional/fixtures/terminal_keys.txt'
+    for line in assert(io.lines(fixture)) do
+      if line ~= '' and not vim.startswith(line, '#') then
+        table.insert(expected, line)
+      end
+    end
+    eq(#expected, #rows)
+    local diff = {} --- @type string[]
+    for i, row in ipairs(rows) do
+      local want = expected[i]
+      if is_os('mac') and mac_no_text[i] then
+        want = want:gsub('"[^"]*"$', '""')
+      end
+      if row ~= want then
+        table.insert(diff, ('expected %s, got %s'):format(want, row))
+      end
+    end
+    eq({}, diff)
   end)
 
   it('unknown special keys are not sent', function()

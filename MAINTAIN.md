@@ -28,6 +28,7 @@ This repository tracks upstream [`neovim/neovim`](https://github.com/neovim/neov
     * the `did_set_scrollback()` change in `275016ee7a`, which applies a raised `'scrollback'` at once ([#521](https://github.com/freddiehaddad/nero/issues/521)).
     * the background-only highlight of cells without text in `35fe5de41d`, with the test expectations for those cells and the `testterm.lua` ConPTY helper (`strip_blank_attrs()`) from `0828fb2061` and `e2a8b98b26` ([#529](https://github.com/freddiehaddad/nero/issues/529)). In `tui_spec.lua`, the Windows branch of "has no black flicker when clearing regions" keeps Nero's expectation.
     * the `t:` entry of `'guicursor'` as the default cursor for DECSCUSR 0, RIS and DECSTR in `35fe5de41d` (`terminal_update_default_cursor_all()`, called from `did_set_guicursor()`), with its test in `cursor_spec.lua` and its `news.txt` entry from `2c4b5ae31e` ([#534](https://github.com/freddiehaddad/nero/issues/534)). The `terminal_update_colors_all()` call that the same commit adds to `did_set_guicursor()` is not ported.
+    * the key encoding in `bfaf60e5a9`: `terminal_send_key()`, `send_key_event()` and their helpers, with libghostty-vt's key encoder and the keyboard modes it reads ported to Rust (`src/nvim/vterm/key_encode.rs`), and its tests in `buffer_spec.lua`; the ESC prefix for Alt with a simplified control key (`<M-C-a>`) in `0fd7924fbd`, with its test lines; and the Super entry of `news.txt` from `2c4b5ae31e` ([#537](https://github.com/freddiehaddad/nero/issues/537)). The focus, paste and mouse encoding in `bfaf60e5a9` are not ported. Nero's test "encodes keys like upstream in each keyboard mode" in `buffer_spec.lua` compares 421 keys in 9 keyboard modes with `test/functional/fixtures/terminal_keys.txt`, recorded from upstream nightly; when an upstream sync changes key encoding, re-record the fixture with upstream's binary as its header describes.
 
 ### 1. Inspecting new upstream commits
 
@@ -439,7 +440,7 @@ Bundled third-party C libraries are defined in `deps.txt` and compiled by `src/d
 * `src/cjson/`: Rust port of `lua-cjson`
 * `src/lpeg/`: Rust port of `LPeg`
 * `src/nvim/tui/terminfo.rs`: Rust port of `unibilium` terminfo parser
-* `src/nvim/vterm/`: Rust port of `libvterm`
+* `src/nvim/vterm/`: Rust port of `libvterm`; the key encoder (`key_encode.rs`) and the keyboard modes it reads are ported from libghostty-vt 1.1.0
 * `src/nvim/tui/termkey/`: Rust port of `libtermkey`
 * `src/bit.rs`: Rust port of `LuaBitOp` (enabled with `--features vendor-bit` / `--prefer-lua`)
 

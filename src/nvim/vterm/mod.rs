@@ -1,6 +1,7 @@
 #![deny(unsafe_code)]
 
 pub mod encoding;
+pub mod key_encode;
 pub mod keyboard;
 pub mod mouse;
 pub mod parser;

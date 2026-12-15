@@ -2,7 +2,6 @@
 #![forbid(unsafe_code)]
 
 use crate::option::{K_OPT_BUFTYPE, OPT_LOCAL, OptInt, SB_MAX, set_option_value};
-use crate::vterm::keyboard::VTERM_KEY_KP_0;
 use crate::vterm::state::VTERM_SELECTION_CLIPBOARD;
 use crate::vterm::state::VTERM_SELECTION_PRIMARY;
 
@@ -63,22 +62,19 @@ use crate::highlight_group::name_to_color;
 use crate::input::{K_PASTE_START, map_execute_lua, merge_modifiers, paste_repeat, requeue_key};
 use crate::input_cmdatom::{Cmdarg, atom_term_enter};
 use crate::keycodes::{
-    ESC, K_BS, K_COMMAND, K_DEL, K_DOWN, K_END, K_F1, K_F2, K_F3, K_F4, K_F5, K_F6, K_F7, K_F8,
-    K_F9, K_F10, K_F11, K_F12, K_F13, K_F14, K_F15, K_F16, K_F17, K_F18, K_F19, K_F20, K_F21,
-    K_F22, K_F23, K_F24, K_F25, K_F26, K_F27, K_F28, K_F29, K_F30, K_F31, K_F32, K_F33, K_F34,
-    K_F35, K_F36, K_F37, K_F38, K_F39, K_F40, K_F41, K_F42, K_F43, K_F44, K_F45, K_F46, K_F47,
-    K_F48, K_F49, K_F50, K_F51, K_F52, K_F53, K_F54, K_F55, K_F56, K_F57, K_F58, K_F59, K_F60,
-    K_F61, K_F62, K_F63, K_HOME, K_IGNORE, K_INS, K_K0, K_K1, K_K2, K_K3, K_K4, K_K5, K_K6, K_K7,
-    K_K8, K_K9, K_KDEL, K_KDIVIDE, K_KDOWN, K_KEND, K_KENTER, K_KHOME, K_KINS, K_KLEFT, K_KMINUS,
-    K_KMULTIPLY, K_KORIGIN, K_KPAGEDOWN, K_KPAGEUP, K_KPLUS, K_KPOINT, K_KRIGHT, K_KUP, K_LEFT,
-    K_LEFTDRAG, K_LEFTMOUSE, K_LEFTRELEASE, K_MIDDLEDRAG, K_MIDDLEMOUSE, K_MIDDLERELEASE,
-    K_MOUSEDOWN, K_MOUSELEFT, K_MOUSEMOVE, K_MOUSERIGHT, K_MOUSEUP, K_NOP, K_PAGEDOWN, K_PAGEUP,
-    K_RIGHT, K_RIGHTDRAG, K_RIGHTMOUSE, K_RIGHTRELEASE, K_TAB, K_UP, K_X1DRAG, K_X1MOUSE,
-    K_X1RELEASE, K_X2DRAG, K_X2MOUSE, K_X2RELEASE, K_ZERO, MOD_MASK_ALT, MOD_MASK_CTRL,
-    MOD_MASK_SHIFT, TAB, unsimplify_key,
+    DEL, ESC, K_BS, K_COMMAND, K_DEL, K_DOWN, K_END, K_F1, K_F2, K_F3, K_F4, K_F5, K_F6, K_F7,
+    K_F8, K_F9, K_F10, K_F11, K_F12, K_F13, K_F14, K_F15, K_F16, K_F17, K_F18, K_F19, K_F20, K_F21,
+    K_F22, K_F23, K_F24, K_F25, K_HOME, K_IGNORE, K_INS, K_K0, K_K1, K_K2, K_K3, K_K4, K_K5, K_K6,
+    K_K7, K_K8, K_K9, K_KCOMMA, K_KDEL, K_KDIVIDE, K_KDOWN, K_KEND, K_KENTER, K_KEQUAL, K_KHOME,
+    K_KINS, K_KLEFT, K_KMINUS, K_KMULTIPLY, K_KORIGIN, K_KPAGEDOWN, K_KPAGEUP, K_KPLUS, K_KPOINT,
+    K_KRIGHT, K_KUP, K_LEFT, K_LEFTDRAG, K_LEFTMOUSE, K_LEFTRELEASE, K_MIDDLEDRAG, K_MIDDLEMOUSE,
+    K_MIDDLERELEASE, K_MOUSEDOWN, K_MOUSELEFT, K_MOUSEMOVE, K_MOUSERIGHT, K_MOUSEUP, K_NOP,
+    K_PAGEDOWN, K_PAGEUP, K_RIGHT, K_RIGHTDRAG, K_RIGHTMOUSE, K_RIGHTRELEASE, K_TAB, K_UP,
+    K_X1DRAG, K_X1MOUSE, K_X1RELEASE, K_X2DRAG, K_X2MOUSE, K_X2RELEASE, K_ZERO, MOD_MASK_ALT,
+    MOD_MASK_CMD, MOD_MASK_CTRL, MOD_MASK_SHIFT, TAB, unsimplify_key,
 };
 use crate::mark::{K_MARK_ADJUST_TERM, mark_adjust_buf};
-use crate::mbyte::{mb_check_adjust_col, utf_slice2char, utf_slice2len};
+use crate::mbyte::{mb_check_adjust_col, utf_char2slice, utf_slice2char, utf_slice2len};
 use crate::memline::{ml_append_buf, ml_delete_buf, ml_replace_buf};
 use crate::mouse::{
     MSCR_DOWN, MSCR_LEFT, MSCR_RIGHT, MSCR_UP, do_mousescroll, mouse_find_win_inner,
@@ -95,11 +91,10 @@ use crate::strings::format_to_buf;
 use crate::ui::{
     ui_busy_start, ui_busy_stop, ui_cursor_shape, ui_flush, ui_mode_info_set, vim_beep,
 };
+use crate::vterm::key_encode::{self, Key, KeyEvent, Mods};
 use crate::vterm::keyboard::{
-    VTERM_KEY_BACKSPACE, VTERM_KEY_ENTER, VTERM_KEY_FUNCTION_0, VTERM_KEY_NONE, VTERM_KEY_TAB,
-    VTERM_MOD_ALT, VTERM_MOD_CTRL, VTERM_MOD_NONE, VTERM_MOD_SHIFT, VTermColor, VTermKey,
-    VTermModifier, VTermStateFull, vterm_keyboard_end_paste, vterm_keyboard_key,
-    vterm_keyboard_start_paste, vterm_keyboard_unichar,
+    VTERM_MOD_ALT, VTERM_MOD_CTRL, VTERM_MOD_NONE, VTERM_MOD_SHIFT, VTermColor, VTermModifier,
+    VTermStateFull, vterm_keyboard_end_paste, vterm_keyboard_start_paste,
 };
 use crate::vterm::mouse::{VTerm, VTermPos, vterm_mouse_button, vterm_mouse_move};
 use crate::vterm::parser::{
@@ -122,8 +117,8 @@ use crate::vterm::state::{
     VTERM_PROP_CURSORSHAPE_BLOCK, VTERM_PROP_CURSORSHAPE_UNDERLINE, VTERM_PROP_CURSORVISIBLE,
     VTERM_PROP_MOUSE, VTERM_PROP_SYNCOUTPUT, VTERM_PROP_THEMEUPDATES, VTERM_PROP_TITLE,
     VTermSelectionCallbacks, VTermSelectionMask, VTermStateFallbacks, vterm_obtain_state,
-    vterm_state_focus_in, vterm_state_focus_out, vterm_state_set_default_cursor,
-    vterm_state_set_selection_callbacks,
+    vterm_state_focus_in, vterm_state_focus_out, vterm_state_key_encode_options,
+    vterm_state_set_default_cursor, vterm_state_set_selection_callbacks,
 };
 use crate::vterm::vterm::{
     vterm_get_size, vterm_new, vterm_output_set_callback, vterm_set_size, vterm_set_utf8,
@@ -158,33 +153,6 @@ const K_OPT_TPF_FLAG_C0: u32 = 0x20;
 const K_OPT_TPF_FLAG_C1: u32 = 0x40;
 
 const VTERM_UNDERLINE_OFF: u32 = 0;
-
-const VTERM_KEY_ESCAPE: VTermKey = 4;
-const VTERM_KEY_UP: VTermKey = 5;
-const VTERM_KEY_DOWN: VTermKey = 6;
-const VTERM_KEY_LEFT: VTermKey = 7;
-const VTERM_KEY_RIGHT: VTermKey = 8;
-const VTERM_KEY_INS: VTermKey = 9;
-const VTERM_KEY_DEL: VTermKey = 10;
-const VTERM_KEY_HOME: VTermKey = 11;
-const VTERM_KEY_END: VTermKey = 12;
-const VTERM_KEY_PAGEUP: VTermKey = 13;
-const VTERM_KEY_PAGEDOWN: VTermKey = 14;
-const VTERM_KEY_KP_1: VTermKey = 513;
-const VTERM_KEY_KP_2: VTermKey = 514;
-const VTERM_KEY_KP_3: VTermKey = 515;
-const VTERM_KEY_KP_4: VTermKey = 516;
-const VTERM_KEY_KP_5: VTermKey = 517;
-const VTERM_KEY_KP_6: VTermKey = 518;
-const VTERM_KEY_KP_7: VTermKey = 519;
-const VTERM_KEY_KP_8: VTermKey = 520;
-const VTERM_KEY_KP_9: VTermKey = 521;
-const VTERM_KEY_KP_MULT: VTermKey = 522;
-const VTERM_KEY_KP_PLUS: VTermKey = 523;
-const VTERM_KEY_KP_MINUS: VTermKey = 525;
-const VTERM_KEY_KP_PERIOD: VTermKey = 526;
-const VTERM_KEY_KP_DIVIDE: VTermKey = 527;
-const VTERM_KEY_KP_ENTER: VTermKey = 528;
 
 const CTRL_AT: i32 = 0;
 const CTRL_M: i32 = 13;
@@ -505,11 +473,6 @@ fn invalidate_terminal_add(term_id: TermId) {
             list.push(term_id);
         }
     });
-}
-
-#[inline]
-const fn vterm_key_function(n: i32) -> VTermKey {
-    VTERM_KEY_FUNCTION_0 + n
 }
 
 #[inline]
@@ -1473,7 +1436,10 @@ fn terminal_check(s: &mut TerminalState) -> i32 {
 }
 
 fn terminal_execute(s: &mut TerminalState, key: i32) -> i32 {
-    let mut tmp_mod_mask = input_state().mod_mask.get();
+    // Check for certain control keys like Ctrl-C and Ctrl-\. We still send the unmerged key and
+    // modifiers to the terminal.
+    let key_modifiers = input_state().mod_mask.get();
+    let mut tmp_mod_mask = key_modifiers;
     let mod_key = merge_modifiers(key, &mut tmp_mod_mask);
 
     match mod_key {
@@ -1531,7 +1497,7 @@ fn terminal_execute(s: &mut TerminalState, key: i32) -> i32 {
             }
 
             s.got_bsl = false;
-            terminal_send_key(s.term, key);
+            terminal_send_key(s.term, key, key_modifiers);
         }
     }
 
@@ -1677,20 +1643,87 @@ pub fn terminal_paste(count: i32, y_slice: &[NvimString]) {
     }
 }
 
-fn terminal_send_key(term_id: TermId, mut c: i32) {
-    let mut mod_: VTermModifier = VTERM_MOD_NONE;
+/// The known unshifted codepoint of the text of a key event, or 0.
+fn get_unshifted_codepoint(utf8: &[u8]) -> u32 {
+    let &[c] = utf8 else {
+        return 0;
+    };
+    match c {
+        b'A'..=b'Z' => u32::from(c.to_ascii_lowercase()),
+        b'a'..=b'z' | b'0'..=b'9' | b'[' | b']' | b'\\' | b'/' => u32::from(c),
+        _ => 0,
+    }
+}
+
+/// The one-character text that a numpad key produces, or none.
+fn numpad_text(key: Key) -> &'static [u8] {
+    const DIGITS: &[u8; 10] = b"0123456789";
+    match key {
+        Key::NumpadDecimal => b".",
+        Key::NumpadAdd => b"+",
+        Key::NumpadSubtract => b"-",
+        Key::NumpadMultiply => b"*",
+        Key::NumpadDivide => b"/",
+        Key::NumpadComma => b",",
+        Key::NumpadEqual => b"=",
+        Key::Numpad(d) if d <= 9 => {
+            let d = usize::from(d);
+            &DIGITS[d..=d]
+        }
+        _ => b"",
+    }
+}
+
+fn send_key_event(term_id: TermId, key: Key, mods: Mods, utf8: &[u8]) {
+    let opts = with_vterm(term_id, |vt| vterm_state_key_encode_options(vt.state_ref()));
+    let event = KeyEvent {
+        key,
+        mods,
+        utf8,
+        unshifted_codepoint: get_unshifted_codepoint(utf8),
+    };
+    let mut buf = Vec::new();
+    key_encode::encode(&mut buf, &event, &opts);
+    if !buf.is_empty() {
+        terminal_send(term_id, &buf);
+    }
+}
+
+fn terminal_send_key(term_id: TermId, mut c: i32, mut modifiers: i32) {
+    // Convert K_ZERO back to ASCII
     if c == K_ZERO {
         c = CTRL_AT;
     }
 
-    let key = convert_key(&mut c, input_state().mod_mask.get(), &mut mod_);
-    with_vterm_mut(term_id, |vt| {
-        if key != VTERM_KEY_NONE {
-            vterm_keyboard_key(vt, key, mod_);
-        } else if !is_special(c) {
-            vterm_keyboard_unichar(vt, c as u32, mod_);
-        }
-    });
+    c = unsimplify_key(c, &mut modifiers);
+    let mods = convert_modifiers(modifiers);
+    if mods.contains(Mods::CTRL)
+        && !mods.contains(Mods::SHIFT)
+        && (i32::from(b'A')..=i32::from(b'Z')).contains(&c)
+    {
+        c += i32::from(b'a' - b'A');
+    }
+
+    if let Some(key) = convert_key(c) {
+        send_key_event(term_id, key, mods, numpad_text(key));
+        return;
+    }
+
+    if is_special(c) {
+        return;
+    }
+
+    if c < 0x20 || c == DEL {
+        // Simplified control key: Alt is an ESC prefix, e.g. <M-C-a> (from a mapping) => "\x1b\x01".
+        let seq = [ESC as u8, c as u8];
+        let alt = mods.contains(Mods::ALT);
+        terminal_send(term_id, if alt { &seq } else { &seq[1..] });
+        return;
+    }
+
+    let mut utf8 = [0u8; 6];
+    let len = utf_char2slice(c, &mut utf8);
+    send_key_event(term_id, Key::Unidentified, mods, &utf8[..len]);
 }
 
 pub fn on_sync_flush(buf_handle: ObjHandle) {
@@ -2186,126 +2219,105 @@ fn term_selection_set(
     1
 }
 
-fn convert_modifiers(key: &mut i32, modifiers: i32, statep: &mut VTermModifier) {
+fn convert_modifiers(modifiers: i32) -> Mods {
+    let mut mods = Mods::NONE;
     if (modifiers & i32::from(MOD_MASK_SHIFT)) != 0 {
-        *statep |= VTERM_MOD_SHIFT;
+        mods |= Mods::SHIFT;
     }
     if (modifiers & i32::from(MOD_MASK_CTRL)) != 0 {
-        *statep |= VTERM_MOD_CTRL;
-        if (modifiers & i32::from(MOD_MASK_SHIFT)) == 0
-            && *key >= b'A' as i32
-            && *key <= b'Z' as i32
-        {
-            *key += (b'a' - b'A') as i32;
-        }
+        mods |= Mods::CTRL;
     }
     if (modifiers & i32::from(MOD_MASK_ALT)) != 0 {
-        *statep |= VTERM_MOD_ALT;
+        mods |= Mods::ALT;
     }
+    if (modifiers & i32::from(MOD_MASK_CMD)) != 0 {
+        mods |= Mods::SUPER;
+    }
+    mods
 }
 
-fn convert_key(key: &mut i32, mut modifiers: i32, statep: &mut VTermModifier) -> VTermKey {
-    *key = unsimplify_key(*key, &mut modifiers);
-    convert_modifiers(key, modifiers, statep);
-
-    match *key {
-        K_BS => VTERM_KEY_BACKSPACE,
-        K_TAB | TAB => VTERM_KEY_TAB,
-        CTRL_M => VTERM_KEY_ENTER,
-        ESC => VTERM_KEY_ESCAPE,
-        K_UP => VTERM_KEY_UP,
-        K_DOWN => VTERM_KEY_DOWN,
-        K_LEFT => VTERM_KEY_LEFT,
-        K_RIGHT => VTERM_KEY_RIGHT,
-        K_INS => VTERM_KEY_INS,
-        K_DEL => VTERM_KEY_DEL,
-        K_HOME => VTERM_KEY_HOME,
-        K_END => VTERM_KEY_END,
-        K_PAGEUP => VTERM_KEY_PAGEUP,
-        K_PAGEDOWN => VTERM_KEY_PAGEDOWN,
-        K_K0 | K_KINS => VTERM_KEY_KP_0,
-        K_K1 | K_KEND => VTERM_KEY_KP_1,
-        K_K2 | K_KDOWN => VTERM_KEY_KP_2,
-        K_K3 | K_KPAGEDOWN => VTERM_KEY_KP_3,
-        K_K4 | K_KLEFT => VTERM_KEY_KP_4,
-        K_K5 | K_KORIGIN => VTERM_KEY_KP_5,
-        K_K6 | K_KRIGHT => VTERM_KEY_KP_6,
-        K_K7 | K_KHOME => VTERM_KEY_KP_7,
-        K_K8 | K_KUP => VTERM_KEY_KP_8,
-        K_K9 | K_KPAGEUP => VTERM_KEY_KP_9,
-        K_KDEL | K_KPOINT => VTERM_KEY_KP_PERIOD,
-        K_KENTER => VTERM_KEY_KP_ENTER,
-        K_KPLUS => VTERM_KEY_KP_PLUS,
-        K_KMINUS => VTERM_KEY_KP_MINUS,
-        K_KMULTIPLY => VTERM_KEY_KP_MULT,
-        K_KDIVIDE => VTERM_KEY_KP_DIVIDE,
-        K_F1 => vterm_key_function(1),
-        K_F2 => vterm_key_function(2),
-        K_F3 => vterm_key_function(3),
-        K_F4 => vterm_key_function(4),
-        K_F5 => vterm_key_function(5),
-        K_F6 => vterm_key_function(6),
-        K_F7 => vterm_key_function(7),
-        K_F8 => vterm_key_function(8),
-        K_F9 => vterm_key_function(9),
-        K_F10 => vterm_key_function(10),
-        K_F11 => vterm_key_function(11),
-        K_F12 => vterm_key_function(12),
-        K_F13 => vterm_key_function(13),
-        K_F14 => vterm_key_function(14),
-        K_F15 => vterm_key_function(15),
-        K_F16 => vterm_key_function(16),
-        K_F17 => vterm_key_function(17),
-        K_F18 => vterm_key_function(18),
-        K_F19 => vterm_key_function(19),
-        K_F20 => vterm_key_function(20),
-        K_F21 => vterm_key_function(21),
-        K_F22 => vterm_key_function(22),
-        K_F23 => vterm_key_function(23),
-        K_F24 => vterm_key_function(24),
-        K_F25 => vterm_key_function(25),
-        K_F26 => vterm_key_function(26),
-        K_F27 => vterm_key_function(27),
-        K_F28 => vterm_key_function(28),
-        K_F29 => vterm_key_function(29),
-        K_F30 => vterm_key_function(30),
-        K_F31 => vterm_key_function(31),
-        K_F32 => vterm_key_function(32),
-        K_F33 => vterm_key_function(33),
-        K_F34 => vterm_key_function(34),
-        K_F35 => vterm_key_function(35),
-        K_F36 => vterm_key_function(36),
-        K_F37 => vterm_key_function(37),
-        K_F38 => vterm_key_function(38),
-        K_F39 => vterm_key_function(39),
-        K_F40 => vterm_key_function(40),
-        K_F41 => vterm_key_function(41),
-        K_F42 => vterm_key_function(42),
-        K_F43 => vterm_key_function(43),
-        K_F44 => vterm_key_function(44),
-        K_F45 => vterm_key_function(45),
-        K_F46 => vterm_key_function(46),
-        K_F47 => vterm_key_function(47),
-        K_F48 => vterm_key_function(48),
-        K_F49 => vterm_key_function(49),
-        K_F50 => vterm_key_function(50),
-        K_F51 => vterm_key_function(51),
-        K_F52 => vterm_key_function(52),
-        K_F53 => vterm_key_function(53),
-        K_F54 => vterm_key_function(54),
-        K_F55 => vterm_key_function(55),
-        K_F56 => vterm_key_function(56),
-        K_F57 => vterm_key_function(57),
-        K_F58 => vterm_key_function(58),
-        K_F59 => vterm_key_function(59),
-        K_F60 => vterm_key_function(60),
-        K_F61 => vterm_key_function(61),
-        K_F62 => vterm_key_function(62),
-        K_F63 => vterm_key_function(63),
-        _ => VTERM_KEY_NONE,
+/// The libvterm modifiers of a mouse event.
+fn convert_mouse_modifiers(modifiers: i32) -> VTermModifier {
+    let mut mod_ = VTERM_MOD_NONE;
+    if (modifiers & i32::from(MOD_MASK_SHIFT)) != 0 {
+        mod_ |= VTERM_MOD_SHIFT;
     }
+    if (modifiers & i32::from(MOD_MASK_CTRL)) != 0 {
+        mod_ |= VTERM_MOD_CTRL;
+    }
+    if (modifiers & i32::from(MOD_MASK_ALT)) != 0 {
+        mod_ |= VTERM_MOD_ALT;
+    }
+    mod_
 }
 
+fn convert_key(key: i32) -> Option<Key> {
+    Some(match key {
+        K_BS => Key::Backspace,
+        K_TAB | TAB => Key::Tab,
+        CTRL_M => Key::Enter,
+        ESC => Key::Escape,
+
+        K_UP => Key::ArrowUp,
+        K_DOWN => Key::ArrowDown,
+        K_LEFT => Key::ArrowLeft,
+        K_RIGHT => Key::ArrowRight,
+
+        K_INS => Key::Insert,
+        K_DEL => Key::Delete,
+        K_HOME => Key::Home,
+        K_END => Key::End,
+        K_PAGEUP => Key::PageUp,
+        K_PAGEDOWN => Key::PageDown,
+
+        K_K0 | K_KINS => Key::Numpad(0),
+        K_K1 | K_KEND => Key::Numpad(1),
+        K_K2 | K_KDOWN => Key::Numpad(2),
+        K_K3 | K_KPAGEDOWN => Key::Numpad(3),
+        K_K4 | K_KLEFT => Key::Numpad(4),
+        K_K5 | K_KORIGIN => Key::Numpad(5),
+        K_K6 | K_KRIGHT => Key::Numpad(6),
+        K_K7 | K_KHOME => Key::Numpad(7),
+        K_K8 | K_KUP => Key::Numpad(8),
+        K_K9 | K_KPAGEUP => Key::Numpad(9),
+        K_KDEL | K_KPOINT => Key::NumpadDecimal,
+        K_KENTER => Key::NumpadEnter,
+        K_KPLUS => Key::NumpadAdd,
+        K_KMINUS => Key::NumpadSubtract,
+        K_KMULTIPLY => Key::NumpadMultiply,
+        K_KDIVIDE => Key::NumpadDivide,
+        K_KCOMMA => Key::NumpadComma,
+        K_KEQUAL => Key::NumpadEqual,
+
+        K_F1 => Key::F(1),
+        K_F2 => Key::F(2),
+        K_F3 => Key::F(3),
+        K_F4 => Key::F(4),
+        K_F5 => Key::F(5),
+        K_F6 => Key::F(6),
+        K_F7 => Key::F(7),
+        K_F8 => Key::F(8),
+        K_F9 => Key::F(9),
+        K_F10 => Key::F(10),
+        K_F11 => Key::F(11),
+        K_F12 => Key::F(12),
+        K_F13 => Key::F(13),
+        K_F14 => Key::F(14),
+        K_F15 => Key::F(15),
+        K_F16 => Key::F(16),
+        K_F17 => Key::F(17),
+        K_F18 => Key::F(18),
+        K_F19 => Key::F(19),
+        K_F20 => Key::F(20),
+        K_F21 => Key::F(21),
+        K_F22 => Key::F(22),
+        K_F23 => Key::F(23),
+        K_F24 => Key::F(24),
+        K_F25 => Key::F(25),
+
+        _ => return None,
+    })
+}
 fn mouse_action(
     term_id: TermId,
     button: i32,
@@ -2322,7 +2334,7 @@ fn mouse_action(
     });
 }
 
-fn send_mouse_event(term_id: TermId, mut c: i32) -> bool {
+fn send_mouse_event(term_id: TermId, c: i32) -> bool {
     let mut row = input_state().mouse_row.get();
     let mut col = input_state().mouse_col.get();
     let mut grid = input_state().mouse_grid.get();
@@ -2363,8 +2375,7 @@ fn send_mouse_event(term_id: TermId, mut c: i32) -> bool {
                 _ => return false,
             };
 
-            let mut mod_: VTermModifier = VTERM_MOD_NONE;
-            convert_modifiers(&mut c, input_state().mod_mask.get(), &mut mod_);
+            let mod_ = convert_mouse_modifiers(input_state().mod_mask.get());
             mouse_action(term_id, button, row, col - offset, pressed, mod_);
             return false;
         }

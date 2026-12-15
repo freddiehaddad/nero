@@ -125,7 +125,7 @@ STARTUP
 
 TERMINAL
 
-• todo
+• |:terminal| forwards the Super modifier (|<D-|) to child processes.
 
 TREESITTER
 

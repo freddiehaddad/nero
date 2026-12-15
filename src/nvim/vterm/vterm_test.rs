@@ -851,11 +851,7 @@ mod tests {
     use super::*;
     use crate::mbyte::{utf_slice2char, utf_slice2len};
     use crate::vterm::encoding::{VTermEncodingType, vterm_lookup_encoding};
-    use crate::vterm::keyboard::{
-        VTERM_KEY_BACKSPACE, VTERM_KEY_ENTER, VTERM_KEY_FUNCTION_0, VTERM_KEY_KP_0, VTERM_KEY_NONE,
-        VTERM_KEY_TAB, VTERM_MOD_ALT, VTERM_MOD_CTRL, VTERM_MOD_SHIFT, VTermEncodingInstance,
-        VTermKey, VTermModifier, vterm_keyboard_key, vterm_keyboard_unichar,
-    };
+    use crate::vterm::keyboard::{VTERM_MOD_CTRL, VTermEncodingInstance, VTermModifier};
     use crate::vterm::mouse::{vterm_mouse_button, vterm_mouse_move};
     use crate::vterm::parser::{
         VTermParserCallbacks, vterm_input_write, vterm_parser_set_callbacks,
@@ -869,8 +865,9 @@ mod tests {
     use crate::vterm::state::{
         VTERM_PROP_CURSORSHAPE_BAR_LEFT, VTERM_PROP_CURSORSHAPE_BLOCK,
         VTERM_PROP_CURSORSHAPE_UNDERLINE, VTermSelectionCallbacks, VTermStateFallbacks,
-        vterm_obtain_state, vterm_state_get_lineinfo, vterm_state_reset, vterm_state_set_callbacks,
-        vterm_state_set_selection_callbacks, vterm_state_set_unrecognised_fallbacks,
+        vterm_obtain_state, vterm_state_get_lineinfo, vterm_state_key_encode_options,
+        vterm_state_reset, vterm_state_set_callbacks, vterm_state_set_selection_callbacks,
+        vterm_state_set_unrecognised_fallbacks,
     };
     use crate::vterm::vterm::{vterm_new, vterm_output_set_callback, vterm_set_size};
 
@@ -1403,32 +1400,6 @@ mod tests {
                 press == b'd' || press == b'D',
                 mod_,
             );
-        });
-    }
-
-    fn inchar(c: u32, _vt: TestVt, mod_: VTermModifier) {
-        TEST_VT.with_borrow_mut(|vt| {
-            vterm_keyboard_unichar(vt.as_mut().unwrap(), c, mod_);
-        });
-    }
-
-    fn inkey(input_key: &str, _vt: TestVt, mod_: VTermModifier) {
-        const VTERM_KEY_ESCAPE: VTermKey = 4;
-        const VTERM_KEY_UP: VTermKey = 5;
-        const VTERM_KEY_DEL: VTermKey = 10;
-        let key = match input_key {
-            "up" => VTERM_KEY_UP,
-            "tab" => VTERM_KEY_TAB,
-            "enter" => VTERM_KEY_ENTER,
-            "bs" => VTERM_KEY_BACKSPACE,
-            "del" => VTERM_KEY_DEL,
-            "esc" => VTERM_KEY_ESCAPE,
-            "f1" => VTERM_KEY_FUNCTION_0 + 1,
-            "kp0" => VTERM_KEY_KP_0,
-            _ => VTERM_KEY_NONE,
-        };
-        TEST_VT.with_borrow_mut(|vt| {
-            vterm_keyboard_key(vt.as_mut().unwrap(), key, mod_);
         });
     }
 
@@ -2992,157 +2963,6 @@ mod tests {
         clear_test_output();
         let vt = init();
         let state = wantstate(vt, StateOpts::default());
-        push(b"\x1b[>1u", vt);
-        inchar(0x41, vt, 0);
-        expect_output(b"A");
-        inchar(0x61, vt, 0);
-        expect_output(b"a");
-        inchar(0x41, vt, VTERM_MOD_CTRL);
-        expect_output(b"\x1b[97;6u");
-        inchar(0x61, vt, VTERM_MOD_CTRL);
-        expect_output(b"\x1b[97;5u");
-        inchar(0x41, vt, VTERM_MOD_ALT);
-        expect_output(b"\x1b[97;4u");
-        inchar(0x61, vt, VTERM_MOD_ALT);
-        expect_output(b"\x1b[97;3u");
-        inchar(0x41, vt, VTERM_MOD_CTRL | VTERM_MOD_ALT);
-        expect_output(b"\x1b[97;8u");
-        inchar(0x61, vt, VTERM_MOD_CTRL | VTERM_MOD_ALT);
-        expect_output(b"\x1b[97;7u");
-        inchar(0x49, vt, 0);
-        expect_output(b"I");
-        inchar(0x69, vt, 0);
-        expect_output(b"i");
-        inchar(0x49, vt, VTERM_MOD_CTRL);
-        expect_output(b"\x1b[105;6u");
-        inchar(0x69, vt, VTERM_MOD_CTRL);
-        expect_output(b"\x1b[105;5u");
-        inchar(0x49, vt, VTERM_MOD_ALT);
-        expect_output(b"\x1b[105;4u");
-        inchar(0x69, vt, VTERM_MOD_ALT);
-        expect_output(b"\x1b[105;3u");
-        inchar(0x49, vt, VTERM_MOD_CTRL | VTERM_MOD_ALT);
-        expect_output(b"\x1b[105;8u");
-        inchar(0x69, vt, VTERM_MOD_CTRL | VTERM_MOD_ALT);
-        expect_output(b"\x1b[105;7u");
-        for i in 0..=9u32 {
-            let c = 0x30 + i;
-            inchar(c, vt, 0);
-            expect_output(format!("{i}").as_bytes());
-            inchar(c, vt, VTERM_MOD_CTRL);
-            expect_output(format!("\x1b[{c};5u").as_bytes());
-            inchar(c, vt, VTERM_MOD_CTRL | VTERM_MOD_SHIFT);
-            expect_output(format!("\x1b[{c};6u").as_bytes());
-            inchar(c, vt, VTERM_MOD_CTRL | VTERM_MOD_ALT);
-            expect_output(format!("\x1b[{c};7u").as_bytes());
-            inchar(c, vt, VTERM_MOD_CTRL | VTERM_MOD_SHIFT | VTERM_MOD_ALT);
-            expect_output(format!("\x1b[{c};8u").as_bytes());
-        }
-        inchar(0x20, vt, 0);
-        expect_output(b" ");
-        inchar(0x20, vt, VTERM_MOD_SHIFT);
-        expect_output(b"\x1b[32;2u");
-        inchar(0x20, vt, VTERM_MOD_CTRL);
-        expect_output(b"\x1b[32;5u");
-        inchar(0x20, vt, VTERM_MOD_CTRL | VTERM_MOD_SHIFT);
-        expect_output(b"\x1b[32;6u");
-        inchar(0x20, vt, VTERM_MOD_ALT);
-        expect_output(b"\x1b[32;3u");
-        inchar(0x20, vt, VTERM_MOD_SHIFT | VTERM_MOD_ALT);
-        expect_output(b"\x1b[32;4u");
-        inchar(0x20, vt, VTERM_MOD_CTRL | VTERM_MOD_ALT);
-        expect_output(b"\x1b[32;7u");
-        inchar(0x20, vt, VTERM_MOD_CTRL | VTERM_MOD_SHIFT | VTERM_MOD_ALT);
-        expect_output(b"\x1b[32;8u");
-        inkey("up", vt, 0);
-        expect_output(b"\x1b[A");
-        inkey("up", vt, VTERM_MOD_SHIFT);
-        expect_output(b"\x1b[1;2A");
-        inkey("up", vt, VTERM_MOD_CTRL);
-        expect_output(b"\x1b[1;5A");
-        inkey("up", vt, VTERM_MOD_CTRL | VTERM_MOD_SHIFT);
-        expect_output(b"\x1b[1;6A");
-        inkey("up", vt, VTERM_MOD_ALT);
-        expect_output(b"\x1b[1;3A");
-        inkey("up", vt, VTERM_MOD_SHIFT | VTERM_MOD_ALT);
-        expect_output(b"\x1b[1;4A");
-        inkey("up", vt, VTERM_MOD_CTRL | VTERM_MOD_ALT);
-        expect_output(b"\x1b[1;7A");
-        inkey("up", vt, VTERM_MOD_CTRL | VTERM_MOD_SHIFT | VTERM_MOD_ALT);
-        expect_output(b"\x1b[1;8A");
-        push(b"\x1b[?1h", vt);
-        inkey("up", vt, 0);
-        expect_output(b"\x1bOA");
-        inkey("up", vt, VTERM_MOD_SHIFT);
-        expect_output(b"\x1b[1;2A");
-        inkey("up", vt, VTERM_MOD_CTRL);
-        expect_output(b"\x1b[1;5A");
-        inkey("tab", vt, 0);
-        expect_output(b"\t");
-        inkey("tab", vt, VTERM_MOD_SHIFT);
-        expect_output(b"\x1b[9;2u");
-        inkey("tab", vt, VTERM_MOD_CTRL);
-        expect_output(b"\x1b[9;5u");
-        inkey("tab", vt, VTERM_MOD_ALT);
-        expect_output(b"\x1b[9;3u");
-        inkey("tab", vt, VTERM_MOD_CTRL | VTERM_MOD_ALT);
-        expect_output(b"\x1b[9;7u");
-        inkey("bs", vt, 0);
-        expect_output(b"\x7f");
-        inkey("bs", vt, VTERM_MOD_SHIFT);
-        expect_output(b"\x1b[127;2u");
-        inkey("bs", vt, VTERM_MOD_CTRL);
-        expect_output(b"\x1b[127;5u");
-        inkey("bs", vt, VTERM_MOD_ALT);
-        expect_output(b"\x1b[127;3u");
-        inkey("bs", vt, VTERM_MOD_CTRL | VTERM_MOD_ALT);
-        expect_output(b"\x1b[127;7u");
-        inkey("del", vt, 0);
-        expect_output(b"\x1b[3~");
-        inkey("del", vt, VTERM_MOD_SHIFT);
-        expect_output(b"\x1b[3;2~");
-        inkey("del", vt, VTERM_MOD_CTRL);
-        expect_output(b"\x1b[3;5~");
-        inkey("del", vt, VTERM_MOD_ALT);
-        expect_output(b"\x1b[3;3~");
-        inkey("del", vt, VTERM_MOD_CTRL | VTERM_MOD_ALT);
-        expect_output(b"\x1b[3;7~");
-        inkey("esc", vt, 0);
-        expect_output(b"\x1b[27;1u");
-        inkey("esc", vt, VTERM_MOD_SHIFT);
-        expect_output(b"\x1b[27;2u");
-        inkey("esc", vt, VTERM_MOD_CTRL);
-        expect_output(b"\x1b[27;5u");
-        inkey("esc", vt, VTERM_MOD_ALT);
-        expect_output(b"\x1b[27;3u");
-        inkey("esc", vt, VTERM_MOD_CTRL | VTERM_MOD_ALT);
-        expect_output(b"\x1b[27;7u");
-        inkey("enter", vt, 0);
-        expect_output(b"\r");
-        inkey("enter", vt, VTERM_MOD_SHIFT);
-        expect_output(b"\x1b[13;2u");
-        inkey("enter", vt, VTERM_MOD_CTRL);
-        expect_output(b"\x1b[13;5u");
-        inkey("enter", vt, VTERM_MOD_ALT);
-        expect_output(b"\x1b[13;3u");
-        inkey("enter", vt, VTERM_MOD_CTRL | VTERM_MOD_ALT);
-        expect_output(b"\x1b[13;7u");
-        push(b"\x1b[20h", vt);
-        inkey("enter", vt, 0);
-        expect_output(b"\r\n");
-        inkey("f1", vt, 0);
-        expect_output(b"\x1bOP");
-        inkey("f1", vt, VTERM_MOD_SHIFT);
-        expect_output(b"\x1b[1;2P");
-        inkey("f1", vt, VTERM_MOD_ALT);
-        expect_output(b"\x1b[1;3P");
-        inkey("f1", vt, VTERM_MOD_CTRL);
-        expect_output(b"\x1b[1;5P");
-        inkey("kp0", vt, 0);
-        expect_output(b"\x1b[57399;1u");
-        push(b"\x1b=", vt);
-        inkey("kp0", vt, 0);
-        expect_output(b"\x1bOp");
         vterm_keyboard_start_paste(vt);
         vterm_keyboard_end_paste(vt);
         push(b"\x1b[?2004h", vt);
@@ -3183,61 +3003,6 @@ mod tests {
         expect(b"settermprop 11 false");
         push(b"\x1b[?2026$p", vt);
         expect_output(b"\x1b[?2026;2$y");
-        push(b"\x1b[<u", vt);
-        inchar(0x41, vt, 0);
-        expect_output(b"A");
-        inchar(0x61, vt, 0);
-        expect_output(b"a");
-        inchar(0x41, vt, VTERM_MOD_CTRL);
-        expect_output(b"\x01");
-        inchar(0x61, vt, VTERM_MOD_CTRL);
-        expect_output(b"\x01");
-        inchar(0x41, vt, VTERM_MOD_ALT);
-        expect_output(b"\x1bA");
-        inchar(0x61, vt, VTERM_MOD_ALT);
-        expect_output(b"\x1ba");
-        inchar(0x41, vt, VTERM_MOD_CTRL | VTERM_MOD_ALT);
-        expect_output(b"\x1b\x01");
-        inchar(0x61, vt, VTERM_MOD_CTRL | VTERM_MOD_ALT);
-        expect_output(b"\x1b\x01");
-        inchar(0x49, vt, 0);
-        expect_output(b"I");
-        inchar(0x69, vt, 0);
-        expect_output(b"i");
-        inchar(0x49, vt, VTERM_MOD_CTRL);
-        expect_output(b"\t");
-        inchar(0x69, vt, VTERM_MOD_CTRL);
-        expect_output(b"\t");
-        inchar(0x49, vt, VTERM_MOD_ALT);
-        expect_output(b"\x1bI");
-        inchar(0x69, vt, VTERM_MOD_ALT);
-        expect_output(b"\x1bi");
-        inchar(0x49, vt, VTERM_MOD_CTRL | VTERM_MOD_ALT);
-        expect_output(b"\x1b\t");
-        inchar(0x69, vt, VTERM_MOD_CTRL | VTERM_MOD_ALT);
-        expect_output(b"\x1b\t");
-        inchar(0x30, vt, VTERM_MOD_CTRL);
-        expect_output(b"0");
-        inchar(0x31, vt, VTERM_MOD_CTRL);
-        expect_output(b"1");
-        inchar(0x32, vt, VTERM_MOD_CTRL);
-        expect_output(b"\x00");
-        inchar(0x33, vt, VTERM_MOD_CTRL);
-        expect_output(b"\x1b");
-        inchar(0x34, vt, VTERM_MOD_CTRL);
-        expect_output(b"\x1c");
-        inchar(0x35, vt, VTERM_MOD_CTRL);
-        expect_output(b"\x1d");
-        inchar(0x36, vt, VTERM_MOD_CTRL);
-        expect_output(b"\x1e");
-        inchar(0x37, vt, VTERM_MOD_CTRL);
-        expect_output(b"\x1f");
-        inchar(0x38, vt, VTERM_MOD_CTRL);
-        expect_output(b"\x7f");
-        inchar(0x39, vt, VTERM_MOD_CTRL);
-        expect_output(b"9");
-        inchar(0x2F, vt, VTERM_MOD_CTRL);
-        expect_output(b"\x1f");
         vterm_free(vt);
     }
 
@@ -3251,6 +3016,7 @@ mod tests {
     /// v0.14.0-dev-26+gf6ee388dae reported it through `nvim_open_term()`: after each setup,
     /// DECRQM of modes 1, 66, 67, 1035, 1036 and 1039, the modifyOtherKeys state from
     /// XTQMODKEYS (`CSI ? 4 m`) and DECRQSS (`> 4 m`), and the Kitty keyboard flags (`CSI ? u`).
+    /// Each case also checks the key encoder options that the same state selects.
     #[test]
     fn spec_25state_keyboard_modes() {
         const MODES: [u16; 6] = [1, 66, 67, 1035, 1036, 1039];
@@ -3387,6 +3153,22 @@ mod tests {
             check(name, vt, &[b"\x1bP$q>4m\x1b\\"], reply.as_bytes());
             let reply = format!("\x1b[?{kitty}u");
             check(name, vt, &[b"\x1b[?u"], reply.as_bytes());
+            let opts = TEST_VT
+                .with_borrow(|vt| vterm_state_key_encode_options(vt.as_ref().unwrap().state_ref()));
+            let actual = [
+                opts.cursor_key_application,
+                opts.keypad_key_application,
+                opts.backarrow_key_mode,
+                opts.ignore_keypad_with_numlock,
+                opts.alt_esc_prefix,
+            ];
+            assert_eq!(
+                actual,
+                [0, 1, 2, 3, 4].map(|i| modes[i] == 1),
+                "{name}: options"
+            );
+            assert_eq!(opts.modify_other_keys_state_2, mok == 2, "{name}: options");
+            assert_eq!(opts.kitty_flags, kitty, "{name}: options");
             vterm_free(vt);
         }
 

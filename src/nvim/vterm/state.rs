@@ -7,6 +7,7 @@ use crate::mbyte::{utf_char2slice, utf_cluster_cells, utf_iscomposing};
 use crate::regexp::GRAPHEME_STATE_INIT;
 use crate::terminal::TermId;
 use crate::vterm::encoding::{VTermEncodingType, vterm_lookup_encoding};
+use crate::vterm::key_encode;
 use crate::vterm::keyboard::{
     BUFIDX_ALTSCREEN, BUFIDX_PRIMARY, C1_CSI, KittyFlagsSetMode, VTermKeyEncodingStack,
     VTermStateFull, VTermStateSelection,
@@ -2666,6 +2667,19 @@ pub fn vterm_state_focus_in(state: &mut VTermStateFull) {
 pub fn vterm_state_focus_out(state: &mut VTermStateFull) {
     if (state.mode & MODE_REPORT_FOCUS) != 0 {
         vterm_push_output_ctrl_bytes(state.vt(), C1_CSI, b"O");
+    }
+}
+
+/// The key encoder options of the active screen (libghostty-vt's `Options.fromTerminal`).
+pub(crate) fn vterm_state_key_encode_options(state: &VTermStateFull) -> key_encode::Options {
+    key_encode::Options {
+        cursor_key_application: (state.mode & MODE_CURSOR) != 0,
+        keypad_key_application: (state.mode & MODE_KEYPAD) != 0,
+        backarrow_key_mode: (state.mode & MODE_BACKARROW) != 0,
+        ignore_keypad_with_numlock: (state.mode & MODE_IGNORE_KEYPAD_WITH_NUMLOCK) != 0,
+        alt_esc_prefix: (state.mode & MODE_ALT_ESC_PREFIX) != 0,
+        modify_other_keys_state_2: state.modify_other_keys_2,
+        kitty_flags: state.key_encoding_stacks[state.bufidx()].current(),
     }
 }
 
