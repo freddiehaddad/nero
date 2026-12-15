@@ -2919,6 +2919,54 @@ mod tests {
     }
 
     #[test]
+    fn spec_22state_save_scosc() {
+        // While DECLRMM is reset, CSI s is SCOSC; CSI u is SCORC. They share DECSC's saved cursor,
+        // and DECSLRM obeys DECLRMM, as in xterm and libghostty-vt (#559).
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let state = wantstate(vt, StateOpts::default());
+        push(b"\x1b[3;5H\x1b[s", vt);
+        cursor(2, 4, state);
+        push(b"\x1b[H\x1b[u", vt);
+        cursor(2, 4, state);
+        push(b"\x1b[H\x1b8", vt);
+        cursor(2, 4, state);
+        push(b"\x1b[4;6H\x1b7\x1b[H\x1b[u", vt);
+        cursor(3, 5, state);
+        // CSI s and CSI u with parameters do nothing.
+        push(b"\x1b[3;5H\x1b[2;10s\x1b[1s", vt);
+        cursor(2, 4, state);
+        push(b"\x1b[1u\x1b[0u", vt);
+        cursor(2, 4, state);
+        // The saved wrap flag survives SCORC.
+        push(b"\x1b[1;80HA\x1b[s\x1b[H\x1b[u", vt);
+        cursor(0, 79, state);
+        push(b"B", vt);
+        cursor(1, 1, state);
+        // DECSLRM needs DECLRMM; invalid margins are ignored without moving the cursor.
+        push(b"\x1b[?69h\x1b[3;5H\x1b[10;2s", vt);
+        cursor(2, 4, state);
+        push(b"\x1bP$qs\x1b\\", vt);
+        expect_output(b"\x1bP1$r1;80s\x1b\\");
+        push(b"\x1b[3;5H\x1b[s", vt);
+        cursor(0, 0, state);
+        push(b"\x1b[5;10s\x1bP$qs\x1b\\", vt);
+        expect_output(b"\x1bP1$r5;10s\x1b\\");
+        // Resetting DECLRMM restores full-width margins.
+        push(b"\x1b[?69l\x1b[?69h\x1bP$qs\x1b\\", vt);
+        expect_output(b"\x1bP1$r1;80s\x1b\\");
+        vterm_free(vt);
+        clear_test_output();
+        // SCORC with nothing saved goes home.
+        let vt = init();
+        let state = wantstate(vt, StateOpts::default());
+        push(b"\x1b[3;5H\x1b[u", vt);
+        cursor(0, 0, state);
+        vterm_free(vt);
+    }
+
+    #[test]
     fn spec_25state_input() {
         let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_test_output();

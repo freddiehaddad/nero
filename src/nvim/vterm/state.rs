@@ -1056,6 +1056,11 @@ fn set_dec_mode(state: &mut VTermStateFull, num: i32, val: i32) {
                 for row in 0..state.rows {
                     set_lineinfo(state, row, FORCE, DWL_OFF, DHL_OFF);
                 }
+            } else {
+                // Resetting DECLRMM restores full-width margins, as in xterm and libghostty-vt
+                // (#559).
+                state.scrollregion_left = 0;
+                state.scrollregion_right = -1;
             }
         }
         9 | 1000 | 1002 | 1003 => {
@@ -1872,28 +1877,34 @@ fn on_csi(
             }
         }
         0x73 => {
-            // DECSLRM - DEC custom
-            state.scrollregion_left = csi_arg_or(first_arg, 1) - 1;
-            state.scrollregion_right = if argcount < 2 || csi_arg_is_missing(args[1]) {
-                -1
+            // While DECLRMM (mode 69) is reset, CSI s is SCOSC and DECSLRM is ignored, and CSI s
+            // with parameters does nothing, as in xterm and libghostty-vt (#559).
+            if (state.mode & MODE_LEFTRIGHTMARGIN) == 0 {
+                if argcount <= 1 && csi_arg_is_missing(first_arg) {
+                    savecursor(state, 1);
+                }
+                return 1;
+            }
+
+            // DECSLRM - DEC custom. Margins that don't leave at least two columns are ignored.
+            let left = csi_arg_or(first_arg, 1).max(1);
+            let mut right = if argcount < 2 || csi_arg_is_missing(args[1]) {
+                0
             } else {
                 csi_arg(args[1])
             };
-            state.scrollregion_left = state.scrollregion_left.clamp(0, state.cols);
-            if state.scrollregion_right < -1 {
-                state.scrollregion_right = -1;
+            if right == 0 || right > state.cols {
+                right = state.cols;
             }
-            if state.scrollregion_left == 0 && state.scrollregion_right == state.cols {
-                state.scrollregion_right = -1;
-            } else if state.scrollregion_right > state.cols {
-                state.scrollregion_right = state.cols;
+            if left >= right {
+                return 1;
             }
-
-            if state.scrollregion_right > -1 && state.scrollregion_right <= state.scrollregion_left
-            {
-                state.scrollregion_left = 0;
-                state.scrollregion_right = -1;
-            }
+            state.scrollregion_left = left - 1;
+            state.scrollregion_right = if left == 1 && right == state.cols {
+                -1
+            } else {
+                right
+            };
 
             state.pos.row = 0;
             state.pos.col = 0;
@@ -1901,6 +1912,14 @@ fn on_csi(
                 state.pos.row += state.scrollregion_top;
                 state.pos.col += scrollregion_left(state);
             }
+        }
+        0x75 => {
+            // SCORC, the counterpart of SCOSC. As in xterm, CSI u with parameters does
+            // nothing (#559).
+            if argcount <= 1 && csi_arg_is_missing(first_arg) {
+                savecursor(state, 0);
+            }
+            return 1;
         }
         CMD_KITTY_QUERY => {
             if GhosttyCsiParams::new(args, command).is_some() {

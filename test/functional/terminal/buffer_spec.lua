@@ -2094,6 +2094,44 @@ describe('terminal saved cursor', function()
       eq(case[3], take_input(), vim.inspect(case[1]))
     end
   end)
+
+  -- While DECLRMM (69) is reset, CSI s is SCOSC and CSI u is SCORC, sharing DECSC's saved cursor.
+  -- As in xterm and libghostty-vt, CSI s with parameters does nothing then, and DECSLRM only sets
+  -- margins while DECLRMM is set.
+  it('saves the cursor with CSI s and restores it with CSI u #559', function()
+    expect_lines({
+      { '\027[3;5H\027[sX', { '', '', '    X' } },
+      { '\027[3;5H\027[s\027[HX\027[uY', { 'X', '', '    Y' } },
+      { '\027[3;5H\027[uY', { 'Y', '', '' } },
+      { '\027[3;5H\027[s\027[HX\0278Y', { 'X', '', '    Y' } },
+      { '\027[3;5H\0277\027[HX\027[uY', { 'X', '', '    Y' } },
+      { '\027(0\027[s\027(B\027[uq', { '─' } },
+      { '\027[3;5H\027[s\027[?1049h\027[2;2H\027[s\027[?1049l\027[uY', { '', '', '    Y' } },
+      { '\027[3;5H\027[2;10sX', { '', '', '    X' } },
+      { '\027[3;5H\027[s\027[?69h\027[HX\027[uY', { 'X', '', '    Y' } },
+      { '\027[?69h\027[3;5H\027[sX', { 'X', '', '' } },
+    })
+  end)
+
+  it('ignores invalid DECSLRM and resets the margins with DECLRMM #559', function()
+    expect_lines({
+      { '\027[?69h\027[3;5H\027[10;2sX', { '', '', '    X' } },
+      -- Margins at columns 5-10 move only those columns of row 1 when SU scrolls.
+      {
+        '0123456789ABCDEF\027[?69h\027[5;10s\027[S',
+        { '0123      ABCDEF' },
+      },
+      {
+        '0123456789ABCDEF\027[?69h\027[5;10s\027[?69l\027[?69h\027[S',
+        { '0123456789ABCDEF' },
+      },
+    })
+    open_term()
+    send('\027[?69h\027[5;10s\027[?69l\027[?69h')
+    take_input()
+    send('\027P$qs\027\\')
+    eq('\027P1$r1;80s\027\\', take_input())
+  end)
 end)
 
 describe('terminal mouse input', function()
