@@ -360,6 +360,9 @@ fn vterm_state_new(vt: &mut VTerm) -> Box<VTermStateFull> {
         colors: Default::default(),
         bold_is_highbright: 0,
         protected_cell: 0,
+        default_cursor_shape: VTERM_PROP_CURSORSHAPE_BLOCK,
+        default_cursor_blink: true,
+        cursor_is_default: true,
         saved: Default::default(),
         tmp: Default::default(),
         selection: VTermStateSelection {
@@ -780,6 +783,32 @@ fn settermprop_string(
 ) -> i32 {
     let mut val = VTermValue::String(frag);
     vterm_state_set_termprop(state, prop, &mut val)
+}
+
+/// Selects the default cursor shape and blink, as DECSCUSR 0 does.
+fn select_default_cursor(state: &mut VTermStateFull) {
+    state.cursor_is_default = true;
+    let blink = i32::from(state.default_cursor_blink);
+    let _ = settermprop_bool(state, VTERM_PROP_CURSORBLINK, blink);
+    let shape = state.default_cursor_shape;
+    let _ = settermprop_int(state, VTERM_PROP_CURSORSHAPE, shape);
+}
+
+/// Selects an explicit cursor shape and blink, as DECSCUSR 1 to 6 do.
+fn select_cursor(state: &mut VTermStateFull, shape: i32, blink: bool) {
+    state.cursor_is_default = false;
+    let _ = settermprop_bool(state, VTERM_PROP_CURSORBLINK, i32::from(blink));
+    let _ = settermprop_int(state, VTERM_PROP_CURSORSHAPE, shape);
+}
+
+/// Sets the cursor shape and blink that DECSCUSR 0, RIS and DECSTR select. The cursor changes at
+/// once only if it follows the defaults.
+pub fn vterm_state_set_default_cursor(state: &mut VTermStateFull, shape: i32, blink: bool) {
+    state.default_cursor_shape = shape;
+    state.default_cursor_blink = blink;
+    if state.cursor_is_default {
+        select_default_cursor(state);
+    }
 }
 
 fn savecursor(state: &mut VTermStateFull, save: i32) {
@@ -1717,56 +1746,14 @@ fn on_csi(
         }
         CMD_DECSCUSR => {
             // DECSCUSR - DEC set cursor shape
-            let val = csi_arg_or(first_arg, 1);
-            match val {
-                0 | 1 => {
-                    let _ = settermprop_bool(state, VTERM_PROP_CURSORBLINK, 1);
-                    let _ = settermprop_int(
-                        state,
-                        VTERM_PROP_CURSORSHAPE,
-                        VTERM_PROP_CURSORSHAPE_BLOCK,
-                    );
-                }
-                2 => {
-                    let _ = settermprop_bool(state, VTERM_PROP_CURSORBLINK, 0);
-                    let _ = settermprop_int(
-                        state,
-                        VTERM_PROP_CURSORSHAPE,
-                        VTERM_PROP_CURSORSHAPE_BLOCK,
-                    );
-                }
-                3 => {
-                    let _ = settermprop_bool(state, VTERM_PROP_CURSORBLINK, 1);
-                    let _ = settermprop_int(
-                        state,
-                        VTERM_PROP_CURSORSHAPE,
-                        VTERM_PROP_CURSORSHAPE_UNDERLINE,
-                    );
-                }
-                4 => {
-                    let _ = settermprop_bool(state, VTERM_PROP_CURSORBLINK, 0);
-                    let _ = settermprop_int(
-                        state,
-                        VTERM_PROP_CURSORSHAPE,
-                        VTERM_PROP_CURSORSHAPE_UNDERLINE,
-                    );
-                }
-                5 => {
-                    let _ = settermprop_bool(state, VTERM_PROP_CURSORBLINK, 1);
-                    let _ = settermprop_int(
-                        state,
-                        VTERM_PROP_CURSORSHAPE,
-                        VTERM_PROP_CURSORSHAPE_BAR_LEFT,
-                    );
-                }
-                6 => {
-                    let _ = settermprop_bool(state, VTERM_PROP_CURSORBLINK, 0);
-                    let _ = settermprop_int(
-                        state,
-                        VTERM_PROP_CURSORSHAPE,
-                        VTERM_PROP_CURSORSHAPE_BAR_LEFT,
-                    );
-                }
+            match csi_arg_or(first_arg, 0) {
+                0 => select_default_cursor(state),
+                1 => select_cursor(state, VTERM_PROP_CURSORSHAPE_BLOCK, true),
+                2 => select_cursor(state, VTERM_PROP_CURSORSHAPE_BLOCK, false),
+                3 => select_cursor(state, VTERM_PROP_CURSORSHAPE_UNDERLINE, true),
+                4 => select_cursor(state, VTERM_PROP_CURSORSHAPE_UNDERLINE, false),
+                5 => select_cursor(state, VTERM_PROP_CURSORSHAPE_BAR_LEFT, true),
+                6 => select_cursor(state, VTERM_PROP_CURSORSHAPE_BAR_LEFT, false),
                 _ => {}
             }
         }
@@ -2475,8 +2462,7 @@ pub fn vterm_state_reset(state: &mut VTermStateFull, hard: i32) {
     state.protected_cell = 0;
 
     let _ = settermprop_bool(state, VTERM_PROP_CURSORVISIBLE, 1);
-    let _ = settermprop_bool(state, VTERM_PROP_CURSORBLINK, 1);
-    let _ = settermprop_int(state, VTERM_PROP_CURSORSHAPE, VTERM_PROP_CURSORSHAPE_BLOCK);
+    select_default_cursor(state);
 
     if hard != 0 {
         state.pos.row = 0;

@@ -45,6 +45,53 @@ describe(':terminal cursor', function()
     ]])
   end)
 
+  it("uses the t: block of 'guicursor' as the terminal default cursor", function()
+    command('set guicursor=t:hor20-blinkon500-blinkoff500')
+
+    tt.feed_data('\027[6 q')
+    screen:expect({
+      condition = function()
+        eq('vertical', screen._mode_info[terminal_mode_idx].cursor_shape)
+        eq(0, screen._mode_info[terminal_mode_idx].blinkon)
+        eq(0, screen._mode_info[terminal_mode_idx].blinkoff)
+      end,
+    })
+
+    tt.feed_data('\027[0 q')
+    screen:expect({
+      condition = function()
+        eq('horizontal', screen._mode_info[terminal_mode_idx].cursor_shape)
+        eq(500, screen._mode_info[terminal_mode_idx].blinkon)
+        eq(500, screen._mode_info[terminal_mode_idx].blinkoff)
+      end,
+    })
+  end)
+
+  it("uses the t: block of 'guicursor' set before the terminal opens #534", function()
+    feed([[<C-\><C-N>]])
+    command('set guicursor=t:ver25')
+    command('new')
+    local chan = api.nvim_open_term(0, {})
+    feed('i')
+    screen:expect({ any = { vim.pesc('[Scratch] [-]'), vim.pesc('{5:-- TERMINAL --}') } })
+
+    api.nvim_chan_send(chan, '\027[2 q')
+    screen:expect({
+      condition = function()
+        eq('block', screen._mode_info[terminal_mode_idx].cursor_shape)
+      end,
+    })
+
+    api.nvim_chan_send(chan, '\027[0 q')
+    screen:expect({
+      condition = function()
+        eq('vertical', screen._mode_info[terminal_mode_idx].cursor_shape)
+        eq(0, screen._mode_info[terminal_mode_idx].blinkon)
+        eq(0, screen._mode_info[terminal_mode_idx].blinkoff)
+      end,
+    })
+  end)
+
   it('is highlighted when not focused', function()
     feed('<c-\\><c-n>')
     screen:expect([[

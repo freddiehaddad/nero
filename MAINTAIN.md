@@ -27,6 +27,7 @@ This repository tracks upstream [`neovim/neovim`](https://github.com/neovim/neov
   * Already ported, so skip these parts:
     * the `did_set_scrollback()` change in `275016ee7a`, which applies a raised `'scrollback'` at once ([#521](https://github.com/freddiehaddad/nero/issues/521)).
     * the background-only highlight of cells without text in `35fe5de41d`, with the test expectations for those cells and the `testterm.lua` ConPTY helper (`strip_blank_attrs()`) from `0828fb2061` and `e2a8b98b26` ([#529](https://github.com/freddiehaddad/nero/issues/529)). In `tui_spec.lua`, the Windows branch of "has no black flicker when clearing regions" keeps Nero's expectation.
+    * the `t:` entry of `'guicursor'` as the default cursor for DECSCUSR 0, RIS and DECSTR in `35fe5de41d` (`terminal_update_default_cursor_all()`, called from `did_set_guicursor()`), with its test in `cursor_spec.lua` and its `news.txt` entry from `2c4b5ae31e` ([#534](https://github.com/freddiehaddad/nero/issues/534)). The `terminal_update_colors_all()` call that the same commit adds to `did_set_guicursor()` is not ported.
 
 ### 1. Inspecting new upstream commits
 

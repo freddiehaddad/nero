@@ -148,7 +148,8 @@ CHANGED FEATURES                                                 *news-changed*
 
 These existing features changed their behavior.
 
-• todo
+• |:terminal| programs that reset the cursor style (DECSCUSR 0) get the "t:"
+  cursor specified by 'guicursor' instead of a blinking block.
 
 ==============================================================================
 REMOVED FEATURES                                                 *news-removed*

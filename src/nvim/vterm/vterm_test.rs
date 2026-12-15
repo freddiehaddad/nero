@@ -867,9 +867,10 @@ mod tests {
         vterm_screen_reset, vterm_screen_set_callbacks,
     };
     use crate::vterm::state::{
-        VTermSelectionCallbacks, VTermStateFallbacks, vterm_obtain_state, vterm_state_get_lineinfo,
-        vterm_state_reset, vterm_state_set_callbacks, vterm_state_set_selection_callbacks,
-        vterm_state_set_unrecognised_fallbacks,
+        VTERM_PROP_CURSORSHAPE_BAR_LEFT, VTERM_PROP_CURSORSHAPE_BLOCK,
+        VTERM_PROP_CURSORSHAPE_UNDERLINE, VTermSelectionCallbacks, VTermStateFallbacks,
+        vterm_obtain_state, vterm_state_get_lineinfo, vterm_state_reset, vterm_state_set_callbacks,
+        vterm_state_set_selection_callbacks, vterm_state_set_unrecognised_fallbacks,
     };
     use crate::vterm::vterm::{vterm_new, vterm_output_set_callback, vterm_set_size};
 
@@ -1012,6 +1013,16 @@ mod tests {
     fn vterm_state_focus_out(_state: TestVt) {
         TEST_VT.with_borrow_mut(|vt| {
             crate::vterm::state::vterm_state_focus_out(vt.as_mut().unwrap().state_mut());
+        });
+    }
+
+    fn vterm_state_set_default_cursor(_state: TestVt, shape: i32, blink: bool) {
+        TEST_VT.with_borrow_mut(|vt| {
+            crate::vterm::state::vterm_state_set_default_cursor(
+                vt.as_mut().unwrap().state_mut(),
+                shape,
+                blink,
+            );
         });
     }
 
@@ -2700,6 +2711,58 @@ mod tests {
         expect(b"settermprop 4 [\"Here is\"");
         push(b" another title\x07", vt);
         expect(b"settermprop 4 \" another title\"]");
+        vterm_free(vt);
+    }
+
+    #[test]
+    fn state_default_cursor() {
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let state = wantstate(
+            vt,
+            StateOpts {
+                b: false,
+                e: false,
+                f: false,
+                g: false,
+                m: false,
+                p: true,
+                s: false,
+            },
+        );
+        reset(Some(state), None);
+        expect(b"settermprop 1 true\nsettermprop 2 true\nsettermprop 7 1");
+
+        // A new default applies at once while the cursor follows the default.
+        vterm_state_set_default_cursor(state, VTERM_PROP_CURSORSHAPE_UNDERLINE, false);
+        expect(b"settermprop 2 false\nsettermprop 7 2");
+
+        // An explicit cursor stays when the default changes.
+        push(b"\x1b[5 q", vt);
+        expect(b"settermprop 2 true\nsettermprop 7 3");
+        vterm_state_set_default_cursor(state, VTERM_PROP_CURSORSHAPE_BAR_LEFT, false);
+        assert!(take_test_output().is_empty());
+
+        // DECSCUSR 0, and DECSCUSR without a parameter, select the default.
+        push(b"\x1b[0 q", vt);
+        expect(b"settermprop 2 false\nsettermprop 7 3");
+        push(b"\x1b[2 q", vt);
+        expect(b"settermprop 2 false\nsettermprop 7 1");
+        push(b"\x1b[ q", vt);
+        expect(b"settermprop 2 false\nsettermprop 7 3");
+
+        // RIS and DECSTR select the default.
+        vterm_state_set_default_cursor(state, VTERM_PROP_CURSORSHAPE_BLOCK, true);
+        expect(b"settermprop 2 true\nsettermprop 7 1");
+        push(b"\x1b[4 q", vt);
+        expect(b"settermprop 2 false\nsettermprop 7 2");
+        push(b"\x1bc", vt);
+        expect(b"settermprop 1 true\nsettermprop 2 true\nsettermprop 7 1");
+        push(b"\x1b[4 q", vt);
+        expect(b"settermprop 2 false\nsettermprop 7 2");
+        push(b"\x1b[!p", vt);
+        expect(b"settermprop 1 true\nsettermprop 2 true\nsettermprop 7 1");
         vterm_free(vt);
     }
 

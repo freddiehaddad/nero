@@ -122,8 +122,8 @@ use crate::vterm::state::{
     VTERM_PROP_CURSORSHAPE_BLOCK, VTERM_PROP_CURSORSHAPE_UNDERLINE, VTERM_PROP_CURSORVISIBLE,
     VTERM_PROP_MOUSE, VTERM_PROP_SYNCOUTPUT, VTERM_PROP_THEMEUPDATES, VTERM_PROP_TITLE,
     VTermSelectionCallbacks, VTermSelectionMask, VTermStateFallbacks, vterm_obtain_state,
-    vterm_state_focus_in, vterm_state_focus_out, vterm_state_set_selection_callbacks,
-    vterm_state_set_termprop,
+    vterm_state_focus_in, vterm_state_focus_out, vterm_state_set_default_cursor,
+    vterm_state_set_selection_callbacks,
 };
 use crate::vterm::vterm::{
     vterm_get_size, vterm_new, vterm_output_set_callback, vterm_set_size, vterm_set_utf8,
@@ -909,19 +909,8 @@ pub fn terminal_alloc(buf: &FileBuf, mut opts: TerminalOptions) -> TermId {
             SELECTIONBUF_SIZE,
         );
 
-        let term_shape = shape_table_entry(SHAPE_IDX_TERM);
-        let shape_num = match term_shape.shape {
-            CursorShape::ShapeBlock => VTERM_PROP_CURSORSHAPE_BLOCK,
-            CursorShape::ShapeHor => VTERM_PROP_CURSORSHAPE_UNDERLINE,
-            CursorShape::ShapeVer => VTERM_PROP_CURSORSHAPE_BAR_LEFT,
-        };
-        let mut cursor_shape = VTermValue::Number(shape_num);
-        vterm_state_set_termprop(state, VTERM_PROP_CURSORSHAPE, &mut cursor_shape);
-
-        let mut cursor_blink = VTermValue::Boolean(i32::from(
-            term_shape.blinkon != 0 && term_shape.blinkoff != 0,
-        ));
-        vterm_state_set_termprop(state, VTERM_PROP_CURSORBLINK, &mut cursor_blink);
+        let (shape, blink) = default_cursor_from_guicursor();
+        vterm_state_set_default_cursor(state, shape, blink);
     }
     VTERMS.with(|vts| vts.borrow_mut()[idx] = Some(vt));
 
@@ -2520,6 +2509,32 @@ fn refresh_terminal(term_id: TermId) {
 
     let pending_events = with_term(term_id, |t| t.pending_events());
     multiqueue_move_events(main_loop_events(), pending_events);
+}
+
+/// Returns the cursor shape and blink of the terminal mode of 'guicursor', which the emulator
+/// selects when the program resets the cursor (DECSCUSR 0, RIS, DECSTR).
+fn default_cursor_from_guicursor() -> (i32, bool) {
+    let term_shape = shape_table_entry(SHAPE_IDX_TERM);
+    let shape = match term_shape.shape {
+        CursorShape::ShapeBlock => VTERM_PROP_CURSORSHAPE_BLOCK,
+        CursorShape::ShapeHor => VTERM_PROP_CURSORSHAPE_UNDERLINE,
+        CursorShape::ShapeVer => VTERM_PROP_CURSORSHAPE_BAR_LEFT,
+    };
+    (shape, term_shape.blinkon != 0 && term_shape.blinkoff != 0)
+}
+
+/// Applies a 'guicursor' change to all terminals.
+pub fn terminal_update_default_cursor_all() {
+    let (shape, blink) = default_cursor_from_guicursor();
+    for buf in for_all_buffers_ptr() {
+        let Some(term_id) = buf.terminal.get().opt() else {
+            continue;
+        };
+        with_vterm_mut(term_id, |vt| {
+            vterm_state_set_default_cursor(vterm_obtain_state(vt), shape, blink);
+        });
+        with_term_mut(term_id, |term| invalidate_terminal(term_id, term, -1, -1));
+    }
 }
 
 fn refresh_cursor(term_id: TermId, cursor_visible: &mut bool) {

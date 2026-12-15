@@ -110,6 +110,13 @@ pub struct VTermStateFull {
     pub colors: [VTermColor; 16],
     pub bold_is_highbright: i32,
     pub protected_cell: u32,
+    /// Cursor shape that DECSCUSR 0, RIS and DECSTR select.
+    pub default_cursor_shape: i32,
+    /// Cursor blink that DECSCUSR 0, RIS and DECSTR select.
+    pub default_cursor_blink: bool,
+    /// Whether the cursor follows the defaults, i.e. the program has not selected another shape
+    /// since the last reset or DECSCUSR 0.
+    pub cursor_is_default: bool,
     pub saved: VTermStateSaved,
     pub tmp: VTermStateTmp,
     pub selection: VTermStateSelection,
