@@ -7,7 +7,9 @@ use crate::terminal::TermId;
 use crate::vterm::keyboard::{C1_CSI, VTermModifier, VTermStateFull};
 use crate::vterm::vterm::{VTermOutputCallback, vterm_push_output_ctrl_bytes};
 
-const CSI_ARGS_MAX: usize = 32;
+/// The most CSI parameters a sequence may have; the parser ignores a sequence with more. This
+/// is the limit of upstream's parser (libghostty-vt's `MAX_PARAMS`).
+pub(crate) const CSI_ARGS_MAX: usize = 24;
 pub(crate) const CSI_LEADER_MAX: usize = 16;
 pub(crate) const INTERMED_MAX: usize = 16;
 

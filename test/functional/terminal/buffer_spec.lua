@@ -767,6 +767,27 @@ describe(':terminal buffer', function()
     command('bdelete!')
   end)
 
+  it('bounds escape-sequence parameters like upstream #539', function()
+    local screen = Screen.new(40, 6)
+    local chan = api.nvim_open_term(0, {})
+    -- More than 24 parameters: the sequence is ignored. 33 or more used to abort Nero.
+    api.nvim_chan_send(chan, 'A\027[' .. ('0;'):rep(24) .. '1mB\027[0;1mC\027[0m')
+    api.nvim_chan_send(chan, '\027[' .. (';'):rep(40) .. 'mD')
+    -- Parameters saturate at 65535 instead of wrapping (2^64 + 5 used to mean 5).
+    api.nvim_chan_send(chan, '\027[3;18446744073709551621HE')
+    -- An oversized OSC number matches no command (2^32 + 2 used to set the title).
+    api.nvim_chan_send(chan, '\027]4294967298;wrapped\007')
+    screen:expect([[
+      ^AB{5:C}D                                    |
+                                              |
+                                             E|
+                                              |*2
+                                              |
+    ]])
+    eq(0, fn.exists('b:term_title'))
+    assert_alive()
+  end)
+
   describe('TermRequest', function()
     it('emits events #26972', function()
       local term = api.nvim_open_term(0, {})

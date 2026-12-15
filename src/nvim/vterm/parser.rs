@@ -2,7 +2,7 @@
 #![forbid(unsafe_code)]
 
 use crate::vterm::keyboard::VTermStateFull;
-use crate::vterm::mouse::{CSI_LEADER_MAX, INTERMED_MAX, VTerm};
+use crate::vterm::mouse::{CSI_ARGS_MAX, CSI_LEADER_MAX, INTERMED_MAX, VTerm};
 
 pub type VTermTerminator = i32;
 
@@ -11,6 +11,8 @@ const VTERM_TERMINATOR_ST: VTermTerminator = 1;
 
 pub(crate) const CSI_ARG_FLAG_MORE: i64 = (1u32 << 31) as i64;
 pub(crate) const CSI_ARG_MISSING: i64 = ((1u32 << 31) - 1) as i64;
+/// CSI parameter values saturate here, as in upstream's parser (a `u16` in libghostty-vt).
+const CSI_ARG_VALUE_MAX: i64 = u16::MAX as i64;
 
 pub(crate) const NORMAL: i32 = 0;
 const CSI_LEADER: i32 = 1;
@@ -120,7 +122,10 @@ fn do_csi(vt: &mut VTerm, command: u8) {
         && let Some(cb) = callbacks.csi
     {
         let leader = &vt.parser.csi.leader[..vt.parser.csi.leaderlen as usize];
-        let args = &vt.parser.csi.args[..vt.parser.csi.argi as usize];
+        // A sequence with more than CSI_ARGS_MAX parameters is ignored.
+        let Some(args) = vt.parser.csi.args.get(..vt.parser.csi.argi as usize) else {
+            return;
+        };
         let intermed = &vt.parser.intermed[..vt.parser.intermedlen as usize];
         cb(leader, args, intermed, command, vt.state.as_deref_mut());
     }
@@ -288,22 +293,25 @@ pub fn vterm_input_write(vt: &mut VTerm, bytes: &[u8]) -> usize {
             if vt.parser.state == CSI_ARGS {
                 if c.is_ascii_digit() {
                     let argi = vt.parser.csi.argi as usize;
-                    if vt.parser.csi.args[argi] == CSI_ARG_MISSING {
-                        vt.parser.csi.args[argi] = 0;
+                    if let Some(arg) = vt.parser.csi.args.get_mut(argi) {
+                        let value = if *arg == CSI_ARG_MISSING { 0 } else { *arg };
+                        *arg = (value * 10 + i64::from(c - b'0')).min(CSI_ARG_VALUE_MAX);
                     }
-                    vt.parser.csi.args[argi] *= 10;
-                    vt.parser.csi.args[argi] += i64::from(c - b'0');
                     break 'state_machine;
                 }
-                if c == b':' {
+                if c == b':' || c == b';' {
+                    // After CSI_ARGS_MAX separators the index stops at CSI_ARGS_MAX, so the
+                    // sequence ends up with more parameters than do_csi() accepts.
                     let argi = vt.parser.csi.argi as usize;
-                    vt.parser.csi.args[argi] |= CSI_ARG_FLAG_MORE;
-                    c = b';';
-                }
-                if c == b';' {
-                    vt.parser.csi.argi += 1;
-                    let argi = vt.parser.csi.argi as usize;
-                    vt.parser.csi.args[argi] = CSI_ARG_MISSING;
+                    if argi < CSI_ARGS_MAX {
+                        if c == b':' {
+                            vt.parser.csi.args[argi] |= CSI_ARG_FLAG_MORE;
+                        }
+                        vt.parser.csi.argi += 1;
+                        if let Some(next) = vt.parser.csi.args.get_mut(argi + 1) {
+                            *next = CSI_ARG_MISSING;
+                        }
+                    }
                     break 'state_machine;
                 }
 
@@ -334,12 +342,11 @@ pub fn vterm_input_write(vt: &mut VTerm, bytes: &[u8]) -> usize {
 
             if vt.parser.state == OSC_COMMAND {
                 if c.is_ascii_digit() {
-                    if vt.parser.osc.command == -1 {
-                        vt.parser.osc.command = 0;
-                    } else {
-                        vt.parser.osc.command *= 10;
-                    }
-                    vt.parser.osc.command += i32::from(c - b'0');
+                    // Saturate so that an oversized number matches no command.
+                    let command = vt.parser.osc.command.max(0);
+                    vt.parser.osc.command = command
+                        .saturating_mul(10)
+                        .saturating_add(i32::from(c - b'0'));
                     break 'state_machine;
                 }
                 if c == b';' {

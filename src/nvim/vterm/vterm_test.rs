@@ -1588,6 +1588,49 @@ mod tests {
         vterm_free(vt);
     }
 
+    /// Bounds of CSI parameter lists and of numbers, as in upstream's parser (#539).
+    #[test]
+    fn spec_02parser_bounds() {
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        vterm_set_utf8(vt, 0);
+        wantparser(vt);
+        let csi = |params: &str| format!("\x1b[{params}c\x1b[3c").into_bytes();
+        let ones = |n: usize| vec!["1"; n].join(";");
+
+        push(&csi(&ones(24)), vt);
+        expect(format!("csi 63 {}\ncsi 63 3", vec!["1"; 24].join(",")).as_bytes());
+        push(&csi(&format!("{};", ones(23))), vt);
+        expect(format!("csi 63 {},*\ncsi 63 3", vec!["1"; 23].join(",")).as_bytes());
+        for n in [25, 32, 33, 40] {
+            push(&csi(&ones(n)), vt);
+            expect(b"csi 63 3");
+        }
+        push(&csi(&";".repeat(40)), vt);
+        expect(b"csi 63 3");
+        push(&csi(&format!("{};", ones(24))), vt);
+        expect(b"csi 63 3");
+        push(&csi(&vec!["1"; 25].join(":")), vt);
+        expect(b"csi 63 3");
+
+        push(
+            b"\x1b[65535;65536;99999999999999999999;18446744073709551621c",
+            vt,
+        );
+        expect(b"csi 63 65535,65535,65535,65535");
+        push(format!("\x1b[{}c", "9".repeat(300)).as_bytes(), vt);
+        expect(b"csi 63 65535");
+
+        push(b"\x1b]2147483647;a\x07", vt);
+        expect(b"osc [2147483647;a]");
+        push(b"\x1b]4294967298;b\x07", vt);
+        expect(b"osc [2147483647;b]");
+        push(b"\x1b]99999999999999999999999;c\x07", vt);
+        expect(b"osc [2147483647;c]");
+        vterm_free(vt);
+    }
+
     #[test]
     fn spec_03encoding_utf8() {
         let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
