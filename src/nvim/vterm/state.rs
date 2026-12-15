@@ -246,6 +246,30 @@ fn carriage_return(state: &mut VTermStateFull) {
     };
 }
 
+/// The top row that CUU and CPL can reach from the cursor: the top margin, or row 0 while the
+/// cursor is above it, as in xterm's `CursorUp` and libghostty-vt's `cursorUp` (#565).
+#[inline]
+fn cursor_up_limit(state: &VTermStateFull) -> i32 {
+    if state.pos.row >= state.scrollregion_top {
+        state.scrollregion_top
+    } else {
+        0
+    }
+}
+
+/// The bottom row that CUD and CNL can reach from the cursor: the bottom margin, or the last row
+/// while the cursor is below it, as in xterm's `CursorDown` and libghostty-vt's `cursorDown`
+/// (#565).
+#[inline]
+fn cursor_down_limit(state: &VTermStateFull) -> i32 {
+    let bottom = scrollregion_bottom(state) - 1;
+    if state.pos.row <= bottom {
+        bottom
+    } else {
+        state.rows - 1
+    }
+}
+
 #[inline]
 fn set_mode_bit(mode: &mut u32, bit: u32, val: bool) {
     if val {
@@ -1424,15 +1448,19 @@ fn on_csi(
             }
         }
         0x41 => {
-            // CUU - ECMA-48 8.3.22
+            // CUU - ECMA-48 8.3.22. CUU stops at the top margin unless the cursor is above it
+            // (#565).
             let count = csi_arg_count(first_arg);
-            state.pos.row -= count;
+            let min_row = cursor_up_limit(state);
+            state.pos.row = (state.pos.row - count).max(min_row);
             state.at_phantom = 0;
         }
         0x42 => {
-            // CUD - ECMA-48 8.3.19
+            // CUD - ECMA-48 8.3.19. CUD stops at the bottom margin unless the cursor is below it
+            // (#565).
             let count = csi_arg_count(first_arg);
-            state.pos.row += count;
+            let max_row = cursor_down_limit(state);
+            state.pos.row = (state.pos.row + count).min(max_row);
             state.at_phantom = 0;
         }
         0x43 => {
@@ -1452,17 +1480,19 @@ fn on_csi(
             state.at_phantom = 0;
         }
         0x45 => {
-            // CNL - ECMA-48 8.3.12
+            // CNL - ECMA-48 8.3.12. CUD followed by CR, as in xterm and libghostty-vt (#565).
             let count = csi_arg_count(first_arg);
+            let max_row = cursor_down_limit(state);
+            state.pos.row = (state.pos.row + count).min(max_row);
             carriage_return(state);
-            state.pos.row += count;
             state.at_phantom = 0;
         }
         0x46 => {
-            // CPL - ECMA-48 8.3.13
+            // CPL - ECMA-48 8.3.13. CUU followed by CR, as in xterm and libghostty-vt (#565).
             let count = csi_arg_count(first_arg);
+            let min_row = cursor_up_limit(state);
+            state.pos.row = (state.pos.row - count).max(min_row);
             carriage_return(state);
-            state.pos.row -= count;
             state.at_phantom = 0;
         }
         0x47 => {

@@ -2175,6 +2175,22 @@ describe('terminal saved cursor', function()
       { margins .. '\027[2;6H\027[2IZ', { '', '         Z' } },
     })
   end)
+
+  -- As in xterm and libghostty-vt, CUU, CUD, CNL and CPL stop at the top and bottom margins unless
+  -- the cursor starts outside them.
+  it('keeps vertical cursor movement within the top and bottom margins #565', function()
+    local lines = 'aaaa\r\nbbbb\r\ncccc\r\ndddd'
+    expect_lines({
+      { lines .. '\027[2;3r\027[3;1H\027[5AZ', { 'aaaa', 'Zbbb', 'cccc', 'dddd', '', '' } },
+      { lines .. '\027[2;3r\027[4;1H\027[5AZ', { 'aaaa', 'Zbbb', 'cccc', 'dddd', '', '' } },
+      { lines .. '\027[3;4r\027[2;1H\027[5AZ', { 'Zaaa', 'bbbb', 'cccc', 'dddd', '', '' } },
+      { lines .. '\027[1;2r\027[1;1H\027[5BZ', { 'aaaa', 'Zbbb', 'cccc', 'dddd', '', '' } },
+      { lines .. '\027[3;4r\027[1;1H\027[9BZ', { 'aaaa', 'bbbb', 'cccc', 'Zddd', '', '' } },
+      { lines .. '\027[1;2r\027[3;1H\027[2BZ', { 'aaaa', 'bbbb', 'cccc', 'dddd', 'Z', '' } },
+      { lines .. '\027[2;3r\027[2;3H\027[5EZ', { 'aaaa', 'bbbb', 'Zccc', 'dddd', '', '' } },
+      { lines .. '\027[2;3r\027[3;3H\027[5FZ', { 'aaaa', 'Zbbb', 'cccc', 'dddd', '', '' } },
+    })
+  end)
 end)
 
 describe('terminal mouse input', function()

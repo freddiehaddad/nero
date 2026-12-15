@@ -1911,6 +1911,46 @@ mod tests {
     }
 
     #[test]
+    fn spec_11state_movecursor_tbmargins() {
+        // CUU, CUD, CNL and CPL stop at the top and bottom margins unless the cursor starts
+        // outside them, as in xterm and libghostty-vt (#565).
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let state = wantstate(vt, StateOpts::default());
+        // Margins at rows 4-9.
+        push(b"\x1b[5;10r", vt);
+        push(b"\x1b[8;1H\x1b[10A", vt);
+        cursor(4, 0, state);
+        push(b"\x1b[A", vt);
+        cursor(4, 0, state);
+        push(b"\x1b[15;1H\x1b[20A", vt);
+        cursor(4, 0, state);
+        push(b"\x1b[3;1H\x1b[5A", vt);
+        cursor(0, 0, state);
+        push(b"\x1b[6;1H\x1b[10B", vt);
+        cursor(9, 0, state);
+        push(b"\x1b[B", vt);
+        cursor(9, 0, state);
+        push(b"\x1b[1;1H\x1b[20B", vt);
+        cursor(9, 0, state);
+        push(b"\x1b[12;1H\x1b[50B", vt);
+        cursor(24, 0, state);
+        push(b"\x1b[6;5H\x1b[10E", vt);
+        cursor(9, 0, state);
+        push(b"\x1b[8;5H\x1b[10F", vt);
+        cursor(4, 0, state);
+        push(b"\x1b[2;5H\x1b[10E", vt);
+        cursor(9, 0, state);
+        push(b"\x1b[20;5H\x1b[30F", vt);
+        cursor(4, 0, state);
+        push(b"\x1b[r", vt);
+        push(b"\x1b[8;1H\x1b[10A", vt);
+        cursor(0, 0, state);
+        vterm_free(vt);
+    }
+
+    #[test]
     fn spec_12state_scroll() {
         let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_test_output();
