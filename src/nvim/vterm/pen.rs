@@ -551,30 +551,27 @@ pub fn vterm_state_resetpen(state: &mut VTermStateFull) {
     setpenattr_int(state, VTERM_ATTR_URI, 0);
 }
 
-pub fn vterm_state_savepen(state: &mut VTermStateFull, save: i32) {
-    if save != 0 {
-        state.saved.pen = state.pen;
-    } else {
-        state.pen = state.saved.pen;
+/// Selects `pen` and reports each of its attributes, as DECRC does.
+pub fn vterm_state_restorepen(state: &mut VTermStateFull, pen: VTermPen) {
+    state.pen = pen;
 
-        setpenattr_bool(state, VTERM_ATTR_BOLD, state.pen.bold() as i32);
-        setpenattr_int(state, VTERM_ATTR_UNDERLINE, state.pen.underline() as i32);
-        setpenattr_bool(state, VTERM_ATTR_ITALIC, state.pen.italic() as i32);
-        setpenattr_bool(state, VTERM_ATTR_BLINK, state.pen.blink() as i32);
-        setpenattr_bool(state, VTERM_ATTR_REVERSE, state.pen.reverse() as i32);
-        setpenattr_bool(state, VTERM_ATTR_CONCEAL, state.pen.conceal() as i32);
-        setpenattr_bool(state, VTERM_ATTR_STRIKE, state.pen.strike() as i32);
-        setpenattr_int(state, VTERM_ATTR_FONT, state.pen.font() as i32);
-        setpenattr_bool(state, VTERM_ATTR_SMALL, state.pen.small() as i32);
-        setpenattr_int(state, VTERM_ATTR_BASELINE, state.pen.baseline() as i32);
-        setpenattr_bool(state, VTERM_ATTR_DIM, state.pen.dim() as i32);
-        setpenattr_bool(state, VTERM_ATTR_OVERLINE, state.pen.overline() as i32);
+    setpenattr_bool(state, VTERM_ATTR_BOLD, state.pen.bold() as i32);
+    setpenattr_int(state, VTERM_ATTR_UNDERLINE, state.pen.underline() as i32);
+    setpenattr_bool(state, VTERM_ATTR_ITALIC, state.pen.italic() as i32);
+    setpenattr_bool(state, VTERM_ATTR_BLINK, state.pen.blink() as i32);
+    setpenattr_bool(state, VTERM_ATTR_REVERSE, state.pen.reverse() as i32);
+    setpenattr_bool(state, VTERM_ATTR_CONCEAL, state.pen.conceal() as i32);
+    setpenattr_bool(state, VTERM_ATTR_STRIKE, state.pen.strike() as i32);
+    setpenattr_int(state, VTERM_ATTR_FONT, state.pen.font() as i32);
+    setpenattr_bool(state, VTERM_ATTR_SMALL, state.pen.small() as i32);
+    setpenattr_int(state, VTERM_ATTR_BASELINE, state.pen.baseline() as i32);
+    setpenattr_bool(state, VTERM_ATTR_DIM, state.pen.dim() as i32);
+    setpenattr_bool(state, VTERM_ATTR_OVERLINE, state.pen.overline() as i32);
 
-        setpenattr_col(state, VTERM_ATTR_FOREGROUND, state.pen.fg);
-        setpenattr_col(state, VTERM_ATTR_BACKGROUND, state.pen.bg);
+    setpenattr_col(state, VTERM_ATTR_FOREGROUND, state.pen.fg);
+    setpenattr_col(state, VTERM_ATTR_BACKGROUND, state.pen.bg);
 
-        setpenattr_int(state, VTERM_ATTR_URI, state.pen.uri);
-    }
+    setpenattr_int(state, VTERM_ATTR_URI, state.pen.uri);
 }
 
 pub fn vterm_state_set_default_colors(

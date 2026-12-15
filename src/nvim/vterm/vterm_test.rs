@@ -1131,6 +1131,10 @@ mod tests {
         );
     }
 
+    fn expect_nothing() {
+        assert_eq!(String::from_utf8_lossy(&take_test_output()), "");
+    }
+
     fn expect_output(expected_preformat: &[u8]) {
         let actual = take_test_output();
         let mut exp = String::from("output ");
@@ -2822,8 +2826,9 @@ mod tests {
         push(b"\x1b[22;4m", vt);
         pen("bold", 0, state);
         pen("underline", 1, state);
+        // DECRC keeps the cursor's visibility, blink and shape, which DECSC doesn't save (#558).
         push(b"\x1b[?1048l", vt);
-        expect(b"settermprop 1 true\nsettermprop 2 true\nsettermprop 7 1");
+        expect_nothing();
         cursor(1, 1, state);
         pen("bold", 1, state);
         pen("underline", 0, state);
@@ -2832,19 +2837,84 @@ mod tests {
         push(b"\x1b[5;5H", vt);
         cursor(4, 4, state);
         push(b"\x1b8", vt);
-        expect(b"settermprop 1 true\nsettermprop 2 true\nsettermprop 7 1");
+        expect_nothing();
         cursor(1, 1, state);
         push(b"\x1b[2;10H\x1b[?1048h\x1b[6;10H\x1b[?1048h", vt);
         push(b"\x1b[H", vt);
         cursor(0, 0, state);
         push(b"\x1b[?1048l", vt);
-        expect(b"settermprop 1 true\nsettermprop 2 true\nsettermprop 7 1");
+        expect_nothing();
         cursor(5, 9, state);
         push(b"\x1b[H", vt);
         cursor(0, 0, state);
         push(b"\x1b[?1048l", vt);
-        expect(b"settermprop 1 true\nsettermprop 2 true\nsettermprop 7 1");
+        expect_nothing();
         cursor(5, 9, state);
+        vterm_free(vt);
+    }
+
+    #[test]
+    fn spec_22state_save_per_screen() {
+        // Each screen has its own saved cursor, as in xterm and libghostty-vt (#557).
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let state = wantstate(vt, StateOpts::default());
+        // Nothing saved: DECRC goes home with the default pen.
+        push(b"\x1b[?1047h\x1b[3;3H\x1b[1m\x1b8", vt);
+        cursor(0, 0, state);
+        pen("bold", 0, state);
+        push(b"\x1b[?1047l", vt);
+        // A DECSC on the alternate screen keeps the position that 1049 saved.
+        push(b"\x1b[3;3H\x1b[?1049h\x1b[5;5H\x1b7\x1b[?1049l", vt);
+        cursor(2, 2, state);
+        push(b"\x1b[H\x1b8", vt);
+        cursor(2, 2, state);
+        // DECRC restores the active screen's DECSC.
+        push(b"\x1b[3;3H\x1b7\x1b[?1047h\x1b[5;5H\x1b7\x1b[H\x1b8", vt);
+        cursor(4, 4, state);
+        push(b"\x1b[?1047l\x1b[H\x1b8", vt);
+        cursor(2, 2, state);
+        // 1049 saves on the alternate screen if that is active.
+        push(b"\x1b[?1047h\x1b[4;4H\x1b[?1049h\x1b[H\x1b8", vt);
+        cursor(3, 3, state);
+        push(b"\x1b[?1049l", vt);
+        cursor(2, 2, state);
+        vterm_free(vt);
+    }
+
+    #[test]
+    fn spec_22state_save_contents() {
+        // DECSC saves what VT510 lists: the position, SGR, the character sets and single shift,
+        // the wrap flag, origin mode and DECSCA (#558).
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let state = wantstate(
+            vt,
+            StateOpts {
+                g: true,
+                p: true,
+                ..StateOpts::default()
+            },
+        );
+        let _ = take_test_output();
+        push(b"\x1b[5;10r\x1b[?6h\x1b7\x1b[?6l\x1b8\x1b[H", vt);
+        cursor(4, 0, state);
+        push(b"\x1b[?6l\x1b[r", vt);
+        push(b"\x1b[H\x1b(0\x1b7\x1b(B\x1b8q\x1b(B", vt);
+        expect(b"putglyph 2500 1 0,0");
+        push(b"\x1b[H\x1b*0\x1bN\x1b7q\x1b8q", vt);
+        expect(b"putglyph 2500 1 0,0\nputglyph 2500 1 0,0");
+        push(b"\x1b[1;80HA\x1b7\x1b[H\x1b8B", vt);
+        expect(b"putglyph 41 1 0,79\nputglyph 42 1 1,0");
+        push(b"\x1b[H\x1b[1\"q\x1b7\x1b[0\"q\x1b8Z\x1b[0\"q", vt);
+        expect(b"putglyph 5a 1 0,0 prot");
+        // The cursor's visibility, blink and shape are not saved.
+        push(b"\x1b[?25l\x1b[4 q\x1b7\x1b[?25h\x1b[2 q", vt);
+        let _ = take_test_output();
+        push(b"\x1b8", vt);
+        expect_nothing();
         vterm_free(vt);
     }
 

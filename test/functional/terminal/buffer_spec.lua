@@ -2019,6 +2019,83 @@ describe('terminal input', function()
   end)
 end)
 
+describe('terminal saved cursor', function()
+  local chan --- @type integer
+
+  local function open_term()
+    clear()
+    chan = exec_lua(function()
+      _G.input_data = ''
+      return vim.api.nvim_open_term(0, {
+        on_input = function(_, _, _, data)
+          _G.input_data = _G.input_data .. data
+        end,
+      })
+    end)
+  end
+
+  local function take_input()
+    return exec_lua(function()
+      local data = _G.input_data
+      _G.input_data = ''
+      return data
+    end)
+  end
+
+  local function send(data)
+    api.nvim_chan_send(chan, data)
+    poke_eventloop()
+  end
+
+  --- Sends each sequence to a new terminal and waits until its first lines are as expected.
+  local function expect_lines(cases)
+    for _, case in ipairs(cases) do
+      open_term()
+      send(case[1])
+      retry(nil, nil, function()
+        eq(case[2], api.nvim_buf_get_lines(0, 0, #case[2], false), vim.inspect(case[1]))
+      end)
+    end
+  end
+
+  -- As in xterm and libghostty-vt, DECSC and DECRC use the active screen's saved cursor, and 1049
+  -- saves on the screen that is active before it switches.
+  it('keeps a saved cursor for each screen #557', function()
+    expect_lines({
+      { '\027[3;3H\027[?1049h\027[5;5H\0277\027[?1049lX', { '', '', '  X' } },
+      { '\027[3;3H\027[?1049h\027[5;5H\0277\027[?1049l\0278X', { '', '', '  X' } },
+      { '\027[3;3H\0277\027[?1047h\027[5;5H\0277\027[?1047l\0278X', { '', '', '  X' } },
+      { '\027[3;3H\0277\027[?1047h\027[4;4H\027[?1049h\027[?1049lX', { '', '', '  X' } },
+    })
+  end)
+
+  -- DECSC saves what VT510 lists: the position, SGR, the character sets and single shift, the
+  -- wrap flag, origin mode and DECSCA. It doesn't save the cursor's visibility, blink or shape.
+  it('saves what VT510 lists #558', function()
+    expect_lines({
+      { '\027[5;10r\027[?6h\0277\027[?6l\0278\027[HX', { '', '', '', '', 'X' } },
+      { '\027(0\0277\027(B\0278q', { '─' } },
+      { '\027*0\027N\0277q\0278q', { '─' } },
+      { '\027[1;80HA\0277\027[1;1H\0278B', { (' '):rep(79) .. 'A', 'B' } },
+      { '\027[1"q\0277\027[0"q\0278Z\027[?2K', { 'Z' } },
+    })
+    for _, case in ipairs({
+      { '\027[?6h\0277\027[?6l\0278', '\027[?6$p', '\027[?6;1$y' },
+      { '\027[?25l\0277\027[?25h\0278', '\027[?25$p', '\027[?25;1$y' },
+      -- Nothing saved.
+      { '\0278', '\027[?25$p', '\027[?25;1$y' },
+      { '\027[?12h\0277\027[?12l\0278', '\027[?12$p', '\027[?12;2$y' },
+      { '\027[4 q\0277\027[2 q\0278', '\027P$q q\027\\', '\027P1$r2 q\027\\' },
+    }) do
+      open_term()
+      send(case[1])
+      take_input()
+      send(case[2])
+      eq(case[3], take_input(), vim.inspect(case[1]))
+    end
+  end)
+end)
+
 describe('terminal mouse input', function()
   local screen --- @type test.functional.ui.screen
   local chan --- @type integer

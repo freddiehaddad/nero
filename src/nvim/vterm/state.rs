@@ -10,7 +10,7 @@ use crate::vterm::encoding::{VTermEncodingType, vterm_lookup_encoding};
 use crate::vterm::key_encode;
 use crate::vterm::keyboard::{
     BUFIDX_ALTSCREEN, BUFIDX_PRIMARY, C1_CSI, KittyFlagsSetMode, VTermKeyEncodingStack,
-    VTermStateFull, VTermStateSelection,
+    VTermStateFull, VTermStateSaved, VTermStateSelection,
 };
 use crate::vterm::mouse::{CSI_ARGS_MAX, VTerm, VTermPos};
 use crate::vterm::mouse_encode::{Format as MouseFormat, Tracking as MouseTracking};
@@ -20,7 +20,7 @@ use crate::vterm::parser::{
 use crate::vterm::pen::{
     CSI_ARG_FLAG_MORE_U32, CSI_ARG_MASK_U32, VTERM_ATTR_URI, VTERM_VALUETYPE_INT, VTermProp,
     VTermRect, VTermStateCallbacks, VTermValue, vterm_state_getpen, vterm_state_newpen,
-    vterm_state_resetpen, vterm_state_savepen, vterm_state_set_penattr, vterm_state_setpen,
+    vterm_state_resetpen, vterm_state_restorepen, vterm_state_set_penattr, vterm_state_setpen,
 };
 use crate::vterm::screen::{
     VTERM_PROP_ALTSCREEN, VTERM_PROP_REVERSE, VTermGlyphInfo, VTermLineInfo, VTermStateFields,
@@ -797,19 +797,44 @@ pub fn vterm_state_set_default_cursor(state: &mut VTermStateFull, shape: i32, bl
     }
 }
 
+/// DECSC (`save != 0`) and DECRC on the active screen. Like xterm and libghostty-vt, each screen
+/// has its own saved cursor (#557), which holds the items that VT510 lists (#558).
 fn savecursor(state: &mut VTermStateFull, save: i32) {
+    let idx = state.bufidx();
     if save != 0 {
-        state.saved.pos = state.pos;
-        let cv = u32::from((state.mode & MODE_CURSOR_VISIBLE) != 0);
-        let cb = u32::from((state.mode & MODE_CURSOR_BLINK) != 0);
-        let cs = get_cursor_shape(state.mode);
-        state.saved.mode = (cv & 0x01) | ((cb & 0x01) << 1) | ((cs & 0x03) << 2);
-
-        vterm_state_savepen(state, 1);
+        state.saved[idx] = Some(VTermStateSaved {
+            pos: state.pos,
+            pen: state.pen,
+            protected_cell: state.protected_cell,
+            at_phantom: state.at_phantom,
+            origin: (state.mode & MODE_ORIGIN) != 0,
+            encoding: state.encoding,
+            gl_set: state.gl_set,
+            gr_set: state.gr_set,
+            gsingle_set: state.gsingle_set,
+        });
     } else {
         let oldpos = state.pos;
 
-        state.pos = state.saved.pos;
+        if let Some(saved) = state.saved[idx] {
+            vterm_state_restorepen(state, saved.pen);
+            state.protected_cell = saved.protected_cell;
+            set_mode_bit(&mut state.mode, MODE_ORIGIN, saved.origin);
+            state.encoding = saved.encoding;
+            state.gl_set = saved.gl_set;
+            state.gr_set = saved.gr_set;
+            state.gsingle_set = saved.gsingle_set;
+            state.pos = saved.pos;
+            state.at_phantom = saved.at_phantom;
+        } else {
+            vterm_state_resetpen(state);
+            state.protected_cell = 0;
+            set_mode_bit(&mut state.mode, MODE_ORIGIN, false);
+            reset_charsets(state);
+            state.pos = VTermPos { row: 0, col: 0 };
+            state.at_phantom = 0;
+        }
+
         if state.pos.row > state.rows - 1 {
             state.pos.row = state.rows - 1;
         }
@@ -817,18 +842,27 @@ fn savecursor(state: &mut VTermStateFull, save: i32) {
             state.pos.col = state.cols - 1;
         }
 
-        let cv = (state.saved.mode & 0x01) as i32;
-        let cb = ((state.saved.mode >> 1) & 0x01) as i32;
-        let cs = ((state.saved.mode >> 2) & 0x03) as i32;
-
-        let _ = settermprop_bool(state, VTERM_PROP_CURSORVISIBLE, cv);
-        let _ = settermprop_bool(state, VTERM_PROP_CURSORBLINK, cb);
-        let _ = settermprop_int(state, VTERM_PROP_CURSORSHAPE, cs);
-
-        vterm_state_savepen(state, 0);
-
-        updatecursor(state, &oldpos, 1);
+        // The restored wrap flag stands, so the cursor move doesn't cancel it.
+        updatecursor(state, &oldpos, 0);
     }
+}
+
+/// Designates the default character set into G0 to G3, with G0 in GL and G1 in GR.
+fn reset_charsets(state: &mut VTermStateFull) {
+    let default_enc = if (state.vt_mode() & VT_MODE_UTF8) != 0 {
+        vterm_lookup_encoding(VTermEncodingType::EncUtf8, b'u')
+    } else {
+        vterm_lookup_encoding(VTermEncodingType::EncSingle94, b'B')
+    }
+    .unwrap();
+
+    for enc_inst in &mut state.encoding {
+        enc_inst.init(default_enc);
+    }
+
+    state.gl_set = 0;
+    state.gr_set = 1;
+    state.gsingle_set = 0;
 }
 
 fn on_escape(bytes: &[u8], state: Option<&mut VTermStateFull>) -> i32 {
@@ -1067,8 +1101,15 @@ fn set_dec_mode(state: &mut VTermStateFull, num: i32, val: i32) {
             savecursor(state, val);
         }
         1049 => {
-            let _ = settermprop_bool(state, VTERM_PROP_ALTSCREEN, val);
-            savecursor(state, val);
+            // Save on the screen that is active before switching, and restore after switching back
+            // to the primary screen (#557).
+            if val != 0 {
+                savecursor(state, 1);
+                let _ = settermprop_bool(state, VTERM_PROP_ALTSCREEN, 1);
+            } else {
+                let _ = settermprop_bool(state, VTERM_PROP_ALTSCREEN, 0);
+                savecursor(state, 0);
+            }
         }
         2004 => {
             set_mode_bit(&mut state.mode, MODE_BRACKETPASTE, val != 0);
@@ -2503,20 +2544,7 @@ pub fn vterm_state_reset(state: &mut VTermStateFull, hard: i32) {
 
     vterm_state_resetpen(state);
 
-    let default_enc = if (state.vt_mode() & VT_MODE_UTF8) != 0 {
-        vterm_lookup_encoding(VTermEncodingType::EncUtf8, b'u')
-    } else {
-        vterm_lookup_encoding(VTermEncodingType::EncSingle94, b'B')
-    }
-    .unwrap();
-
-    for enc_inst in &mut state.encoding {
-        enc_inst.init(default_enc);
-    }
-
-    state.gl_set = 0;
-    state.gr_set = 1;
-    state.gsingle_set = 0;
+    reset_charsets(state);
 
     state.protected_cell = 0;
 

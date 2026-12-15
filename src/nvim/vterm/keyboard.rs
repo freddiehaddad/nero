@@ -29,11 +29,19 @@ pub struct VTermPen {
     pub flags: u32,
 }
 
-#[derive(Clone, Copy, Default)]
+/// What DECSC saves for one screen: the items that VT510 and xterm list, as libghostty-vt's
+/// `SavedCursor`. The cursor's visibility, blink and shape are not saved (#558).
+#[derive(Clone, Copy)]
 pub struct VTermStateSaved {
     pub pos: VTermPos,
     pub pen: VTermPen,
-    pub mode: u32,
+    pub protected_cell: u32,
+    pub at_phantom: i32,
+    pub origin: bool,
+    pub encoding: [VTermEncodingInstance; 4],
+    pub gl_set: i32,
+    pub gr_set: i32,
+    pub gsingle_set: i32,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -142,7 +150,9 @@ pub struct VTermStateFull {
     /// Whether the cursor follows the defaults, i.e. the program has not selected another shape
     /// since the last reset or DECSCUSR 0.
     pub cursor_is_default: bool,
-    pub saved: VTermStateSaved,
+    /// The saved cursor of each screen, indexed by `bufidx()`: `None` until the program saves
+    /// one, when DECRC restores the defaults (#557).
+    pub saved: [Option<VTermStateSaved>; 2],
     pub tmp: VTermStateTmp,
     pub selection: VTermStateSelection,
     pub key_encoding_stacks: [VTermKeyEncodingStack; 2],
