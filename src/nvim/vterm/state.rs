@@ -8,10 +8,12 @@ use crate::regexp::GRAPHEME_STATE_INIT;
 use crate::terminal::TermId;
 use crate::vterm::encoding::{VTermEncodingType, vterm_lookup_encoding};
 use crate::vterm::keyboard::{
-    BUFIDX_ALTSCREEN, BUFIDX_PRIMARY, C1_CSI, VTermStateFull, VTermStateSelection,
+    BUFIDX_ALTSCREEN, BUFIDX_PRIMARY, C1_CSI, KittyFlagsSetMode, VTermKeyEncodingStack,
+    VTermStateFull, VTermStateSelection,
 };
 use crate::vterm::mouse::{
-    MOUSE_RXVT, MOUSE_SGR, MOUSE_UTF8, MOUSE_WANT_DRAG, MOUSE_WANT_MOVE, MOUSE_X10, VTerm, VTermPos,
+    CSI_ARGS_MAX, MOUSE_RXVT, MOUSE_SGR, MOUSE_UTF8, MOUSE_WANT_DRAG, MOUSE_WANT_MOVE, MOUSE_X10,
+    VTerm, VTermPos,
 };
 use crate::vterm::parser::{
     VTermParserCallbacks, VTermStringFragment, VTermTerminator, vterm_parser_set_callbacks,
@@ -35,11 +37,8 @@ const C1_DCS: u8 = 0x90;
 const VTERM_VERSION_MAJOR: i32 = 0;
 const VTERM_VERSION_MINOR: i32 = 3;
 
-const KEY_ENCODING_DISAMBIGUATE: i32 = 0x01;
-const KEY_ENCODING_REPORT_EVENTS: i32 = 0x02;
-const KEY_ENCODING_REPORT_ALTERNATE: i32 = 0x04;
-const KEY_ENCODING_REPORT_ALL_KEYS: i32 = 0x08;
-const KEY_ENCODING_REPORT_ASSOCIATED: i32 = 0x10;
+/// The largest Kitty keyboard flags value; libghostty-vt ignores a push or set of a larger one.
+const KITTY_FLAGS_MAX: u8 = 0x1f;
 
 const MOUSE_WANT_CLICK: i32 = 0x01;
 
@@ -102,6 +101,14 @@ const MODE_BRACKETPASTE: u32 = 1 << 13;
 const MODE_REPORT_FOCUS: u32 = 1 << 14;
 const MODE_THEME_UPDATES: u32 = 1 << 15;
 const MODE_SYNCHRONIZED_OUTPUT: u32 = 1 << 16;
+/// DECBKM (mode 67).
+const MODE_BACKARROW: u32 = 1 << 17;
+/// Mode 1035, which libghostty-vt sets by default.
+const MODE_IGNORE_KEYPAD_WITH_NUMLOCK: u32 = 1 << 18;
+/// Mode 1036, which libghostty-vt sets by default.
+const MODE_ALT_ESC_PREFIX: u32 = 1 << 19;
+/// Mode 1039.
+const MODE_ALT_SENDS_ESCAPE: u32 = 1 << 20;
 
 pub(crate) const VT_MODE_UTF8: u32 = 1 << 0;
 pub(crate) const VT_MODE_CTRL8BIT: u32 = 1 << 1;
@@ -348,7 +355,7 @@ fn vterm_state_new(vt: &mut VTerm) -> Box<VTermStateFull> {
         grapheme_state: 0,
         combine_width: 0,
         combine_pos: VTermPos { row: -1, col: 0 },
-        mode: 0,
+        mode: MODE_IGNORE_KEYPAD_WITH_NUMLOCK | MODE_ALT_ESC_PREFIX,
         encoding: Default::default(),
         encoding_utf8: Default::default(),
         gl_set: 0,
@@ -369,16 +376,8 @@ fn vterm_state_new(vt: &mut VTerm) -> Box<VTermStateFull> {
             callbacks: None,
             buffer: Vec::new(),
         },
-        key_encoding_stacks: [
-            crate::vterm::keyboard::VTermKeyEncodingStack {
-                items: [0; 16],
-                size: 1,
-            },
-            crate::vterm::keyboard::VTermKeyEncodingStack {
-                items: [0; 16],
-                size: 1,
-            },
-        ],
+        key_encoding_stacks: Default::default(),
+        modify_other_keys_2: false,
     });
 
     vterm_state_newpen(&mut state);
@@ -1028,6 +1027,13 @@ fn set_dec_mode(state: &mut VTermStateFull, num: i32, val: i32) {
         25 => {
             let _ = settermprop_bool(state, VTERM_PROP_CURSORVISIBLE, val);
         }
+        66 => {
+            // DECNKM, the mode DECKPAM and DECKPNM set and reset
+            set_mode_bit(&mut state.mode, MODE_KEYPAD, val != 0);
+        }
+        67 => {
+            set_mode_bit(&mut state.mode, MODE_BACKARROW, val != 0);
+        }
         69 => {
             set_mode_bit(&mut state.mode, MODE_LEFTRIGHTMARGIN, val != 0);
             if val != 0 {
@@ -1061,6 +1067,15 @@ fn set_dec_mode(state: &mut VTermStateFull, num: i32, val: i32) {
         1015 => {
             state.mouse_protocol = if val != 0 { MOUSE_RXVT } else { MOUSE_X10 };
         }
+        1035 => {
+            set_mode_bit(&mut state.mode, MODE_IGNORE_KEYPAD_WITH_NUMLOCK, val != 0);
+        }
+        1036 => {
+            set_mode_bit(&mut state.mode, MODE_ALT_ESC_PREFIX, val != 0);
+        }
+        1039 => {
+            set_mode_bit(&mut state.mode, MODE_ALT_SENDS_ESCAPE, val != 0);
+        }
         1047 => {
             let _ = settermprop_bool(state, VTERM_PROP_ALTSCREEN, val);
         }
@@ -1092,6 +1107,8 @@ fn request_dec_mode(state: &mut VTermStateFull, num: i32) {
         7 => (state.mode & MODE_AUTOWRAP) != 0,
         12 => (state.mode & MODE_CURSOR_BLINK) != 0,
         25 => (state.mode & MODE_CURSOR_VISIBLE) != 0,
+        66 => (state.mode & MODE_KEYPAD) != 0,
+        67 => (state.mode & MODE_BACKARROW) != 0,
         69 => (state.mode & MODE_LEFTRIGHTMARGIN) != 0,
         1000 => state.mouse_flags == MOUSE_WANT_CLICK,
         1002 => state.mouse_flags == (MOUSE_WANT_CLICK | MOUSE_WANT_DRAG),
@@ -1100,6 +1117,9 @@ fn request_dec_mode(state: &mut VTermStateFull, num: i32) {
         1005 => state.mouse_protocol == MOUSE_UTF8,
         1006 => state.mouse_protocol == MOUSE_SGR,
         1015 => state.mouse_protocol == MOUSE_RXVT,
+        1035 => (state.mode & MODE_IGNORE_KEYPAD_WITH_NUMLOCK) != 0,
+        1036 => (state.mode & MODE_ALT_ESC_PREFIX) != 0,
+        1039 => (state.mode & MODE_ALT_SENDS_ESCAPE) != 0,
         1047 => (state.mode & MODE_ALT_SCREEN) != 0,
         2004 => (state.mode & MODE_BRACKETPASTE) != 0,
         2026 => (state.mode & MODE_SYNCHRONIZED_OUTPUT) != 0,
@@ -1120,101 +1140,111 @@ fn request_version_string(state: &mut VTermStateFull) {
     vterm_push_output_str_bytes(state.vt(), C1_DCS, true, s.as_bytes());
 }
 
+/// CSI parameters as libghostty-vt's parser (`src/terminal/Parser.zig`) passes them to the
+/// handlers ported from it: a final parameter without digits is dropped, and other empty
+/// parameters are 0. The parser ignores a sequence with a colon separator unless it is SGR (`m`);
+/// `new()` returns `None` for it.
+struct GhosttyCsiParams {
+    values: [u16; CSI_ARGS_MAX],
+    len: usize,
+}
+
+impl GhosttyCsiParams {
+    fn new(args: &[i64], command: u8) -> Option<Self> {
+        if command != b'm' && args.iter().any(|&arg| csi_arg_has_more(arg)) {
+            return None;
+        }
+        let args = match args.split_last() {
+            Some((&last, rest)) if csi_arg_is_missing(last) => rest,
+            _ => args,
+        };
+        let mut values = [0; CSI_ARGS_MAX];
+        for (value, &arg) in values.iter_mut().zip(args) {
+            if !csi_arg_is_missing(arg) {
+                *value = u16::try_from(csi_arg(arg)).unwrap_or(u16::MAX);
+            }
+        }
+        Some(Self {
+            values,
+            len: args.len().min(CSI_ARGS_MAX),
+        })
+    }
+
+    fn as_slice(&self) -> &[u16] {
+        &self.values[..self.len]
+    }
+}
+
+/// The Kitty keyboard flags of the active screen.
+fn key_encoding_stack(state: &mut VTermStateFull) -> &mut VTermKeyEncodingStack {
+    let idx = state.bufidx();
+    &mut state.key_encoding_stacks[idx]
+}
+
 fn request_key_encoding_flags(state: &mut VTermStateFull) {
-    let screen = if (state.mode & MODE_ALT_SCREEN) != 0 {
-        BUFIDX_ALTSCREEN
-    } else {
-        BUFIDX_PRIMARY
-    };
-    let stack = &state.key_encoding_stacks[screen];
-    debug_assert!(stack.size > 0);
-    let flags = stack.items[(stack.size - 1) as usize];
-    let mut reply: i32 = 0;
-
-    if (flags & (KEY_ENCODING_DISAMBIGUATE as u8)) != 0 {
-        reply |= KEY_ENCODING_DISAMBIGUATE;
-    }
-    if (flags & (KEY_ENCODING_REPORT_EVENTS as u8)) != 0 {
-        reply |= KEY_ENCODING_REPORT_EVENTS;
-    }
-    if (flags & (KEY_ENCODING_REPORT_ALTERNATE as u8)) != 0 {
-        reply |= KEY_ENCODING_REPORT_ALTERNATE;
-    }
-    if (flags & (KEY_ENCODING_REPORT_ALL_KEYS as u8)) != 0 {
-        reply |= KEY_ENCODING_REPORT_ALL_KEYS;
-    }
-    if (flags & (KEY_ENCODING_REPORT_ASSOCIATED as u8)) != 0 {
-        reply |= KEY_ENCODING_REPORT_ASSOCIATED;
-    }
-
-    let s = format!("?{reply}u");
+    let flags = key_encoding_stack(state).current();
+    let s = format!("?{flags}u");
     vterm_push_output_ctrl_bytes(state.vt(), C1_CSI, s.as_bytes());
 }
 
-fn set_key_encoding_flags(state: &mut VTermStateFull, arg: i32, mode: i32) {
-    let set = mode != 3;
-    let reset_unset = mode == 1;
-    let _ = reset_unset;
+// The Kitty keyboard commands follow libghostty-vt's `csiDispatch()` (`src/terminal/stream.zig`).
 
-    let mut flags: u8 = 0;
-    if (arg & KEY_ENCODING_DISAMBIGUATE) != 0 && set {
-        flags |= KEY_ENCODING_DISAMBIGUATE as u8;
-    }
-    if (arg & KEY_ENCODING_REPORT_EVENTS) != 0 && set {
-        flags |= KEY_ENCODING_REPORT_EVENTS as u8;
-    }
-    if (arg & KEY_ENCODING_REPORT_ALTERNATE) != 0 && set {
-        flags |= KEY_ENCODING_REPORT_ALTERNATE as u8;
-    }
-    if (arg & KEY_ENCODING_REPORT_ALL_KEYS) != 0 && set {
-        flags |= KEY_ENCODING_REPORT_ALL_KEYS as u8;
-    }
-    if (arg & KEY_ENCODING_REPORT_ASSOCIATED) != 0 && set {
-        flags |= KEY_ENCODING_REPORT_ASSOCIATED as u8;
-    }
-
-    let screen = if (state.mode & MODE_ALT_SCREEN) != 0 {
-        BUFIDX_ALTSCREEN
-    } else {
-        BUFIDX_PRIMARY
+/// `CSI > flags u`.
+fn push_key_encoding_flags(state: &mut VTermStateFull, params: &[u16]) {
+    let flags = match params {
+        [flags] => *flags,
+        _ => 0,
     };
-    let stack = &mut state.key_encoding_stacks[screen];
-    debug_assert!(stack.size > 0);
-    stack.items[(stack.size - 1) as usize] = flags;
+    if let Ok(flags) = u8::try_from(flags)
+        && flags <= KITTY_FLAGS_MAX
+    {
+        key_encoding_stack(state).push(flags);
+    }
 }
 
-fn push_key_encoding_flags(state: &mut VTermStateFull, arg: i32) {
-    let screen = if (state.mode & MODE_ALT_SCREEN) != 0 {
-        BUFIDX_ALTSCREEN
-    } else {
-        BUFIDX_PRIMARY
+/// `CSI < n u`.
+fn pop_key_encoding_flags(state: &mut VTermStateFull, params: &[u16]) {
+    let n = match params {
+        [n] => *n,
+        _ => 1,
     };
-    let stack = &mut state.key_encoding_stacks[screen];
-    debug_assert!((stack.size as usize) <= stack.items.len());
-
-    if (stack.size as usize) == stack.items.len() {
-        for i in 0..(stack.items.len() - 1) {
-            stack.items[i] = stack.items[i + 1];
-        }
-    } else {
-        stack.size += 1;
-    }
-
-    set_key_encoding_flags(state, arg, 1);
+    key_encoding_stack(state).pop(usize::from(n));
 }
 
-fn pop_key_encoding_flags(state: &mut VTermStateFull, arg: i32) {
-    let screen = if (state.mode & MODE_ALT_SCREEN) != 0 {
-        BUFIDX_ALTSCREEN
-    } else {
-        BUFIDX_PRIMARY
+/// `CSI = flags ; mode u`.
+fn set_key_encoding_flags(state: &mut VTermStateFull, params: &[u16]) {
+    let flags = params.first().copied().unwrap_or(0);
+    let mode = match params.get(1).copied().unwrap_or(1) {
+        1 => KittyFlagsSetMode::Set,
+        2 => KittyFlagsSetMode::Or,
+        3 => KittyFlagsSetMode::Not,
+        _ => return,
     };
-    let stack = &mut state.key_encoding_stacks[screen];
-    if arg >= i32::from(stack.size) {
-        stack.size = 1;
-        stack.items[0] = 0;
-    } else if arg > 0 {
-        stack.size -= arg as u8;
+    if let Ok(flags) = u8::try_from(flags)
+        && flags <= KITTY_FLAGS_MAX
+    {
+        key_encoding_stack(state).set(mode, flags);
+    }
+}
+
+/// XTMODKEYS (`CSI > Pp ; Pv m`), as libghostty-vt: of the key modifier options, only
+/// modifyOtherKeys state 2 changes the key encoding, and every other accepted option selects the
+/// default encoding. An unknown resource or more than two parameters ignore the sequence.
+fn set_modify_key_format(state: &mut VTermStateFull, params: &[u16]) {
+    state.modify_other_keys_2 = match params {
+        [] | [0..=2] | [0..=2, _] | [4] => false,
+        [4, value] => *value == 2,
+        _ => return,
+    };
+}
+
+/// The modifyOtherKeys report of XTQMODKEYS (`CSI ? 4 m`) and DECRQSS (`> 4 m`), as
+/// libghostty-vt's `modifyOtherKeysReport()`.
+fn modify_other_keys_report(state: &VTermStateFull) -> &'static [u8] {
+    if state.modify_other_keys_2 {
+        b">4;2m"
+    } else {
+        b">4;1m"
     }
 }
 
@@ -1275,7 +1305,9 @@ fn on_csi(
     const CMD_DECSET: i32 = leader(b'?' as i32, 0x68);
     const CMD_DECRST: i32 = leader(b'?' as i32, 0x6c);
     const CMD_DECSGR: i32 = leader(b'?' as i32, 0x6d);
+    const CMD_XTMODKEYS: i32 = leader(b'>' as i32, 0x6d);
     const CMD_DECDSR: i32 = leader(b'?' as i32, 0x6e);
+    const CMD_XTMODKEYS_DISABLE: i32 = leader(b'>' as i32, 0x6e);
     const CMD_DECSTR: i32 = intermed(b'!' as i32, 0x70);
     const CMD_DECRQM: i32 = leader(b'?' as i32, intermed(b'$' as i32, 0x70));
     const CMD_XTVERSION: i32 = leader(b'>' as i32, 0x71);
@@ -1695,14 +1727,31 @@ fn on_csi(
             vterm_state_setpen(state, args);
         }
         CMD_DECSGR => {
-            // DECSGR
-            for &arg in args {
-                match csi_arg(arg) {
-                    4 => vterm_state_setpen(state, &[73]),
-                    5 => vterm_state_setpen(state, &[74]),
-                    24 => vterm_state_setpen(state, &[75]),
-                    _ => {}
+            if GhosttyCsiParams::new(args, command).is_some_and(|params| params.as_slice() == [4]) {
+                // XTQMODKEYS, as libghostty-vt
+                let report = modify_other_keys_report(state);
+                vterm_push_output_ctrl_bytes(state.vt(), C1_CSI, report);
+            } else {
+                // DECSGR
+                for &arg in args {
+                    match csi_arg(arg) {
+                        4 => vterm_state_setpen(state, &[73]),
+                        5 => vterm_state_setpen(state, &[74]),
+                        24 => vterm_state_setpen(state, &[75]),
+                        _ => {}
+                    }
                 }
+            }
+        }
+        CMD_XTMODKEYS => {
+            if let Some(params) = GhosttyCsiParams::new(args, command) {
+                set_modify_key_format(state, params.as_slice());
+            }
+        }
+        CMD_XTMODKEYS_DISABLE => {
+            // libghostty-vt resets modifyOtherKeys whatever the parameters.
+            if GhosttyCsiParams::new(args, command).is_some() {
+                state.modify_other_keys_2 = false;
             }
         }
         0x6e | CMD_DECDSR => {
@@ -1828,21 +1877,24 @@ fn on_csi(
             }
         }
         CMD_KITTY_QUERY => {
-            request_key_encoding_flags(state);
+            if GhosttyCsiParams::new(args, command).is_some() {
+                request_key_encoding_flags(state);
+            }
         }
         CMD_KITTY_PUSH => {
-            push_key_encoding_flags(state, csi_arg_or(first_arg, 0));
+            if let Some(params) = GhosttyCsiParams::new(args, command) {
+                push_key_encoding_flags(state, params.as_slice());
+            }
         }
         CMD_KITTY_POP => {
-            pop_key_encoding_flags(state, csi_arg_or(first_arg, 1));
+            if let Some(params) = GhosttyCsiParams::new(args, command) {
+                pop_key_encoding_flags(state, params.as_slice());
+            }
         }
         CMD_KITTY_SET => {
-            let val = if argcount < 2 || csi_arg_is_missing(args[1]) {
-                1
-            } else {
-                csi_arg(args[1])
-            };
-            set_key_encoding_flags(state, csi_arg_or(first_arg, 0), val);
+            if let Some(params) = GhosttyCsiParams::new(args, command) {
+                set_key_encoding_flags(state, params.as_slice());
+            }
         }
         CMD_DECIC => {
             // DECIC
@@ -2155,6 +2207,7 @@ fn on_osc(command: i32, frag: VTermStringFragment, state: Option<&mut VTermState
 }
 
 fn request_status_string(state: &mut VTermStateFull, frag: VTermStringFragment) {
+    // The first three bytes of the request, then whether more followed.
     let mut tmp = if frag.initial() {
         [0u8; 4]
     } else {
@@ -2162,14 +2215,19 @@ fn request_status_string(state: &mut VTermStateFull, frag: VTermStringFragment) 
     };
 
     let mut i = tmp.iter().take(3).position(|&b| b == 0).unwrap_or(3);
+    let mut overflow = tmp[3] != 0;
     for &b in frag.as_bytes() {
         if i >= 3 {
+            overflow = true;
             break;
         }
         tmp[i] = b;
         i += 1;
     }
-    tmp[i] = 0;
+    if i < 3 {
+        tmp[i] = 0;
+    }
+    tmp[3] = u8::from(overflow);
     state.tmp.words[0] = u32::from_le_bytes(tmp);
 
     if !frag.final_() {
@@ -2182,6 +2240,7 @@ fn request_status_string(state: &mut VTermStateFull, frag: VTermStringFragment) 
     const KEY_S: u32 = b's' as u32;
     const KEY_SP_Q: u32 = (b' ' as u32) | ((b'q' as u32) << 8);
     const KEY_QT_Q: u32 = (b'"' as u32) | ((b'q' as u32) << 8);
+    const KEY_GT_4_M: u32 = (b'>' as u32) | ((b'4' as u32) << 8) | ((b'm' as u32) << 16);
 
     match key {
         KEY_M => {
@@ -2240,6 +2299,12 @@ fn request_status_string(state: &mut VTermStateFull, frag: VTermStringFragment) 
             let reply: i32 = if state.protected_cell != 0 { 1 } else { 2 };
             let s = format!("1$r{reply}\"q");
             vterm_push_output_str_bytes(state.vt(), C1_DCS, true, s.as_bytes());
+        }
+        KEY_GT_4_M if !overflow => {
+            // Query modifyOtherKeys, as libghostty-vt
+            let mut s = b"1$r".to_vec();
+            s.extend_from_slice(modify_other_keys_report(state));
+            vterm_push_output_str_bytes(state.vt(), C1_DCS, true, &s);
         }
         _ => {
             vterm_push_output_str_bytes(state.vt(), C1_DCS, true, b"0$r");
@@ -2419,6 +2484,17 @@ pub fn vterm_state_reset(state: &mut VTermStateFull, hard: i32) {
     set_mode_bit(&mut state.mode, MODE_LEFTRIGHTMARGIN, false);
     set_mode_bit(&mut state.mode, MODE_BRACKETPASTE, false);
     set_mode_bit(&mut state.mode, MODE_REPORT_FOCUS, false);
+
+    // libghostty-vt's soft reset (DECSTR) keeps these keyboard settings; its full reset (RIS)
+    // restores their defaults.
+    if hard != 0 {
+        set_mode_bit(&mut state.mode, MODE_BACKARROW, false);
+        set_mode_bit(&mut state.mode, MODE_IGNORE_KEYPAD_WITH_NUMLOCK, true);
+        set_mode_bit(&mut state.mode, MODE_ALT_ESC_PREFIX, true);
+        set_mode_bit(&mut state.mode, MODE_ALT_SENDS_ESCAPE, false);
+        state.key_encoding_stacks = Default::default();
+    }
+    state.modify_other_keys_2 = false;
 
     state.mouse_flags = 0;
 

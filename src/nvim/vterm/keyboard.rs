@@ -66,10 +66,57 @@ pub struct VTermStateSelection {
     pub buffer: Vec<u8>,
 }
 
-#[derive(Clone, Copy, Default)]
+/// How `CSI = flags ; mode u` combines its flags with the current Kitty keyboard flags.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum KittyFlagsSetMode {
+    Set,
+    Or,
+    Not,
+}
+
+/// The Kitty keyboard flags of one screen, as libghostty-vt's `FlagStack`
+/// (`src/terminal/kitty/key.zig`): a ring of eight entries. A push past the eighth entry evicts
+/// the oldest, and a pop past the bottom wraps around to the top.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub struct VTermKeyEncodingStack {
-    pub items: [u8; 16],
-    pub size: u8,
+    flags: [u8; Self::LEN],
+    idx: u8,
+}
+
+impl VTermKeyEncodingStack {
+    const LEN: usize = 8;
+
+    /// The flags in effect.
+    #[inline]
+    pub(crate) fn current(&self) -> u8 {
+        self.flags[usize::from(self.idx)]
+    }
+
+    pub(crate) fn set(&mut self, mode: KittyFlagsSetMode, flags: u8) {
+        let cur = &mut self.flags[usize::from(self.idx)];
+        *cur = match mode {
+            KittyFlagsSetMode::Set => flags,
+            KittyFlagsSetMode::Or => *cur | flags,
+            KittyFlagsSetMode::Not => *cur & !flags,
+        };
+    }
+
+    pub(crate) fn push(&mut self, flags: u8) {
+        self.idx = (self.idx + 1) % Self::LEN as u8;
+        self.flags[usize::from(self.idx)] = flags;
+    }
+
+    /// Pops `n` entries; popping all eight or more clears the stack.
+    pub(crate) fn pop(&mut self, n: usize) {
+        if n >= Self::LEN {
+            *self = Self::default();
+            return;
+        }
+        for _ in 0..n {
+            self.flags[usize::from(self.idx)] = 0;
+            self.idx = (self.idx + Self::LEN as u8 - 1) % Self::LEN as u8;
+        }
+    }
 }
 
 pub struct VTermStateFull {
@@ -121,6 +168,9 @@ pub struct VTermStateFull {
     pub tmp: VTermStateTmp,
     pub selection: VTermStateSelection,
     pub key_encoding_stacks: [VTermKeyEncodingStack; 2],
+    /// Whether modifyOtherKeys is in state 2 (`CSI > 4 ; 2 m`), as libghostty-vt's
+    /// `modify_other_keys_2` flag.
+    pub modify_other_keys_2: bool,
 }
 
 impl VTermOut for VTermStateFull {
@@ -548,14 +598,7 @@ const KEYCODES_KP_CSIU: [KeycodeEntry; 18] = [
 
 #[inline]
 fn vterm_state_get_key_encoding_disambiguate(state: &VTermStateFull) -> bool {
-    let screen = if (state.mode & MODE_ALT_SCREEN_BIT) != 0 {
-        BUFIDX_ALTSCREEN
-    } else {
-        BUFIDX_PRIMARY
-    };
-    let stack = &state.key_encoding_stacks[screen];
-    debug_assert!(stack.size > 0);
-    (stack.items[(stack.size - 1) as usize] & 0x01) != 0
+    (state.key_encoding_stacks[state.bufidx()].current() & 0x01) != 0
 }
 
 pub fn vterm_keyboard_unichar(vt: &mut VTerm, mut c: u32, mut mod_: VTermModifier) {

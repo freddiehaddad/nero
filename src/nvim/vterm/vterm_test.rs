@@ -3241,6 +3241,162 @@ mod tests {
         vterm_free(vt);
     }
 
+    /// Formats the bytes of `push` replies as `expect_output()` compares them.
+    fn output_line(bytes: &[u8]) -> String {
+        let hex: Vec<String> = bytes.iter().map(|b| format!("{b:x}")).collect();
+        format!("output {}\n", hex.join(","))
+    }
+
+    /// The keyboard state of libghostty-vt 1.1.0, as upstream nightly
+    /// v0.14.0-dev-26+gf6ee388dae reported it through `nvim_open_term()`: after each setup,
+    /// DECRQM of modes 1, 66, 67, 1035, 1036 and 1039, the modifyOtherKeys state from
+    /// XTQMODKEYS (`CSI ? 4 m`) and DECRQSS (`> 4 m`), and the Kitty keyboard flags (`CSI ? u`).
+    #[test]
+    fn spec_25state_keyboard_modes() {
+        const MODES: [u16; 6] = [1, 66, 67, 1035, 1036, 1039];
+        /// (name, setup, DECRQM values of MODES, modifyOtherKeys, Kitty flags)
+        type ModesCase = (&'static str, &'static [u8], [u8; 6], u8, u8);
+        /// (name, setup, query pushed in parts, reply)
+        type QueryCase = (
+            &'static str,
+            &'static [u8],
+            &'static [&'static [u8]],
+            &'static [u8],
+        );
+
+        #[rustfmt::skip]
+        const CASES: &[ModesCase] = &[
+                ("default", b"", [2, 2, 2, 1, 1, 2], 1, 0),
+                ("DECKPAM", b"\x1b=", [2, 1, 2, 1, 1, 2], 1, 0),
+                ("DECKPAM then DECKPNM", b"\x1b=\x1b>", [2, 2, 2, 1, 1, 2], 1, 0),
+                ("66h", b"\x1b[?66h", [2, 1, 2, 1, 1, 2], 1, 0),
+                ("66h 66l", b"\x1b[?66h\x1b[?66l", [2, 2, 2, 1, 1, 2], 1, 0),
+                ("67h 1035l 1036l 1039h", b"\x1b[?67h\x1b[?1035l\x1b[?1036l\x1b[?1039h", [2, 2, 1, 2, 2, 1], 1, 0),
+                ("mok >4;2m", b"\x1b[>4;2m", [2, 2, 2, 1, 1, 2], 2, 0),
+                ("mok >4;1m", b"\x1b[>4;1m", [2, 2, 2, 1, 1, 2], 1, 0),
+                ("mok >4;2m >4m", b"\x1b[>4;2m\x1b[>4m", [2, 2, 2, 1, 1, 2], 1, 0),
+                ("mok >4;2m >m", b"\x1b[>4;2m\x1b[>m", [2, 2, 2, 1, 1, 2], 1, 0),
+                ("mok >4;2m >1m", b"\x1b[>4;2m\x1b[>1m", [2, 2, 2, 1, 1, 2], 1, 0),
+                ("mok >4;2m >0;2m", b"\x1b[>4;2m\x1b[>0;2m", [2, 2, 2, 1, 1, 2], 1, 0),
+                ("mok >4;2m >4;2;3m", b"\x1b[>4;2m\x1b[>4;2;3m", [2, 2, 2, 1, 1, 2], 2, 0),
+                ("mok >4;2m >5m", b"\x1b[>4;2m\x1b[>5m", [2, 2, 2, 1, 1, 2], 2, 0),
+                ("mok >4;2m >3m", b"\x1b[>4;2m\x1b[>3m", [2, 2, 2, 1, 1, 2], 2, 0),
+                ("mok >4;2m >n", b"\x1b[>4;2m\x1b[>n", [2, 2, 2, 1, 1, 2], 1, 0),
+                ("mok >4;2m >4n", b"\x1b[>4;2m\x1b[>4n", [2, 2, 2, 1, 1, 2], 1, 0),
+                ("mok >4;3m", b"\x1b[>4;3m", [2, 2, 2, 1, 1, 2], 1, 0),
+                ("mok >4:2m", b"\x1b[>4:2m", [2, 2, 2, 1, 1, 2], 2, 0),
+                ("mok >4;2m ?4;1m", b"\x1b[>4;2m\x1b[?4;1m", [2, 2, 2, 1, 1, 2], 2, 0),
+                ("kitty >1u", b"\x1b[>1u", [2, 2, 2, 1, 1, 2], 1, 1),
+                ("kitty >1u >2u <u", b"\x1b[>1u\x1b[>2u\x1b[<u", [2, 2, 2, 1, 1, 2], 1, 1),
+                ("kitty >1u =2;2u", b"\x1b[>1u\x1b[=2;2u", [2, 2, 2, 1, 1, 2], 1, 3),
+                ("kitty >3u =2;3u", b"\x1b[>3u\x1b[=2;3u", [2, 2, 2, 1, 1, 2], 1, 1),
+                ("kitty =5u", b"\x1b[=5u", [2, 2, 2, 1, 1, 2], 1, 5),
+                ("kitty =5;1u", b"\x1b[=5;1u", [2, 2, 2, 1, 1, 2], 1, 5),
+                ("kitty =5;4u", b"\x1b[=5;4u", [2, 2, 2, 1, 1, 2], 1, 0),
+                ("kitty =5u =;2u", b"\x1b[=5u\x1b[=;2u", [2, 2, 2, 1, 1, 2], 1, 5),
+                ("kitty >32u", b"\x1b[>32u", [2, 2, 2, 1, 1, 2], 1, 0),
+                ("kitty >31u", b"\x1b[>31u", [2, 2, 2, 1, 1, 2], 1, 31),
+                ("kitty >1u >u", b"\x1b[>1u\x1b[>u", [2, 2, 2, 1, 1, 2], 1, 0),
+                ("kitty >1u >1;2u", b"\x1b[>1u\x1b[>1;2u", [2, 2, 2, 1, 1, 2], 1, 0),
+                ("kitty >1:2u", b"\x1b[>1:2u", [2, 2, 2, 1, 1, 2], 1, 0),
+                ("kitty <u =1u >2u", b"\x1b[<u\x1b[=1u\x1b[>2u", [2, 2, 2, 1, 1, 2], 1, 2),
+                ("kitty <u =1u >2u <u", b"\x1b[<u\x1b[=1u\x1b[>2u\x1b[<u", [2, 2, 2, 1, 1, 2], 1, 1),
+                ("kitty push 1..9", b"\x1b[>1u\x1b[>2u\x1b[>3u\x1b[>4u\x1b[>5u\x1b[>6u\x1b[>7u\x1b[>8u\x1b[>9u", [2, 2, 2, 1, 1, 2], 1, 9),
+                ("kitty push 1..9 <u <u", b"\x1b[>1u\x1b[>2u\x1b[>3u\x1b[>4u\x1b[>5u\x1b[>6u\x1b[>7u\x1b[>8u\x1b[>9u\x1b[<u\x1b[<u", [2, 2, 2, 1, 1, 2], 1, 7),
+                ("kitty push 1..9 <8u", b"\x1b[>1u\x1b[>2u\x1b[>3u\x1b[>4u\x1b[>5u\x1b[>6u\x1b[>7u\x1b[>8u\x1b[>9u\x1b[<8u", [2, 2, 2, 1, 1, 2], 1, 0),
+                ("kitty >1u >2u <7u", b"\x1b[>1u\x1b[>2u\x1b[<7u", [2, 2, 2, 1, 1, 2], 1, 0),
+                ("kitty >1u >2u <2u", b"\x1b[>1u\x1b[>2u\x1b[<2u", [2, 2, 2, 1, 1, 2], 1, 0),
+                ("kitty >1u <0u", b"\x1b[>1u\x1b[<0u", [2, 2, 2, 1, 1, 2], 1, 1),
+                ("kitty >1u <1;2u", b"\x1b[>1u\x1b[>2u\x1b[<1;2u", [2, 2, 2, 1, 1, 2], 1, 1),
+                ("kitty >1u ?1049h", b"\x1b[>1u\x1b[?1049h", [2, 2, 2, 1, 1, 2], 1, 0),
+                ("kitty >1u ?1049h >2u", b"\x1b[>1u\x1b[?1049h\x1b[>2u", [2, 2, 2, 1, 1, 2], 1, 2),
+                ("kitty >1u ?1049h >2u ?1049l", b"\x1b[>1u\x1b[?1049h\x1b[>2u\x1b[?1049l", [2, 2, 2, 1, 1, 2], 1, 1),
+                ("kitty >1u ?1049h >2u ?1049l ?1049h", b"\x1b[>1u\x1b[?1049h\x1b[>2u\x1b[?1049l\x1b[?1049h", [2, 2, 2, 1, 1, 2], 1, 2),
+                ("kitty >1u ?1047h", b"\x1b[>1u\x1b[?1047h", [2, 2, 2, 1, 1, 2], 1, 0),
+                ("kitty ?1u query", b"\x1b[>1u", [2, 2, 2, 1, 1, 2], 1, 1),
+                ("RIS", b"\x1b[?1h\x1b=\x1b[?67h\x1b[?1035l\x1b[?1036l\x1b[?1039h\x1b[>4;2m\x1b[?1049h\x1b[>3u\x1b[?1049l\x1b[>5u\x1bc", [2, 2, 2, 1, 1, 2], 1, 0),
+                ("RIS then alt", b"\x1b[?1h\x1b=\x1b[?67h\x1b[?1035l\x1b[?1036l\x1b[?1039h\x1b[>4;2m\x1b[?1049h\x1b[>3u\x1b[?1049l\x1b[>5u\x1bc\x1b[?1049h", [2, 2, 2, 1, 1, 2], 1, 0),
+                ("DECSTR", b"\x1b[?1h\x1b=\x1b[?67h\x1b[?1035l\x1b[?1036l\x1b[?1039h\x1b[>4;2m\x1b[?1049h\x1b[>3u\x1b[?1049l\x1b[>5u\x1b[!p", [2, 2, 1, 2, 2, 1], 1, 5),
+                ("DECSTR then alt", b"\x1b[?1h\x1b=\x1b[?67h\x1b[?1035l\x1b[?1036l\x1b[?1039h\x1b[>4;2m\x1b[?1049h\x1b[>3u\x1b[?1049l\x1b[>5u\x1b[!p\x1b[?1049h", [2, 2, 1, 2, 2, 1], 1, 3),
+                ("no reset (alt)", b"\x1b[?1h\x1b=\x1b[?67h\x1b[?1035l\x1b[?1036l\x1b[?1039h\x1b[>4;2m\x1b[?1049h\x1b[>3u\x1b[?1049l\x1b[>5u\x1b[?1049h", [1, 1, 1, 2, 2, 1], 2, 3),
+        ];
+        #[rustfmt::skip]
+        const QUERIES: &[QueryCase] = &[
+            ("kitty query with parameters", b"\x1b[>1u", &[b"\x1b[?1u"], b"\x1b[?1u"),
+            ("kitty query with a colon", b"\x1b[>1u", &[b"\x1b[?1:2u"], b""),
+            ("kitty query after a colon", b"\x1b[>1u\x1b[?1:2u", &[b"\x1b[?u"], b"\x1b[?1u"),
+            ("kitty push with a colon", b"\x1b[>1u\x1b[>2:3u", &[b"\x1b[?u"], b"\x1b[?1u"),
+            ("kitty pop of an empty parameter", b"\x1b[>1u\x1b[<;u", &[b"\x1b[?u"], b"\x1b[?1u"),
+            ("kitty set with a trailing separator", b"\x1b[=5u\x1b[=1;u", &[b"\x1b[?u"], b"\x1b[?1u"),
+            ("kitty set with three parameters", b"\x1b[=5u\x1b[=1;2;7u", &[b"\x1b[?u"], b"\x1b[?5u"),
+            ("kitty set without parameters", b"\x1b[=5u\x1b[=u", &[b"\x1b[?u"], b"\x1b[?0u"),
+            ("kitty pop 65535", b"\x1b[>1u\x1b[<65535u", &[b"\x1b[?u"], b"\x1b[?0u"),
+            ("kitty alt screen after RIS", b"\x1b[?1049h\x1b[>3u\x1bc\x1b[?1049h", &[b"\x1b[?u"], b"\x1b[?0u"),
+            ("kitty primary screen after RIS", b"\x1b[>1u\x1b[?1049h\x1b[>3u\x1bc", &[b"\x1b[?u"], b"\x1b[?0u"),
+            ("mok with a trailing separator", b"\x1b[>4;2;m", &[b"\x1b[?4m"], b"\x1b[>4;2m"),
+            ("mok with an empty resource", b"\x1b[>4;2m\x1b[>;2m", &[b"\x1b[?4m"], b"\x1b[>4;1m"),
+            ("mok after DECSTR", b"\x1b[>4;2m\x1b[!p", &[b"\x1b[?4m"], b"\x1b[>4;1m"),
+            ("XTQMODKEYS with a trailing separator", b"\x1b[>4;2m", &[b"\x1b[?4;m"], b"\x1b[>4;2m"),
+            ("XTQMODKEYS with a colon", b"\x1b[>4;2m", &[b"\x1b[?4:m"], b"\x1b[>4;2m"),
+            ("XTQMODKEYS of 04", b"\x1b[>4;2m", &[b"\x1b[?04m"], b"\x1b[>4;2m"),
+            ("XTQMODKEYS without parameters", b"\x1b[>4;2m", &[b"\x1b[?m"], b""),
+            ("XTQMODKEYS of 5", b"\x1b[>4;2m", &[b"\x1b[?5m"], b""),
+            ("DECRQSS in two parts", b"\x1b[>4;2m", &[b"\x1bP$q>4", b"m\x1b\\"], b"\x1bP1$r>4;2m\x1b\\"),
+            ("DECRQSS of >4", b"\x1b[>4;2m", &[b"\x1bP$q>4\x1b\\"], b"\x1bP0$r\x1b\\"),
+            ("DECRQSS of >5m", b"\x1b[>4;2m", &[b"\x1bP$q>5m\x1b\\"], b"\x1bP0$r\x1b\\"),
+            ("DECRQM 66 after DECKPAM and DECSTR", b"\x1b=\x1b[!p", &[b"\x1b[?66$p"], b"\x1b[?66;2$y"),
+            ("DECRQM 1036 after RIS", b"\x1b[?1036l\x1bc", &[b"\x1b[?1036$p"], b"\x1b[?1036;1$y"),
+        ];
+
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let start = |setup: &[u8]| {
+            clear_test_output();
+            let vt = init();
+            let _ = wantstate(vt, StateOpts::default());
+            push(setup, vt);
+            vt
+        };
+        let check = |name: &str, vt: TestVt, query: &[&[u8]], reply: &[u8]| {
+            for part in query {
+                push(part, vt);
+            }
+            let expected = if reply.is_empty() {
+                String::new()
+            } else {
+                output_line(reply)
+            };
+            let actual = take_test_output();
+            assert_eq!(
+                String::from_utf8_lossy(&actual),
+                expected,
+                "{name}: {query:?}"
+            );
+        };
+
+        for &(name, setup, modes, mok, kitty) in CASES {
+            let vt = start(setup);
+            check(name, vt, &[], b"");
+            for (mode, value) in MODES.into_iter().zip(modes) {
+                let query = format!("\x1b[?{mode}$p");
+                let reply = format!("\x1b[?{mode};{value}$y");
+                check(name, vt, &[query.as_bytes()], reply.as_bytes());
+            }
+            let reply = format!("\x1b[>4;{mok}m");
+            check(name, vt, &[b"\x1b[?4m"], reply.as_bytes());
+            let reply = format!("\x1bP1$r>4;{mok}m\x1b\\");
+            check(name, vt, &[b"\x1bP$q>4m\x1b\\"], reply.as_bytes());
+            let reply = format!("\x1b[?{kitty}u");
+            check(name, vt, &[b"\x1b[?u"], reply.as_bytes());
+            vterm_free(vt);
+        }
+
+        for &(name, setup, query, reply) in QUERIES {
+            let vt = start(setup);
+            check(name, vt, &[], b"");
+            check(name, vt, query, reply);
+            vterm_free(vt);
+        }
+    }
     #[test]
     fn spec_26state_query() {
         let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
