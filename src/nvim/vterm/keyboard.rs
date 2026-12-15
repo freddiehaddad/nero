@@ -4,20 +4,14 @@
 use crate::terminal::TermId;
 pub use crate::vterm::encoding::VTermEncodingInstance;
 use crate::vterm::mouse::{VTerm, VTermOut, VTermOutput, VTermPos};
+use crate::vterm::mouse_encode;
 use crate::vterm::screen::VTermScreen;
 use crate::vterm::vterm::vterm_push_output_ctrl_bytes;
-
-pub type VTermModifier = i32;
 
 pub(crate) const C1_CSI: u8 = 0x9b;
 
 pub(crate) const BUFIDX_PRIMARY: usize = 0;
 pub(crate) const BUFIDX_ALTSCREEN: usize = 1;
-
-pub(crate) const VTERM_MOD_NONE: i32 = 0x00;
-pub(crate) const VTERM_MOD_SHIFT: i32 = 0x01;
-pub(crate) const VTERM_MOD_ALT: i32 = 0x02;
-pub(crate) const VTERM_MOD_CTRL: i32 = 0x04;
 
 const MODE_ALT_SCREEN_BIT: u32 = 1 << 9;
 const MODE_BRACKETPASTE_BIT: u32 = 1 << 13;
@@ -120,11 +114,9 @@ pub struct VTermStateFull {
     pub scrollregion_right: i32,
     pub tabstops: Vec<u8>,
     pub lineinfos: std::rc::Rc<std::cell::RefCell<[Vec<crate::vterm::screen::VTermLineInfo>; 2]>>,
-    pub mouse_col: i32,
-    pub mouse_row: i32,
-    pub mouse_buttons: i32,
-    pub mouse_flags: i32,
-    pub mouse_protocol: i32,
+    /// The mouse tracking mode and report format that the program selected.
+    pub(crate) mouse_tracking: mouse_encode::Tracking,
+    pub(crate) mouse_format: mouse_encode::Format,
     pub grapheme_buf: [u8; 32],
     pub grapheme_len: usize,
     pub grapheme_last: u32,

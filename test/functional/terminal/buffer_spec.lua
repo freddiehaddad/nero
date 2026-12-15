@@ -2019,6 +2019,271 @@ describe('terminal input', function()
   end)
 end)
 
+describe('terminal mouse input', function()
+  local screen --- @type test.functional.ui.screen
+  local chan --- @type integer
+
+  local function take_input()
+    return exec_lua(function()
+      local data = _G.input_data
+      _G.input_data = ''
+      return data
+    end)
+  end
+
+  local function send(data)
+    api.nvim_chan_send(chan, data)
+    poke_eventloop()
+  end
+
+  --- Opens a terminal 250 columns wide, so that events can be past column 223, enters Terminal
+  --- mode and sends `modes`.
+  local function open_term(modes)
+    -- No clipboard provider: a click that the editor handles must not paste the user's clipboard.
+    clear({ args = { '--cmd', 'let g:loaded_clipboard_provider = 1' } })
+    screen = Screen.new(250, 8)
+    command('set mouse=a mousemodel=extend')
+    chan = exec_lua(function()
+      _G.input_data = ''
+      return vim.api.nvim_open_term(0, {
+        on_input = function(_, _, _, data)
+          _G.input_data = _G.input_data .. data
+        end,
+      })
+    end)
+    feed('i')
+    poke_eventloop()
+    send(modes)
+  end
+
+  --- Sends a mouse event at grid row `row` and column `col`. Returns the bytes that the program
+  --- received and the mode afterwards.
+  local function mouse(button, action, row, col, mods)
+    api.nvim_input_mouse(button, action, mods or '', 0, row, col)
+    poke_eventloop()
+    return take_input(), api.nvim_get_mode().mode
+  end
+
+  --- The mouse modes that DECRQM reports set.
+  local function set_modes()
+    local query = ''
+    for _, mode in ipairs({ 9, 1000, 1002, 1003, 1005, 1006, 1015 }) do
+      query = query .. '\027[?' .. mode .. '$p'
+    end
+    send(query)
+    local modes = {} --- @type integer[]
+    for mode in take_input():gmatch('\027%[%?(%d+);1%$y') do
+      table.insert(modes, tonumber(mode))
+    end
+    return modes
+  end
+
+  -- Compares the bytes of 19 mouse events with 6 sets of modifiers in 9 mouse modes with
+  -- test/functional/fixtures/terminal_mouse.txt, recorded from upstream. Set
+  -- NVIM_TEST_RECORD_MOUSE to a file name to record the rows of the tested binary instead.
+  it('encodes mouse events like upstream in each mouse mode #538', function()
+    local modes = {
+      { 'x10-9', '\027[?9h' },
+      { 'normal-1000', '\027[?1000h' },
+      { 'button-1002', '\027[?1002h' },
+      { 'any-1003', '\027[?1003h' },
+      { 'sgr-1000', '\027[?1000h\027[?1006h' },
+      { 'sgr-1002', '\027[?1002h\027[?1006h' },
+      { 'sgr-1003', '\027[?1003h\027[?1006h' },
+      { 'utf8-1000', '\027[?1000h\027[?1005h' },
+      { 'urxvt-1000', '\027[?1000h\027[?1015h' },
+    }
+    -- { button, action, row, col }
+    local events = {
+      { 'left', 'press', 1, 2 },
+      { 'left', 'drag', 2, 5 },
+      { 'left', 'release', 2, 5 },
+      { 'right', 'press', 3, 7 },
+      { 'right', 'release', 3, 7 },
+      { 'middle', 'press', 0, 0 },
+      { 'middle', 'release', 0, 0 },
+      { 'wheel', 'up', 1, 1 },
+      { 'wheel', 'down', 1, 1 },
+      { 'wheel', 'left', 1, 1 },
+      { 'wheel', 'right', 1, 1 },
+      { 'x1', 'press', 1, 1 },
+      { 'x1', 'release', 1, 1 },
+      { 'x2', 'press', 1, 1 },
+      { 'x2', 'release', 1, 1 },
+      { 'move', '', 4, 9 },
+      { 'left', 'press', 2, 240 },
+      { 'left', 'release', 2, 240 },
+      { 'move', '', 5, 100 },
+    }
+    local mods = { '', 'S', 'C', 'A', 'D', 'SC' }
+
+    local function escape(s)
+      return (
+        s:gsub('[%z\1-\32"\\\127-\255]', function(c)
+          return c == '\027' and '\\e' or ('\\x%02x'):format(c:byte())
+        end)
+      )
+    end
+
+    local rows = {} --- @type string[]
+    for _, mode in ipairs(modes) do
+      open_term(mode[2])
+      for _, m in ipairs(mods) do
+        for _, ev in ipairs(events) do
+          local data, vim_mode = mouse(ev[1], ev[2], ev[3], ev[4], m)
+          local row = ('%s %s %s %s %d,%d "%s"'):format(
+            mode[1],
+            m == '' and '-' or m,
+            ev[1],
+            ev[2] == '' and '-' or ev[2],
+            ev[3],
+            ev[4],
+            escape(data)
+          )
+          if vim_mode ~= 't' then
+            row = row .. ' ' .. vim_mode
+            feed([[<C-\><C-N>i]])
+            poke_eventloop()
+          end
+          table.insert(rows, row)
+        end
+      end
+    end
+
+    local record = os.getenv('NVIM_TEST_RECORD_MOUSE')
+    if record then
+      write_file(record, table.concat(rows, '\n') .. '\n')
+      return
+    end
+
+    local expected = {} --- @type string[]
+    local fixture = t.paths.test_source_path .. '/test/functional/fixtures/terminal_mouse.txt'
+    for line in assert(io.lines(fixture)) do
+      if line ~= '' and not vim.startswith(line, '#') then
+        table.insert(expected, line)
+      end
+    end
+    eq(#expected, #rows)
+    local diff = {} --- @type string[]
+    for i, row in ipairs(rows) do
+      if row ~= expected[i] then
+        table.insert(diff, ('expected %s, got %s'):format(expected[i], row))
+      end
+    end
+    eq({}, diff)
+  end)
+
+  -- Upstream reports every mode set that the program set and has not reset, sends no reports
+  -- after rows 1 and 2 although it keeps the click, encodes row 5 in the default format and
+  -- keeps an old mode in rows 7 to 9.
+  it('follows xterm when a program sets conflicting mouse modes #548', function()
+    -- Resetting any tracking mode turns tracking off, so the editor handles the click.
+    for _, modes in ipairs({
+      '\027[?1003h\027[?1000h\027[?1003l',
+      '\027[?1000h\027[?1003h\027[?1000l',
+    }) do
+      open_term(modes)
+      eq({}, set_modes())
+      eq({ '', 'nt' }, { mouse('left', 'press', 1, 6) })
+    end
+
+    -- Setting a tracking mode or a format selects it. Resetting the selected format restores
+    -- the default (X10), and resetting another format does nothing.
+    for _, case in ipairs({
+      { '\027[?1000h\027[?1003h', { 1003 }, '\027[MC\'"\027[M \'"' },
+      { '\027[?1000h\027[?1006h\027[?1015h\027[?1015l', { 1000 }, '\027[M \'"' },
+      { '\027[?1000h\027[?1006h\027[?1015h\027[?1006l', { 1000, 1015 }, '\027[32;7;2M' },
+      { '\027[?1000h\027[?1015h\027[?1006h', { 1000, 1006 }, '\027[<0;7;2M' },
+    }) do
+      open_term(case[1])
+      eq(case[2], set_modes())
+      eq({ case[3], 't' }, { mouse('left', 'press', 1, 6) })
+    end
+
+    -- An event uses the modes selected when it happens, even if the program reset and set the
+    -- same modes since the previous event.
+    for _, case in ipairs({
+      {
+        '\027[?1000h\027[?1003h\027[?1006h',
+        '\027[<35;3;2M',
+        '\027[?1003l\027[?1003h\027[?1000h',
+        '',
+        '\027[<0;7;2M',
+      },
+      {
+        '\027[?1003h\027[?1000h\027[?1006h',
+        '',
+        '\027[?1000l\027[?1000h\027[?1003h',
+        '\027[<35;6;2M',
+        '\027[<35;7;2M\027[<0;7;2M',
+      },
+      {
+        '\027[?1003h\027[?1015h\027[?1006h',
+        '\027[<35;3;2M',
+        '\027[?1006l\027[?1006h\027[?1015h',
+        '\027[67;6;2M',
+        '\027[67;7;2M\027[32;7;2M',
+      },
+    }) do
+      open_term(case[1])
+      eq(case[2], (mouse('move', '', 1, 2)))
+      send(case[3])
+      eq(case[4], (mouse('move', '', 1, 5)))
+      eq(case[5], (mouse('left', 'press', 1, 6)))
+    end
+  end)
+
+  -- Upstream reports 1016 as recognized and sends SGR-Pixels reports.
+  it('ignores SGR-Pixels mode 1016 #551', function()
+    open_term('\027[?1003h\027[?1016h')
+    send('\027[?1016$p')
+    eq('\027[?1016;0$y', take_input())
+    eq({ 1003 }, set_modes())
+    eq({ '\027[MC#"\027[M #"', 't' }, { mouse('left', 'press', 1, 2) })
+  end)
+
+  -- A press is reported after a motion report to its cell, which is left out if the last report
+  -- was in that cell. Nvim itself drops motion within one cell before it reaches the terminal.
+  it('reports motion once per cell, again after a mode or size change', function()
+    open_term('\027[?1003h\027[?1006h')
+    eq('\027[<35;3;2M', (mouse('move', '', 1, 2)))
+    eq('\027[<0;3;2M', (mouse('left', 'press', 1, 2)))
+    eq('\027[<0;3;2m', (mouse('left', 'release', 1, 2)))
+    -- Setting the selected modes again keeps the last reported cell.
+    send('\027[?1003h\027[?1006h')
+    eq('\027[<0;3;2M', (mouse('left', 'press', 1, 2)))
+    eq('\027[<0;3;2m', (mouse('left', 'release', 1, 2)))
+    send('\027[?1015h')
+    eq('\027[67;3;2M\027[32;3;2M', (mouse('left', 'press', 1, 2)))
+    eq('\027[35;3;2M', (mouse('left', 'release', 1, 2)))
+    screen:try_resize(200, 8)
+    -- Upstream resizes the terminal when it redraws. Wait until the cursor stops at column 200.
+    retry(nil, nil, function()
+      send('\0277\027[999;999H\027[6n\0278')
+      matches(';200R$', take_input())
+    end)
+    eq('\027[67;3;2M\027[32;3;2M', (mouse('left', 'press', 1, 2)))
+  end)
+
+  it('reports drags after the program sets button-event tracking again', function()
+    open_term('\027[?1002h')
+    eq('\027[M !!', (mouse('left', 'press', 0, 0)))
+    eq('\027[M@!"', (mouse('left', 'drag', 1, 0)))
+    send('\027[?1002h')
+    eq('\027[M@!#', (mouse('left', 'drag', 2, 0)))
+    eq('\027[M#!#', (mouse('left', 'release', 2, 0)))
+  end)
+
+  it('gives clicks to the editor after a full reset (RIS)', function()
+    open_term('\027[?1000h\027[?1006h')
+    eq({ '\027[<0;7;2M', 't' }, { mouse('left', 'press', 1, 6) })
+    eq('\027[<0;7;2m', (mouse('left', 'release', 1, 6)))
+    send('\027c')
+    -- Another cell, so that the editor doesn't count a double click.
+    eq({ '', 'nt' }, { mouse('left', 'press', 2, 3) })
+  end)
+end)
+
 describe('terminal input', function()
   it('sends various special keys with modifiers', function()
     clear()

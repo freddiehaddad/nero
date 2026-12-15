@@ -24,8 +24,8 @@ use crate::vterm::screen::{
 };
 use crate::vterm::state::{
     VTERM_PROP_CURSORBLINK, VTERM_PROP_CURSORSHAPE, VTERM_PROP_CURSORVISIBLE,
-    VTERM_PROP_FOCUSREPORT, VTERM_PROP_ICONNAME, VTERM_PROP_MOUSE, VTERM_PROP_SYNCOUTPUT,
-    VTERM_PROP_THEMEUPDATES, VTERM_PROP_TITLE, VTermSelectionMask,
+    VTERM_PROP_FOCUSREPORT, VTERM_PROP_ICONNAME, VTERM_PROP_SYNCOUTPUT, VTERM_PROP_THEMEUPDATES,
+    VTERM_PROP_TITLE, VTermSelectionMask,
 };
 
 pub type VTermAttrMask = i32;
@@ -448,7 +448,7 @@ const fn vterm_get_prop_type(prop: VTermProp) -> VTermValueType {
         | VTERM_PROP_THEMEUPDATES
         | VTERM_PROP_SYNCOUTPUT => VTERM_VALUETYPE_BOOL,
         VTERM_PROP_TITLE | VTERM_PROP_ICONNAME => VTERM_VALUETYPE_STRING,
-        VTERM_PROP_CURSORSHAPE | VTERM_PROP_MOUSE => VTERM_VALUETYPE_INT,
+        VTERM_PROP_CURSORSHAPE => VTERM_VALUETYPE_INT,
         _ => 0,
     }
 }
@@ -851,8 +851,7 @@ mod tests {
     use super::*;
     use crate::mbyte::{utf_slice2char, utf_slice2len};
     use crate::vterm::encoding::{VTermEncodingType, vterm_lookup_encoding};
-    use crate::vterm::keyboard::{VTERM_MOD_CTRL, VTermEncodingInstance, VTermModifier};
-    use crate::vterm::mouse::{vterm_mouse_button, vterm_mouse_move};
+    use crate::vterm::keyboard::VTermEncodingInstance;
     use crate::vterm::parser::{
         VTermParserCallbacks, vterm_input_write, vterm_parser_set_callbacks,
     };
@@ -1384,23 +1383,6 @@ mod tests {
             out.push('\n');
             append_test_output(out.as_bytes());
         }
-    }
-
-    fn mousemove(row: i32, col: i32, _vt: TestVt, mod_: VTermModifier) {
-        TEST_VT.with_borrow_mut(|vt| {
-            vterm_mouse_move(vt.as_mut().unwrap(), row, col, mod_);
-        });
-    }
-
-    fn mousebtn(press: u8, button: i32, _vt: TestVt, mod_: VTermModifier) {
-        TEST_VT.with_borrow_mut(|vt| {
-            vterm_mouse_button(
-                vt.as_mut().unwrap(),
-                button,
-                press == b'd' || press == b'D',
-                mod_,
-            );
-        });
     }
 
     #[test]
@@ -2516,6 +2498,22 @@ mod tests {
         vterm_free(vt);
     }
 
+    /// Asserts the DECRQM replies for the mouse modes: those in `set` are set, the other tracking
+    /// modes and formats are reset, and 1007 and 1016 are not recognized (#549, #551).
+    fn expect_mouse_modes(vt: TestVt, set: &[i32]) {
+        for mode in [9, 1000, 1002, 1003, 1005, 1006, 1015, 1007, 1016] {
+            push(format!("\x1b[?{mode}$p").as_bytes(), vt);
+            let reply = match mode {
+                1007 | 1016 => 0,
+                _ if set.contains(&mode) => 1,
+                _ => 2,
+            };
+            expect_output(format!("\x1b[?{mode};{reply}$y").as_bytes());
+        }
+    }
+
+    /// The mouse modes: one selected tracking mode and one selected format, as in xterm (#548).
+    /// The reports are tested in `mouse_encode.rs` and `buffer_spec.lua`.
     #[test]
     fn spec_17state_mouse() {
         let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -2529,159 +2527,52 @@ mod tests {
                 f: false,
                 g: false,
                 m: false,
-                p: true,
+                p: false,
                 s: false,
             },
         );
-        push(b"\x1b[?1000$p", vt);
-        expect_output(b"\x1b[?1000;2$y");
-        push(b"\x1b[?1002$p", vt);
-        expect_output(b"\x1b[?1002;2$y");
-        push(b"\x1b[?1003$p", vt);
-        expect_output(b"\x1b[?1003;2$y");
-        reset(Some(state), None);
-        expect(b"settermprop 1 true\nsettermprop 2 true\nsettermprop 7 1");
-        push(b"\x1b[?1000h", vt);
-        expect(b"settermprop 8 1");
-        mousemove(0, 0, vt, 0);
-        mousebtn(b'd', 1, vt, 0);
-        expect_output(b"\x1b[M !!");
-        mousebtn(b'u', 1, vt, 0);
-        expect_output(b"\x1b[M#!!");
-        mousebtn(b'd', 1, vt, VTERM_MOD_CTRL);
-        expect_output(b"\x1b[M0!!");
-        mousebtn(b'u', 1, vt, VTERM_MOD_CTRL);
-        expect_output(b"\x1b[M3!!");
-        mousebtn(b'd', 2, vt, 0);
-        expect_output(b"\x1b[M!!!");
-        mousebtn(b'u', 2, vt, 0);
-        expect_output(b"\x1b[M#!!");
-        mousemove(10, 20, vt, 0);
-        mousebtn(b'd', 1, vt, 0);
-        expect_output(b"\x1b[M 5+");
-        mousebtn(b'u', 1, vt, 0);
-        expect_output(b"\x1b[M#5+");
-        mousemove(10, 21, vt, 0);
-        mousebtn(b'd', 4, vt, 0);
-        expect_output(b"\x1b[M`6+");
-        mousebtn(b'd', 4, vt, 0);
-        expect_output(b"\x1b[M`6+");
-        mousebtn(b'd', 5, vt, 0);
-        expect_output(b"\x1b[Ma6+");
-        mousebtn(b'd', 6, vt, 0);
-        expect_output(b"\x1b[Mb6+");
-        mousebtn(b'd', 7, vt, 0);
-        expect_output(b"\x1b[Mc6+");
-        push(b"\x1b[?1000$p", vt);
-        expect_output(b"\x1b[?1000;1$y");
-        push(b"\x1b[?1002$p", vt);
-        expect_output(b"\x1b[?1002;2$y");
-        push(b"\x1b[?1003$p", vt);
-        expect_output(b"\x1b[?1003;2$y");
-        reset(Some(state), None);
-        expect(b"settermprop 1 true\nsettermprop 2 true\nsettermprop 7 1");
-        push(b"\x1b[?1002h", vt);
-        expect(b"settermprop 8 2");
-        mousemove(5, 5, vt, 0);
-        mousebtn(b'd', 1, vt, 0);
-        expect_output(b"\x1b[M &&");
-        mousemove(5, 6, vt, 0);
-        expect_output(b"\x1b[M@'&");
-        mousemove(6, 6, vt, 0);
-        expect_output(b"\x1b[M@''");
-        mousemove(6, 6, vt, 0);
-        mousebtn(b'u', 1, vt, 0);
-        expect_output(b"\x1b[M#''");
-        mousemove(6, 7, vt, 0);
-        push(b"\x1b[?1000$p", vt);
-        expect_output(b"\x1b[?1000;2$y");
-        push(b"\x1b[?1002$p", vt);
-        expect_output(b"\x1b[?1002;1$y");
-        push(b"\x1b[?1003$p", vt);
-        expect_output(b"\x1b[?1003;2$y");
-        push(b"\x1b[?1003h", vt);
-        expect(b"settermprop 8 3");
-        mousemove(6, 8, vt, 0);
-        expect_output(b"\x1b[MC)'");
-        push(b"\x1b[?1000$p", vt);
-        expect_output(b"\x1b[?1000;2$y");
-        push(b"\x1b[?1002$p", vt);
-        expect_output(b"\x1b[?1002;2$y");
-        push(b"\x1b[?1003$p", vt);
-        expect_output(b"\x1b[?1003;1$y");
-        mousemove(300, 300, vt, 0);
-        expect_output(b"\x1b[MC\xff\xff");
-        mousebtn(b'd', 1, vt, 0);
-        expect_output(b"\x1b[M \xff\xff");
-        mousebtn(b'u', 1, vt, 0);
-        expect_output(b"\x1b[M#\xff\xff");
-        push(b"\x1b[?1005$p", vt);
-        expect_output(b"\x1b[?1005;2$y");
-        push(b"\x1b[?1006$p", vt);
-        expect_output(b"\x1b[?1006;2$y");
-        push(b"\x1b[?1015$p", vt);
-        expect_output(b"\x1b[?1015;2$y");
+        expect_mouse_modes(vt, &[]);
+
+        // Setting a tracking mode selects it.
+        for mode in [9, 1000, 1002, 1003] {
+            push(format!("\x1b[?{mode}h").as_bytes(), vt);
+            expect_mouse_modes(vt, &[mode]);
+        }
+        push(b"\x1b[?1002h\x1b[?1000h", vt);
+        expect_mouse_modes(vt, &[1000]);
+
+        // Resetting any tracking mode turns tracking off.
+        push(b"\x1b[?1003h\x1b[?1000h\x1b[?1003l", vt);
+        expect_mouse_modes(vt, &[]);
+        push(b"\x1b[?9h\x1b[?1002l", vt);
+        expect_mouse_modes(vt, &[]);
+
+        // Setting a format selects it; resetting another one does nothing.
+        push(b"\x1b[?1000h\x1b[?1006h\x1b[?1015h", vt);
+        expect_mouse_modes(vt, &[1000, 1015]);
+        push(b"\x1b[?1006l\x1b[?1005l", vt);
+        expect_mouse_modes(vt, &[1000, 1015]);
+        push(b"\x1b[?1015l", vt);
+        expect_mouse_modes(vt, &[1000]);
         push(b"\x1b[?1005h", vt);
-        mousebtn(b'd', 1, vt, 0);
-        expect_output(b"\x1b[M \xc5\x8d\xc5\x8d");
-        mousebtn(b'u', 1, vt, 0);
-        expect_output(b"\x1b[M#\xc5\x8d\xc5\x8d");
-        push(b"\x1b[?1005$p", vt);
-        expect_output(b"\x1b[?1005;1$y");
-        push(b"\x1b[?1006$p", vt);
-        expect_output(b"\x1b[?1006;2$y");
-        push(b"\x1b[?1015$p", vt);
-        expect_output(b"\x1b[?1015;2$y");
-        push(b"\x1b[?1006h", vt);
-        mousebtn(b'd', 1, vt, 0);
-        expect_output(b"\x1b[<0;301;301M");
-        mousebtn(b'u', 1, vt, 0);
-        expect_output(b"\x1b[<0;301;301m");
-        mousebtn(b'd', 8, vt, 0);
-        expect_output(b"\x1b[<128;301;301M");
-        mousebtn(b'u', 8, vt, 0);
-        expect_output(b"\x1b[<128;301;301m");
-        mousebtn(b'd', 9, vt, 0);
-        expect_output(b"\x1b[<129;301;301M");
-        mousebtn(b'u', 9, vt, 0);
-        expect_output(b"\x1b[<129;301;301m");
-        push(b"\x1b[?1005$p", vt);
-        expect_output(b"\x1b[?1005;2$y");
-        push(b"\x1b[?1006$p", vt);
-        expect_output(b"\x1b[?1006;1$y");
-        push(b"\x1b[?1015$p", vt);
-        expect_output(b"\x1b[?1015;2$y");
-        push(b"\x1b[?1015h", vt);
-        mousebtn(b'd', 1, vt, 0);
-        expect_output(b"\x1b[0;301;301M");
-        mousebtn(b'u', 1, vt, 0);
-        expect_output(b"\x1b[3;301;301M");
-        mousebtn(b'd', 8, vt, 0);
-        expect_output(b"\x1b[128;301;301M");
-        mousebtn(b'u', 8, vt, 0);
-        expect_output(b"\x1b[3;301;301M");
-        mousebtn(b'd', 9, vt, 0);
-        expect_output(b"\x1b[129;301;301M");
-        mousebtn(b'u', 9, vt, 0);
-        expect_output(b"\x1b[3;301;301M");
-        push(b"\x1b[?1005$p", vt);
-        expect_output(b"\x1b[?1005;2$y");
-        push(b"\x1b[?1006$p", vt);
-        expect_output(b"\x1b[?1006;2$y");
-        push(b"\x1b[?1015$p", vt);
-        expect_output(b"\x1b[?1015;1$y");
+        expect_mouse_modes(vt, &[1000, 1005]);
+        push(b"\x1b[?1006h\x1b[?1005l", vt);
+        expect_mouse_modes(vt, &[1000, 1006]);
+
+        // 1007 and 1016 are not recognized, so setting them changes nothing.
+        push(b"\x1b[?1007h\x1b[?1016h", vt);
+        expect_mouse_modes(vt, &[1000, 1006]);
+
+        // A reset turns tracking off.
         reset(Some(state), None);
-        expect(b"settermprop 1 true\nsettermprop 2 true\nsettermprop 7 1");
-        mousemove(0, 0, vt, 0);
-        mousebtn(b'd', 1, vt, 0);
-        mousebtn(b'u', 1, vt, 0);
+        push(b"\x1b[?1000$p", vt);
+        expect_output(b"\x1b[?1000;2$y");
+
+        // Modes in one sequence take effect in order.
         push(b"\x1b[?1002;1006h", vt);
-        expect(b"settermprop 8 2");
-        mousebtn(b'd', 1, vt, 0);
-        expect_output(b"\x1b[<0;1;1M");
+        expect_mouse_modes(vt, &[1002, 1006]);
         vterm_free(vt);
     }
-
     #[test]
     fn spec_18state_termprops() {
         let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -4386,35 +4277,6 @@ mod tests {
         push(b"Top", vt);
         screen_row(23, b"Bottom", screen, 80);
         screen_row(0, b"Top", screen, 80);
-        vterm_free(vt);
-    }
-
-    #[test]
-    fn spec_mouse_reporting_should_not_break_by_idempotent_decsm_1002() {
-        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        clear_test_output();
-        let vt = init();
-        let _ = wantstate(
-            vt,
-            StateOpts {
-                b: false,
-                e: false,
-                f: false,
-                g: false,
-                m: false,
-                p: false,
-                s: false,
-            },
-        );
-        push(b"\x1b[?1002h", vt);
-        mousemove(0, 0, vt, 0);
-        mousebtn(b'd', 1, vt, 0);
-        expect_output(b"\x1b[M !!");
-        mousemove(1, 0, vt, 0);
-        expect_output(b"\x1b[M@!\"");
-        push(b"\x1b[?1002h", vt);
-        mousemove(2, 0, vt, 0);
-        expect_output(b"\x1b[M@!#");
         vterm_free(vt);
     }
 }

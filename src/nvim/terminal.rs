@@ -93,10 +93,10 @@ use crate::ui::{
 };
 use crate::vterm::key_encode::{self, Key, KeyEvent, Mods};
 use crate::vterm::keyboard::{
-    VTERM_MOD_ALT, VTERM_MOD_CTRL, VTERM_MOD_NONE, VTERM_MOD_SHIFT, VTermColor, VTermModifier,
-    VTermStateFull, vterm_keyboard_end_paste, vterm_keyboard_start_paste,
+    VTermColor, VTermStateFull, vterm_keyboard_end_paste, vterm_keyboard_start_paste,
 };
-use crate::vterm::mouse::{VTerm, VTermPos, vterm_mouse_button, vterm_mouse_move};
+use crate::vterm::mouse::{VTerm, VTermPos};
+use crate::vterm::mouse_encode::{self, Action as MouseAction, Button as MouseButton};
 use crate::vterm::parser::{
     VTERM_TERMINATOR_BEL, VTermStringFragment, VTermTerminator, vterm_input_write,
 };
@@ -115,9 +115,9 @@ use crate::vterm::screen::{
 use crate::vterm::state::{
     VTERM_PROP_CURSORBLINK, VTERM_PROP_CURSORSHAPE, VTERM_PROP_CURSORSHAPE_BAR_LEFT,
     VTERM_PROP_CURSORSHAPE_BLOCK, VTERM_PROP_CURSORSHAPE_UNDERLINE, VTERM_PROP_CURSORVISIBLE,
-    VTERM_PROP_MOUSE, VTERM_PROP_SYNCOUTPUT, VTERM_PROP_THEMEUPDATES, VTERM_PROP_TITLE,
-    VTermSelectionCallbacks, VTermSelectionMask, VTermStateFallbacks, vterm_obtain_state,
-    vterm_state_focus_in, vterm_state_focus_out, vterm_state_key_encode_options,
+    VTERM_PROP_SYNCOUTPUT, VTERM_PROP_THEMEUPDATES, VTERM_PROP_TITLE, VTermSelectionCallbacks,
+    VTermSelectionMask, VTermStateFallbacks, vterm_obtain_state, vterm_state_focus_in,
+    vterm_state_focus_out, vterm_state_key_encode_options, vterm_state_mouse_modes,
     vterm_state_newline_mode, vterm_state_set_default_cursor, vterm_state_set_selection_callbacks,
 };
 use crate::vterm::vterm::{
@@ -294,7 +294,9 @@ pub struct Terminal {
     suspended: bool,
     closed: bool,
     destroy: bool,
-    forward_mouse: bool,
+    /// The held mouse buttons, a bit per `MouseButton` (`ghostty_mouse_buttons`).
+    mouse_buttons: u16,
+    mouse_encoder: mouse_encode::Encoder,
     invalid_start: i32,
     invalid_end: i32,
     cursor: TermCursor,
@@ -816,7 +818,8 @@ pub fn terminal_alloc(buf: &FileBuf, mut opts: TerminalOptions) -> TermId {
         suspended: false,
         closed: false,
         destroy: false,
-        forward_mouse: false,
+        mouse_buttons: 0,
+        mouse_encoder: mouse_encode::Encoder::new(opts.width, opts.height),
         invalid_start: 0,
         invalid_end: i32::from(opts.height),
         cursor: TermCursor::new(),
@@ -1123,6 +1126,7 @@ pub fn terminal_check_size(term_id: TermId) {
         vterm_screen_flush_damage(vt.screen_mut());
     });
     with_term_mut(term_id, |term| {
+        term.mouse_encoder.set_size(width, height);
         term.pending.resize = true;
         invalidate_terminal(term_id, term, -1, -1);
     });
@@ -2074,10 +2078,6 @@ fn term_settermprop(prop: VTermProp, val: &mut VTermValue, term_id: Option<&mut 
             }
             1
         }
-        VTERM_PROP_MOUSE => {
-            term.forward_mouse = val.number() != 0;
-            1
-        }
         VTERM_PROP_CURSORBLINK => {
             term.cursor.blink = val.boolean();
             term.pending.cursor = true;
@@ -2261,21 +2261,6 @@ fn convert_modifiers(modifiers: i32) -> Mods {
     mods
 }
 
-/// The libvterm modifiers of a mouse event.
-fn convert_mouse_modifiers(modifiers: i32) -> VTermModifier {
-    let mut mod_ = VTERM_MOD_NONE;
-    if (modifiers & i32::from(MOD_MASK_SHIFT)) != 0 {
-        mod_ |= VTERM_MOD_SHIFT;
-    }
-    if (modifiers & i32::from(MOD_MASK_CTRL)) != 0 {
-        mod_ |= VTERM_MOD_CTRL;
-    }
-    if (modifiers & i32::from(MOD_MASK_ALT)) != 0 {
-        mod_ |= VTERM_MOD_ALT;
-    }
-    mod_
-}
-
 fn convert_key(key: i32) -> Option<Key> {
     Some(match key {
         K_BS => Key::Backspace,
@@ -2343,20 +2328,98 @@ fn convert_key(key: i32) -> Option<Key> {
         _ => return None,
     })
 }
+
+/// The held button to report in motion events: like xterm, the one with the lowest X11 button
+/// number.
+fn held_mouse_button(buttons: u16) -> Option<MouseButton> {
+    [
+        MouseButton::Left,
+        MouseButton::Middle,
+        MouseButton::Right,
+        MouseButton::Eight,
+        MouseButton::Nine,
+    ]
+    .into_iter()
+    .find(|button| buttons & button.bit() != 0)
+}
+
+/// Encodes a mouse event and sends it to the terminal.
+///
+/// `button` is `None` for motion without a held button.
+fn send_mouse_report(
+    term_id: TermId,
+    action: MouseAction,
+    button: Option<MouseButton>,
+    row: i32,
+    col: i32,
+    mods: Mods,
+) {
+    let event = mouse_encode::Event {
+        action,
+        button,
+        mods,
+        col,
+        row,
+    };
+    let mut buf = Vec::new();
+    with_term_mut(term_id, |term| {
+        // Wheel buttons are never held, so a wheel press is only in `action`.
+        let any_button_pressed = term.mouse_buttons != 0 || action == MouseAction::Press;
+        term.mouse_encoder
+            .encode(&mut buf, &event, any_button_pressed);
+    });
+    if !buf.is_empty() {
+        terminal_send(term_id, &buf);
+    }
+}
+
+/// `button` is `None` for motion only.
 fn mouse_action(
     term_id: TermId,
-    button: i32,
+    button: Option<MouseButton>,
     row: i32,
     col: i32,
     pressed: bool,
-    mod_: VTermModifier,
+    mods: Mods,
 ) {
-    with_vterm_mut(term_id, |vt| {
-        vterm_mouse_move(vt, row, col, mod_);
-        if button != 0 {
-            vterm_mouse_button(vt, button, pressed, mod_);
-        }
+    // Encode with the modes that the program has selected now (#548).
+    let (tracking, format) = with_vterm(term_id, |vt| vterm_state_mouse_modes(vt.state_ref()));
+    let held = with_term_mut(term_id, |term| {
+        term.mouse_encoder.set_modes(tracking, format);
+        held_mouse_button(term.mouse_buttons)
     });
+
+    send_mouse_report(term_id, MouseAction::Motion, held, row, col, mods);
+
+    let Some(button) = button else {
+        return;
+    };
+
+    // Wheel buttons (4-7) are only pressed, the others are held until released.
+    if !matches!(
+        button,
+        MouseButton::Four | MouseButton::Five | MouseButton::Six | MouseButton::Seven
+    ) {
+        let changed = with_term_mut(term_id, |term| {
+            let old_buttons = term.mouse_buttons;
+            term.mouse_buttons = if pressed {
+                old_buttons | button.bit()
+            } else {
+                old_buttons & !button.bit()
+            };
+            term.mouse_buttons != old_buttons
+        });
+        if !changed {
+            return; // A drag, or a release of a button that wasn't pressed.
+        }
+    }
+
+    let action = if pressed {
+        MouseAction::Press
+    } else {
+        MouseAction::Release
+    };
+    send_mouse_report(term_id, action, Some(button), row, col, mods);
 }
 
 fn send_mouse_event(term_id: TermId, c: i32) -> bool {
@@ -2367,11 +2430,12 @@ fn send_mouse_event(term_id: TermId, c: i32) -> bool {
     if let Some(mouse_win) = mouse_find_win_inner(&mut grid, &mut row, &mut col) {
         is_term_mouse_win = (*mouse_win).buf().terminal.get() == term_id;
         let offset: i32;
-        let (suspended, closed, forward_mouse) =
-            with_term(term_id, |t| (t.suspended, t.closed, t.forward_mouse));
+        let (suspended, closed) = with_term(term_id, |t| (t.suspended, t.closed));
+        let tracking = with_vterm(term_id, |vt| vterm_state_mouse_modes(vt.state_ref()).0)
+            != mouse_encode::Tracking::None;
         if !suspended
             && !closed
-            && forward_mouse
+            && tracking
             && (*mouse_win).buf().terminal.get() == term_id
             && row >= 0
             && (grid > 1 || row + mouse_win.w_winbar_height.get() < mouse_win.w_height.get())
@@ -2381,27 +2445,29 @@ fn send_mouse_event(term_id: TermId, c: i32) -> bool {
             }
             && (grid > 1 || col < mouse_win.w_width.get())
         {
+            // Event in the terminal window and the program enabled mouse events: translate and
+            // forward the event.
             let (button, pressed) = match c {
-                K_LEFTDRAG | K_LEFTMOUSE => (1, true),
-                K_LEFTRELEASE => (1, false),
-                K_MIDDLEDRAG | K_MIDDLEMOUSE => (2, true),
-                K_MIDDLERELEASE => (2, false),
-                K_RIGHTDRAG | K_RIGHTMOUSE => (3, true),
-                K_RIGHTRELEASE => (3, false),
-                K_X1DRAG | K_X1MOUSE => (8, true),
-                K_X1RELEASE => (8, false),
-                K_X2DRAG | K_X2MOUSE => (9, true),
-                K_X2RELEASE => (9, false),
-                K_MOUSEDOWN => (4, true),
-                K_MOUSEUP => (5, true),
-                K_MOUSELEFT => (7, true),
-                K_MOUSERIGHT => (6, true),
-                K_MOUSEMOVE => (0, false),
+                K_LEFTDRAG | K_LEFTMOUSE => (Some(MouseButton::Left), true),
+                K_LEFTRELEASE => (Some(MouseButton::Left), false),
+                K_MIDDLEDRAG | K_MIDDLEMOUSE => (Some(MouseButton::Middle), true),
+                K_MIDDLERELEASE => (Some(MouseButton::Middle), false),
+                K_RIGHTDRAG | K_RIGHTMOUSE => (Some(MouseButton::Right), true),
+                K_RIGHTRELEASE => (Some(MouseButton::Right), false),
+                K_X1DRAG | K_X1MOUSE => (Some(MouseButton::Eight), true),
+                K_X1RELEASE => (Some(MouseButton::Eight), false),
+                K_X2DRAG | K_X2MOUSE => (Some(MouseButton::Nine), true),
+                K_X2RELEASE => (Some(MouseButton::Nine), false),
+                K_MOUSEDOWN => (Some(MouseButton::Four), true),
+                K_MOUSEUP => (Some(MouseButton::Five), true),
+                K_MOUSERIGHT => (Some(MouseButton::Six), true),
+                K_MOUSELEFT => (Some(MouseButton::Seven), true),
+                K_MOUSEMOVE => (None, false),
                 _ => return false,
             };
 
-            let mod_ = convert_mouse_modifiers(input_state().mod_mask.get());
-            mouse_action(term_id, button, row, col - offset, pressed, mod_);
+            let mods = convert_modifiers(input_state().mod_mask.get());
+            mouse_action(term_id, button, row, col - offset, pressed, mods);
             return false;
         }
 

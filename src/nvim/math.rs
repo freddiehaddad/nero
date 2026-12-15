@@ -102,11 +102,6 @@ pub fn float_sort_order(a: f64, b: f64) -> std::cmp::Ordering {
     }
 }
 
-/// Count trailing zeroes at the end of 64-bit bitfield (`xctz`).
-pub fn xctz(x: u64) -> i32 {
-    x.trailing_zeros() as i32
-}
-
 /// Count number of set bits in 64-bit bitfield (`xpopcount`).
 pub fn xpopcount(x: u64) -> u32 {
     x.count_ones()
@@ -155,12 +150,6 @@ mod tests {
 
     #[test]
     fn bit_counts() {
-        assert_eq!(xctz(0), 64);
-        assert_eq!(xctz(1), 0);
-        assert_eq!(xctz(4096), 12);
-        assert_eq!(xctz(1 << 40), 40);
-        assert_eq!(xctz(1 << 63), 63);
-
         assert_eq!(xpopcount(0), 0);
         assert_eq!(xpopcount(u64::MAX), 64);
         assert_eq!(xpopcount(0xf0), 4);

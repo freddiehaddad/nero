@@ -1,25 +1,16 @@
-//! VTerm mouse event encoding (`src/nvim/vterm/mouse.c`).
+//! VTerm core and parser types (`src/nvim/vterm/mouse.c`, whose mouse encoding is replaced by
+//! `mouse_encode.rs`).
 #![forbid(unsafe_code)]
 
-use crate::math::xctz;
-use crate::mbyte::utf_char2slice;
 use crate::terminal::TermId;
-use crate::vterm::keyboard::{C1_CSI, VTermModifier, VTermStateFull};
-use crate::vterm::vterm::{VTermOutputCallback, vterm_push_output_ctrl_bytes};
+use crate::vterm::keyboard::VTermStateFull;
+use crate::vterm::vterm::VTermOutputCallback;
 
 /// The most CSI parameters a sequence may have; the parser ignores a sequence with more. This
 /// is the limit of upstream's parser (libghostty-vt's `MAX_PARAMS`).
 pub(crate) const CSI_ARGS_MAX: usize = 24;
 pub(crate) const CSI_LEADER_MAX: usize = 16;
 pub(crate) const INTERMED_MAX: usize = 16;
-
-pub(crate) const MOUSE_WANT_DRAG: i32 = 0x02;
-pub(crate) const MOUSE_WANT_MOVE: i32 = 0x04;
-
-pub(crate) const MOUSE_X10: i32 = 0;
-pub(crate) const MOUSE_UTF8: i32 = 1;
-pub(crate) const MOUSE_SGR: i32 = 2;
-pub(crate) const MOUSE_RXVT: i32 = 3;
 
 #[derive(Clone, Copy, Default)]
 pub struct VTermPos {
@@ -221,148 +212,5 @@ impl VTerm {
 impl Default for VTerm {
     fn default() -> Self {
         Self::new()
-    }
-}
-
-fn output_mouse(
-    state: &mut VTermStateFull,
-    mut code: i32,
-    pressed: i32,
-    mut modifiers: i32,
-    mut col: i32,
-    mut row: i32,
-) {
-    modifiers <<= 2;
-
-    match state.mouse_protocol {
-        MOUSE_X10 => {
-            if col + 0x21 > 0xff {
-                col = 0xff - 0x21;
-            }
-            if row + 0x21 > 0xff {
-                row = 0xff - 0x21;
-            }
-
-            if pressed == 0 {
-                code = 3;
-            }
-
-            if (code & 0x80) != 0 {
-                return;
-            }
-            let payload = [
-                b'M',
-                ((code | modifiers) + 0x20) as u8,
-                (col + 0x21) as u8,
-                (row + 0x21) as u8,
-            ];
-            vterm_push_output_ctrl_bytes(state.vt(), C1_CSI, &payload);
-        }
-        MOUSE_UTF8 => {
-            let mut utf8 = [0u8; 19];
-            utf8[0] = b'M';
-            let mut len: usize = 1;
-
-            if pressed == 0 {
-                code = 3;
-            }
-
-            len += utf_char2slice((code | modifiers) + 0x20, &mut utf8[len..]);
-            len += utf_char2slice(col + 0x21, &mut utf8[len..]);
-            len += utf_char2slice(row + 0x21, &mut utf8[len..]);
-
-            vterm_push_output_ctrl_bytes(state.vt(), C1_CSI, &utf8[..len]);
-        }
-        MOUSE_SGR => {
-            let ch = if pressed != 0 { 'M' } else { 'm' };
-            let s = format!("<{};{};{}{ch}", code | modifiers, col + 1, row + 1);
-            vterm_push_output_ctrl_bytes(state.vt(), C1_CSI, s.as_bytes());
-        }
-        MOUSE_RXVT => {
-            if pressed == 0 {
-                code = 3;
-            }
-
-            let s = format!("{};{};{}M", code | modifiers, col + 1, row + 1);
-            vterm_push_output_ctrl_bytes(state.vt(), C1_CSI, s.as_bytes());
-        }
-        _ => {}
-    }
-}
-
-pub fn vterm_mouse_move(vt: &mut VTerm, row: i32, col: i32, mod_: VTermModifier) {
-    let state = vt.state_mut_opt().unwrap();
-
-    if col == state.mouse_col && row == state.mouse_row {
-        return;
-    }
-
-    state.mouse_col = col;
-    state.mouse_row = row;
-
-    if ((state.mouse_flags & MOUSE_WANT_DRAG) != 0 && state.mouse_buttons != 0)
-        || (state.mouse_flags & MOUSE_WANT_MOVE) != 0
-    {
-        if state.mouse_buttons != 0 {
-            let button = xctz(state.mouse_buttons as u64) + 1;
-            if button < 4 {
-                output_mouse(state, button - 1 + 0x20, 1, mod_, col, row);
-            } else if (8..12).contains(&button) {
-                output_mouse(state, button - 8 + 0x80 + 0x20, 1, mod_, col, row);
-            }
-        } else {
-            output_mouse(state, 3 + 0x20, 1, mod_, col, row);
-        }
-    }
-}
-
-pub fn vterm_mouse_button(vt: &mut VTerm, button: i32, pressed: bool, mod_: VTermModifier) {
-    let state = vt.state_mut_opt().unwrap();
-
-    let old_buttons = state.mouse_buttons;
-
-    if (1..=3).contains(&button) || (8..=11).contains(&button) {
-        if pressed {
-            state.mouse_buttons |= 1 << (button - 1);
-        } else {
-            state.mouse_buttons &= !(1 << (button - 1));
-        }
-    }
-
-    if state.mouse_buttons == old_buttons && !(4..=7).contains(&button) {
-        return;
-    }
-
-    if state.mouse_flags == 0 {
-        return;
-    }
-
-    if button < 4 {
-        output_mouse(
-            state,
-            button - 1,
-            i32::from(pressed),
-            mod_,
-            state.mouse_col,
-            state.mouse_row,
-        );
-    } else if button < 8 {
-        output_mouse(
-            state,
-            button - 4 + 0x40,
-            i32::from(pressed),
-            mod_,
-            state.mouse_col,
-            state.mouse_row,
-        );
-    } else if button < 12 {
-        output_mouse(
-            state,
-            button - 8 + 0x80,
-            i32::from(pressed),
-            mod_,
-            state.mouse_col,
-            state.mouse_row,
-        );
     }
 }

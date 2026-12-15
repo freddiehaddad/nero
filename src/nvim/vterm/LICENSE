@@ -24,8 +24,8 @@ THE SOFTWARE.
 
 ----
 
-The key encoder (key_encode.rs) and the keyboard modes in keyboard.rs and state.rs are ported from
-libghostty-vt 1.1.0:
+The key encoder (key_encode.rs), the mouse encoder (mouse_encode.rs) and the keyboard and mouse
+modes in keyboard.rs and state.rs are ported from libghostty-vt 1.1.0:
 
 MIT License
 

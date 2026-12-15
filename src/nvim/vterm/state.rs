@@ -12,10 +12,8 @@ use crate::vterm::keyboard::{
     BUFIDX_ALTSCREEN, BUFIDX_PRIMARY, C1_CSI, KittyFlagsSetMode, VTermKeyEncodingStack,
     VTermStateFull, VTermStateSelection,
 };
-use crate::vterm::mouse::{
-    CSI_ARGS_MAX, MOUSE_RXVT, MOUSE_SGR, MOUSE_UTF8, MOUSE_WANT_DRAG, MOUSE_WANT_MOVE, MOUSE_X10,
-    VTerm, VTermPos,
-};
+use crate::vterm::mouse::{CSI_ARGS_MAX, VTerm, VTermPos};
+use crate::vterm::mouse_encode::{Format as MouseFormat, Tracking as MouseTracking};
 use crate::vterm::parser::{
     VTermParserCallbacks, VTermStringFragment, VTermTerminator, vterm_parser_set_callbacks,
 };
@@ -41,14 +39,11 @@ const VTERM_VERSION_MINOR: i32 = 3;
 /// The largest Kitty keyboard flags value; libghostty-vt ignores a push or set of a larger one.
 const KITTY_FLAGS_MAX: u8 = 0x1f;
 
-const MOUSE_WANT_CLICK: i32 = 0x01;
-
 pub(crate) const VTERM_PROP_CURSORVISIBLE: VTermProp = 1;
 pub(crate) const VTERM_PROP_CURSORBLINK: VTermProp = 2;
 pub(crate) const VTERM_PROP_TITLE: VTermProp = 4;
 pub(crate) const VTERM_PROP_ICONNAME: VTermProp = 5;
 pub(crate) const VTERM_PROP_CURSORSHAPE: VTermProp = 7;
-pub(crate) const VTERM_PROP_MOUSE: VTermProp = 8;
 pub(crate) const VTERM_PROP_FOCUSREPORT: VTermProp = 9;
 pub(crate) const VTERM_PROP_THEMEUPDATES: VTermProp = 10;
 pub(crate) const VTERM_PROP_SYNCOUTPUT: VTermProp = 11;
@@ -56,11 +51,6 @@ pub(crate) const VTERM_PROP_SYNCOUTPUT: VTermProp = 11;
 pub(crate) const VTERM_PROP_CURSORSHAPE_BLOCK: i32 = 1;
 pub(crate) const VTERM_PROP_CURSORSHAPE_UNDERLINE: i32 = 2;
 pub(crate) const VTERM_PROP_CURSORSHAPE_BAR_LEFT: i32 = 3;
-
-const VTERM_PROP_MOUSE_NONE: i32 = 0;
-const VTERM_PROP_MOUSE_CLICK: i32 = 1;
-const VTERM_PROP_MOUSE_DRAG: i32 = 2;
-const VTERM_PROP_MOUSE_MOVE: i32 = 3;
 
 pub(crate) const VTERM_SELECTION_CLIPBOARD: u16 = 1 << 0;
 pub(crate) const VTERM_SELECTION_PRIMARY: u16 = 1 << 1;
@@ -344,11 +334,8 @@ fn vterm_state_new(vt: &mut VTerm) -> Box<VTermStateFull> {
             vec![VTermLineInfo::default(); rows as usize],
             vec![VTermLineInfo::default(); rows as usize],
         ])),
-        mouse_col: 0,
-        mouse_row: 0,
-        mouse_buttons: 0,
-        mouse_flags: 0,
-        mouse_protocol: MOUSE_X10,
+        mouse_tracking: MouseTracking::None,
+        mouse_format: MouseFormat::X10,
         grapheme_buf: [0; 32],
         grapheme_len: 0,
         grapheme_last: 0,
@@ -1037,30 +1024,32 @@ fn set_dec_mode(state: &mut VTermStateFull, num: i32, val: i32) {
                 }
             }
         }
-        1000 | 1002 | 1003 => {
-            let mouse_prop = if val == 0 {
-                VTERM_PROP_MOUSE_NONE
-            } else if num == 1000 {
-                VTERM_PROP_MOUSE_CLICK
-            } else if num == 1002 {
-                VTERM_PROP_MOUSE_DRAG
-            } else {
-                VTERM_PROP_MOUSE_MOVE
+        9 | 1000 | 1002 | 1003 => {
+            // One tracking mode is selected; resetting any of them turns tracking off (#548).
+            state.mouse_tracking = match (val != 0, num) {
+                (false, _) => MouseTracking::None,
+                (true, 9) => MouseTracking::X10,
+                (true, 1000) => MouseTracking::Normal,
+                (true, 1002) => MouseTracking::Button,
+                (true, _) => MouseTracking::Any,
             };
-            let _ = settermprop_int(state, VTERM_PROP_MOUSE, mouse_prop);
         }
         1004 => {
             let _ = settermprop_bool(state, VTERM_PROP_FOCUSREPORT, val);
             set_mode_bit(&mut state.mode, MODE_REPORT_FOCUS, val != 0);
         }
-        1005 => {
-            state.mouse_protocol = if val != 0 { MOUSE_UTF8 } else { MOUSE_X10 };
-        }
-        1006 => {
-            state.mouse_protocol = if val != 0 { MOUSE_SGR } else { MOUSE_X10 };
-        }
-        1015 => {
-            state.mouse_protocol = if val != 0 { MOUSE_RXVT } else { MOUSE_X10 };
+        1005 | 1006 | 1015 => {
+            // One format is selected; resetting another does nothing (#548).
+            let format = match num {
+                1005 => MouseFormat::Utf8,
+                1006 => MouseFormat::Sgr,
+                _ => MouseFormat::Urxvt,
+            };
+            if val != 0 {
+                state.mouse_format = format;
+            } else if state.mouse_format == format {
+                state.mouse_format = MouseFormat::X10;
+            }
         }
         1035 => {
             set_mode_bit(&mut state.mode, MODE_IGNORE_KEYPAD_WITH_NUMLOCK, val != 0);
@@ -1105,13 +1094,14 @@ fn request_dec_mode(state: &mut VTermStateFull, num: i32) {
         66 => (state.mode & MODE_KEYPAD) != 0,
         67 => (state.mode & MODE_BACKARROW) != 0,
         69 => (state.mode & MODE_LEFTRIGHTMARGIN) != 0,
-        1000 => state.mouse_flags == MOUSE_WANT_CLICK,
-        1002 => state.mouse_flags == (MOUSE_WANT_CLICK | MOUSE_WANT_DRAG),
-        1003 => state.mouse_flags == (MOUSE_WANT_CLICK | MOUSE_WANT_MOVE),
+        9 => state.mouse_tracking == MouseTracking::X10,
+        1000 => state.mouse_tracking == MouseTracking::Normal,
+        1002 => state.mouse_tracking == MouseTracking::Button,
+        1003 => state.mouse_tracking == MouseTracking::Any,
         1004 => (state.mode & MODE_REPORT_FOCUS) != 0,
-        1005 => state.mouse_protocol == MOUSE_UTF8,
-        1006 => state.mouse_protocol == MOUSE_SGR,
-        1015 => state.mouse_protocol == MOUSE_RXVT,
+        1005 => state.mouse_format == MouseFormat::Utf8,
+        1006 => state.mouse_format == MouseFormat::Sgr,
+        1015 => state.mouse_format == MouseFormat::Urxvt,
         1035 => (state.mode & MODE_IGNORE_KEYPAD_WITH_NUMLOCK) != 0,
         1036 => (state.mode & MODE_ALT_ESC_PREFIX) != 0,
         1039 => (state.mode & MODE_ALT_SENDS_ESCAPE) != 0,
@@ -2491,7 +2481,7 @@ pub fn vterm_state_reset(state: &mut VTermStateFull, hard: i32) {
     }
     state.modify_other_keys_2 = false;
 
-    state.mouse_flags = 0;
+    state.mouse_tracking = MouseTracking::None;
 
     for col in 0..state.cols {
         if col % 8 == 0 {
@@ -2621,19 +2611,6 @@ pub fn vterm_state_set_termprop(
             }
             1
         }
-        VTERM_PROP_MOUSE => {
-            state.mouse_flags = 0;
-            if val.number() != 0 {
-                state.mouse_flags |= MOUSE_WANT_CLICK;
-            }
-            if val.number() == VTERM_PROP_MOUSE_DRAG {
-                state.mouse_flags |= MOUSE_WANT_DRAG;
-            }
-            if val.number() == VTERM_PROP_MOUSE_MOVE {
-                state.mouse_flags |= MOUSE_WANT_MOVE;
-            }
-            1
-        }
         VTERM_PROP_FOCUSREPORT => {
             set_mode_bit(&mut state.mode, MODE_REPORT_FOCUS, val.boolean());
             1
@@ -2678,6 +2655,11 @@ pub(crate) fn vterm_state_key_encode_options(state: &VTermStateFull) -> key_enco
 /// Whether LNM (mode 20) is set.
 pub(crate) fn vterm_state_newline_mode(state: &VTermStateFull) -> bool {
     (state.mode & MODE_NEWLINE) != 0
+}
+
+/// The mouse tracking mode and report format that the program selected.
+pub(crate) fn vterm_state_mouse_modes(state: &VTermStateFull) -> (MouseTracking, MouseFormat) {
+    (state.mouse_tracking, state.mouse_format)
 }
 
 #[cfg(test)]
