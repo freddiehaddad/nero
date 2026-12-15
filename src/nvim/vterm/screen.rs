@@ -506,10 +506,167 @@ fn damagescreen(screen: &mut VTermScreen) {
     damagerect(screen, rect);
 }
 
+/// Whether the boundary before column `col` of `row` falls inside a wide character, that is,
+/// whether `col` holds the second cell of a wide character.
+#[inline]
+fn splits_wide(screen: &VTermScreen, row: i32, col: i32) -> bool {
+    col > 0
+        && col < screen.cols
+        && screen
+            .cell_ref(row, col)
+            .is_some_and(|c| c.schar == u32::MAX)
+}
+
+/// Erases the wide character that starts at column `col` of `row`.
+#[cold]
+fn erase_wide(screen: &mut VTermScreen, row: i32, col: i32) {
+    let rect = VTermRect {
+        start_row: row,
+        end_row: row + 1,
+        start_col: col,
+        end_col: col + 2,
+    };
+    erase_internal(rect, 0, Some(&mut *screen));
+    damagerect(screen, rect);
+}
+
+/// Erases the wide character that the boundary before column `col` of `row` falls inside, so
+/// that an operation changing the cells on one side of the boundary doesn't leave half of it, as
+/// xterm's `DamagedCells` and libghostty-vt's `splitCellBoundary` do (#580). Returns whether it
+/// erased one.
+#[inline]
+fn split_wide_at(screen: &mut VTermScreen, row: i32, col: i32) -> bool {
+    if !splits_wide(screen, row, col) {
+        return false;
+    }
+    erase_wide(screen, row, col - 1);
+    true
+}
+
+/// Removes the wide characters that a scroll of `rect` would split: those across its left and right
+/// edges, and with a horizontal shift, the one across the edge of the columns it discards, as
+/// xterm's `InsertChar`, `DeleteChar` and `scrollInMargins` and libghostty-vt's `insertBlanks`,
+/// `deleteChars` and `rowWillBeShifted` do (#580). Returns whether it removed any.
+fn split_wide_for_scroll(screen: &mut VTermScreen, rect: VTermRect, rightward: i32) -> bool {
+    let width = rect.end_col - rect.start_col;
+    let discard = if rightward > 0 && rightward < width {
+        Some(rect.start_col + rightward)
+    } else if rightward < 0 && -rightward < width {
+        Some(rect.end_col + rightward)
+    } else {
+        None
+    };
+    // Whole rows that move vertically keep their wide characters.
+    if discard.is_none() && rect.start_col <= 0 && rect.end_col >= screen.cols {
+        return false;
+    }
+    let mut split = false;
+    for row in rect.start_row.max(0)..rect.end_row.min(screen.rows) {
+        if rightward == 0 {
+            // Rows moving within the left and right margins keep the cells' style, as in
+            // `scrollInMargins` and `rowWillBeShifted`.
+            for col in [rect.start_col, rect.end_col] {
+                if splits_wide(screen, row, col) {
+                    blank_wide(screen, row, col - 1);
+                    split = true;
+                }
+            }
+            continue;
+        }
+        split |= split_wide_at(screen, row, rect.start_col);
+        split |= split_wide_at(screen, row, rect.end_col);
+        if let Some(col) = discard {
+            split |= split_wide_at(screen, row, col);
+        }
+    }
+    split
+}
+
+/// Replaces the wide character that starts at column `col` of `row` with two blanks in its style.
+#[cold]
+fn blank_wide(screen: &mut VTermScreen, row: i32, col: i32) {
+    let Some(pen) = screen.cell_ref(row, col).map(|cell| cell.pen) else {
+        return;
+    };
+    for col in col..col + 2 {
+        if let Some(cell) = screen.cell_mut(row, col) {
+            cell.schar = 0;
+            cell.pen = pen;
+        }
+    }
+    damagerect(
+        screen,
+        VTermRect {
+            start_row: row,
+            end_row: row + 1,
+            start_col: col,
+            end_col: col + 2,
+        },
+    );
+}
+
+/// Whether a selective erase (DECSED, DECSEL) keeps the cell at column `col` of `row`. The second
+/// cell of a wide character follows the first, which holds the character's protection (#580).
+#[inline]
+fn is_protected(screen: &VTermScreen, row: i32, col: i32) -> bool {
+    let Some(mut cell) = screen.cell_ref(row, col) else {
+        return false;
+    };
+    if cell.schar == u32::MAX
+        && let Some(first) = screen.cell_ref(row, col - 1)
+    {
+        cell = first;
+    }
+    cell.pen.protected_cell() != 0
+}
+
 fn putglyph(info: &mut VTermGlyphInfo, pos: VTermPos, screen: Option<&mut VTermScreen>) -> i32 {
     let screen = screen.unwrap();
+    if pos.row < 0 || pos.row >= screen.rows || pos.col < 0 || pos.col >= screen.cols {
+        return 0;
+    }
+    let row_start = (screen.cols * pos.row) as usize;
+    let idx = row_start + pos.col as usize;
+    let end = pos.col + info.width;
+    let cells = &screen.buffers[screen.bufidx];
+    let Some(cell) = cells.get(idx) else {
+        return 0;
+    };
+    // A wide character that the new glyph covers only partly is erased entirely, as xterm's
+    // `WriteText` and libghostty-vt's `printCell` do (#580). This runs for every glyph, so it
+    // reuses the write's index and leaves the repair to a separate path.
+    if (pos.col > 0 && cell.schar == u32::MAX)
+        || (pos.col < end
+            && end < screen.cols
+            && cells
+                .get(row_start + end as usize)
+                .is_some_and(|next| next.schar == u32::MAX))
+    {
+        return putglyph_split(info, pos, screen, idx);
+    }
+    write_glyph(info, pos, screen, idx)
+}
+
+#[cold]
+#[inline(never)]
+fn putglyph_split(
+    info: &VTermGlyphInfo,
+    pos: VTermPos,
+    screen: &mut VTermScreen,
+    idx: usize,
+) -> i32 {
+    split_wide_at(screen, pos.row, pos.col);
+    split_wide_at(screen, pos.row, pos.col + info.width);
+    write_glyph(info, pos, screen, idx)
+}
+
+/// Writes a glyph at `pos`, whose index in the screen buffer is `idx`.
+#[inline(always)]
+fn write_glyph(info: &VTermGlyphInfo, pos: VTermPos, screen: &mut VTermScreen, idx: usize) -> i32 {
     let pen = screen.pen;
-    let Some(cell) = screen.cell_mut(pos.row, pos.col) else {
+    let cols = screen.cols;
+    let cells = &mut screen.buffers[screen.bufidx];
+    let Some(cell) = cells.get_mut(idx) else {
         return 0;
     };
 
@@ -522,7 +679,10 @@ fn putglyph(info: &mut VTermGlyphInfo, pos: VTermPos, screen: Option<&mut VTermS
     cell.pen.set_dhl(info.dhl());
 
     for col in 1..info.width {
-        let Some(onecell) = screen.cell_mut(pos.row, pos.col + col) else {
+        if pos.col + col >= cols {
+            break;
+        }
+        let Some(onecell) = cells.get_mut(idx + col as usize) else {
             break;
         };
         onecell.schar = u32::MAX;
@@ -625,12 +785,24 @@ fn erase_internal(rect: VTermRect, selective: i32, screen: Option<&mut VTermScre
         let info = screen.lineinfos.borrow()[screen.bufidx][row as usize];
 
         for col in rect.start_col..rect.end_col {
-            let Some(cell) = screen.cell_mut(row, col) else {
+            let Some(mut cell) = screen.cell_mut(row, col) else {
                 continue;
             };
 
-            if selective != 0 && cell.pen.protected_cell() != 0 {
-                continue;
+            if selective != 0 {
+                if cell.schar != u32::MAX {
+                    if cell.pen.protected_cell() != 0 {
+                        continue;
+                    }
+                } else {
+                    if is_protected(screen, row, col) {
+                        continue;
+                    }
+                    let Some(tail) = screen.cell_mut(row, col) else {
+                        continue;
+                    };
+                    cell = tail;
+                }
             }
 
             cell.schar = 0;
@@ -657,6 +829,17 @@ fn erase_user(rect: VTermRect, _selective: i32, screen: Option<&mut VTermScreen>
 
 fn erase(rect: VTermRect, selective: i32, screen: Option<&mut VTermScreen>) -> i32 {
     let screen = screen.unwrap();
+    // An erase that starts or ends inside a wide character erases all of it, as xterm's
+    // `ClearCells` and libghostty-vt's `eraseChars` and `eraseLine` do. A selective erase keeps a
+    // protected one whole (#580).
+    for row in rect.start_row.max(0)..rect.end_row.min(screen.rows) {
+        for col in [rect.start_col, rect.end_col] {
+            if splits_wide(screen, row, col) && (selective == 0 || !is_protected(screen, row, col))
+            {
+                erase_wide(screen, row, col - 1);
+            }
+        }
+    }
     erase_internal(rect, selective, Some(screen));
     erase_user(rect, 0, Some(screen))
 }
@@ -668,6 +851,10 @@ fn scrollrect(
     screen: Option<&mut VTermScreen>,
 ) -> i32 {
     let screen = screen.unwrap();
+    // Damage from erasing split wide characters is flushed before the scroll moves the cells.
+    if split_wide_for_scroll(screen, rect, rightward) {
+        vterm_screen_flush_damage(screen);
+    }
     if screen.damage_merge != VTERM_DAMAGE_SCROLL {
         vterm_scroll_rect(
             rect,
@@ -1242,6 +1429,12 @@ fn setlineinfo(
     if newinfo.doublewidth() != oldinfo.doublewidth()
         || newinfo.doubleheight() != oldinfo.doubleheight()
     {
+        if newinfo.doublewidth() != 0 {
+            // A wide character across the middle would lose its second half when the right half
+            // is erased below (#580).
+            split_wide_at(screen, row, screen.cols / 2);
+        }
+
         for col in 0..screen.cols {
             if let Some(cell) = screen.cell_mut(row, col) {
                 cell.pen.set_dwl(newinfo.doublewidth());

@@ -2359,6 +2359,56 @@ describe('terminal saved cursor', function()
       { '\027[?7l\027[1;76H漢\027[3bZ', { (' '):rep(75) .. '漢漢Z', e } },
     })
   end)
+
+  -- As in xterm and libghostty-vt, an operation that changes only one cell of a wide character
+  -- erases both, so that the row keeps the program's columns. `漢` takes 2 columns, and `m` sets
+  -- the left and right margins to columns 1-10 after the text is printed.
+  it('keeps wide characters whole #580', function()
+    local m = '\027[?69h\027[1;10s'
+    local a78 = ('a'):rep(78)
+    local edge = 'aaaaaaaaa漢b'
+    local cut = { (' '):rep(11) .. 'b', 'aaaaaaaaa' }
+    expect_lines({
+      -- Insertion pushing a wide character past the right edge or margin.
+      { a78 .. '漢\027[1;1H\027[@', { ' ' .. a78 } },
+      { a78 .. '漢\027[1;1H\027[4hx', { 'x' .. a78 } },
+      { 'aaaaaaaa漢bb' .. m .. '\027[1;1H\027[@', { ' aaaaaaaa bb' } },
+      { 'aaaaaaaa漢bb' .. m .. "\027[1;1H\027['}", { ' aaaaaaaa bb' } },
+      -- Operations starting on the second half or ending on the first half.
+      { '漢abc\027[1;2H\027[@', { '   abc' } },
+      { '漢abc\027[1;2H\027[4hx', { ' x abc' } },
+      { '漢abc\027[1;2H\027[P', { ' abc' } },
+      { '漢abc\027[1;2H\027[X', { '  abc' } },
+      { 'ab漢cd\027[1;1H\027[3X', { '    cd' } },
+      { '漢abc\027[1;2H\027[K', { '' } },
+      { '漢abc\027[1;1H\027[1K', { '  abc' } },
+      { '漢abc\027[1;2H\027[J', { '' } },
+      { '漢abc\027[1;1H\027[1J', { '  abc' } },
+      { '漢abc\027[1;2H\027[?K', { '' } },
+      { '漢abc\027[1;1H\027[?1K', { '  abc' } },
+      { '漢abc\027[1;2H\027[?J', { '' } },
+      { "漢abc\r\n漢abc\027[1;2H\027['}", { '   abc', '   abc' } },
+      { "漢abc\r\n漢abc\027[1;2H\027['~", { ' abc', ' abc' } },
+      -- A selective erase keeps a protected wide character whole.
+      { '\027[1"q漢\027[0"qabc\027[1;2H\027[?K\027[1;5HZ', { '漢  Z' } },
+      -- Text, REP and a wide character over one half.
+      { '漢abc\027[1;1Hx', { 'x abc' } },
+      { '漢abc\027[1;2Hx', { ' xabc' } },
+      { 'ab漢cd\027[1;2Hb\027[b', { 'abb cd' } },
+      { 'a漢bc\027[1;3H字', { 'a 字c' } },
+      -- A wide character across the edge of the margins or of the deleted columns.
+      { edge .. m .. '\027[1;1H\027[@', { ' aaaaaaaaa b' } },
+      { edge .. m .. '\027[1;1H\027[P', { 'aaaaaaaa   b' } },
+      { edge .. m .. '\027[1;1H\027[L', cut },
+      { edge .. m .. '\027[T', cut },
+      { '\r\n' .. edge .. m .. '\027[1;1H\027[M', { 'aaaaaaaaa', (' '):rep(11) .. 'b' } },
+      { '\r\n' .. edge .. m .. '\027[S', { 'aaaaaaaaa', (' '):rep(11) .. 'b' } },
+      { 'aaaa漢bb\027[?69h\027[6;20s\027[1;6H\027[L', { 'aaaa', (' '):rep(6) .. 'bb' } },
+      -- Whole wide characters are kept.
+      { '漢字ab\027[1;1H\027[78@', { (' '):rep(78) .. '漢' } },
+      { '漢abc\027[1;1H\027[P', { ' abc' } },
+    })
+  end)
 end)
 
 describe('terminal mouse input', function()

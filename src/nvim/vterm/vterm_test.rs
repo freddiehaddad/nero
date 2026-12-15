@@ -4237,6 +4237,74 @@ mod tests {
     }
 
     #[test]
+    fn spec_61screen_wide_split() {
+        // An operation that changes only one cell of a wide character erases both, as xterm and
+        // libghostty-vt do (#580). U+FF10 is 2 columns wide.
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let screen = wantscreen(vt, ScreenOpts::default());
+        let blank = b"{} width=1 attrs={} fg=rgb(240,240,240) bg=rgb(0,0,0)";
+        // Text over either half.
+        reset(None, Some(screen));
+        push(b"\xef\xbc\x90abc\x1b[1;2Hx", vt);
+        screen_row(0, b" xabc", screen, 80);
+        screen_cell(0, 0, blank, screen);
+        reset(None, Some(screen));
+        push(b"\xef\xbc\x90abc\x1b[Hx", vt);
+        screen_row(0, b"x abc", screen, 80);
+        screen_cell(
+            0,
+            0,
+            b"{78} width=1 attrs={} fg=rgb(240,240,240) bg=rgb(0,0,0)",
+            screen,
+        );
+        // ICH on the second half, and ECH ending on the first half.
+        reset(None, Some(screen));
+        push(b"\xef\xbc\x90abc\x1b[1;2H\x1b[@", vt);
+        screen_row(0, b"   abc", screen, 80);
+        reset(None, Some(screen));
+        push(b"ab\xef\xbc\x90cd\x1b[H\x1b[3X", vt);
+        screen_row(0, b"    cd", screen, 80);
+        // A selective erase from the second half erases an unprotected wide character and keeps a
+        // protected one whole.
+        reset(None, Some(screen));
+        push(b"\xef\xbc\x90abc\x1b[1;2H\x1b[?K", vt);
+        screen_row(0, b"", screen, 80);
+        reset(None, Some(screen));
+        push(b"\x1b[1\"q\xef\xbc\x90\x1b[\"qabc\x1b[1;2H\x1b[?K", vt);
+        screen_row(0, b"\xef\xbc\x90", screen, 80);
+        screen_cell(
+            0,
+            0,
+            b"{ff10} width=2 attrs={} fg=rgb(240,240,240) bg=rgb(0,0,0)",
+            screen,
+        );
+        // IL with left and right margins that cross a wide character. The two blanks keep its
+        // style, as in xterm's `scrollInMargins` and libghostty-vt's `rowWillBeShifted`.
+        reset(None, Some(screen));
+        push(
+            b"aaaaaaaaa\x1b[41m\xef\xbc\x90\x1b[mb\x1b[?69h\x1b[1;10s\x1b[H\x1b[L",
+            vt,
+        );
+        screen_row(0, b"           b", screen, 80);
+        screen_row(1, b"aaaaaaaaa", screen, 80);
+        let red_blank = b"{} width=1 attrs={} fg=rgb(240,240,240) bg=rgb(224,0,0)";
+        screen_cell(0, 10, red_blank, screen);
+        screen_cell(1, 9, red_blank, screen);
+        // DECDWL erasing the second half of the row.
+        reset(None, Some(screen));
+        push(b"\x1b[1;40H\xef\xbc\x90\x1b#6", vt);
+        screen_cell(
+            0,
+            39,
+            b"{} width=1 attrs={} dwl fg=rgb(240,240,240) bg=rgb(0,0,0)",
+            screen,
+        );
+        vterm_free(vt);
+    }
+
+    #[test]
     fn spec_63screen_resize() {
         let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_test_output();
