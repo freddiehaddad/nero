@@ -698,14 +698,15 @@ fn on_text(bytes: &[u8], state: Option<&mut VTermStateFull>) -> i32 {
             && state.pos.col < scrollregion_right(state)
         {
             // IRM shifts the text up to the right margin, and does nothing outside the margins,
-            // as xterm's `InsertChar` and libghostty-vt's `insertBlanks` do (#564).
+            // as xterm's `InsertChar` and libghostty-vt's `insertBlanks` do (#564). It shifts by
+            // the character's width, as both do (#568).
             let rect = VTermRect {
                 start_row: state.pos.row,
                 end_row: state.pos.row + 1,
                 start_col: state.pos.col,
                 end_col: scrollregion_right(state).min(thisrowwidth(state)),
             };
-            scroll(state, rect, 0, -1);
+            scroll(state, rect, 0, -width);
         }
 
         let sc = schar_from_bytes(&state.grapheme_buf[..grapheme_len]);

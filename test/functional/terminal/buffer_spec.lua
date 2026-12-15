@@ -2273,6 +2273,15 @@ describe('terminal saved cursor', function()
       { wrapped .. '\027[5JZ', kept },
     })
   end)
+
+  -- As in xterm and libghostty-vt, insert mode shifts the row by the character's width.
+  it('shifts by the width of a wide character in insert mode #568', function()
+    expect_lines({
+      { fill .. '\027[4h\027[2;3H漢', { row, '01漢23456789ABCDEF', row } },
+      { fill .. '\027[4h\027[2;3H漢字', { row, '01漢字23456789ABCDEF', row } },
+      { fill .. margins .. '\027[4h\027[2;6H漢', { row, '01234漢567ABCDEF', row } },
+    })
+  end)
 end)
 
 describe('terminal mouse input', function()

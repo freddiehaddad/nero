@@ -2708,6 +2708,35 @@ mod tests {
     }
 
     #[test]
+    fn spec_15state_mode_irm_wide() {
+        // IRM shifts the row by the character's width, as xterm and libghostty-vt do (#568).
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let state = wantstate(
+            vt,
+            StateOpts {
+                b: false,
+                e: true,
+                f: false,
+                g: true,
+                m: true,
+                p: false,
+                s: false,
+            },
+        );
+        reset(Some(state), None);
+        expect(b"erase 0..25,0..80");
+        push(b"\x1b[4h\x1b[3G\xef\xbc\x90", vt);
+        expect(b"moverect 0..1,2..78 -> 0..1,4..80\nerase 0..1,2..4\nputglyph ff10 2 0,2");
+        cursor(0, 4, state);
+        // At the end of the row, the shift erases the remaining columns.
+        push(b"\x1b[79G\xef\xbc\x90", vt);
+        expect(b"erase 0..1,78..80\nputglyph ff10 2 0,78");
+        vterm_free(vt);
+    }
+
+    #[test]
     fn spec_16state_resize() {
         let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_test_output();
