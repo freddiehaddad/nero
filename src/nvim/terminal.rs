@@ -1643,14 +1643,16 @@ pub fn terminal_paste(count: i32, y_slice: &[NvimString]) {
     }
 }
 
-/// The known unshifted codepoint of the text of a key event, or 0.
+/// The unshifted codepoint of the text of a key event: the codepoint of one-codepoint text, with
+/// `A`-`Z` in lowercase, or 0. Upstream knows only `a`-`z`, `A`-`Z`, `0`-`9`, `[`, `]`, `\` and `/`,
+/// so in Kitty mode other keys lose their modifiers (#536).
 fn get_unshifted_codepoint(utf8: &[u8]) -> u32 {
-    let &[c] = utf8 else {
+    let Ok(text) = std::str::from_utf8(utf8) else {
         return 0;
     };
-    match c {
-        b'A'..=b'Z' => u32::from(c.to_ascii_lowercase()),
-        b'a'..=b'z' | b'0'..=b'9' | b'[' | b']' | b'\\' | b'/' => u32::from(c),
+    let mut chars = text.chars();
+    match (chars.next(), chars.next()) {
+        (Some(c), None) => u32::from(c.to_ascii_lowercase()),
         _ => 0,
     }
 }
@@ -1714,12 +1716,17 @@ fn terminal_send_key(term_id: TermId, mut c: i32, mut modifiers: i32) {
     }
 
     c = unsimplify_key(c, &mut modifiers);
-    let mods = convert_modifiers(modifiers);
+    let mut mods = convert_modifiers(modifiers);
     if mods.contains(Mods::CTRL)
         && !mods.contains(Mods::SHIFT)
         && (i32::from(b'A')..=i32::from(b'Z')).contains(&c)
     {
         c += i32::from(b'a' - b'A');
+    }
+    // Vim folds Shift into an uppercase letter with Alt; report it, as upstream does not (#536).
+    // With Ctrl, an uppercase letter above already has Shift.
+    if mods.contains(Mods::ALT) && (i32::from(b'A')..=i32::from(b'Z')).contains(&c) {
+        mods |= Mods::SHIFT;
     }
 
     if let Some(key) = convert_key(c) {

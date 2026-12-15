@@ -1740,7 +1740,8 @@ describe('terminal input', function()
   end)
 
   -- Compares the bytes of 421 keys in 9 keyboard modes, and the reply to `CSI ? u`, with
-  -- test/functional/fixtures/terminal_keys.txt, recorded from upstream. Set
+  -- test/functional/fixtures/terminal_keys.txt, recorded from upstream, where
+  -- terminal_keys_nero.txt replaces the rows in which Nero differs from upstream (#536). Set
   -- NVIM_TEST_RECORD_KEYS to a file name to record the rows of the tested binary instead.
   it('encodes keys like upstream in each keyboard mode', function()
     local chars = { 'a', 'A', 'z', '1', ';', '[', '/', 'Space', 'Bslash', 'ä' }
@@ -1878,12 +1879,24 @@ describe('terminal input', function()
       return
     end
 
-    local expected = {} --- @type string[]
-    local fixture = t.paths.test_source_path .. '/test/functional/fixtures/terminal_keys.txt'
-    for line in assert(io.lines(fixture)) do
-      if line ~= '' and not vim.startswith(line, '#') then
-        table.insert(expected, line)
+    local function read_rows(name)
+      local lines = {} --- @type string[]
+      for line in assert(io.lines(t.paths.test_source_path .. '/test/functional/fixtures/' .. name)) do
+        if line ~= '' and not vim.startswith(line, '#') then
+          table.insert(lines, line)
+        end
       end
+      return lines
+    end
+    local expected = read_rows('terminal_keys.txt')
+    local index = {} --- @type table<string, integer>
+    for i, row in ipairs(expected) do
+      index[row:match('^%S+ %S+')] = i
+    end
+    for _, row in ipairs(read_rows('terminal_keys_nero.txt')) do
+      local i = assert(index[row:match('^%S+ %S+')], row)
+      neq(expected[i], row)
+      expected[i] = row
     end
     eq(#expected, #rows)
     local diff = {} --- @type string[]
@@ -1897,6 +1910,15 @@ describe('terminal input', function()
       end
     end
     eq({}, diff)
+  end)
+
+  -- Upstream sends these keys as their text, without modifiers, and Alt+Shift+a without Shift
+  -- (#536).
+  it('reports the modifiers of keys without a Kitty table entry', function()
+    api.nvim_chan_send(chan, '\027[>1u')
+    poke_eventloop()
+    feed('<C-;><C-Space><M-S-a><M-ä>')
+    eq('\027[59;5u\027[32;5u\027[97;4u\027[228;3u', exec_lua([[return _G.input_data]]))
   end)
 
   -- Upstream sends CR alone (#543). As in xterm and the Ghostty app, every CR that a key sends
