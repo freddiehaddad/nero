@@ -3031,6 +3031,37 @@ mod tests {
     }
 
     #[test]
+    fn spec_20state_wrapping_off() {
+        // Without autowrap nothing wraps, as DECAWM defines and xterm and libghostty-vt do (#585).
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let state = wantstate(
+            vt,
+            StateOpts {
+                e: true,
+                g: true,
+                m: true,
+                ..StateOpts::default()
+            },
+        );
+        push(b"\x1b[?7l", vt);
+        // A wide character that doesn't fit is not written, and the cursor stays.
+        push(b"\x1b[80G\xef\xbc\x90", vt);
+        expect_nothing();
+        cursor(0, 79, state);
+        // Insert mode doesn't shift the row for it.
+        push(b"\x1b[4h\xef\xbc\x90\x1b[4l", vt);
+        expect_nothing();
+        cursor(0, 79, state);
+        // A pending wrap set before autowrap was turned off is dropped.
+        push(b"\x1b[?7h\x1b[2;80HA\x1b[?7lB", vt);
+        expect(b"putglyph 41 1 1,79\nputglyph 42 1 1,79");
+        cursor(1, 79, state);
+        vterm_free(vt);
+    }
+
+    #[test]
     fn spec_21state_tabstops() {
         let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_test_output();

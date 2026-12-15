@@ -2315,6 +2315,25 @@ describe('terminal saved cursor', function()
     end, nvim_prog, script)
     eq({ code = 0, stdout = 'Z|;|Z' }, { code = result.code, stdout = result.stdout })
   end)
+
+  -- As DECAWM defines and xterm and libghostty-vt do, nothing wraps without autowrap: a pending wrap
+  -- is dropped, and a wide character that doesn't fit is not written and leaves the cursor in place.
+  it('does not wrap with autowrap off #585', function()
+    local last = (' '):rep(79) .. 'Z'
+    expect_lines({
+      { '\027[?7l\027[1;76H漢漢漢漢Z', { (' '):rep(75) .. '漢漢Z', '' } },
+      { '\027[?7l\027[1;80H漢Z', { last, '' } },
+      { '\027[1;80Ha\027[?7lbZ', { last, '' } },
+      { '\027[1;80Ha\027[?7l漢Z', { last, '' } },
+      { '\027[?7l\027[1;80H❤\027[0m\239\184\143Z', { last, '' } },
+      { fill .. margins .. '\027[?7l\027[2;10H漢Z', { row, '012345678ZABCDEF', row } },
+      { fill .. margins .. '\027[2;10Ha\027[?7lbZ', { row, '012345678ZABCDEF', row } },
+      -- On the last row, the screen doesn't scroll.
+      { 'top\027[999;80H\027[?7l漢\027[HX', { 'Xop' } },
+      -- Turning autowrap back on before the next character wraps it.
+      { '\027[1;80Ha\027[?7l\027[?7hbZ', { (' '):rep(79) .. 'a', 'bZ' } },
+    })
+  end)
 end)
 
 describe('terminal mouse input', function()

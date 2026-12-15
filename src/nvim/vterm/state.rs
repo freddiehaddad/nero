@@ -677,40 +677,53 @@ fn on_text(bytes: &[u8], state: Option<&mut VTermStateFull>) -> i32 {
 
         let width = utf_cluster_cells(&state.grapheme_buf[..grapheme_len]);
 
+        let mut fits = true;
         if state.at_phantom != 0 || state.pos.col + width > right_limit {
-            // Text wraps to the left margin. Only a wrap at the row's edge continues the row; one
-            // at a right margin leaves unrelated text outside the margins on both rows, so it is
-            // not a continuation, as in libghostty-vt's `printWrap` (#564).
-            let continues_row = right_limit == thisrowwidth(state);
-            linefeed(state);
-            state.pos.col = scrollregion_left(state);
-            state.at_phantom = 0;
-            if continues_row {
-                let row = state.pos.row as usize;
-                state.with_lineinfo_mut(|li| li[row].set_continuation(true));
+            if (state.mode & MODE_AUTOWRAP) != 0 {
+                // Text wraps to the left margin. Only a wrap at the row's edge continues the row;
+                // one at a right margin leaves unrelated text outside the margins on both rows, so
+                // it is not a continuation, as in libghostty-vt's `printWrap` (#564).
+                let continues_row = right_limit == thisrowwidth(state);
+                linefeed(state);
+                state.pos.col = scrollregion_left(state);
+                state.at_phantom = 0;
+                if continues_row {
+                    let row = state.pos.row as usize;
+                    state.with_lineinfo_mut(|li| li[row].set_continuation(true));
+                }
+                right_limit = cursor_right_limit(state);
+            } else {
+                // Without autowrap nothing wraps, as DECAWM defines and xterm's `dotext` and
+                // libghostty-vt's `print` do: a pending wrap set before autowrap was turned off
+                // is dropped, and a character that doesn't fit before the right limit is not
+                // written and leaves the cursor where it is. It is still the last character
+                // received, so REP repeats it and combining marks join it (#585).
+                state.at_phantom = 0;
+                fits = state.pos.col + width <= right_limit;
             }
-            right_limit = cursor_right_limit(state);
         }
 
-        if (state.mode & MODE_INSERT) != 0
-            && !recombine
-            && state.pos.col >= scrollregion_left(state)
-            && state.pos.col < scrollregion_right(state)
-        {
-            // IRM shifts the text up to the right margin, and does nothing outside the margins,
-            // as xterm's `InsertChar` and libghostty-vt's `insertBlanks` do (#564). It shifts by
-            // the character's width, as both do (#568).
-            let rect = VTermRect {
-                start_row: state.pos.row,
-                end_row: state.pos.row + 1,
-                start_col: state.pos.col,
-                end_col: scrollregion_right(state).min(thisrowwidth(state)),
-            };
-            scroll(state, rect, 0, -width);
-        }
+        if fits {
+            if (state.mode & MODE_INSERT) != 0
+                && !recombine
+                && state.pos.col >= scrollregion_left(state)
+                && state.pos.col < scrollregion_right(state)
+            {
+                // IRM shifts the text up to the right margin, and does nothing outside the
+                // margins, as xterm's `InsertChar` and libghostty-vt's `insertBlanks` do (#564).
+                // It shifts by the character's width, as both do (#568).
+                let rect = VTermRect {
+                    start_row: state.pos.row,
+                    end_row: state.pos.row + 1,
+                    start_col: state.pos.col,
+                    end_col: scrollregion_right(state).min(thisrowwidth(state)),
+                };
+                scroll(state, rect, 0, -width);
+            }
 
-        let sc = schar_from_bytes(&state.grapheme_buf[..grapheme_len]);
-        putglyph(state, sc, width, state.pos);
+            let sc = schar_from_bytes(&state.grapheme_buf[..grapheme_len]);
+            putglyph(state, sc, width, state.pos);
+        }
 
         if i == npoints as usize {
             state.grapheme_len = grapheme_len;
