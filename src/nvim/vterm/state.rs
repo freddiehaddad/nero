@@ -1744,18 +1744,23 @@ fn on_csi(
         }
         0x62 => {
             // REP - ECMA-48 8.3.103
-            let row_width = thisrowwidth(state);
-            let count = csi_arg_count(first_arg);
-            let col = (state.pos.col + count).min(row_width);
-            let sc = schar_from_bytes(&state.grapheme_buf[..state.grapheme_len]);
-            while state.pos.col < col {
-                putglyph(state, sc, state.combine_width, state.pos);
-                state.pos.col += state.combine_width;
-            }
-            if state.pos.col + state.combine_width >= row_width && (state.mode & MODE_AUTOWRAP) != 0
-            {
-                state.at_phantom = 1;
-                cancel_phantom = 0;
+            // With no preceding graphic character there is nothing to repeat, as in xterm and
+            // libghostty-vt; a width of 0 would never reach the end column (#579).
+            if state.grapheme_len > 0 && state.combine_width > 0 {
+                let row_width = thisrowwidth(state);
+                let count = csi_arg_count(first_arg);
+                let col = (state.pos.col + count).min(row_width);
+                let sc = schar_from_bytes(&state.grapheme_buf[..state.grapheme_len]);
+                while state.pos.col < col {
+                    putglyph(state, sc, state.combine_width, state.pos);
+                    state.pos.col += state.combine_width;
+                }
+                if state.pos.col + state.combine_width >= row_width
+                    && (state.mode & MODE_AUTOWRAP) != 0
+                {
+                    state.at_phantom = 1;
+                    cancel_phantom = 0;
+                }
             }
         }
         0x63 => {
@@ -2699,6 +2704,15 @@ pub fn vterm_state_reset(state: &mut VTermStateFull, hard: i32) {
         state.pos.row = 0;
         state.pos.col = 0;
         state.at_phantom = 0;
+
+        // RIS forgets the last printed character, so REP has nothing to repeat and a combining
+        // character doesn't extend the erased cluster, as libghostty-vt's `fullReset` clears
+        // `previous_char` (#579).
+        state.grapheme_len = 0;
+        state.grapheme_last = 0;
+        state.grapheme_state = 0;
+        state.combine_width = 0;
+        state.combine_pos = VTermPos { row: -1, col: 0 };
 
         let rect = VTermRect {
             start_row: 0,

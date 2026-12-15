@@ -2543,6 +2543,29 @@ mod tests {
     }
 
     #[test]
+    fn spec_13state_edit_rep_none() {
+        // After RIS there is no preceding character, so REP repeats nothing, as in xterm and
+        // libghostty-vt (#579). REP before any printed character looped forever, so that case is in
+        // buffer_spec.lua, which runs it in a child process with a deadline.
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let state = wantstate(
+            vt,
+            StateOpts {
+                g: true,
+                ..StateOpts::default()
+            },
+        );
+        push(b"ab\x1b[2b", vt);
+        expect(b"putglyph 61 1 0,0\nputglyph 62 1 0,1\nputglyph 62 1 0,2\nputglyph 62 1 0,3");
+        push(b"\x1bc\x1b[3b", vt);
+        expect_nothing();
+        cursor(0, 0, state);
+        vterm_free(vt);
+    }
+
+    #[test]
     fn spec_14state_encoding() {
         let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_test_output();

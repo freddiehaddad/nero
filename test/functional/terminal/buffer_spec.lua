@@ -2282,6 +2282,39 @@ describe('terminal saved cursor', function()
       { fill .. margins .. '\027[4h\027[2;6H漢', { row, '01234漢567ABCDEF', row } },
     })
   end)
+
+  -- As in xterm and libghostty-vt, REP with no preceding character repeats nothing. REP before any
+  -- printed character used to loop forever, so those cases run in a child process with a deadline.
+  it('repeats nothing for REP with no preceding character #579', function()
+    expect_lines({
+      { 'ab\027c\027[3bZ', { 'Z', '', '' } },
+    })
+    local script = t.tmpname(false) .. '.lua'
+    finally(function()
+      os.remove(script)
+    end)
+    write_file(
+      script,
+      [[
+        local out = {}
+        for _, seq in ipairs({ '\027[3bZ', '\r\n\027[3bZ' }) do
+          local buf = vim.api.nvim_create_buf(true, false)
+          local chan = vim.api.nvim_open_term(buf, {})
+          vim.api.nvim_chan_send(chan, seq)
+          vim.wait(10000, function()
+            return table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false)):find('Z') ~= nil
+          end)
+          table.insert(out, table.concat(vim.api.nvim_buf_get_lines(buf, 0, 2, false), '|'))
+        end
+        io.stdout:write(table.concat(out, ';'))
+      ]]
+    )
+    local result = exec_lua(function(prog, path)
+      local cmd = { prog, '--clean', '--headless', '-n', '-i', 'NONE', '-l', path }
+      return vim.system(cmd, { text = true }):wait(20000)
+    end, nvim_prog, script)
+    eq({ code = 0, stdout = 'Z|;|Z' }, { code = result.code, stdout = result.stdout })
+  end)
 end)
 
 describe('terminal mouse input', function()
