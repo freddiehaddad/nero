@@ -379,14 +379,63 @@ thread_local! {
     static FREE_TERM_IDS: std::cell::RefCell<Vec<usize>> = const {
         std::cell::RefCell::new(Vec::new())
     };
-    static PENDING_TERM_OUTPUT: std::cell::RefCell< std::collections::VecDeque<(TermId, Vec<u8>)>> = const {
-        std::cell::RefCell::new(std::collections::VecDeque::new())
+    static PENDING_TERM_EFFECTS: std::cell::RefCell<Vec<TermEffect>> = const {
+        std::cell::RefCell::new(Vec::new())
     };
+}
+
+/// Work of an emulator callback that runs editor code, which can reach the terminals again.
+///
+/// The emulator calls back while `with_vterm_mut()` borrows it, and `term_settermprop()` also
+/// borrows the terminal, so callbacks queue such work for `with_vterm_mut()` to run in order once it
+/// has released the borrow. Upstream runs it at once, in the middle of processing the output; the
+/// queue runs it after that output (#531). Pausing the parser after each title would keep upstream's
+/// timing, at the cost of a parser change on the path that all output takes; reconsider that if code
+/// must run before the rest of the output.
+enum TermEffect {
+    /// Bytes for the program, sent to the channel with ID `chan_id`. Channel IDs are not reused,
+    /// unlike terminal IDs, so this cannot reach a terminal that an earlier effect opened.
+    Output { chan_id: u64, bytes: Vec<u8> },
+    /// A new title for `b:term_title` of the buffer with handle `buf_handle`, whose dict watchers can
+    /// run any code.
+    Title {
+        buf_handle: ObjHandle,
+        title: Vec<u8>,
+    },
+}
+
+/// Queues work for `with_vterm_mut()`, which is borrowing the emulator.
+fn queue_term_effect(effect: TermEffect) {
+    debug_assert!(VTERMS.with(|cell| cell.try_borrow_mut().is_err()));
+    PENDING_TERM_EFFECTS.with(|effects| effects.borrow_mut().push(effect));
+}
+
+fn run_term_effect(effect: TermEffect) {
+    match effect {
+        TermEffect::Output { chan_id, bytes } => {
+            let Some(chan) = crate::msgpack_rpc::channel::find_channel_opt(chan_id) else {
+                return;
+            };
+            if with_term_opt(chan.term.get(), |term| !term.closed) == Some(true) {
+                channel_term_write(&bytes, &chan);
+            }
+        }
+        TermEffect::Title { buf_handle, title } => {
+            buf_set_term_title(handle_get_buffer_opt(buf_handle).as_deref(), &title);
+        }
+    }
 }
 
 #[inline]
 fn with_term<R>(id: TermId, f: impl FnOnce(&Terminal) -> R) -> R {
     TERMINALS.with(|cell| f(cell.borrow()[(id.0 - 1) as usize].as_ref().unwrap()))
+}
+
+/// Like `with_term()`, for a terminal that may have been closed and freed.
+#[inline]
+fn with_term_opt<R>(id: TermId, f: impl FnOnce(&Terminal) -> R) -> Option<R> {
+    let idx = (id.0 as usize).checked_sub(1)?;
+    TERMINALS.with(|cell| cell.borrow().get(idx)?.as_ref().map(f))
 }
 
 #[inline]
@@ -399,20 +448,18 @@ fn with_vterm<R>(id: TermId, f: impl FnOnce(&VTerm) -> R) -> R {
     VTERMS.with(|cell| f(cell.borrow()[(id.0 - 1) as usize].as_ref().unwrap()))
 }
 
+/// Runs `f` on the emulator of terminal `id`, then the work that its callbacks queued.
+///
+/// Each call runs only the work queued while it borrowed the emulator. A call from that work (for
+/// example `chansend()` from a `b:term_title` watcher) runs its own work before it returns, as
+/// upstream does, and does not run the rest of the outer call's work.
 #[inline]
 fn with_vterm_mut<R>(id: TermId, f: impl FnOnce(&mut VTerm) -> R) -> R {
+    debug_assert!(PENDING_TERM_EFFECTS.with(|effects| effects.borrow().is_empty()));
     let rv = VTERMS.with(|cell| f(cell.borrow_mut()[(id.0 - 1) as usize].as_mut().unwrap()));
-    while let Some((tid, bytes)) = PENDING_TERM_OUTPUT.with(|q| q.borrow_mut().pop_front()) {
-        let chan = with_term(tid, |term| {
-            if term.closed {
-                None
-            } else {
-                Some(term.channel_mut())
-            }
-        });
-        if let Some(chan) = chan {
-            channel_term_write(&bytes, &chan);
-        }
+    let effects = PENDING_TERM_EFFECTS.with(|effects| std::mem::take(&mut *effects.borrow_mut()));
+    for effect in effects {
+        run_term_effect(effect);
     }
     rv
 }
@@ -731,24 +778,27 @@ pub fn terminal_teardown() {
 
 fn term_output_callback(s: &[u8], term_id: Option<&mut TermId>) {
     let tid = *term_id.unwrap();
-    let handled_pending = with_term(tid, |term| {
+    let chan_id = with_term(tid, |term| {
         if term.closed {
-            return true;
+            return None;
         }
         if let Some(ref send_buf) = term.pending.send {
             if !s.is_empty() {
                 send_buf.borrow_mut().extend_from_slice(s);
             }
-            return true;
+            return None;
         }
-        false
+        Some(term.opts.chan_id)
     });
-    if handled_pending {
+    let Some(chan_id) = chan_id else {
         return;
-    }
+    };
     let is_vterm_borrowed = VTERMS.with(|cell| cell.try_borrow_mut().is_err());
     if is_vterm_borrowed {
-        PENDING_TERM_OUTPUT.with(|q| q.borrow_mut().push_back((tid, s.to_vec())));
+        queue_term_effect(TermEffect::Output {
+            chan_id,
+            bytes: s.to_vec(),
+        });
     } else {
         terminal_send(tid, s);
     }
@@ -1671,7 +1721,7 @@ pub fn on_sync_flush(buf_handle: ObjHandle) {
 }
 
 pub fn terminal_receive(term_id: TermId, data_bytes: &[u8]) {
-    let force_crlf = with_term(term_id, |t| t.opts.force_crlf);
+    let (force_crlf, chan_id) = with_term(term_id, |t| (t.opts.force_crlf, t.opts.chan_id));
     if force_crlf {
         let mut crlf_data: Vec<u8> = Vec::with_capacity(data_bytes.len());
         for (i, &b) in data_bytes.iter().enumerate() {
@@ -1691,7 +1741,12 @@ pub fn terminal_receive(term_id: TermId, data_bytes: &[u8]) {
         });
     }
 
-    if with_term(term_id, |t| t.sync_flush_pending) {
+    // The `b:term_title` watchers that ran after the write can free this terminal, and a new one can
+    // take its ID.
+    let sync_flush_pending = with_term_opt(term_id, |t| {
+        t.opts.chan_id == chan_id && t.sync_flush_pending
+    });
+    if sync_flush_pending == Some(true) {
         let mut height: i32 = 0;
         let mut width: i32 = 0;
         with_vterm(term_id, |vt| vterm_get_size(vt, &mut height, &mut width));
@@ -1950,10 +2005,10 @@ fn term_settermprop(prop: VTermProp, val: &mut VTermValue, term_id: Option<&mut 
             let flen = frag.len();
 
             if frag.initial() && frag.final_() {
-                buf_set_term_title(
-                    handle_get_buffer(term.buf_handle).as_deref(),
-                    frag.as_bytes(),
-                );
+                queue_term_effect(TermEffect::Title {
+                    buf_handle: term.buf_handle,
+                    title: frag.as_bytes().to_vec(),
+                });
                 return 1;
             }
 
@@ -1965,8 +2020,10 @@ fn term_settermprop(prop: VTermProp, val: &mut VTermValue, term_id: Option<&mut 
             term.title.extend_from_slice(frag.as_bytes());
 
             if frag.final_() {
-                buf_set_term_title(handle_get_buffer(term.buf_handle).as_deref(), &term.title);
-                term.title = Vec::new();
+                queue_term_effect(TermEffect::Title {
+                    buf_handle: term.buf_handle,
+                    title: std::mem::take(&mut term.title),
+                });
             }
             1
         }

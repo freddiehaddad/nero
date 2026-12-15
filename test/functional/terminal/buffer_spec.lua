@@ -566,6 +566,20 @@ describe(':terminal buffer', function()
     assert_alive()
   end)
 
+  it('lets a b:term_title watcher use terminals when the job sets the title #531', function()
+    skip(is_os('win'), 'tty-test cannot forward OSC 2 on Windows?')
+    command(
+      [[call dictwatcheradd(b:, 'term_title', {-> [execute('redraw'), nvim_open_term(nvim_create_buf(v:false, v:true), {})]})]]
+    )
+    exec_lua(function()
+      vim.api.nvim_chan_send(vim.bo.channel, '\027]2;SOME_TITLE\007')
+    end)
+    retry(nil, 4000, function()
+      eq('SOME_TITLE', api.nvim_buf_get_var(0, 'term_title'))
+    end)
+    assert_alive()
+  end)
+
   describe('handles suspended PTY process', function()
     if skip(is_os('win'), 'N/A for Windows') then
       return
@@ -1538,6 +1552,61 @@ describe(':terminal buffer', function()
     api.nvim_chan_send(chan, '\027]2;OTHER_TITLE\007')
     eq('OTHER_TITLE', api.nvim_buf_get_var(0, 'term_title'))
     matches('^E937: ', api.nvim_get_vvar('errmsg'))
+  end)
+
+  it('lets b:term_title watchers redraw and use terminals #531', function()
+    local chan = api.nvim_open_term(0, {})
+    api.nvim_set_var('chan', chan)
+    n.exec([[
+      let g:log = []
+      function OnTitle(d, k, z) abort
+        call add(g:log, 'start ' .. a:z.new)
+        redraw
+        call chansend(g:chan, 'x')
+        call nvim_open_term(nvim_create_buf(v:false, v:true), {})
+        call add(g:log, 'end ' .. a:z.new)
+      endfunction
+      call dictwatcheradd(b:, 'term_title', 'OnTitle')
+    ]])
+    api.nvim_chan_send(chan, 'A\027]2;t1\007B\027]2;t2\007C')
+    eq({ 'start t1', 'end t1', 'start t2', 'end t2' }, api.nvim_get_var('log'))
+    eq('t2', api.nvim_buf_get_var(0, 'term_title'))
+    -- Upstream loses what the watcher writes into the terminal while it processes output. Nero
+    -- writes it after that output (MAINTAIN.md, "Intentional differences from upstream").
+    retry(nil, nil, function()
+      eq({ 'ABCxx' }, api.nvim_buf_get_lines(0, 0, 1, false))
+    end)
+    assert_alive()
+  end)
+
+  it('lets a b:term_title watcher close its terminal #531', function()
+    local chan = api.nvim_open_term(0, {})
+    api.nvim_set_var('chan', chan)
+    command([[call dictwatcheradd(b:, 'term_title', {-> chanclose(g:chan)})]])
+    api.nvim_chan_send(chan, 'A\027]2;t\007B')
+    eq('t', api.nvim_buf_get_var(0, 'term_title'))
+    retry(nil, nil, function()
+      eq({ 'AB' }, api.nvim_buf_get_lines(0, 0, 1, false))
+    end)
+    assert_alive()
+  end)
+
+  it('keeps replies and b:term_title watchers in output order #531', function()
+    exec_lua(function()
+      _G.log = {}
+      local chan = vim.api.nvim_open_term(0, {
+        on_input = function(_, _, _, data)
+          table.insert(_G.log, data)
+        end,
+      })
+      vim.cmd(
+        [[call dictwatcheradd(b:, 'term_title', {d, k, z -> luaeval('table.insert(_G.log, _A)', z.new)})]]
+      )
+      vim.api.nvim_chan_send(chan, '\027[5n\027]2;title\007\027[6n')
+    end)
+    retry(nil, nil, function()
+      eq({ '\027[0n', 'title', '\027[1;1R' }, exec_lua('return _G.log'))
+    end)
   end)
 
   it('using NameBuff in BufFilePre does not interfere with buffer rename', function()
