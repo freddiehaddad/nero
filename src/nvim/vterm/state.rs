@@ -2495,6 +2495,12 @@ pub fn vterm_obtain_state(vt: &mut VTerm) -> &mut VTermStateFull {
 }
 
 pub fn vterm_state_reset(state: &mut VTermStateFull, hard: i32) {
+    // A full reset (RIS) leaves the alternate screen through the property that the screen layer
+    // and the terminal follow, so that the primary screen is shown and erased below (#552).
+    if hard != 0 && (state.mode & MODE_ALT_SCREEN) != 0 {
+        let _ = settermprop_bool(state, VTERM_PROP_ALTSCREEN, 0);
+    }
+
     state.scrollregion_top = 0;
     state.scrollregion_bottom = -1;
     state.scrollregion_left = 0;
@@ -2504,31 +2510,37 @@ pub fn vterm_state_reset(state: &mut VTermStateFull, hard: i32) {
     set_mode_bit(&mut state.mode, MODE_CURSOR, false);
     set_mode_bit(&mut state.mode, MODE_AUTOWRAP, true);
     set_mode_bit(&mut state.mode, MODE_INSERT, false);
-    set_mode_bit(&mut state.mode, MODE_NEWLINE, false);
-    set_mode_bit(&mut state.mode, MODE_ALT_SCREEN, false);
     set_mode_bit(&mut state.mode, MODE_ORIGIN, false);
     set_mode_bit(&mut state.mode, MODE_LEFTRIGHTMARGIN, false);
-    set_mode_bit(&mut state.mode, MODE_BRACKETPASTE, false);
-    set_mode_bit(&mut state.mode, MODE_REPORT_FOCUS, false);
+    state.modify_other_keys_2 = false;
 
-    // libghostty-vt's soft reset (DECSTR) keeps these keyboard settings; its full reset (RIS)
-    // restores their defaults.
+    // A soft reset (DECSTR) keeps the other modes, the tab stops and these keyboard settings, as in
+    // xterm and libghostty-vt; a full reset restores their defaults (#552).
     if hard != 0 {
+        set_mode_bit(&mut state.mode, MODE_NEWLINE, false);
+        set_mode_bit(&mut state.mode, MODE_BRACKETPASTE, false);
+        set_mode_bit(&mut state.mode, MODE_REPORT_FOCUS, false);
+        state.mouse_tracking = MouseTracking::None;
+        state.mouse_format = MouseFormat::X10;
+        if (state.mode & MODE_SYNCHRONIZED_OUTPUT) != 0 {
+            let _ = settermprop_bool(state, VTERM_PROP_SYNCOUTPUT, 0);
+        }
+        if (state.mode & MODE_THEME_UPDATES) != 0 {
+            let _ = settermprop_bool(state, VTERM_PROP_THEMEUPDATES, 0);
+        }
+
         set_mode_bit(&mut state.mode, MODE_BACKARROW, false);
         set_mode_bit(&mut state.mode, MODE_IGNORE_KEYPAD_WITH_NUMLOCK, true);
         set_mode_bit(&mut state.mode, MODE_ALT_ESC_PREFIX, true);
         set_mode_bit(&mut state.mode, MODE_ALT_SENDS_ESCAPE, false);
         state.key_encoding_stacks = Default::default();
-    }
-    state.modify_other_keys_2 = false;
 
-    state.mouse_tracking = MouseTracking::None;
-
-    for col in 0..state.cols {
-        if col % 8 == 0 {
-            set_col_tabstop(state, col);
-        } else {
-            clear_col_tabstop(state, col);
+        for col in 0..state.cols {
+            if col % 8 == 0 {
+                set_col_tabstop(state, col);
+            } else {
+                clear_col_tabstop(state, col);
+            }
         }
     }
 
@@ -2563,6 +2575,14 @@ pub fn vterm_state_reset(state: &mut VTermStateFull, hard: i32) {
             end_col: state.cols,
         };
         erase(state, rect, 0);
+    }
+
+    // After either reset, DECRC restores the home position with the defaults, as in xterm and
+    // libghostty-vt: DECSTR forgets the active screen's saved cursor and RIS both (#552).
+    if hard != 0 {
+        state.saved = [None, None];
+    } else {
+        state.saved[state.bufidx()] = None;
     }
 }
 

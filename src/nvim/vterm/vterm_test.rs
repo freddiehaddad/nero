@@ -3251,9 +3251,63 @@ mod tests {
         let _ = wantstate(vt, StateOpts::default());
         push(b"\x1b[5G\x1bH\x1b[G\t", vt);
         cursor(0, 4, state);
+        // DECSTR keeps the tab stops and LNM, and after either reset DECRC moves to the home
+        // position, as in xterm and libghostty-vt (#552).
+        push(b"\x1b[!p\x1b[G\t", vt);
+        cursor(0, 4, state);
         push(b"\x1bc\t", vt);
         cursor(0, 8, state);
+        push(b"\x1b[20h\x1b[!p\x1b[1;5H\n", vt);
+        cursor(1, 0, state);
+        push(b"\x1bc\x1b[1;5H\n", vt);
+        cursor(1, 4, state);
+        push(b"\x1b[3;5H\x1b7\x1b[!p\x1b8", vt);
+        cursor(0, 0, state);
+        push(b"\x1b[3;5H\x1b7\x1bc\x1b[2;2H\x1b8", vt);
+        cursor(0, 0, state);
+        // DECSTR on the alternate screen keeps the primary screen's saved cursor.
+        push(b"\x1b[3;3H\x1b[?1049h\x1b[!p\x1b[?1049l", vt);
+        cursor(2, 2, state);
         vterm_free(vt);
+    }
+
+    #[test]
+    fn spec_27state_reset_modes() {
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // DECSTR keeps these modes; RIS restores their defaults (#552).
+        #[rustfmt::skip]
+        const MODES: &[(&[u8], i32)] = &[
+            (b"\x1b[?9h", 9),
+            (b"\x1b[?1000h", 1000),
+            (b"\x1b[?1002h", 1002),
+            (b"\x1b[?1003h", 1003),
+            (b"\x1b[?1004h", 1004),
+            (b"\x1b[?1000h\x1b[?1005h", 1005),
+            (b"\x1b[?1000h\x1b[?1006h", 1006),
+            (b"\x1b[?1000h\x1b[?1015h", 1015),
+            (b"\x1b[?1047h", 1047),
+            (b"\x1b[?2004h", 2004),
+            (b"\x1b[?2026h", 2026),
+            (b"\x1b[?2031h", 2031),
+        ];
+        for (reset, value) in [(&b"\x1b[!p"[..], 1), (&b"\x1bc"[..], 2)] {
+            for &(set, mode) in MODES {
+                clear_test_output();
+                let vt = init();
+                let _ = wantstate(vt, StateOpts::default());
+                push(set, vt);
+                push(reset, vt);
+                let _ = take_test_output();
+                push(format!("\x1b[?{mode}$p").as_bytes(), vt);
+                let expected = output_line(format!("\x1b[?{mode};{value}$y").as_bytes());
+                assert_eq!(
+                    String::from_utf8_lossy(&take_test_output()),
+                    expected,
+                    "{mode} after {reset:?}"
+                );
+                vterm_free(vt);
+            }
+        }
     }
 
     #[test]

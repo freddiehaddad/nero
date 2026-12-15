@@ -445,7 +445,7 @@ Bundled third-party C libraries are defined in `deps.txt` and compiled by `src/d
 * `src/cjson/`: Rust port of `lua-cjson`
 * `src/lpeg/`: Rust port of `LPeg`
 * `src/nvim/tui/terminfo.rs`: Rust port of `unibilium` terminfo parser
-* `src/nvim/vterm/`: Rust port of `libvterm`; the key and mouse encoders (`key_encode.rs`, `mouse_encode.rs`) and the keyboard and mouse modes they read are ported from libghostty-vt 1.1.0, and DECSC/DECRC keep one saved cursor per screen with the state that VT510 lists, as libghostty-vt's `SavedCursor` ([#557](https://github.com/freddiehaddad/nero/issues/557), [#558](https://github.com/freddiehaddad/nero/issues/558))
+* `src/nvim/vterm/`: Rust port of `libvterm`; the key and mouse encoders (`key_encode.rs`, `mouse_encode.rs`) and the keyboard and mouse modes they read are ported from libghostty-vt 1.1.0, and DECSC/DECRC keep one saved cursor per screen with the state that VT510 lists, as libghostty-vt's `SavedCursor` ([#557](https://github.com/freddiehaddad/nero/issues/557), [#558](https://github.com/freddiehaddad/nero/issues/558)), and DECSTR and RIS reset the modes, tab stops and saved cursors that libghostty-vt's `softReset` and `fullReset` reset ([#552](https://github.com/freddiehaddad/nero/issues/552))
 * `src/nvim/tui/termkey/`: Rust port of `libtermkey`
 * `src/bit.rs`: Rust port of `LuaBitOp` (enabled with `--features vendor-bit` / `--prefer-lua`)
 

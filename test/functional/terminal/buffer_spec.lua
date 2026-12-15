@@ -2359,6 +2359,149 @@ describe('terminal mouse input', function()
     -- Another cell, so that the editor doesn't count a double click.
     eq({ '', 'nt' }, { mouse('left', 'press', 2, 3) })
   end)
+
+  -- As in xterm and libghostty-vt, DECSTR keeps the mouse modes and RIS restores the default format.
+  it('keeps the mouse modes after DECSTR and resets the format on RIS #552', function()
+    open_term('\027[?1000h\027[?1006h\027[!p')
+    eq({ 1000, 1006 }, set_modes())
+    eq({ '\027[<0;7;2M', 't' }, { mouse('left', 'press', 1, 6) })
+    eq('\027[<0;7;2m', (mouse('left', 'release', 1, 6)))
+    open_term('\027[?1003h\027[?1015h\027[!p')
+    eq({ 1003, 1015 }, set_modes())
+    eq({ '\027[67;7;2M\027[32;7;2M', 't' }, { mouse('left', 'press', 1, 6) })
+    eq('\027[35;7;2M', (mouse('left', 'release', 1, 6)))
+    open_term('\027[?1000h\027[?1006h\027c\027[?1000h')
+    eq({ 1000 }, set_modes())
+    eq({ '\027[M \'"', 't' }, { mouse('left', 'press', 1, 6) })
+  end)
+end)
+
+describe('terminal reset', function()
+  local chan --- @type integer
+
+  local function open_term()
+    clear()
+    chan = exec_lua(function()
+      _G.input_data = ''
+      return vim.api.nvim_open_term(0, {
+        on_input = function(_, _, _, data)
+          _G.input_data = _G.input_data .. data
+        end,
+      })
+    end)
+  end
+
+  local function take_input()
+    return exec_lua(function()
+      local data = _G.input_data
+      _G.input_data = ''
+      return data
+    end)
+  end
+
+  local function send(data)
+    api.nvim_chan_send(chan, data)
+    poke_eventloop()
+  end
+
+  local function input(keys)
+    feed(keys)
+    return take_input()
+  end
+
+  -- xterm and libghostty-vt keep these modes on a soft reset (DECSTR) and restore their defaults
+  -- on a full reset (RIS).
+  it('keeps modes on DECSTR and resets them on RIS #552', function()
+    for _, modes in ipairs({
+      { 9 },
+      { 1000, 1004, 1006, 1047, 2004, 2026, 2031 },
+      { 1002, 1005 },
+      { 1003, 1015 },
+    }) do
+      for _, reset in ipairs({ { '\027[!p', 1 }, { '\027c', 2 } }) do
+        open_term()
+        local set, query, want = '', '', ''
+        for _, mode in ipairs(modes) do
+          set = set .. ('\027[?%dh'):format(mode)
+          query = query .. ('\027[?%d$p'):format(mode)
+          want = want .. ('\027[?%d;%d$y'):format(mode, reset[2])
+        end
+        send(set .. reset[1])
+        take_input()
+        send(query)
+        eq(want, take_input(), vim.inspect(set .. reset[1]))
+      end
+    end
+  end)
+
+  it('keeps tab stops and LNM on DECSTR, and DECRC moves home after a reset #552', function()
+    for _, case in ipairs({
+      -- One tab stop, at column 4.
+      { '\027[3g\027[5G\027H\r\027[!p\027[H\tX', { '    X', '' } },
+      { '\027[3g\027[5G\027H\r\027c\027[H\tX', { '        X', '' } },
+      -- With LNM, a vertical tab also moves to the first column.
+      { '\027[20h\027[!pab\vcd', { 'ab', 'cd' } },
+      { '\027[20h\027cab\vcd', { 'ab', '  cd' } },
+      { '\027[2;5H\0277\027[H\027[!p\0278Y', { 'Y', '' } },
+      { '\027[2;5H\0277\027[H\027c\0278Y', { 'Y', '' } },
+      -- DECSTR on the alternate screen keeps the primary screen's saved cursor (#557).
+      { '\027[3;3H\027[?1049h\027[!p\027[?1049lX', { '', '', '  X' } },
+    }) do
+      open_term()
+      send(case[1])
+      retry(nil, nil, function()
+        eq(case[2], api.nvim_buf_get_lines(0, 0, #case[2], false), vim.inspect(case[1]))
+      end)
+    end
+  end)
+
+  it('keeps focus reports, bracketed paste and LNM on DECSTR, but not on RIS #552', function()
+    open_term()
+    send('\027[?1004h\027[?2004h\027[20h\027[!p')
+    eq('\027[I', input('i'))
+    -- Return sends CR LF while LNM is on (#543).
+    eq('\r\n', input('<CR>'))
+    api.nvim_paste('x', false, -1)
+    eq('\027[200~x\027[201~', take_input())
+    send('\027c')
+    eq('\r', input('<CR>'))
+    api.nvim_paste('x', false, -1)
+    eq('x', take_input())
+    eq('', input([[<C-\><C-N>]]))
+  end)
+
+  it('shows output after RIS during synchronized output #552', function()
+    open_term()
+    send('before\r\n\027[?2026hduring\r\n\027cafter')
+    retry(nil, nil, function()
+      eq({ 'after' }, api.nvim_buf_get_lines(0, 0, 1, false))
+    end)
+  end)
+
+  it('stops theme update reports on RIS #552', function()
+    open_term()
+    send('\027[?2031h\027[!p')
+    command('set background=dark')
+    poke_eventloop()
+    eq('\027[?997;1n', take_input())
+    send('\027c')
+    command('set background=light')
+    poke_eventloop()
+    eq('', take_input())
+  end)
+
+  -- RIS leaves the alternate screen, so that later output scrolls into the history.
+  it('returns to the primary screen on RIS #552', function()
+    open_term()
+    send('primary\r\n\027[?1049halt\r\n\027c')
+    for i = 1, 30 do
+      send(('line%d\r\n'):format(i))
+    end
+    retry(nil, nil, function()
+      eq(31, api.nvim_buf_line_count(0))
+      eq({ 'line1', 'line2' }, api.nvim_buf_get_lines(0, 0, 2, false))
+    end)
+  end)
 end)
 
 describe('terminal input', function()
