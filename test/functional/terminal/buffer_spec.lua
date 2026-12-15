@@ -1899,6 +1899,39 @@ describe('terminal input', function()
     eq({}, diff)
   end)
 
+  -- Upstream sends CR alone (#543). As in xterm and the Ghostty app, every CR that a key sends
+  -- becomes CR LF while LNM is on; pasted text is unchanged.
+  it('sends CR LF for each CR of a key while LNM is on', function()
+    local function input(keys)
+      feed(keys)
+      return exec_lua(function()
+        local data = _G.input_data
+        _G.input_data = ''
+        return data
+      end)
+    end
+    local function send(data)
+      api.nvim_chan_send(chan, data)
+      poke_eventloop()
+    end
+
+    send('\027[20h')
+    eq('\r\n', input('<CR>'))
+    eq('\027\r\n', input('<M-CR>'))
+    -- Without a mapping, vgetc() turns keypad Enter into CR.
+    eq('\r\n', input('<kEnter>'))
+    eq('\027[27;2;13~', input('<S-CR>'))
+    fn.setreg('a', 'x\ry', 'c')
+    eq('x\ry', input('<C-\\><C-N>"api'))
+    send('\027[>1u')
+    eq('\r\n', input('<CR>'))
+    eq('\027[13;2u', input('<S-CR>'))
+    send('\027[>8u')
+    eq('\027[13u', input('<CR>'))
+    send('\027[<u\027[20l')
+    eq('\r', input('<CR>'))
+  end)
+
   it('unknown special keys are not sent', function()
     feed('aaa<Help>bbb')
     eq('aaabbb', exec_lua([[return _G.input_data]]))

@@ -118,7 +118,7 @@ use crate::vterm::state::{
     VTERM_PROP_MOUSE, VTERM_PROP_SYNCOUTPUT, VTERM_PROP_THEMEUPDATES, VTERM_PROP_TITLE,
     VTermSelectionCallbacks, VTermSelectionMask, VTermStateFallbacks, vterm_obtain_state,
     vterm_state_focus_in, vterm_state_focus_out, vterm_state_key_encode_options,
-    vterm_state_set_default_cursor, vterm_state_set_selection_callbacks,
+    vterm_state_newline_mode, vterm_state_set_default_cursor, vterm_state_set_selection_callbacks,
 };
 use crate::vterm::vterm::{
     vterm_get_size, vterm_new, vterm_output_set_callback, vterm_set_size, vterm_set_utf8,
@@ -1675,7 +1675,13 @@ fn numpad_text(key: Key) -> &'static [u8] {
 }
 
 fn send_key_event(term_id: TermId, key: Key, mods: Mods, utf8: &[u8]) {
-    let opts = with_vterm(term_id, |vt| vterm_state_key_encode_options(vt.state_ref()));
+    let (opts, newline_mode) = with_vterm(term_id, |vt| {
+        let state = vt.state_ref();
+        (
+            vterm_state_key_encode_options(state),
+            vterm_state_newline_mode(state),
+        )
+    });
     let event = KeyEvent {
         key,
         mods,
@@ -1684,6 +1690,18 @@ fn send_key_event(term_id: TermId, key: Key, mods: Mods, utf8: &[u8]) {
     };
     let mut buf = Vec::new();
     key_encode::encode(&mut buf, &event, &opts);
+    // While LNM (mode 20) is set, every CR becomes CR LF, as in xterm and the Ghostty app; upstream
+    // sends CR alone (#543).
+    if newline_mode && buf.contains(&b'\r') {
+        let mut crlf = Vec::with_capacity(buf.len() + 1);
+        for &b in &buf {
+            crlf.push(b);
+            if b == b'\r' {
+                crlf.push(b'\n');
+            }
+        }
+        buf = crlf;
+    }
     if !buf.is_empty() {
         terminal_send(term_id, &buf);
     }

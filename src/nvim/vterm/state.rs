@@ -2683,6 +2683,11 @@ pub(crate) fn vterm_state_key_encode_options(state: &VTermStateFull) -> key_enco
     }
 }
 
+/// Whether LNM (mode 20) is set.
+pub(crate) fn vterm_state_newline_mode(state: &VTermStateFull) -> bool {
+    (state.mode & MODE_NEWLINE) != 0
+}
+
 #[cfg(test)]
 pub fn vterm_state_get_lineinfo(state: &VTermStateFull, row: i32) -> VTermLineInfo {
     state.lineinfo_at(row as usize)
