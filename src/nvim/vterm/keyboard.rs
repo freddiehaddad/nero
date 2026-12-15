@@ -178,13 +178,6 @@ impl VTermStateFull {
     }
 
     #[inline]
-    pub fn set_vt_mode(&self, mode: u32) {
-        let mut o = self.out.get();
-        o.mode = mode;
-        self.out.set(o);
-    }
-
-    #[inline]
     pub fn set_outdata(&self, outdata: TermId) {
         let mut o = self.out.get();
         o.outdata = outdata;

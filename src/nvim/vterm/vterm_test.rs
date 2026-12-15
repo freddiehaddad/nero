@@ -3218,10 +3218,15 @@ mod tests {
         push(b"\x1b[0;38:2:24:68:112;48:2:13:57:101m", vt);
         push(b"\x1bP$qm\x1b\\", vt);
         expect_output(b"\x1bP1$r38:2:24:68:112;48:2:13:57:101m\x1b\\");
+        // S8C1T is ignored, so replies stay 7-bit (#544).
         push(b"\x1b G", vt);
         push(b"\x1b[5n", vt);
-        expect_output(b"\x9b0n");
+        expect_output(b"\x1b[0n");
+        push(b"\x1bP$q q\x1b\\", vt);
+        expect_output(b"\x1bP1$r3 q\x1b\\");
         push(b"\x1b F", vt);
+        push(b"\x1b[5n", vt);
+        expect_output(b"\x1b[0n");
         vterm_free(vt);
     }
 

@@ -112,7 +112,6 @@ const MODE_ALT_ESC_PREFIX: u32 = 1 << 19;
 const MODE_ALT_SENDS_ESCAPE: u32 = 1 << 20;
 
 pub(crate) const VT_MODE_UTF8: u32 = 1 << 0;
-pub(crate) const VT_MODE_CTRL8BIT: u32 = 1 << 1;
 
 pub(crate) const CSI_ARG_MISSING: i32 = ((1u32 << 31) - 1) as i32;
 
@@ -854,14 +853,9 @@ fn on_escape(bytes: &[u8], state: Option<&mut VTermStateFull>) -> i32 {
                 return 0;
             }
             match bytes[1] {
-                b'F' => {
-                    // S7C1T
-                    state.set_vt_mode(state.vt_mode() & !VT_MODE_CTRL8BIT);
-                }
-                b'G' => {
-                    // S8C1T
-                    state.set_vt_mode(state.vt_mode() | VT_MODE_CTRL8BIT);
-                }
+                // S7C1T and S8C1T. Output stays 7-bit, as in libghostty-vt: the terminal talks
+                // UTF-8 to the program, where 8-bit C1 controls are malformed text (#544).
+                b'F' | b'G' => {}
                 _ => return 0,
             }
             2
@@ -2498,8 +2492,6 @@ pub fn vterm_state_reset(state: &mut VTermStateFull, hard: i32) {
     state.modify_other_keys_2 = false;
 
     state.mouse_flags = 0;
-
-    state.set_vt_mode(state.vt_mode() & !VT_MODE_CTRL8BIT);
 
     for col in 0..state.cols {
         if col % 8 == 0 {

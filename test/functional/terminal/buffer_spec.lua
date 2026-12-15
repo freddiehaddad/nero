@@ -1954,6 +1954,36 @@ describe('terminal input', function()
     eq('\r', input('<CR>'))
   end)
 
+  it('sends 7-bit controls after S8C1T #544', function()
+    local function take()
+      return exec_lua(function()
+        local data = _G.input_data
+        _G.input_data = ''
+        return data
+      end)
+    end
+    local function input(keys)
+      feed(keys)
+      return take()
+    end
+    local function reply(data)
+      api.nvim_chan_send(chan, data)
+      poke_eventloop()
+      return take()
+    end
+
+    feed([[<C-\><C-N>]])
+    eq('', reply('\027 G\027[?2004h\027[?1004h'))
+    eq('\027[I', input('i'))
+    eq('\027[A\027OP\027[3~', input('<Up><F1><Del>'))
+    api.nvim_paste('x', false, -1)
+    eq('\027[200~x\027[201~', take())
+    eq('\027[O', input([[<C-\><C-N>]]))
+    eq('\027[0n', reply('\027[5n'))
+    eq('\027P1$r1 q\027\\', reply('\027P$q q\027\\'))
+    eq('\027[?1;2$y', reply('\027[?1$p'))
+  end)
+
   it('unknown special keys are not sent', function()
     feed('aaa<Help>bbb')
     eq('aaabbb', exec_lua([[return _G.input_data]]))

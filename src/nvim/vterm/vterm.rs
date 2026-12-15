@@ -12,7 +12,7 @@ use crate::vterm::pen::{
     VTERM_VALUETYPE_INT, VTermAttr, VTermRect, VTermValueType,
 };
 use crate::vterm::screen::VTermScreen;
-use crate::vterm::state::{VT_MODE_CTRL8BIT, VT_MODE_UTF8};
+use crate::vterm::state::VT_MODE_UTF8;
 
 pub type VTermOutputCallback = Option<fn(s: &[u8], user: Option<&mut TermId>)>;
 
@@ -72,34 +72,32 @@ pub fn vterm_push_output_bytes_slice(vt: &impl VTermOut, payload: &[u8]) {
     }
 }
 
-pub fn vterm_push_output_ctrl_bytes(vt: &impl VTermOut, ctrl: u8, payload: &[u8]) {
-    let ctrl8bit = (vt.vterm_out().get().mode & VT_MODE_CTRL8BIT) != 0;
-    let mut buf = Vec::with_capacity(2 + payload.len());
-    if ctrl >= 0x80 && !ctrl8bit {
+/// Appends `ctrl`, a C1 control in its 7-bit form (ESC Fe). The terminal never sends 8-bit C1
+/// controls: it talks UTF-8 to the program, where they are malformed text (#544).
+fn push_ctrl(buf: &mut Vec<u8>, ctrl: u8) {
+    if ctrl >= 0x80 {
         buf.push(0x1b);
         buf.push(ctrl - 0x40);
     } else {
         buf.push(ctrl);
     }
+}
+
+pub fn vterm_push_output_ctrl_bytes(vt: &impl VTermOut, ctrl: u8, payload: &[u8]) {
+    let mut buf = Vec::with_capacity(2 + payload.len());
+    push_ctrl(&mut buf, ctrl);
     buf.extend_from_slice(payload);
     vterm_push_output_bytes_slice(vt, &buf);
 }
 
 pub fn vterm_push_output_str_bytes(vt: &impl VTermOut, ctrl: u8, term: bool, payload: &[u8]) {
-    let ctrl8bit = (vt.vterm_out().get().mode & VT_MODE_CTRL8BIT) != 0;
     let mut buf = Vec::with_capacity(4 + payload.len());
     if ctrl != 0 {
-        if ctrl >= 0x80 && !ctrl8bit {
-            buf.push(0x1b);
-            buf.push(ctrl - 0x40);
-        } else {
-            buf.push(ctrl);
-        }
+        push_ctrl(&mut buf, ctrl);
     }
     buf.extend_from_slice(payload);
     if term {
-        let st: &[u8] = if ctrl8bit { b"\x9c" } else { b"\x1b\\" };
-        buf.extend_from_slice(st);
+        buf.extend_from_slice(b"\x1b\\");
     }
     vterm_push_output_bytes_slice(vt, &buf);
 }
