@@ -1435,7 +1435,8 @@ fn on_csi(
     match cmd_val {
         0x40 => {
             // ICH - ECMA-48 8.3.64. Applies on any row; only the left and right margins limit it
-            // (#566).
+            // (#566). When it takes effect it clears the pending wrap, as in DEC STD 070 and xterm
+            // (#574).
             let count = csi_arg_count(first_arg);
             if is_cursor_in_lr_margins(state) {
                 let end_col = if (state.mode & MODE_LEFTRIGHTMARGIN) != 0 {
@@ -1450,6 +1451,7 @@ fn on_csi(
                     end_col,
                 };
                 scroll(state, rect, 0, -count);
+                state.at_phantom = 0;
             }
         }
         0x41 => {
@@ -1528,7 +1530,9 @@ fn on_csi(
             tab(state, count, 1);
         }
         0x4a | CMD_DECSED => {
-            // ED / DECSED
+            // ED / DECSED. Modes 0-2 clear the pending wrap, as DEC STD 070 specifies, even when
+            // every cell is protected from DECSED; mode 3 (history) keeps it, as in xterm and
+            // libghostty-vt (#574).
             let selective = i32::from(leader_byte == b'?' as i32);
             match csi_arg(first_arg) {
                 CSI_ARG_MISSING | 0 => {
@@ -1551,6 +1555,7 @@ fn on_csi(
                     if rect.end_row > rect.start_row {
                         erase(state, rect, selective);
                     }
+                    state.at_phantom = 0;
                 }
                 1 => {
                     let mut rect = VTermRect {
@@ -1572,6 +1577,7 @@ fn on_csi(
                     if rect.end_row > rect.start_row {
                         erase(state, rect, selective);
                     }
+                    state.at_phantom = 0;
                 }
                 2 => {
                     let rect = VTermRect {
@@ -1584,6 +1590,7 @@ fn on_csi(
                         set_lineinfo(state, row_, FORCE, DWL_OFF, DHL_OFF);
                     }
                     erase(state, rect, selective);
+                    state.at_phantom = 0;
                 }
                 3 => {
                     if let Some(callbacks) = state.callbacks
@@ -1625,6 +1632,9 @@ fn on_csi(
             if rect.end_col > rect.start_col {
                 erase(state, rect, selective);
             }
+            // EL and DECSEL clear the pending wrap, as DEC STD 070 specifies, even when every
+            // cell is protected from DECSEL (#574).
+            state.at_phantom = 0;
         }
         0x4c => {
             // IL - ECMA-48 8.3.67. Moves the cursor to the left margin, as in xterm and
@@ -1660,7 +1670,8 @@ fn on_csi(
         }
         0x50 => {
             // DCH - ECMA-48 8.3.26. Applies on any row; only the left and right margins limit it
-            // (#566).
+            // (#566). When it takes effect it clears the pending wrap, as in DEC STD 070 and xterm
+            // (#574).
             let count = csi_arg_count(first_arg);
             if is_cursor_in_lr_margins(state) {
                 let end_col = if (state.mode & MODE_LEFTRIGHTMARGIN) != 0 {
@@ -1675,6 +1686,7 @@ fn on_csi(
                     end_col,
                 };
                 scroll(state, rect, 0, count);
+                state.at_phantom = 0;
             }
         }
         0x53 => {
@@ -1700,7 +1712,7 @@ fn on_csi(
             scroll(state, rect, -count, 0);
         }
         0x58 => {
-            // ECH - ECMA-48 8.3.38
+            // ECH - ECMA-48 8.3.38. Clears the pending wrap, as DEC STD 070 specifies (#574).
             let count = csi_arg_count(first_arg);
             let rw = thisrowwidth(state);
             let rect = VTermRect {
@@ -1710,6 +1722,7 @@ fn on_csi(
                 end_col: (state.pos.col + count).min(rw),
             };
             erase(state, rect, 0);
+            state.at_phantom = 0;
         }
         0x5a => {
             // CBT - ECMA-48 8.3.7

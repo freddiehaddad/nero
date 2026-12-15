@@ -2494,6 +2494,55 @@ mod tests {
     }
 
     #[test]
+    fn spec_13state_edit_pendwrap() {
+        // ICH, DCH, ECH, EL, ED, DECSEL and DECSED clear the pending wrap, as DEC STD 070 lists, so
+        // the next character overwrites the last column instead of wrapping. ED 3 and unknown
+        // modes keep it, as in xterm and libghostty-vt (#574).
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let _state = wantstate(vt, StateOpts::default());
+        let after = |seq: &[u8]| {
+            push(b"\x1b[2;80HA", vt);
+            push(seq, vt);
+            push(b"Z", vt);
+            let mut pos = VTermPos { row: 0, col: 0 };
+            TEST_VT.with_borrow(|vt| {
+                vterm_state_get_cursorpos(vt.as_ref().unwrap().state_ref(), &mut pos);
+            });
+            (pos.row, pos.col)
+        };
+        let clearing: [&[u8]; 15] = [
+            b"\x1b[@",
+            b"\x1b[P",
+            b"\x1b[X",
+            b"\x1b[K",
+            b"\x1b[1K",
+            b"\x1b[2K",
+            b"\x1b[J",
+            b"\x1b[1J",
+            b"\x1b[2J",
+            b"\x1b[?K",
+            b"\x1b[?1K",
+            b"\x1b[?2K",
+            b"\x1b[?J",
+            b"\x1b[?1J",
+            b"\x1b[?2J",
+        ];
+        for seq in clearing {
+            assert_eq!(after(seq), (1, 79), "{}", String::from_utf8_lossy(seq));
+        }
+        for seq in [&b"\x1b[3J"[..], b"\x1b[5K", b"\x1b[5J"] {
+            assert_eq!(after(seq), (2, 1), "{}", String::from_utf8_lossy(seq));
+        }
+        // Inside left and right margins at columns 70-80.
+        push(b"\x1b[?69h\x1b[70;80s", vt);
+        assert_eq!(after(b"\x1b[@"), (1, 79));
+        assert_eq!(after(b"\x1b[P"), (1, 79));
+        vterm_free(vt);
+    }
+
+    #[test]
     fn spec_14state_encoding() {
         let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_test_output();

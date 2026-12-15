@@ -2232,6 +2232,47 @@ describe('terminal saved cursor', function()
       end)
     end
   end)
+
+  -- As DEC STD 070 lists, ICH and DCH (when they take effect), ECH, EL, ED, DECSEL and DECSED
+  -- clear a pending wrap, so the next character overwrites the last column. ED 3 and unknown
+  -- modes keep it.
+  it('clears a pending wrap after editing and erasing #574', function()
+    local wrapped = 'aaaa\r\n' .. ('x'):rep(80)
+    local kept = { 'aaaa', ('x'):rep(80), 'Z' }
+    local x79z = ('x'):rep(79) .. 'Z'
+    local s79z = (' '):rep(79) .. 'Z'
+    expect_lines({
+      { wrapped .. '\027[@Z', { 'aaaa', x79z, '' } },
+      { wrapped .. '\027[PZ', { 'aaaa', x79z, '' } },
+      { wrapped .. '\027[XZ', { 'aaaa', x79z, '' } },
+      { wrapped .. '\027[KZ', { 'aaaa', x79z, '' } },
+      { wrapped .. '\027[1KZ', { 'aaaa', s79z, '' } },
+      { wrapped .. '\027[2KZ', { 'aaaa', s79z, '' } },
+      { wrapped .. '\027[JZ', { 'aaaa', x79z, '' } },
+      { wrapped .. '\027[1JZ', { '', s79z, '' } },
+      { wrapped .. '\027[2JZ', { '', s79z, '' } },
+      { wrapped .. '\027[?KZ', { 'aaaa', x79z, '' } },
+      { wrapped .. '\027[?1KZ', { 'aaaa', s79z, '' } },
+      { wrapped .. '\027[?2KZ', { 'aaaa', s79z, '' } },
+      { wrapped .. '\027[?JZ', { 'aaaa', x79z, '' } },
+      { wrapped .. '\027[?1JZ', { '', s79z, '' } },
+      { wrapped .. '\027[?2JZ', { '', s79z, '' } },
+      -- Every cell of the row is protected from DECSEL.
+      { 'aaaa\r\n\027[1"q' .. ('x'):rep(80) .. '\027[0"q\027[?2KZ', { 'aaaa', x79z, '' } },
+      -- ICH and DCH inside left and right margins at columns 70-80.
+      {
+        'aaaa\r\n\027[?69h\027[70;80s\027[2;70H' .. ('x'):rep(11) .. '\027[@Z',
+        { 'aaaa', (' '):rep(69) .. ('x'):rep(10) .. 'Z', '' },
+      },
+      {
+        'aaaa\r\n\027[?69h\027[70;80s\027[2;70H' .. ('x'):rep(11) .. '\027[PZ',
+        { 'aaaa', (' '):rep(69) .. ('x'):rep(10) .. 'Z', '' },
+      },
+      { wrapped .. '\027[3JZ', kept },
+      { wrapped .. '\027[5KZ', kept },
+      { wrapped .. '\027[5JZ', kept },
+    })
+  end)
 end)
 
 describe('terminal mouse input', function()
