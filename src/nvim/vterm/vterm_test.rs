@@ -3893,8 +3893,98 @@ mod tests {
         push(b"e\xcc\x81\x1b[b", vt);
         expect(b"putglyph 65,301 1 0,0\nputglyph 65,301 1 0,1");
         reset(Some(state), None);
+        // REP prints as text, so a count past the end of the row wraps (#567).
         push(b"a\x1b[1000bb", vt);
-        expect(b"putglyph 61 1 0,0\nputglyph 61 1 0,1\nputglyph 61 1 0,2\nputglyph 61 1 0,3\nputglyph 61 1 0,4\nputglyph 61 1 0,5\nputglyph 61 1 0,6\nputglyph 61 1 0,7\nputglyph 61 1 0,8\nputglyph 61 1 0,9\nputglyph 61 1 0,10\nputglyph 61 1 0,11\nputglyph 61 1 0,12\nputglyph 61 1 0,13\nputglyph 61 1 0,14\nputglyph 61 1 0,15\nputglyph 61 1 0,16\nputglyph 61 1 0,17\nputglyph 61 1 0,18\nputglyph 61 1 0,19\nputglyph 61 1 0,20\nputglyph 61 1 0,21\nputglyph 61 1 0,22\nputglyph 61 1 0,23\nputglyph 61 1 0,24\nputglyph 61 1 0,25\nputglyph 61 1 0,26\nputglyph 61 1 0,27\nputglyph 61 1 0,28\nputglyph 61 1 0,29\nputglyph 61 1 0,30\nputglyph 61 1 0,31\nputglyph 61 1 0,32\nputglyph 61 1 0,33\nputglyph 61 1 0,34\nputglyph 61 1 0,35\nputglyph 61 1 0,36\nputglyph 61 1 0,37\nputglyph 61 1 0,38\nputglyph 61 1 0,39\nputglyph 61 1 0,40\nputglyph 61 1 0,41\nputglyph 61 1 0,42\nputglyph 61 1 0,43\nputglyph 61 1 0,44\nputglyph 61 1 0,45\nputglyph 61 1 0,46\nputglyph 61 1 0,47\nputglyph 61 1 0,48\nputglyph 61 1 0,49\nputglyph 61 1 0,50\nputglyph 61 1 0,51\nputglyph 61 1 0,52\nputglyph 61 1 0,53\nputglyph 61 1 0,54\nputglyph 61 1 0,55\nputglyph 61 1 0,56\nputglyph 61 1 0,57\nputglyph 61 1 0,58\nputglyph 61 1 0,59\nputglyph 61 1 0,60\nputglyph 61 1 0,61\nputglyph 61 1 0,62\nputglyph 61 1 0,63\nputglyph 61 1 0,64\nputglyph 61 1 0,65\nputglyph 61 1 0,66\nputglyph 61 1 0,67\nputglyph 61 1 0,68\nputglyph 61 1 0,69\nputglyph 61 1 0,70\nputglyph 61 1 0,71\nputglyph 61 1 0,72\nputglyph 61 1 0,73\nputglyph 61 1 0,74\nputglyph 61 1 0,75\nputglyph 61 1 0,76\nputglyph 61 1 0,77\nputglyph 61 1 0,78\nputglyph 61 1 0,79\nputglyph 62 1 1,0");
+        let mut want = String::new();
+        for n in 0..1001 {
+            want.push_str(&format!("putglyph 61 1 {},{}\n", n / 80, n % 80));
+        }
+        want.push_str("putglyph 62 1 12,41");
+        expect(want.as_bytes());
+        vterm_free(vt);
+    }
+
+    #[test]
+    fn spec_31state_rep_text() {
+        // REP prints the preceding character `Pn` times as text, as xterm and libghostty-vt do
+        // (#567).
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let state = wantstate(
+            vt,
+            StateOpts {
+                e: true,
+                g: true,
+                m: true,
+                ..StateOpts::default()
+            },
+        );
+        let erase_all = "erase 0..25,0..80\n";
+        // It counts characters, not columns.
+        reset(Some(state), None);
+        push(b"\xef\xbc\x90\x1b[2b", vt);
+        expect(
+            format!("{erase_all}putglyph ff10 2 0,0\nputglyph ff10 2 0,2\nputglyph ff10 2 0,4")
+                .as_bytes(),
+        );
+        cursor(0, 6, state);
+        // It wraps at the end of the row, and from a pending wrap.
+        reset(Some(state), None);
+        push(b"\x1b[1;79Ha\x1b[3b", vt);
+        expect(
+            format!(
+                "{erase_all}putglyph 61 1 0,78\nputglyph 61 1 0,79\nputglyph 61 1 1,0\nputglyph 61 1 1,1"
+            )
+            .as_bytes(),
+        );
+        cursor(1, 2, state);
+        reset(Some(state), None);
+        push(b"\x1b[1;80Ha\x1b[2b", vt);
+        expect(
+            format!("{erase_all}putglyph 61 1 0,79\nputglyph 61 1 1,0\nputglyph 61 1 1,1")
+                .as_bytes(),
+        );
+        cursor(1, 2, state);
+        // It shifts the row in insert mode.
+        reset(Some(state), None);
+        push(b"\x1b[1;3H\x1b[4ha\x1b[b\x1b[4l", vt);
+        expect(
+            format!(
+                "{erase_all}moverect 0..1,2..79 -> 0..1,3..80\nerase 0..1,2..3\nputglyph 61 1 0,2\nmoverect 0..1,3..79 -> 0..1,4..80\nerase 0..1,3..4\nputglyph 61 1 0,3"
+            )
+            .as_bytes(),
+        );
+        // It wraps at the right margin to the left margin.
+        reset(Some(state), None);
+        push(b"\x1b[?69h\x1b[5;10s\x1b[1;9Hab\x1b[3b", vt);
+        expect(
+            format!(
+                "{erase_all}putglyph 61 1 0,8\nputglyph 62 1 0,9\nputglyph 62 1 1,4\nputglyph 62 1 1,5\nputglyph 62 1 1,6"
+            )
+            .as_bytes(),
+        );
+        cursor(1, 7, state);
+        // Without autowrap it replaces the last column.
+        reset(Some(state), None);
+        push(b"\x1b[?7l\x1b[1;79Ha\x1b[3b", vt);
+        expect(
+            format!(
+                "{erase_all}putglyph 61 1 0,78\nputglyph 61 1 0,79\nputglyph 61 1 0,79\nputglyph 61 1 0,79"
+            )
+            .as_bytes(),
+        );
+        cursor(0, 79, state);
+        // A combining mark after it joins the last repeated character.
+        reset(Some(state), None);
+        push(b"e\x1b[2b\xcc\x81", vt);
+        expect(
+            format!(
+                "{erase_all}putglyph 65 1 0,0\nputglyph 65 1 0,1\nputglyph 65 1 0,2\nputglyph 65,301 1 0,2"
+            )
+            .as_bytes(),
+        );
+        cursor(0, 3, state);
         vterm_free(vt);
     }
 

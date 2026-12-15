@@ -677,50 +677,7 @@ fn on_text(bytes: &[u8], state: Option<&mut VTermStateFull>) -> i32 {
 
         let width = utf_cluster_cells(&state.grapheme_buf[..grapheme_len]);
 
-        let mut fits = true;
-        if state.at_phantom != 0 || state.pos.col + width > right_limit {
-            if (state.mode & MODE_AUTOWRAP) != 0 {
-                // Text wraps to the left margin. Only a wrap at the row's edge continues the row;
-                // one at a right margin leaves unrelated text outside the margins on both rows, so
-                // it is not a continuation, as in libghostty-vt's `printWrap` (#564).
-                let continues_row = right_limit == thisrowwidth(state);
-                linefeed(state);
-                state.pos.col = scrollregion_left(state);
-                state.at_phantom = 0;
-                if continues_row {
-                    let row = state.pos.row as usize;
-                    state.with_lineinfo_mut(|li| li[row].set_continuation(true));
-                }
-                right_limit = cursor_right_limit(state);
-            } else {
-                // Without autowrap nothing wraps, as DECAWM defines and xterm's `dotext` and
-                // libghostty-vt's `print` do: a pending wrap set before autowrap was turned off
-                // is dropped, and a character that doesn't fit before the right limit is not
-                // written and leaves the cursor where it is. It is still the last character
-                // received, so REP repeats it and combining marks join it (#585).
-                state.at_phantom = 0;
-                fits = state.pos.col + width <= right_limit;
-            }
-        }
-
-        if fits {
-            if (state.mode & MODE_INSERT) != 0
-                && !recombine
-                && state.pos.col >= scrollregion_left(state)
-                && state.pos.col < scrollregion_right(state)
-            {
-                // IRM shifts the text up to the right margin, and does nothing outside the
-                // margins, as xterm's `InsertChar` and libghostty-vt's `insertBlanks` do (#564).
-                // It shifts by the character's width, as both do (#568).
-                let rect = VTermRect {
-                    start_row: state.pos.row,
-                    end_row: state.pos.row + 1,
-                    start_col: state.pos.col,
-                    end_col: scrollregion_right(state).min(thisrowwidth(state)),
-                };
-                scroll(state, rect, 0, -width);
-            }
-
+        if make_room(state, width, recombine, &mut right_limit) {
             let sc = schar_from_bytes(&state.grapheme_buf[..grapheme_len]);
             putglyph(state, sc, width, state.pos);
         }
@@ -736,18 +693,99 @@ fn on_text(bytes: &[u8], state: Option<&mut VTermStateFull>) -> i32 {
             recombine = false;
         }
 
-        if state.pos.col + width >= right_limit {
-            if (state.mode & MODE_AUTOWRAP) != 0 {
-                state.at_phantom = 1;
-            }
-        } else {
-            state.pos.col += width;
-        }
+        advance_cursor(state, width, right_limit);
     }
 
     updatecursor(state, &oldpos, 0);
 
     eaten as i32
+}
+
+/// Prepares the cursor for a cluster `width` columns wide, as printed text does: wraps it to the
+/// next row, and shifts the row in insert mode unless the cluster replaces the one it extends.
+/// Returns false when the cluster doesn't fit and autowrap is off, so it is not written.
+/// `right_limit` is the cursor's right limit, updated after a wrap.
+#[inline(always)]
+fn make_room(
+    state: &mut VTermStateFull,
+    width: i32,
+    recombine: bool,
+    right_limit: &mut i32,
+) -> bool {
+    // Most characters fit at the cursor with insert mode off; keep that check inline on the
+    // per-character path.
+    if state.at_phantom == 0
+        && state.pos.col + width <= *right_limit
+        && (state.mode & MODE_INSERT) == 0
+    {
+        return true;
+    }
+    make_room_slow(state, width, recombine, right_limit)
+}
+
+fn make_room_slow(
+    state: &mut VTermStateFull,
+    width: i32,
+    recombine: bool,
+    right_limit: &mut i32,
+) -> bool {
+    if state.at_phantom != 0 || state.pos.col + width > *right_limit {
+        if (state.mode & MODE_AUTOWRAP) != 0 {
+            // Text wraps to the left margin. Only a wrap at the row's edge continues the row; one
+            // at a right margin leaves unrelated text outside the margins on both rows, so it is
+            // not a continuation, as in libghostty-vt's `printWrap` (#564).
+            let continues_row = *right_limit == thisrowwidth(state);
+            linefeed(state);
+            state.pos.col = scrollregion_left(state);
+            state.at_phantom = 0;
+            if continues_row {
+                let row = state.pos.row as usize;
+                state.with_lineinfo_mut(|li| li[row].set_continuation(true));
+            }
+            *right_limit = cursor_right_limit(state);
+        } else {
+            // Without autowrap nothing wraps, as DECAWM defines and xterm's `dotext` and
+            // libghostty-vt's `print` do: a pending wrap set before autowrap was turned off is
+            // dropped, and a character that doesn't fit before the right limit is not written and
+            // leaves the cursor where it is. It is still the last character received, so REP
+            // repeats it and combining marks join it (#585).
+            state.at_phantom = 0;
+            if state.pos.col + width > *right_limit {
+                return false;
+            }
+        }
+    }
+
+    if (state.mode & MODE_INSERT) != 0
+        && !recombine
+        && state.pos.col >= scrollregion_left(state)
+        && state.pos.col < scrollregion_right(state)
+    {
+        // IRM shifts the text up to the right margin, and does nothing outside the margins, as
+        // xterm's `InsertChar` and libghostty-vt's `insertBlanks` do (#564). It shifts by the
+        // character's width, as both do (#568).
+        let rect = VTermRect {
+            start_row: state.pos.row,
+            end_row: state.pos.row + 1,
+            start_col: state.pos.col,
+            end_col: scrollregion_right(state).min(thisrowwidth(state)),
+        };
+        scroll(state, rect, 0, -width);
+    }
+    true
+}
+
+/// Moves the cursor past a cluster `width` columns wide at the cursor, or sets the pending wrap
+/// when the cluster reaches `right_limit` and autowrap is on.
+#[inline]
+fn advance_cursor(state: &mut VTermStateFull, width: i32, right_limit: i32) {
+    if state.pos.col + width >= right_limit {
+        if (state.mode & MODE_AUTOWRAP) != 0 {
+            state.at_phantom = 1;
+        }
+    } else {
+        state.pos.col += width;
+    }
 }
 
 fn on_control(control: u8, state: Option<&mut VTermStateFull>) -> i32 {
@@ -1757,23 +1795,23 @@ fn on_csi(
         }
         0x62 => {
             // REP - ECMA-48 8.3.103
-            // With no preceding graphic character there is nothing to repeat, as in xterm and
-            // libghostty-vt; a width of 0 would never reach the end column (#579).
+            // REP prints the preceding character `Pn` times as text, so it wraps, shifts in
+            // insert mode and keeps to the margins as printed text does, as xterm's `CASE_REP`
+            // and libghostty-vt's `printRepeat` do (#567). With no preceding graphic character
+            // there is nothing to repeat; a width of 0 would never move the cursor (#579).
             if state.grapheme_len > 0 && state.combine_width > 0 {
-                let row_width = thisrowwidth(state);
                 let count = csi_arg_count(first_arg);
-                let col = (state.pos.col + count).min(row_width);
+                let width = state.combine_width;
                 let sc = schar_from_bytes(&state.grapheme_buf[..state.grapheme_len]);
-                while state.pos.col < col {
-                    putglyph(state, sc, state.combine_width, state.pos);
-                    state.pos.col += state.combine_width;
+                let mut right_limit = cursor_right_limit(state);
+                for _ in 0..count {
+                    if make_room(state, width, false, &mut right_limit) {
+                        putglyph(state, sc, width, state.pos);
+                    }
+                    state.combine_pos = state.pos;
+                    advance_cursor(state, width, right_limit);
                 }
-                if state.pos.col + state.combine_width >= row_width
-                    && (state.mode & MODE_AUTOWRAP) != 0
-                {
-                    state.at_phantom = 1;
-                    cancel_phantom = 0;
-                }
+                cancel_phantom = 0;
             }
         }
         0x63 => {

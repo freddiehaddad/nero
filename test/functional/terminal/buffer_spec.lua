@@ -2334,6 +2334,31 @@ describe('terminal saved cursor', function()
       { '\027[1;80Ha\027[?7l\027[?7hbZ', { (' '):rep(79) .. 'a', 'bZ' } },
     })
   end)
+
+  -- As in xterm and libghostty-vt, REP prints the preceding character as text, so it wraps,
+  -- shifts in insert mode and keeps to the margins as printed text does.
+  it('prints REP as text #567', function()
+    local e = ''
+    expect_lines({
+      { '\027[1;75Hab\027[10bZ', { (' '):rep(74) .. 'abbbbb', 'bbbbbbZ' } },
+      { '\027[1;80Ha\027[2bZ', { (' '):rep(79) .. 'a', 'aaZ' } },
+      { 'a\027[200bZ', { ('a'):rep(80), ('a'):rep(80), ('a'):rep(41) .. 'Z' } },
+      { margins .. '\027[2;5Hab\027[10bZ', { e, '    abbbbb', '    bbbbbb', '    Z' } },
+      { margins .. '\027[1;12Hab\027[70bZ', { (' '):rep(11) .. 'a' .. ('b'):rep(68), '    bbbZ' } },
+      { '0123456789\027[1;3H\027[4ha\027[2bZ', { '01aaaZ23456789' } },
+      {
+        margins .. '\027[2;1H0123456789AB\027[2;6H\027[4hx\027[2bZ',
+        { e, '01234xxxZ5', '    AB' },
+      },
+      { '漢\027[2bZ', { '漢漢漢Z' } },
+      { '\027[1;76H漢\027[2bZ', { (' '):rep(75) .. '漢漢', '漢Z' } },
+      { '0123456789\027[1;3H\027[4h漢\027[2bZ', { '01漢漢漢Z23456789' } },
+      { margins .. '\027[2;5H漢\027[3bZ', { e, '    漢漢漢', '    漢Z' } },
+      { '漢\027[1;80H\027[bZ', { '漢', '漢Z' } },
+      { '\027[?7l\027[1;75Hab\027[10bZ', { (' '):rep(74) .. 'abbbbZ', e } },
+      { '\027[?7l\027[1;76H漢\027[3bZ', { (' '):rep(75) .. '漢漢Z', e } },
+    })
+  end)
 end)
 
 describe('terminal mouse input', function()
