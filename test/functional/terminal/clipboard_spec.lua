@@ -6,6 +6,7 @@ local eq = t.eq
 local retry = t.retry
 
 local clear = n.clear
+local api = n.api
 local fn = n.fn
 local testprg = n.testprg
 local exec_lua = n.exec_lua
@@ -52,6 +53,28 @@ describe(':terminal', function()
     return string.format('\027]52;;%s\027\\', arg)
   end
 
+  -- Opens a terminal whose clipboard writes are collected in _G.copies. Each nvim_chan_send() to
+  -- it is a separate write to the emulator.
+  local function open_recording_term()
+    exec_lua(function()
+      _G.copies = {}
+      local function copy(lines)
+        table.insert(_G.copies, table.concat(lines, '\n'))
+      end
+      local function paste()
+        return {}
+      end
+      vim.g.clipboard = {
+        name = 'Test',
+        copy = { ['+'] = copy, ['*'] = copy },
+        paste = { ['+'] = paste, ['*'] = paste },
+      }
+    end)
+    return exec_lua(function()
+      return vim.api.nvim_open_term(0, {})
+    end)
+  end
+
   it('can write to the system clipboard', function()
     eq('Test', eval('g:clipboard.name'))
 
@@ -83,5 +106,32 @@ describe(':terminal', function()
     retry(nil, 1000, function()
       eq({ '', 'foo', '', 'bar', '' }, exec_lua([[ return vim.g.clipboard_lines ]]))
     end)
+  end)
+
+  it('does not write for a query or a request without data, even split #628', function()
+    local term = open_recording_term()
+    local cases = {
+      { '\027]52;c;?', '\027\\' },
+      { '\027]52;c;?', '\007' },
+      { '\027]52;c', '\007' },
+      { '\027]52;c\027\\' },
+      { '\027]52\007' },
+      { '\027]52;\007' },
+    }
+    local expected = {}
+    for i, parts in ipairs(cases) do
+      for _, part in ipairs(parts) do
+        api.nvim_chan_send(term, part)
+      end
+      -- A write after the case shows that the case's own write, if any, was handled.
+      local marker = 'case ' .. i
+      local encoded = exec_lua('return vim.base64.encode(...)', marker)
+      api.nvim_chan_send(term, '\027]52;c;' .. encoded .. '\027\\')
+      table.insert(expected, marker)
+      retry(nil, 1000, function()
+        eq(marker, exec_lua('return _G.copies[#_G.copies]'))
+      end)
+    end
+    eq(expected, exec_lua('return _G.copies'))
   end)
 end)

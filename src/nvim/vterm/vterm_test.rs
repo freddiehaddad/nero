@@ -4228,6 +4228,32 @@ mod tests {
         expect(b"selection-set mask=0001 []");
         push(b"\x1b]52;c;?\x1b\\", vt);
         expect(b"selection-query mask=0001");
+        // A query or a missing data field writes nothing, and invalid data is reported once, also
+        // when the terminator comes in a later write (#628).
+        push(b"\x1b]52;c;?", vt);
+        expect(b"selection-query mask=0001");
+        push(b"\x1b\\", vt);
+        expect_nothing();
+        push(b"\x1b]52;c;?", vt);
+        expect(b"selection-query mask=0001");
+        push(b"\x07", vt);
+        expect_nothing();
+        push(b"\x1b]52;c", vt);
+        push(b"\x1b\\", vt);
+        expect_nothing();
+        push(b"\x1b]52;c\x07", vt);
+        expect_nothing();
+        push(b"\x1b]52\x1b\\", vt);
+        expect_nothing();
+        push(b"\x1b]52;\x1b\\", vt);
+        expect_nothing();
+        push(b"\x1b]52;c;SGVs*", vt);
+        expect(b"selection-set mask=0001 []");
+        push(b"\x1b\\", vt);
+        expect_nothing();
+        push(b"\x1b]52;c;", vt);
+        push(b"\x07", vt);
+        expect(b"selection-set mask=0001 []");
         vterm_free(vt);
     }
 

@@ -2271,7 +2271,13 @@ fn osc_selection(state: &mut VTermStateFull, frag: VTermStringFragment) {
     let sel_callbacks = state.selection.callbacks;
 
     if frag_bytes.is_empty() {
+        // Only data that has begun can end here. A query or a missing data field writes nothing,
+        // and invalid data has already been reported (#628).
         if frag_final
+            && matches!(
+                tmp_selection_state(state),
+                SELECTION_SELECTED | SELECTION_SET_INITIAL | SELECTION_SET
+            )
             && let Some(sel_cbs) = sel_callbacks
             && let Some(set_cb) = sel_cbs.set
         {
