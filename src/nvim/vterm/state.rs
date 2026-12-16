@@ -100,6 +100,8 @@ const MODE_IGNORE_KEYPAD_WITH_NUMLOCK: u32 = 1 << 18;
 const MODE_ALT_ESC_PREFIX: u32 = 1 << 19;
 /// Mode 1039.
 const MODE_ALT_SENDS_ESCAPE: u32 = 1 << 20;
+/// Mode 1007 (alternate scroll), off by default as in xterm (#549).
+const MODE_ALT_SCROLL: u32 = 1 << 21;
 
 pub(crate) const VT_MODE_UTF8: u32 = 1 << 0;
 
@@ -1236,6 +1238,9 @@ fn set_dec_mode(state: &mut VTermStateFull, num: i32, val: i32) {
                 state.mouse_format = MouseFormat::X10;
             }
         }
+        1007 => {
+            set_mode_bit(&mut state.mode, MODE_ALT_SCROLL, val != 0);
+        }
         1035 => {
             set_mode_bit(&mut state.mode, MODE_IGNORE_KEYPAD_WITH_NUMLOCK, val != 0);
         }
@@ -1293,6 +1298,7 @@ fn request_dec_mode(state: &mut VTermStateFull, num: i32) {
         1004 => (state.mode & MODE_REPORT_FOCUS) != 0,
         1005 => state.mouse_format == MouseFormat::Utf8,
         1006 => state.mouse_format == MouseFormat::Sgr,
+        1007 => (state.mode & MODE_ALT_SCROLL) != 0,
         1015 => state.mouse_format == MouseFormat::Urxvt,
         1035 => (state.mode & MODE_IGNORE_KEYPAD_WITH_NUMLOCK) != 0,
         1036 => (state.mode & MODE_ALT_ESC_PREFIX) != 0,
@@ -2723,6 +2729,7 @@ pub fn vterm_state_reset(state: &mut VTermStateFull, hard: i32) {
         set_mode_bit(&mut state.mode, MODE_REPORT_FOCUS, false);
         state.mouse_tracking = MouseTracking::None;
         state.mouse_format = MouseFormat::X10;
+        set_mode_bit(&mut state.mode, MODE_ALT_SCROLL, false);
         if (state.mode & MODE_SYNCHRONIZED_OUTPUT) != 0 {
             let _ = settermprop_bool(state, VTERM_PROP_SYNCOUTPUT, 0);
         }
@@ -2918,6 +2925,24 @@ pub(crate) fn vterm_state_newline_mode(state: &VTermStateFull) -> bool {
 /// The mouse tracking mode and report format that the program selected.
 pub(crate) fn vterm_state_mouse_modes(state: &VTermStateFull) -> (MouseTracking, MouseFormat) {
     (state.mouse_tracking, state.mouse_format)
+}
+
+/// The cursor key that each line of vertical wheel scrolling sends while alternate scroll mode
+/// (1007) is set and the alternate screen is shown, as xterm and the Ghostty application send it:
+/// CUU or CUD, in SS3 form while DECCKM is set (#549). `None` otherwise.
+pub(crate) fn vterm_state_alternate_scroll_key(
+    state: &VTermStateFull,
+    up: bool,
+) -> Option<&'static [u8]> {
+    if (state.mode & (MODE_ALT_SCROLL | MODE_ALT_SCREEN)) != (MODE_ALT_SCROLL | MODE_ALT_SCREEN) {
+        return None;
+    }
+    Some(match ((state.mode & MODE_CURSOR) != 0, up) {
+        (false, true) => b"\x1b[A",
+        (false, false) => b"\x1b[B",
+        (true, true) => b"\x1bOA",
+        (true, false) => b"\x1bOB",
+    })
 }
 
 #[cfg(test)]

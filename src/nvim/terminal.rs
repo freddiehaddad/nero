@@ -116,9 +116,10 @@ use crate::vterm::state::{
     VTERM_PROP_CURSORBLINK, VTERM_PROP_CURSORSHAPE, VTERM_PROP_CURSORSHAPE_BAR_LEFT,
     VTERM_PROP_CURSORSHAPE_BLOCK, VTERM_PROP_CURSORSHAPE_UNDERLINE, VTERM_PROP_CURSORVISIBLE,
     VTERM_PROP_SYNCOUTPUT, VTERM_PROP_THEMEUPDATES, VTERM_PROP_TITLE, VTermSelectionCallbacks,
-    VTermSelectionMask, VTermStateFallbacks, vterm_obtain_state, vterm_state_focus_in,
-    vterm_state_focus_out, vterm_state_key_encode_options, vterm_state_mouse_modes,
-    vterm_state_newline_mode, vterm_state_set_default_cursor, vterm_state_set_selection_callbacks,
+    VTermSelectionMask, VTermStateFallbacks, vterm_obtain_state, vterm_state_alternate_scroll_key,
+    vterm_state_focus_in, vterm_state_focus_out, vterm_state_key_encode_options,
+    vterm_state_mouse_modes, vterm_state_newline_mode, vterm_state_set_default_cursor,
+    vterm_state_set_selection_callbacks,
 };
 use crate::vterm::vterm::{
     vterm_get_size, vterm_new, vterm_output_set_callback, vterm_set_size, vterm_set_utf8,
@@ -2429,22 +2430,18 @@ fn send_mouse_event(term_id: TermId, c: i32) -> bool {
     let mut is_term_mouse_win = false;
     if let Some(mouse_win) = mouse_find_win_inner(&mut grid, &mut row, &mut col) {
         is_term_mouse_win = (*mouse_win).buf().terminal.get() == term_id;
-        let offset: i32;
         let (suspended, closed) = with_term(term_id, |t| (t.suspended, t.closed));
         let tracking = with_vterm(term_id, |vt| vterm_state_mouse_modes(vt.state_ref()).0)
             != mouse_encode::Tracking::None;
-        if !suspended
+        let offset = win_col_off(&mouse_win);
+        let in_terminal = !suspended
             && !closed
-            && tracking
-            && (*mouse_win).buf().terminal.get() == term_id
+            && is_term_mouse_win
             && row >= 0
             && (grid > 1 || row + mouse_win.w_winbar_height.get() < mouse_win.w_height.get())
-            && {
-                offset = win_col_off(&mouse_win);
-                col >= offset
-            }
-            && (grid > 1 || col < mouse_win.w_width.get())
-        {
+            && col >= offset
+            && (grid > 1 || col < mouse_win.w_width.get());
+        if in_terminal && tracking {
             // Event in the terminal window and the program enabled mouse events: translate and
             // forward the event.
             let (button, pressed) = match c {
@@ -2468,6 +2465,27 @@ fn send_mouse_event(term_id: TermId, c: i32) -> bool {
 
             let mods = convert_modifiers(input_state().mod_mask.get());
             mouse_action(term_id, button, row, col - offset, pressed, mods);
+            return false;
+        }
+
+        // In alternate scroll mode (1007) on the alternate screen, the vertical wheel sends the
+        // program a cursor key for each line that the window would scroll, and Terminal mode
+        // continues, as in xterm and the Ghostty application (#549).
+        if in_terminal
+            && (c == K_MOUSEDOWN || c == K_MOUSEUP)
+            && let Some(key) = with_vterm(term_id, |vt| {
+                vterm_state_alternate_scroll_key(vt.state_ref(), c == K_MOUSEDOWN)
+            })
+        {
+            let mod_mask = input_state().mod_mask.get();
+            let lines = if (mod_mask & i32::from(MOD_MASK_SHIFT | MOD_MASK_CTRL)) != 0 {
+                mouse_win.w_botline.get() - mouse_win.w_topline.get()
+            } else {
+                opt_vars().p_mousescroll_vert.get() as i32
+            };
+            if lines > 0 {
+                terminal_send(term_id, &key.repeat(lines as usize));
+            }
             return false;
         }
 

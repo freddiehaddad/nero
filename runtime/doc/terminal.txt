@@ -104,6 +104,10 @@ Mouse input has the following behavior:
   forwarded to the program.
 - If mouse events are disabled (the default), terminal focus will be lost and
   the event will be processed as in a normal buffer.
+- Except: if the program has enabled alternate scroll mode ("CSI ? 1007 h";
+  off by default) and the alternate screen is shown, but mouse events are
+  disabled, the vertical mouse wheel sends the program cursor up or down for
+  each line it would scroll ('mousescroll'), and terminal focus is kept.
 - If another window is clicked, terminal focus will be lost and nvim will jump
   to the clicked window
 - If the mouse wheel is used while the mouse is positioned in another window,

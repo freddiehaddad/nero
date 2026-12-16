@@ -2804,12 +2804,13 @@ mod tests {
     }
 
     /// Asserts the DECRQM replies for the mouse modes: those in `set` are set, the other tracking
-    /// modes and formats are reset, and 1007 and 1016 are not recognized (#549, #551).
+    /// modes, formats and alternate scroll (1007, #549) are reset, and 1016 is not recognized
+    /// (#551).
     fn expect_mouse_modes(vt: TestVt, set: &[i32]) {
         for mode in [9, 1000, 1002, 1003, 1005, 1006, 1015, 1007, 1016] {
             push(format!("\x1b[?{mode}$p").as_bytes(), vt);
             let reply = match mode {
-                1007 | 1016 => 0,
+                1016 => 0,
                 _ if set.contains(&mode) => 1,
                 _ => 2,
             };
@@ -2864,14 +2865,22 @@ mod tests {
         push(b"\x1b[?1006h\x1b[?1005l", vt);
         expect_mouse_modes(vt, &[1000, 1006]);
 
-        // 1007 and 1016 are not recognized, so setting them changes nothing.
+        // 1016 is not recognized, so setting it changes nothing. Alternate scroll (1007) is set
+        // and reset by itself, without changing the tracking mode or format.
         push(b"\x1b[?1007h\x1b[?1016h", vt);
+        expect_mouse_modes(vt, &[1000, 1006, 1007]);
+        push(b"\x1b[?1007l", vt);
         expect_mouse_modes(vt, &[1000, 1006]);
+        push(b"\x1b[?1007h\x1b[?1000l", vt);
+        expect_mouse_modes(vt, &[1006, 1007]);
+        push(b"\x1b[?1000h", vt);
 
-        // A reset turns tracking off.
+        // A full reset turns tracking and alternate scroll off.
         reset(Some(state), None);
         push(b"\x1b[?1000$p", vt);
         expect_output(b"\x1b[?1000;2$y");
+        push(b"\x1b[?1007$p", vt);
+        expect_output(b"\x1b[?1007;2$y");
 
         // Modes in one sequence take effect in order.
         push(b"\x1b[?1002;1006h", vt);
