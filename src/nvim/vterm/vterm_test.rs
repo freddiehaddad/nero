@@ -1601,6 +1601,18 @@ mod tests {
         expect(b"sos [ABC\x01DEF]");
         push(b"\x1bXABC\x99DEF\x1b\\", vt);
         expect(b"sos [ABC\x99DEF]");
+        // After ESC, a control is executed and the string ends before the ESC (#623).
+        push(b"\x1b]2;ab\x1b\r\x1b\\", vt);
+        expect(b"osc [2;ab\ncontrol 0d\nosc ]");
+        push(b"\x1bPzm\x1b\n\x1b\\", vt);
+        expect(b"dcs [zm\ncontrol 0a\ndcs ]");
+        push(b"\x1b_ab\x1b\x7f\x1b\\", vt);
+        expect(b"apc [ab\napc ]");
+        push(b"\x1bXab\x1b\r\x1b\\", vt);
+        expect(b"sos [ab\ncontrol 0d\nsos ]");
+        push(b"\x1b]2;cd\x1b", vt);
+        push(b"\r\x1b\\", vt);
+        expect(b"osc [2;cd\nosc \ncontrol 0d\nosc ]");
         push(b"\x00", vt);
         push(b"\x1b[12\x003m", vt);
         expect(b"csi 6d 123");

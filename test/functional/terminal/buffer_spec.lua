@@ -930,6 +930,57 @@ describe(':terminal buffer', function()
       end)
     end)
 
+    it('ends a string before an ESC that a control follows #623', function()
+      command('autocmd! nvim.terminal TermRequest')
+      local cases = {
+        { 'X\027]2;t\027\r\027\\Y', 'Y', '\027]2;t' },
+        { 'X\027]1337;c\027\r\027\\Y', 'Y', '\027]1337;c' },
+        { 'X\027_d\027\r\027\\Y', 'Y', '\027_d' },
+        { 'X\027P$qm\027\r\027\\Y', 'Y', '\027P$qm' },
+        { 'X\027]1337;k\027\000\027\\Y', 'XY', '\027]1337;k' },
+        { 'X\027]1337;l\027\127\027\\Y', 'XY', '\027]1337;l' },
+        { 'X\027Xab\027\r\027\\Y', 'Y' },
+        -- The ESC ends one write.
+        { { 'X\027]1337;m\027', '\r\027\\Y' }, 'Y', '\027]1337;m' },
+      }
+      local term = exec_lua(function()
+        _G.input = {}
+        _G.sequences = {}
+        local term = vim.api.nvim_open_term(0, {
+          force_crlf = false,
+          on_input = function(_, _, _, data)
+            table.insert(_G.input, data)
+          end,
+        })
+        vim.api.nvim_create_autocmd('TermRequest', {
+          buf = 0,
+          callback = function(ev)
+            table.insert(_G.sequences, ev.data.sequence)
+          end,
+        })
+        return term
+      end)
+      local expected = {} --- @type string[]
+      local lines = {} --- @type string[]
+      for _, case in ipairs(cases) do
+        for _, data in ipairs(type(case[1]) == 'table' and case[1] or { case[1] }) do
+          api.nvim_chan_send(term, data)
+        end
+        api.nvim_chan_send(term, '\r\n')
+        table.insert(lines, case[2])
+        if case[3] then
+          table.insert(expected, case[3])
+        end
+      end
+      retry(nil, nil, function()
+        eq(expected, exec_lua('return _G.sequences'))
+        eq('t', api.nvim_buf_get_var(0, 'term_title'))
+        -- DECRQSS gets `m` without the ESC.
+        eq('\027P1$r0m\027\\', table.concat(exec_lua('return _G.input')))
+        eq(lines, api.nvim_buf_get_lines(0, 0, #lines, false))
+      end)
+    end)
+
     it('reports DECRQSS, which the terminal also answers #604', function()
       command('autocmd! nvim.terminal TermRequest')
       local term = exec_lua(function()

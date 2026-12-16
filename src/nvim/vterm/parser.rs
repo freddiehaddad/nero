@@ -251,6 +251,17 @@ fn string_fragment(
     vt.parser.string_initial = false;
 }
 
+/// The end of a string's text when the byte at `pos` follows an ESC inside the string: the
+/// string ends before the ESC, as in xterm and libghostty-vt (#623). The ESC is the byte before
+/// `pos` unless it came in an earlier write, which already left it out.
+fn text_end_before_esc(bytes: &[u8], start: usize, pos: usize) -> usize {
+    if pos > start && bytes[pos - 1] == 0x1b {
+        pos - 1
+    } else {
+        pos
+    }
+}
+
 pub fn vterm_input_write(vt: &mut VTerm, bytes: &[u8]) -> usize {
     let len = bytes.len();
     let mut pos: usize = 0;
@@ -264,19 +275,24 @@ pub fn vterm_input_write(vt: &mut VTerm, bytes: &[u8]) -> usize {
         let mut c1_allowed = (vt.mode() & 0x01) == 0;
 
         if c == 0x00 || c == 0x7f {
-            // NUL, DEL: not part of a string's text, but `TermRequest` reports them unless they
-            // follow ESC (#606).
+            // NUL, DEL: not part of a string's text, but `TermRequest` reports them (#606). After
+            // ESC, they aren't part of the string, which ends before the ESC (#623).
             let in_esc = vt.parser.in_esc != 0;
             match vt.parser.state {
                 OSC_COMMAND if !in_esc => vt.parser.osc.prefix.push(c),
                 DCS_COMMAND => vt.parser.dcs.prefix.push(c),
                 state if is_string_state(state) => {
                     let start = string_start.unwrap_or(pos);
-                    let end = if in_esc { pos } else { pos + 1 };
+                    let (end, text_end) = if in_esc {
+                        let end = text_end_before_esc(bytes, start, pos);
+                        (end, end)
+                    } else {
+                        (pos + 1, pos)
+                    };
                     string_fragment(
                         vt,
                         &bytes[start..end],
-                        pos - start,
+                        text_end - start,
                         false,
                         VTERM_TERMINATOR_ST,
                     );
@@ -315,19 +331,20 @@ pub fn vterm_input_write(vt: &mut VTerm, bytes: &[u8]) -> usize {
             // Other C0. Inside a string, or the command of an OSC or DCS string, a control isn't
             // executed, as in xterm, DEC's terminals and libghostty-vt (#606). It isn't part of
             // the text except in SOS, but `TermRequest` reports it. After ESC, it is executed
-            // as in an escape sequence.
+            // as in an escape sequence, in SOS too (#623).
             let in_esc = vt.parser.in_esc != 0;
             match vt.parser.state {
-                SOS => {}
+                SOS if !in_esc => {}
                 OSC_COMMAND if !in_esc => vt.parser.osc.prefix.push(c),
                 DCS_COMMAND => vt.parser.dcs.prefix.push(c),
                 state if is_string_state(state) => {
                     let start = string_start.unwrap_or(pos);
                     if in_esc {
+                        let end = text_end_before_esc(bytes, start, pos);
                         string_fragment(
                             vt,
-                            &bytes[start..pos],
-                            pos - start,
+                            &bytes[start..end],
+                            end - start,
                             false,
                             VTERM_TERMINATOR_ST,
                         );
