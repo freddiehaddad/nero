@@ -981,6 +981,54 @@ describe(':terminal buffer', function()
       end)
     end)
 
+    it('ends only an OSC string at BEL #621', function()
+      command('autocmd! nvim.terminal TermRequest')
+      local st, bel = '\027\\', '\007'
+      local cases = {
+        { 'X\027P1zab\007Y\027\\Z', 'XZ', { '\027P1zab\007Y', st } },
+        { 'X\027_Gab\007Y\027\\Z', 'XZ', { '\027_Gab\007Y', st } },
+        { 'X\027^ab\007Y\027\\Z', 'XZ' },
+        { 'X\027Xab\007Y\027\\Z', 'XZ' },
+        { 'X\027]1337;ab\007Y', 'XY', { '\027]1337;ab', bel } },
+        -- DECRQSS isn't answered at BEL: its data goes on to ST.
+        { { 'X\027P$qm\007', 'Y\027\\Z' }, 'XZ', { '\027P$qm\007Y', st } },
+      }
+      local term = exec_lua(function()
+        _G.input = {}
+        _G.requests = {}
+        local term = vim.api.nvim_open_term(0, {
+          force_crlf = false,
+          on_input = function(_, _, _, data)
+            table.insert(_G.input, data)
+          end,
+        })
+        vim.api.nvim_create_autocmd('TermRequest', {
+          buf = 0,
+          callback = function(ev)
+            table.insert(_G.requests, { ev.data.sequence, ev.data.terminator })
+          end,
+        })
+        return term
+      end)
+      local expected = {} --- @type string[][]
+      local lines = {} --- @type string[]
+      for _, case in ipairs(cases) do
+        for _, data in ipairs(type(case[1]) == 'table' and case[1] or { case[1] }) do
+          api.nvim_chan_send(term, data)
+        end
+        api.nvim_chan_send(term, '\r\n')
+        table.insert(lines, case[2])
+        if case[3] then
+          table.insert(expected, case[3])
+        end
+      end
+      retry(nil, nil, function()
+        eq(expected, exec_lua('return _G.requests'))
+        eq('\027P0$r\027\\', table.concat(exec_lua('return _G.input')))
+        eq(lines, api.nvim_buf_get_lines(0, 0, #lines, false))
+      end)
+    end)
+
     it('reports DECRQSS, which the terminal also answers #604', function()
       command('autocmd! nvim.terminal TermRequest')
       local term = exec_lua(function()

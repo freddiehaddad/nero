@@ -325,8 +325,9 @@ pub fn vterm_input_write(vt: &mut VTerm, bytes: &[u8]) -> usize {
             vt.parser.in_esc = 1;
             pos += 1;
             continue;
-        } else if c == 0x07 && is_string_state(vt.parser.state) {
-            // BEL, can stand for ST in OSC or DCS state
+        } else if c == 0x07 && matches!(vt.parser.state, OSC_COMMAND | OSC) {
+            // BEL ends an OSC string, but no other string, as in xterm and libghostty-vt
+            // (#621). In DCS, APC, PM and SOS it is a C0 control like the others.
         } else if c < 0x20 {
             // Other C0. Inside a string, or the command of an OSC or DCS string, a control isn't
             // executed, as in xterm, DEC's terminals and libghostty-vt (#606). It isn't part of
@@ -494,6 +495,7 @@ pub fn vterm_input_write(vt: &mut VTerm, bytes: &[u8]) -> usize {
 
             match vt.parser.state {
                 OSC | DCS_VTERM | APC | PM | SOS => {
+                    // BEL gets here only in OSC (#621).
                     if c == 0x07 || (c1_allowed && c == 0x9c) {
                         let start = string_start.unwrap_or(pos);
                         string_fragment(

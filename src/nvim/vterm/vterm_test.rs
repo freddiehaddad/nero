@@ -1551,8 +1551,9 @@ mod tests {
         expect(b"osc [2;\nosc Bye]");
         push(b"\x1b]1\r3;x\x07", vt);
         expect(b"osc [13;x]");
-        push(b"\x1bPHello\x07", vt);
-        expect(b"dcs [Hello]");
+        // BEL ends only an OSC string, as in xterm and libghostty-vt (#621).
+        push(b"\x1bPHello\x07World\x1b\\", vt);
+        expect(b"dcs [Hello\ndcs World]");
         push(b"\x1bPHello\x1b\\", vt);
         expect(b"dcs [Hello]");
         push(b"\x90Hello\x9c", vt);
@@ -1571,7 +1572,7 @@ mod tests {
         expect(b"csi 43 2");
         push(b"\x1bP12\x18AB", vt);
         expect(b"text 41,42");
-        push(b"\x1bPBy\ne\x07", vt);
+        push(b"\x1bPBy\ne\x1b\\", vt);
         expect(b"dcs [By\ndcs e]");
         push(b"\x1bP$\rqm\x1b\\", vt);
         expect(b"dcs [$qm]");
@@ -1579,20 +1580,20 @@ mod tests {
         expect(b"apc [ab\napc cd]");
         push(b"\x1b^ab\x08cd\x1b\\", vt);
         expect(b"pm [ab\npm cd]");
-        push(b"\x1b_Hello\x07", vt);
-        expect(b"apc [Hello]");
+        push(b"\x1b_Hello\x07World\x1b\\", vt);
+        expect(b"apc [Hello\napc World]");
         push(b"\x1b_Hello\x1b\\", vt);
         expect(b"apc [Hello]");
         push(b"\x9fHello\x9c", vt);
         expect(b"apc [Hello]");
-        push(b"\x1b^Hello\x07", vt);
-        expect(b"pm [Hello]");
+        push(b"\x1b^Hello\x07World\x1b\\", vt);
+        expect(b"pm [Hello\npm World]");
         push(b"\x1b^Hello\x1b\\", vt);
         expect(b"pm [Hello]");
         push(b"\x9eHello\x9c", vt);
         expect(b"pm [Hello]");
-        push(b"\x1bXHello\x07", vt);
-        expect(b"sos [Hello]");
+        push(b"\x1bXHello\x07World\x1b\\", vt);
+        expect(b"sos [Hello\x07World]");
         push(b"\x1bXHello\x1b\\", vt);
         expect(b"sos [Hello]");
         push(b"\x98Hello\x9c", vt);
@@ -1613,6 +1614,11 @@ mod tests {
         push(b"\x1b]2;cd\x1b", vt);
         push(b"\r\x1b\\", vt);
         expect(b"osc [2;cd\nosc \ncontrol 0d\nosc ]");
+        // So is BEL outside an OSC string (#621).
+        push(b"\x1bPzm\x1b\x07\x1b\\", vt);
+        expect(b"dcs [zm\ncontrol 07\ndcs ]");
+        push(b"\x1bXab\x1b\x07\x1b\\", vt);
+        expect(b"sos [ab\ncontrol 07\nsos ]");
         push(b"\x00", vt);
         push(b"\x1b[12\x003m", vt);
         expect(b"csi 6d 123");
