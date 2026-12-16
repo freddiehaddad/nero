@@ -241,6 +241,48 @@ it(':terminal draws rapid blink (SGR 6) as blink #616', function()
   eq({}, api.nvim__inspect_cell(1, 0, 4)[2])
 end)
 
+it(':terminal draws the underline color (SGR 58) #614', function()
+  clear()
+  local screen = Screen.new(30, 3)
+  screen:add_extra_attr_ids({
+    [100] = { underline = true, special = Screen.colors.Red1 },
+    [101] = { underline = true },
+  })
+  local chan = api.nvim_open_term(0, {})
+  -- With semicolons, the color's parameters aren't attributes of their own: 5 isn't blink, 0
+  -- doesn't reset E's bold, and 100 isn't a background color.
+  api.nvim_chan_send(
+    chan,
+    '\027[4;58;5;196mC\027[0m \027[4;58:2::255:0:0mD\027[0m \027[1;58;2;255;0;0mE\027[0m'
+      .. ' \027[58;5;100mF\027[0m \027[4;58;5;196;59mG\027[0m'
+  )
+  screen:expect([[
+    {100:^C} {100:D} {5:E} F {101:G}                     |
+                                  |*2
+  ]])
+end)
+
+it(':terminal keeps the underline color in the scrollback and through a resize #614', function()
+  clear()
+  local screen = Screen.new(30, 4)
+  screen:add_extra_attr_ids({ [100] = { underline = true, special = Screen.colors.Red1 } })
+  local chan = api.nvim_open_term(0, {})
+  api.nvim_chan_send(chan, '\027[4;58;5;196mcolor\027[0m' .. ('\r\nline'):rep(5))
+  -- "color" has scrolled into the scrollback.
+  screen:expect([[
+    {100:^color}                         |
+    line                          |*2
+                                  |
+  ]])
+  -- A taller terminal takes it back from the scrollback.
+  screen:try_resize(30, 8)
+  screen:expect([[
+    {100:^color}                         |
+    line                          |*5
+                                  |*2
+  ]])
+end)
+
 it('CursorLine and CursorColumn work in :terminal buffer in Normal mode', function()
   clear()
   local screen = Screen.new(50, 7)
@@ -357,12 +399,29 @@ describe(':terminal highlight forwarding', function()
       [1] = { { bold = true }, { bold = true } },
       [2] = { { fg_indexed = true, foreground = tonumber('0xe0e000') }, { foreground = 3 } },
       [3] = { { foreground = tonumber('0xff8000') }, {} },
+      [4] = { { undercurl = true, special = tonumber('0xf08f68') }, { undercurl = true } },
+      [5] = { { undercurl = true }, { undercurl = true } },
     })
     command(("enew | call jobstart(['%s'], {'term':v:true})"):format(testprg('tty-test')))
     feed('i')
     screen:expect([[
       tty ready                                         |
       ^                                                  |
+                                                        |*4
+      {1:-- TERMINAL --}                                    |
+    ]])
+  end)
+
+  it('will handle colored underline', function()
+    tt.set_undercurl()
+    tt.feed_termcode('[58:2::240:143:104m')
+    tt.feed_data('color')
+    tt.feed_termcode('[59m')
+    tt.feed_data('plain')
+    tt.clear_attrs()
+    screen:expect([[
+      tty ready                                         |
+      {4:color}{5:plain}^                                        |
                                                         |*4
       {1:-- TERMINAL --}                                    |
     ]])
@@ -412,7 +471,10 @@ local function test_term_hl_custom_palette(buflocal)
     else
       api.nvim_set_var('terminal_color_3', '#123456')
     end
-    screen:add_extra_attr_ids({ [100] = { foreground = tonumber('0x123456') } })
+    screen:add_extra_attr_ids({
+      [100] = { foreground = tonumber('0x123456') },
+      [101] = { underline = true, special = tonumber('0x123456') },
+    })
   end)
 
   it('will use the custom color with jobstart()', function()
@@ -433,6 +495,15 @@ local function test_term_hl_custom_palette(buflocal)
       {100:text}text^                                          |
                                                         |*4
       {5:-- TERMINAL --}                                    |
+    ]])
+  end)
+
+  it('will use the custom color for an indexed underline color #614', function()
+    local chan = api.nvim_open_term(0, {})
+    api.nvim_chan_send(chan, '\027[4;58;5;3mtext\027[0mtext')
+    screen:expect([[
+      {101:^text}text                                          |
+                                                        |*6
     ]])
   end)
 

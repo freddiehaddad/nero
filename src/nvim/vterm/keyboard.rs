@@ -25,6 +25,8 @@ pub struct VTermColor {
 pub struct VTermPen {
     pub fg: VTermColor,
     pub bg: VTermColor,
+    /// The underline color (SGR 58), read through `ul_color()`.
+    pub ul: VTermColor,
     pub uri: i32,
     pub flags: u32,
 }

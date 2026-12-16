@@ -8,8 +8,8 @@ use crate::vterm::pen::{
     VTERM_ATTR_BACKGROUND, VTERM_ATTR_BASELINE, VTERM_ATTR_BLINK, VTERM_ATTR_BOLD,
     VTERM_ATTR_CONCEAL, VTERM_ATTR_DIM, VTERM_ATTR_FONT, VTERM_ATTR_FOREGROUND, VTERM_ATTR_ITALIC,
     VTERM_ATTR_OVERLINE, VTERM_ATTR_REVERSE, VTERM_ATTR_SMALL, VTERM_ATTR_STRIKE,
-    VTERM_ATTR_UNDERLINE, VTERM_ATTR_URI, VTermAttr, VTermProp, VTermRect, VTermStateCallbacks,
-    VTermValue,
+    VTERM_ATTR_UNDERLINE, VTERM_ATTR_UNDERLINE_COLOR, VTERM_ATTR_URI, VTermAttr, VTermProp,
+    VTermRect, VTermStateCallbacks, VTermValue,
 };
 use crate::vterm::state::{
     VTermStateFallbacks, vterm_obtain_state, vterm_state_reset, vterm_state_set_callbacks,
@@ -35,8 +35,9 @@ pub struct VTermScreenCellAttrs {
     pub flags: u32,
 }
 
-/// The bits of `ScreenPen::flags` that a `VTermScreenCellAttrs` keeps: all but the protection.
-const PEN_CELL_ATTRS: u32 = 0x003f_ffff & !(0x01 << 17);
+/// The bits of `ScreenPen::flags` that a `VTermScreenCellAttrs` keeps: all but the protection and
+/// the first byte of the underline color's value.
+const PEN_CELL_ATTRS: u32 = 0x00ff_ffff & !(0x01 << 17);
 
 impl VTermScreenCellAttrs {
     #[inline]
@@ -90,6 +91,46 @@ impl VTermScreenCellAttrs {
     }
 }
 
+const UL_KIND_NONE: u32 = 0;
+const UL_KIND_RGB: u32 = 1;
+const UL_KIND_INDEXED: u32 = 2;
+/// The first of the two bits of `ScreenPen::flags` and `VTermScreenCellAttrs` that keep the kind
+/// (`UL_KIND_*`) of the underline color.
+const UL_KIND_SHIFT: u32 = 22;
+
+/// The underline color whose kind is in `flags` and whose value is `ul`: red, green and blue, or
+/// the index first.
+#[inline]
+const fn ul_color_from(flags: u32, ul: [u8; 3]) -> Option<VTermColor> {
+    let mut color = VTermColor { bytes: [0; 4] };
+    match (flags >> UL_KIND_SHIFT) & 0x03 {
+        UL_KIND_RGB => color.set_rgb(ul[0], ul[1], ul[2]),
+        UL_KIND_INDEXED => color.set_indexed(ul[0]),
+        _ => return None,
+    }
+    Some(color)
+}
+
+/// Stores `color` in `flags` and `ul`, as `ul_color_from` reads it.
+#[inline]
+const fn store_ul_color(flags: &mut u32, ul: &mut [u8; 3], color: Option<VTermColor>) {
+    let kind = match color {
+        Some(color) if color.is_indexed() => {
+            *ul = [color.idx(), 0, 0];
+            UL_KIND_INDEXED
+        }
+        Some(color) => {
+            *ul = [color.red(), color.green(), color.blue()];
+            UL_KIND_RGB
+        }
+        None => {
+            *ul = [0; 3];
+            UL_KIND_NONE
+        }
+    };
+    *flags = (*flags & !(0x03 << UL_KIND_SHIFT)) | (kind << UL_KIND_SHIFT);
+}
+
 #[derive(Clone, Copy, Default)]
 pub struct VTermScreenCell {
     pub schar: Schar,
@@ -98,6 +139,21 @@ pub struct VTermScreenCell {
     pub fg: VTermColor,
     pub bg: VTermColor,
     pub uri: i32,
+    /// The underline color's value, read through `ul_color()`. Its kind is in `attrs`, so the
+    /// color fits in the padding after the other fields (#614).
+    ul: [u8; 3],
+}
+
+// The history keeps a cell for each column of each line, so an underline color must not make
+// the cell larger.
+const _: () = assert!(std::mem::size_of::<VTermScreenCell>() == 24);
+
+impl VTermScreenCell {
+    /// The underline color that SGR 58 set, or `None` for the text's color (#614).
+    #[inline]
+    pub const fn ul_color(&self) -> Option<VTermColor> {
+        ul_color_from(self.attrs.flags, self.ul)
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -106,6 +162,9 @@ pub struct ScreenPen {
     pub bg: VTermColor,
     /// The highlight attribute of the cell's OSC 8 hyperlink, or 0.
     pub uri: u16,
+    /// The second and third bytes of the underline color's value (SGR 58). The first is in bits
+    /// 24 to 31 of `flags`, and its kind in bits 22 and 23, so a screen cell stays 20 bytes.
+    ul_rest: [u8; 2],
     pub flags: u32,
 }
 
@@ -113,6 +172,24 @@ pub struct ScreenPen {
 const _: () = assert!(crate::highlight::MAX_TYPENR <= 1 << 16);
 
 impl ScreenPen {
+    /// The underline color's value, as `VTermScreenCell` keeps it.
+    #[inline]
+    const fn ul_value(&self) -> [u8; 3] {
+        [(self.flags >> 24) as u8, self.ul_rest[0], self.ul_rest[1]]
+    }
+    /// The underline color that SGR 58 set, or `None` for the text's color (#614).
+    #[cfg(test)]
+    #[inline]
+    pub const fn ul_color(&self) -> Option<VTermColor> {
+        ul_color_from(self.flags, self.ul_value())
+    }
+    #[inline]
+    pub const fn set_ul_color(&mut self, color: Option<VTermColor>) {
+        let mut ul = [0; 3];
+        store_ul_color(&mut self.flags, &mut ul, color);
+        self.flags = (self.flags & 0x00ff_ffff) | ((ul[0] as u32) << 24);
+        self.ul_rest = [ul[1], ul[2]];
+    }
     #[cfg(test)]
     #[inline]
     pub const fn bold(&self) -> u32 {
@@ -247,6 +324,9 @@ pub struct ScreenCell {
     pub schar: Schar,
     pub pen: ScreenPen,
 }
+
+// The screen scrolls by copying its cells, so the underline color must not make them larger.
+const _: () = assert!(std::mem::size_of::<ScreenCell>() == 20);
 
 #[derive(Clone, Copy, Default)]
 pub struct VTermGlyphInfo {
@@ -787,6 +867,7 @@ fn erase_internal(rect: VTermRect, selective: i32, screen: Option<&mut VTermScre
                 fg: pen_fg,
                 bg: pen_bg,
                 uri: 0,
+                ul_rest: [0; 2],
                 flags: 0,
             };
             cell.pen.set_dwl(info.doublewidth());
@@ -997,6 +1078,13 @@ fn setpenattr(attr: VTermAttr, val: &mut VTermValue, screen: Option<&mut VTermSc
         }
         VTERM_ATTR_OVERLINE => {
             screen.pen.set_overline(val.boolean() as u32);
+            1
+        }
+        VTERM_ATTR_UNDERLINE_COLOR => {
+            let col = val.color();
+            screen
+                .pen
+                .set_ul_color((!col.is_default_fg()).then_some(col));
             1
         }
         _ => 0,
@@ -1289,6 +1377,7 @@ fn resize_buffer(
 
                 dst.pen.fg = src.fg;
                 dst.pen.bg = src.bg;
+                dst.pen.set_ul_color(src.ul_color());
                 dst.pen.uri = u16::try_from(src.uri).unwrap_or(0);
 
                 let width = i32::from(src.width);
@@ -1538,6 +1627,7 @@ fn fill_cell(cell: &mut VTermScreenCell, intcell: &ScreenCell, wide: bool, globa
 
     cell.fg = intcell.pen.fg;
     cell.bg = intcell.pen.bg;
+    cell.ul = intcell.pen.ul_value();
     cell.uri = i32::from(intcell.pen.uri);
 
     cell.width = if wide { 2 } else { 1 };

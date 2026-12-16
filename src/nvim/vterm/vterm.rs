@@ -8,8 +8,8 @@ use crate::vterm::pen::{
     VTERM_ATTR_BACKGROUND, VTERM_ATTR_BASELINE, VTERM_ATTR_BLINK, VTERM_ATTR_BOLD,
     VTERM_ATTR_CONCEAL, VTERM_ATTR_DIM, VTERM_ATTR_FONT, VTERM_ATTR_FOREGROUND, VTERM_ATTR_ITALIC,
     VTERM_ATTR_OVERLINE, VTERM_ATTR_REVERSE, VTERM_ATTR_SMALL, VTERM_ATTR_STRIKE,
-    VTERM_ATTR_UNDERLINE, VTERM_ATTR_URI, VTERM_VALUETYPE_BOOL, VTERM_VALUETYPE_COLOR,
-    VTERM_VALUETYPE_INT, VTermAttr, VTermRect, VTermValueType,
+    VTERM_ATTR_UNDERLINE, VTERM_ATTR_UNDERLINE_COLOR, VTERM_ATTR_URI, VTERM_VALUETYPE_BOOL,
+    VTERM_VALUETYPE_COLOR, VTERM_VALUETYPE_INT, VTermAttr, VTermRect, VTermValueType,
 };
 use crate::vterm::screen::VTermScreen;
 use crate::vterm::state::VT_MODE_UTF8;
@@ -119,6 +119,7 @@ pub fn vterm_get_attr_type(attr: VTermAttr) -> VTermValueType {
         VTERM_ATTR_URI => VTERM_VALUETYPE_INT,
         VTERM_ATTR_DIM => VTERM_VALUETYPE_BOOL,
         VTERM_ATTR_OVERLINE => VTERM_VALUETYPE_BOOL,
+        VTERM_ATTR_UNDERLINE_COLOR => VTERM_VALUETYPE_COLOR,
         _ => 0,
     }
 }
@@ -222,6 +223,10 @@ mod tests {
         );
         assert_eq!(
             vterm_get_attr_type(VTERM_ATTR_FOREGROUND),
+            VTERM_VALUETYPE_COLOR
+        );
+        assert_eq!(
+            vterm_get_attr_type(VTERM_ATTR_UNDERLINE_COLOR),
             VTERM_VALUETYPE_COLOR
         );
         assert_eq!(vterm_get_attr_type(VTERM_N_ATTRS), 0);

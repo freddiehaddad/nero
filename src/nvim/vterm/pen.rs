@@ -36,6 +36,13 @@ pub(crate) const VTERM_ATTR_BASELINE: VTermAttr = 12;
 pub(crate) const VTERM_ATTR_URI: VTermAttr = 13;
 pub(crate) const VTERM_ATTR_DIM: VTermAttr = 14;
 pub(crate) const VTERM_ATTR_OVERLINE: VTermAttr = 15;
+pub(crate) const VTERM_ATTR_UNDERLINE_COLOR: VTermAttr = 16;
+
+/// The value of `VTERM_ATTR_UNDERLINE_COLOR` without an underline color, when the underline has
+/// the text's color.
+pub(crate) const VTERM_NO_UNDERLINE_COLOR: VTermColor = VTermColor {
+    bytes: [VTERM_COLOR_DEFAULT_FG, 0, 0, 0],
+};
 
 pub(crate) const VTERM_UNDERLINE_SINGLE: u32 = 1;
 pub(crate) const VTERM_UNDERLINE_DOUBLE: u32 = 2;
@@ -288,6 +295,28 @@ impl VTermColor {
 }
 
 impl VTermPen {
+    /// The underline color that SGR 58 set, or `None` for the text's color (#614).
+    #[inline]
+    pub const fn ul_color(&self) -> Option<VTermColor> {
+        if (self.flags >> 18) & 0x01 != 0 {
+            Some(self.ul)
+        } else {
+            None
+        }
+    }
+    #[inline]
+    pub const fn set_ul_color(&mut self, color: Option<VTermColor>) {
+        match color {
+            Some(color) => {
+                self.ul = color;
+                self.flags |= 0x01 << 18;
+            }
+            None => {
+                self.ul = VTermColor { bytes: [0; 4] };
+                self.flags &= !(0x01 << 18);
+            }
+        }
+    }
     #[inline]
     pub const fn bold(&self) -> u32 {
         self.flags & 0x01
@@ -509,6 +538,14 @@ fn set_pen_col_ansi(state: &mut VTermStateFull, attr: VTermAttr, col: i32) {
     setpenattr_col(state, attr, col_val);
 }
 
+/// Sets the pen's underline color, or removes it for `VTERM_NO_UNDERLINE_COLOR`.
+fn set_pen_ul_color(state: &mut VTermStateFull, col: VTermColor) {
+    state
+        .pen
+        .set_ul_color((!col.is_default_fg()).then_some(col));
+    setpenattr_col(state, VTERM_ATTR_UNDERLINE_COLOR, col);
+}
+
 pub fn vterm_state_newpen(state: &mut VTermStateFull) {
     state.default_fg.set_rgb(240, 240, 240);
     state.default_bg.set_rgb(0, 0, 0);
@@ -551,6 +588,7 @@ pub fn vterm_state_resetpen(state: &mut VTermStateFull) {
     setpenattr_col(state, VTERM_ATTR_FOREGROUND, state.default_fg);
     state.pen.bg = state.default_bg;
     setpenattr_col(state, VTERM_ATTR_BACKGROUND, state.default_bg);
+    set_pen_ul_color(state, VTERM_NO_UNDERLINE_COLOR);
 
     state.pen.uri = 0;
     setpenattr_int(state, VTERM_ATTR_URI, 0);
@@ -575,6 +613,8 @@ pub fn vterm_state_restorepen(state: &mut VTermStateFull, pen: VTermPen) {
 
     setpenattr_col(state, VTERM_ATTR_FOREGROUND, state.pen.fg);
     setpenattr_col(state, VTERM_ATTR_BACKGROUND, state.pen.bg);
+    let ul = state.pen.ul_color().unwrap_or(VTERM_NO_UNDERLINE_COLOR);
+    setpenattr_col(state, VTERM_ATTR_UNDERLINE_COLOR, ul);
 
     setpenattr_int(state, VTERM_ATTR_URI, state.pen.uri);
 }
@@ -768,6 +808,22 @@ pub fn vterm_state_setpen(state: &mut VTermStateFull, args: &[i64]) {
                 state.pen.set_overline(0);
                 setpenattr_bool(state, VTERM_ATTR_OVERLINE, 0);
             }
+            // The underline color takes a color as 38 and 48 do (#614).
+            58 => {
+                if argi + 1 >= argcount {
+                    return;
+                }
+                // A color that doesn't parse leaves the pen's as it was.
+                let mut ul = state.pen.ul_color().unwrap_or(VTERM_NO_UNDERLINE_COLOR);
+                argi += 1 + lookup_colour(
+                    state,
+                    csi_arg(args[argi + 1]),
+                    &args[(argi + 2).min(argcount)..],
+                    &mut ul,
+                );
+                set_pen_ul_color(state, ul);
+            }
+            59 => set_pen_ul_color(state, VTERM_NO_UNDERLINE_COLOR),
             73..=75 => {
                 state.pen.set_small(u32::from(arg != 75));
                 state.pen.set_baseline(if arg == 73 {
@@ -918,6 +974,12 @@ pub fn vterm_state_set_penattr(
         VTERM_ATTR_URI => state.pen.uri = val.number(),
         VTERM_ATTR_DIM => state.pen.set_dim(val.boolean() as u32),
         VTERM_ATTR_OVERLINE => state.pen.set_overline(val.boolean() as u32),
+        VTERM_ATTR_UNDERLINE_COLOR => {
+            let col = val.color();
+            state
+                .pen
+                .set_ul_color((!col.is_default_fg()).then_some(col));
+        }
         _ => return 0,
     }
 

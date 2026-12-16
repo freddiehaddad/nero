@@ -15,8 +15,9 @@ use crate::vterm::pen::{
     VTERM_ATTR_BACKGROUND, VTERM_ATTR_BASELINE, VTERM_ATTR_BLINK, VTERM_ATTR_BOLD,
     VTERM_ATTR_CONCEAL, VTERM_ATTR_DIM, VTERM_ATTR_FONT, VTERM_ATTR_FOREGROUND, VTERM_ATTR_ITALIC,
     VTERM_ATTR_OVERLINE, VTERM_ATTR_REVERSE, VTERM_ATTR_SMALL, VTERM_ATTR_STRIKE,
-    VTERM_ATTR_UNDERLINE, VTERM_ATTR_URI, VTERM_VALUETYPE_BOOL, VTERM_VALUETYPE_COLOR,
-    VTERM_VALUETYPE_INT, VTermAttr, VTermProp, VTermRect, VTermValue, VTermValueType,
+    VTERM_ATTR_UNDERLINE, VTERM_ATTR_UNDERLINE_COLOR, VTERM_ATTR_URI, VTERM_NO_UNDERLINE_COLOR,
+    VTERM_VALUETYPE_BOOL, VTERM_VALUETYPE_COLOR, VTERM_VALUETYPE_INT, VTermAttr, VTermProp,
+    VTermRect, VTermValue, VTermValueType,
 };
 use crate::vterm::screen::{
     ScreenCell, VTERM_PROP_ALTSCREEN, VTERM_PROP_REVERSE, VTermGlyphInfo, VTermLineInfo,
@@ -34,7 +35,7 @@ const CSI_ARG_MASK: i64 = !((1u64 << 31) as i64);
 
 const VTERM_VALUETYPE_STRING: VTermValueType = 3;
 
-pub(crate) const VTERM_N_ATTRS: VTermAttr = 16;
+pub(crate) const VTERM_N_ATTRS: VTermAttr = 17;
 
 const VTERM_ATTR_BOLD_MASK: VTermAttrMask = 1 << 0;
 const VTERM_ATTR_UNDERLINE_MASK: VTermAttrMask = 1 << 1;
@@ -51,6 +52,7 @@ const VTERM_ATTR_BASELINE_MASK: VTermAttrMask = 1 << 11;
 const VTERM_ATTR_URI_MASK: VTermAttrMask = 1 << 12;
 const VTERM_ATTR_DIM_MASK: VTermAttrMask = 1 << 13;
 const VTERM_ATTR_OVERLINE_MASK: VTermAttrMask = 1 << 14;
+const VTERM_ATTR_UNDERLINE_COLOR_MASK: VTermAttrMask = 1 << 15;
 
 struct StatePenRecord {
     bold: i32,
@@ -67,6 +69,7 @@ struct StatePenRecord {
     overline: i32,
     foreground: VTermColor,
     background: VTermColor,
+    underline_color: VTermColor,
 }
 
 struct VTermTestState {
@@ -111,6 +114,7 @@ impl VTermTestState {
                 overline: 0,
                 foreground: VTermColor { bytes: [0; 4] },
                 background: VTermColor { bytes: [0; 4] },
+                underline_color: VTermColor { bytes: [0; 4] },
             },
         }
     }
@@ -528,6 +532,7 @@ pub fn state_setpenattr(
         VTERM_ATTR_OVERLINE => st.state_pen.overline = i32::from(val.boolean()),
         VTERM_ATTR_FOREGROUND => st.state_pen.foreground = val.color(),
         VTERM_ATTR_BACKGROUND => st.state_pen.background = val.color(),
+        VTERM_ATTR_UNDERLINE_COLOR => st.state_pen.underline_color = val.color(),
         _ => {}
     });
     if attr == VTERM_N_ATTRS { 0 } else { 1 }
@@ -678,6 +683,10 @@ pub fn vterm_state_get_penattr(
             *val = VTermValue::Boolean(pen.overline() as i32);
             1
         }
+        VTERM_ATTR_UNDERLINE_COLOR => {
+            *val = VTermValue::Color(pen.ul_color().unwrap_or(VTERM_NO_UNDERLINE_COLOR));
+            1
+        }
         _ => 0,
     }
 }
@@ -744,6 +753,13 @@ fn attrs_differ(attrs: VTermAttrMask, a: &ScreenCell, b: &ScreenCell) -> bool {
     }
     if (attrs & VTERM_ATTR_OVERLINE_MASK) != 0 && pa.overline() != pb.overline() {
         return true;
+    }
+    if (attrs & VTERM_ATTR_UNDERLINE_COLOR_MASK) != 0 {
+        match (pa.ul_color(), pb.ul_color()) {
+            (None, None) => {}
+            (Some(ca), Some(cb)) if vterm_color_is_equal(&ca, &cb) => {}
+            _ => return true,
+        }
     }
     false
 }
@@ -1365,6 +1381,12 @@ mod tests {
             });
             print_color(&cell.bg);
             actual.push_str(&String::from_utf8_lossy(&take_test_output()));
+            // The underline color as the cell keeps it, so an index stays an index (#614).
+            if let Some(ul) = cell.ul_color() {
+                actual.push_str(" ul=");
+                print_color(&ul);
+                actual.push_str(&String::from_utf8_lossy(&take_test_output()));
+            }
 
             assert_eq!(actual, String::from_utf8_lossy(expected));
         }
@@ -5021,6 +5043,55 @@ mod tests {
             0,
             14,
             b"{4c} width=1 attrs={U5} fg=rgb(240,240,240) bg=rgb(0,0,0)",
+            screen,
+        );
+        // The underline color, in both forms; with semicolons its parameters aren't attributes
+        // (#614).
+        push(b"\x1b[4;58;5;196mM\x1b[m\x1b[4;58:2::255:0:1mN\x1b[m", vt);
+        screen_cell(
+            0,
+            15,
+            b"{4d} width=1 attrs={U1} fg=rgb(240,240,240) bg=rgb(0,0,0) ul=idx(196)",
+            screen,
+        );
+        screen_cell(
+            0,
+            16,
+            b"{4e} width=1 attrs={U1} fg=rgb(240,240,240) bg=rgb(0,0,0) ul=rgb(255,0,1)",
+            screen,
+        );
+        push(b"\x1b[1;58;2;255;0;0mO\x1b[m\x1b[58;5;100mP\x1b[m", vt);
+        screen_cell(
+            0,
+            17,
+            b"{4f} width=1 attrs={B} fg=rgb(240,240,240) bg=rgb(0,0,0) ul=rgb(255,0,0)",
+            screen,
+        );
+        screen_cell(
+            0,
+            18,
+            b"{50} width=1 attrs={} fg=rgb(240,240,240) bg=rgb(0,0,0) ul=idx(100)",
+            screen,
+        );
+        // SGR 59 and SGR 0 remove it, and DECSC saves it.
+        push(b"\x1b[4;58;5;1;59mQ\x1b[58;5;1m\x1b[0;4mR\x1b[m", vt);
+        screen_cell(
+            0,
+            19,
+            b"{51} width=1 attrs={U1} fg=rgb(240,240,240) bg=rgb(0,0,0)",
+            screen,
+        );
+        screen_cell(
+            0,
+            20,
+            b"{52} width=1 attrs={U1} fg=rgb(240,240,240) bg=rgb(0,0,0)",
+            screen,
+        );
+        push(b"\x1b[58;5;2m\x1b7\x1b[59m\x1b8S\x1b[m", vt);
+        screen_cell(
+            0,
+            21,
+            b"{53} width=1 attrs={} fg=rgb(240,240,240) bg=rgb(0,0,0) ul=idx(2)",
             screen,
         );
         push(b"\x1b[H\x1b[7;33;44m\x1b[K", vt);

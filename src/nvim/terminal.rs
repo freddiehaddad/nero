@@ -1885,6 +1885,15 @@ pub fn terminal_get_line_attributes(term_id: TermId, linenr: i32, term_attrs: &m
             let bg_set =
                 vt_bg_idx != 0 && vt_bg_idx <= 16 && term.color_set[(vt_bg_idx - 1) as usize];
 
+            let underline = get_underline_hl_flag(cell.attrs);
+            // The underline color (SGR 58) belongs to the underline, so it's drawn only while the
+            // cell is underlined. An indexed one is looked up in the terminal's palette when it's
+            // drawn, as the text's colors are, so it follows g:terminal_color_N (#614).
+            let vt_sp = match cell.ul_color() {
+                Some(ul) if underline != 0 => with_vterm(term_id, |vt| get_rgb(vt.state_ref(), ul)),
+                _ => -1,
+            };
+
             let hl_attrs = (if cell.attrs.bold() != 0 { HL_BOLD } else { 0 })
                 | (if cell.attrs.dim() != 0 { HL_DIM } else { 0 })
                 | (if cell.attrs.blink() != 0 { HL_BLINK } else { 0 })
@@ -1908,7 +1917,7 @@ pub fn terminal_get_line_attributes(term_id: TermId, linenr: i32, term_attrs: &m
                 } else {
                     0
                 })
-                | get_underline_hl_flag(cell.attrs)
+                | underline
                 | (if cell.attrs.strike() != 0 {
                     HL_STRIKETHROUGH
                 } else {
@@ -1934,7 +1943,7 @@ pub fn terminal_get_line_attributes(term_id: TermId, linenr: i32, term_attrs: &m
                     rgb_ae_attr: hl_attrs,
                     rgb_fg_color: vt_fg,
                     rgb_bg_color: vt_bg,
-                    rgb_sp_color: -1,
+                    rgb_sp_color: vt_sp,
                     hl_blend: -1,
                     font: 0,
                     url: -1,
@@ -2560,11 +2569,8 @@ fn fetch_cell(
         if (col as usize) < sbrow.len() {
             *cell = sbrow[col as usize];
         } else {
-            *cell = VTermScreenCell {
-                schar: 0,
-                width: 1,
-                ..Default::default()
-            };
+            *cell = VTermScreenCell::default();
+            cell.width = 1;
             return false;
         }
     } else {
