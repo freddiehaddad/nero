@@ -907,6 +907,40 @@ describe(':terminal buffer', function()
       end)
     end)
 
+    it('reports a DCS command longer than 16 bytes as the program sent it #619', function()
+      command('autocmd! nvim.terminal TermRequest')
+      local cases = {
+        { '\027P1;2;3;4;5;6;77q#0\027\\', '\027P1;2;3;4;5;6;77q#0' },
+        { '\027P1;2;3;4;5;6;7;8;9;10;11;12q#0\027\\', '\027P1;2;3;4;5;6;7;8;9;10;11;12q#0' },
+        -- The command arrives in two writes.
+        {
+          { '\027P1;2;3;4;5;6;7;8;9', ';10;11;12q#1\027\\' },
+          '\027P1;2;3;4;5;6;7;8;9;10;11;12q#1',
+        },
+      }
+      local term = exec_lua(function()
+        _G.sequences = {}
+        local term = vim.api.nvim_open_term(0, {})
+        vim.api.nvim_create_autocmd('TermRequest', {
+          buf = 0,
+          callback = function(ev)
+            table.insert(_G.sequences, ev.data.sequence)
+          end,
+        })
+        return term
+      end)
+      local expected = {} --- @type string[]
+      for _, case in ipairs(cases) do
+        for _, data in ipairs(type(case[1]) == 'table' and case[1] or { case[1] }) do
+          api.nvim_chan_send(term, data)
+        end
+        table.insert(expected, case[2])
+      end
+      retry(nil, nil, function()
+        eq(expected, exec_lua('return _G.sequences'))
+      end)
+    end)
+
     it('synchronization #27572', function()
       command('autocmd! nvim.terminal TermRequest')
       local term = exec_lua([[

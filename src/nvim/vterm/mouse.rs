@@ -60,10 +60,13 @@ impl VTermParserOsc {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct VTermParserDcs {
     pub commandlen: i32,
     pub command: [u8; CSI_LEADER_MAX],
+    /// The bytes of the command as the program sent them: its parameters, intermediates and
+    /// final byte, however many there are. `TermRequest` reports them as received (#619).
+    pub prefix: Vec<u8>,
 }
 
 impl VTermParserDcs {
@@ -71,6 +74,7 @@ impl VTermParserDcs {
         Self {
             commandlen: 0,
             command: [0; CSI_LEADER_MAX],
+            prefix: Vec::new(),
         }
     }
 }

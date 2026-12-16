@@ -53,14 +53,14 @@ impl<'a> VTermStringFragment<'a> {
     }
 
     /// The fragment with `prefix`, the bytes between the introducer and the string as the
-    /// program sent them, such as an OSC command's digits and `;`.
+    /// program sent them, such as an OSC command's digits and `;` or a DCS command.
     #[inline]
     pub const fn with_prefix(self, prefix: &'a [u8]) -> Self {
         Self { prefix, ..self }
     }
 
     /// The bytes between the introducer and the string as received, in the initial fragment of
-    /// an OSC string; empty otherwise.
+    /// an OSC or DCS string; empty otherwise.
     #[inline]
     pub const fn prefix(&self) -> &'a [u8] {
         self.prefix
@@ -183,7 +183,16 @@ fn string_fragment(vt: &mut VTerm, bytes: &[u8], final_: bool, terminator: VTerm
                 && let Some(cb) = cbs.dcs
             {
                 let cmdlen = vt.parser.dcs.commandlen as usize;
-                cb(&vt.parser.dcs.command[..cmdlen], frag, state);
+                let prefix: &[u8] = if frag.initial() {
+                    &vt.parser.dcs.prefix
+                } else {
+                    &[]
+                };
+                cb(
+                    &vt.parser.dcs.command[..cmdlen],
+                    frag.with_prefix(prefix),
+                    state,
+                );
             }
         }
         APC => {
@@ -389,6 +398,7 @@ pub fn vterm_input_write(vt: &mut VTerm, bytes: &[u8]) -> usize {
             }
 
             if vt.parser.state == DCS_COMMAND {
+                vt.parser.dcs.prefix.push(c);
                 if (vt.parser.dcs.commandlen as usize) < CSI_LEADER_MAX {
                     let idx = vt.parser.dcs.commandlen as usize;
                     vt.parser.dcs.command[idx] = c;
@@ -442,6 +452,7 @@ pub fn vterm_input_write(vt: &mut VTerm, bytes: &[u8]) -> usize {
                                 // DCS
                                 vt.parser.string_initial = true;
                                 vt.parser.dcs.commandlen = 0;
+                                vt.parser.dcs.prefix.clear();
                                 vt.parser.state = DCS_COMMAND;
                                 string_start = None;
                             }

@@ -669,7 +669,7 @@ fn on_osc(command: i32, frag: VTermStringFragment, term_id: Option<&mut TermId>)
     1
 }
 
-fn on_dcs(command: &[u8], frag: VTermStringFragment, term_id: Option<&mut TermId>) -> i32 {
+fn on_dcs(_command: &[u8], frag: VTermStringFragment, term_id: Option<&mut TermId>) -> i32 {
     let term_id = *term_id.unwrap();
     if !has_event(EVENT_TERMREQUEST) {
         return 1;
@@ -679,9 +679,8 @@ fn on_dcs(command: &[u8], frag: VTermStringFragment, term_id: Option<&mut TermId
         if frag.initial() {
             term.termrequest_buffer.clear();
             term.termrequest_buffer.extend_from_slice(b"\x1bP");
-            if !command.is_empty() {
-                term.termrequest_buffer.extend_from_slice(command);
-            }
+            // The command as received: `_command` holds only its first 16 bytes (#619).
+            term.termrequest_buffer.extend_from_slice(frag.prefix());
         }
         if !frag.is_empty() {
             term.termrequest_buffer.extend_from_slice(frag.as_bytes());
