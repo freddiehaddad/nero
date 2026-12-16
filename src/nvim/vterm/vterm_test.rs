@@ -25,8 +25,8 @@ use crate::vterm::screen::{
 };
 use crate::vterm::state::{
     VTERM_PROP_CURSORBLINK, VTERM_PROP_CURSORSHAPE, VTERM_PROP_CURSORVISIBLE,
-    VTERM_PROP_FOCUSREPORT, VTERM_PROP_ICONNAME, VTERM_PROP_SYNCOUTPUT, VTERM_PROP_THEMEUPDATES,
-    VTERM_PROP_TITLE, VTermSelectionMask,
+    VTERM_PROP_FOCUSREPORT, VTERM_PROP_ICONNAME, VTERM_PROP_PALETTE, VTERM_PROP_SYNCOUTPUT,
+    VTERM_PROP_THEMEUPDATES, VTERM_PROP_TITLE, VTermSelectionMask,
 };
 
 pub type VTermAttrMask = i32;
@@ -452,7 +452,8 @@ const fn vterm_get_prop_type(prop: VTermProp) -> VTermValueType {
         | VTERM_PROP_REVERSE
         | VTERM_PROP_FOCUSREPORT
         | VTERM_PROP_THEMEUPDATES
-        | VTERM_PROP_SYNCOUTPUT => VTERM_VALUETYPE_BOOL,
+        | VTERM_PROP_SYNCOUTPUT
+        | VTERM_PROP_PALETTE => VTERM_VALUETYPE_BOOL,
         VTERM_PROP_TITLE | VTERM_PROP_ICONNAME => VTERM_VALUETYPE_STRING,
         VTERM_PROP_CURSORSHAPE => VTERM_VALUETYPE_INT,
         _ => 0,
@@ -3049,6 +3050,47 @@ mod tests {
         expect(b"settermprop 4 [\"Here is\"");
         push(b" another title\x07", vt);
         expect(b"settermprop 4 \" another title\"]");
+        vterm_free(vt);
+    }
+
+    /// A palette change is reported as `VTERM_PROP_PALETTE`, only when a color changes, so that
+    /// the terminal draws the cells again (#561).
+    #[test]
+    fn spec_18state_termprops_palette() {
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let state = wantstate(
+            vt,
+            StateOpts {
+                b: false,
+                e: false,
+                f: false,
+                g: false,
+                m: false,
+                p: true,
+                s: false,
+            },
+        );
+        reset(Some(state), None);
+        expect(b"settermprop 1 true\nsettermprop 2 true\nsettermprop 7 1");
+        push(b"\x1b]4;1;red\x07", vt);
+        expect(b"settermprop 12 true");
+        // A color set to the color it has, a query, and a reset of a color at its default
+        // change nothing.
+        push(b"\x1b]4;1;red;2;?\x07\x1b]104;3\x07", vt);
+        expect_output(b"\x1b]4;2;rgb:0000/e0e0/0000\x07");
+        push(b"\x1b]104\x07", vt);
+        expect(b"settermprop 12 true");
+        push(b"\x1b]104\x07", vt);
+        expect_nothing();
+        // DECSTR and RIS report it when they restore a color.
+        push(b"\x1b]4;1;red\x07\x1b[!p", vt);
+        expect(b"settermprop 12 true\nsettermprop 12 true\nsettermprop 1 true\nsettermprop 2 true\nsettermprop 7 1");
+        push(b"\x1b[!p", vt);
+        expect(b"settermprop 1 true\nsettermprop 2 true\nsettermprop 7 1");
+        push(b"\x1b]4;1;red\x07\x1bc", vt);
+        expect(b"settermprop 12 true\nsettermprop 12 true\nsettermprop 1 true\nsettermprop 2 true\nsettermprop 7 1");
         vterm_free(vt);
     }
 

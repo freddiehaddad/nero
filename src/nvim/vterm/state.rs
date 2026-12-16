@@ -52,6 +52,9 @@ pub(crate) const VTERM_PROP_CURSORSHAPE: VTermProp = 7;
 pub(crate) const VTERM_PROP_FOCUSREPORT: VTermProp = 9;
 pub(crate) const VTERM_PROP_THEMEUPDATES: VTermProp = 10;
 pub(crate) const VTERM_PROP_SYNCOUTPUT: VTermProp = 11;
+/// Reported when OSC 4, OSC 104, DECSTR or RIS changes a palette color, so that the cells drawn
+/// with it are drawn again (#561).
+pub(crate) const VTERM_PROP_PALETTE: VTermProp = 12;
 
 pub(crate) const VTERM_PROP_CURSORSHAPE_BLOCK: i32 = 1;
 pub(crate) const VTERM_PROP_CURSORSHAPE_UNDERLINE: i32 = 2;
@@ -2476,15 +2479,19 @@ fn osc_palette(state: &mut VTermStateFull, command: i32, frag: VTermStringFragme
 
     let bel = frag.terminator == VTERM_TERMINATOR_BEL;
     let mut replies = Vec::new();
+    let mut changed = false;
     for request in requests {
         match request {
-            PaletteRequest::Set(index, rgb) => state.palette.set(index, rgb),
+            PaletteRequest::Set(index, rgb) => changed |= state.palette.set(index, rgb),
             PaletteRequest::Query(index) => {
                 replies.extend(query_reply(index, state.palette.get(index), bel));
             }
-            PaletteRequest::Reset(index) => state.palette.reset(index),
-            PaletteRequest::ResetAll => state.palette.reset_all(),
+            PaletteRequest::Reset(index) => changed |= state.palette.reset(index),
+            PaletteRequest::ResetAll => changed |= state.palette.reset_all(),
         }
+    }
+    if changed {
+        let _ = settermprop_bool(state, VTERM_PROP_PALETTE, 1);
     }
     if !replies.is_empty() {
         vterm_push_output_bytes_slice(state.vt(), &replies);
@@ -2858,7 +2865,9 @@ pub fn vterm_state_reset(state: &mut VTermStateFull, hard: i32) {
     vterm_state_resetpen(state);
 
     // Both resets undo OSC 4, as in xterm and libghostty-vt (#561).
-    state.palette.reset_all();
+    if state.palette.reset_all() {
+        let _ = settermprop_bool(state, VTERM_PROP_PALETTE, 1);
+    }
 
     reset_charsets(state);
 
@@ -2984,6 +2993,7 @@ pub fn vterm_state_set_termprop(
             set_mode_bit(&mut state.mode, MODE_SYNCHRONIZED_OUTPUT, val.boolean());
             1
         }
+        VTERM_PROP_PALETTE => 1,
         _ => 0,
     }
 }

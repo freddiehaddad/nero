@@ -32,9 +32,9 @@ use crate::cursor_shape::{
     shape_table_with_mut,
 };
 use crate::drawscreen::{
-    UPD_NOT_VALID, UPD_SOME_VALID, UPD_VALID, redraw_buf_line_later, redraw_later,
-    redraw_statuslines, setcursor, show_cursor_info_later, showmode, status_redraw_buf, unshowmode,
-    update_screen,
+    UPD_NOT_VALID, UPD_SOME_VALID, UPD_VALID, redraw_buf_line_later, redraw_buf_range_later,
+    redraw_later, redraw_statuslines, setcursor, show_cursor_info_later, showmode,
+    status_redraw_buf, unshowmode, update_screen,
 };
 use crate::eval::typval::{
     tv_dict_add_nr, tv_dict_set_keys_readonly, tv_list_alloc, tv_list_append_bytes,
@@ -116,11 +116,11 @@ use crate::vterm::screen::{
 use crate::vterm::state::{
     VTERM_PROP_CURSORBLINK, VTERM_PROP_CURSORSHAPE, VTERM_PROP_CURSORSHAPE_BAR_LEFT,
     VTERM_PROP_CURSORSHAPE_BLOCK, VTERM_PROP_CURSORSHAPE_UNDERLINE, VTERM_PROP_CURSORVISIBLE,
-    VTERM_PROP_SYNCOUTPUT, VTERM_PROP_THEMEUPDATES, VTERM_PROP_TITLE, VTermSelectionCallbacks,
-    VTermSelectionMask, VTermStateFallbacks, vterm_obtain_state, vterm_state_alternate_scroll_key,
-    vterm_state_focus_in, vterm_state_focus_out, vterm_state_key_encode_options,
-    vterm_state_mouse_modes, vterm_state_newline_mode, vterm_state_set_default_cursor,
-    vterm_state_set_selection_callbacks,
+    VTERM_PROP_PALETTE, VTERM_PROP_SYNCOUTPUT, VTERM_PROP_THEMEUPDATES, VTERM_PROP_TITLE,
+    VTermSelectionCallbacks, VTermSelectionMask, VTermStateFallbacks, vterm_obtain_state,
+    vterm_state_alternate_scroll_key, vterm_state_focus_in, vterm_state_focus_out,
+    vterm_state_key_encode_options, vterm_state_mouse_modes, vterm_state_newline_mode,
+    vterm_state_set_default_cursor, vterm_state_set_selection_callbacks,
 };
 use crate::vterm::vterm::{
     vterm_get_size, vterm_new, vterm_output_set_callback, vterm_set_size, vterm_set_utf8,
@@ -259,6 +259,8 @@ impl TermCursor {
 struct TermPending {
     resize: bool,
     cursor: bool,
+    /// A palette color changed, so every line that the terminal's windows show is drawn again.
+    palette: bool,
     send: Option<std::rc::Rc<std::cell::RefCell<Vec<u8>>>>,
     events: MultiQueue,
 }
@@ -268,6 +270,7 @@ impl TermPending {
         Self {
             resize: false,
             cursor: false,
+            palette: false,
             send: None,
             events: MultiQueue::NULL,
         }
@@ -2120,6 +2123,13 @@ fn term_settermprop(prop: VTermProp, val: &mut VTermValue, term_id: Option<&mut 
             }
             1
         }
+        // Cells keep a color's index, and the palette is read when a cell is drawn, so drawing
+        // the lines again recolors them, in history too, as xterm does (#561).
+        VTERM_PROP_PALETTE => {
+            term.pending.palette = true;
+            invalidate_terminal(term_id, term, -1, -1);
+            1
+        }
         _ => 0,
     })
 }
@@ -2627,6 +2637,10 @@ fn refresh_terminal(term_id: TermId) {
 
     let ml_added = buf.b_ml.ml_line_count.get() - ml_before;
     adjust_topline_cursor(term_id, &buf, ml_added);
+
+    if with_term_mut(term_id, |t| std::mem::take(&mut t.pending.palette)) {
+        redraw_buf_range_later(&buf, 1, buf.b_ml.ml_line_count.get());
+    }
 
     if resized {
         for tp in for_all_tabpages_ptr() {

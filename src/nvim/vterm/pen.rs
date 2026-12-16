@@ -299,22 +299,26 @@ impl VTermPalette {
         }
     }
 
-    /// Sets entry `index` (OSC 4).
-    pub fn set(&mut self, index: u8, rgb: [u8; 3]) {
+    /// Sets entry `index` (OSC 4). Returns whether its color changed.
+    pub fn set(&mut self, index: u8, rgb: [u8; 3]) -> bool {
         self.mark(index, true);
-        self.current[usize::from(index)] = rgb;
+        std::mem::replace(&mut self.current[usize::from(index)], rgb) != rgb
     }
 
-    /// Restores the default of entry `index` (OSC 104).
-    pub fn reset(&mut self, index: u8) {
+    /// Restores the default of entry `index` (OSC 104). Returns whether its color changed.
+    pub fn reset(&mut self, index: u8) -> bool {
         self.mark(index, false);
-        self.current[usize::from(index)] = self.default[usize::from(index)];
+        let default = self.default[usize::from(index)];
+        std::mem::replace(&mut self.current[usize::from(index)], default) != default
     }
 
-    /// Restores every default (OSC 104 without an index, DECSTR, RIS).
-    pub fn reset_all(&mut self) {
+    /// Restores every default (OSC 104 without an index, DECSTR, RIS). Returns whether a color
+    /// changed.
+    pub fn reset_all(&mut self) -> bool {
         self.changed = [0; 4];
+        let changed = self.current != self.default;
         self.current = self.default;
+        changed
     }
 
     /// Sets the default of entry `index`, which is also its color unless OSC 4 changed it.

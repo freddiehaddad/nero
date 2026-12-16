@@ -604,6 +604,56 @@ describe(':terminal palette', function()
     ]])
   end)
 
+  -- Upstream draws a cell in a changed color only when the program writes more output, and a
+  -- history line never; Nero, like xterm, draws them again at once.
+  it('draws the cells in a changed color again at once, in history too', function()
+    open_term()
+    api.nvim_chan_send(chan, '\027[31mH0\027[m\r\nS1 \027[44mbg\027[m\r\na\r\nb\r\nc\r\nd\r\ne')
+    retry(nil, nil, function()
+      eq({ 'H0', 'S1 bg', 'a', 'b', 'c', 'd', 'e' }, api.nvim_buf_get_lines(0, 0, -1, false))
+    end)
+    command('normal! gg')
+    screen:expect([[
+      {1:^H0}                                                |
+      S1 {3:bg}                                             |
+      a                                                 |
+      b                                                 |
+      c                                                 |
+      d                                                 |
+                                                        |
+    ]])
+    api.nvim_chan_send(chan, '\027]4;1;#123456;4;#654321\007')
+    screen:expect([[
+      {2:^H0}                                                |
+      S1 {4:bg}                                             |
+      a                                                 |
+      b                                                 |
+      c                                                 |
+      d                                                 |
+                                                        |
+    ]])
+    api.nvim_chan_send(chan, '\027]104;4\007')
+    screen:expect([[
+      {2:^H0}                                                |
+      S1 {3:bg}                                             |
+      a                                                 |
+      b                                                 |
+      c                                                 |
+      d                                                 |
+                                                        |
+    ]])
+    api.nvim_chan_send(chan, '\027[!p')
+    screen:expect([[
+      {1:^H0}                                                |
+      S1 {3:bg}                                             |
+      a                                                 |
+      b                                                 |
+      c                                                 |
+      d                                                 |
+                                                        |
+    ]])
+  end)
+
   it('answers queries, which TermRequest still reports', function()
     open_term()
     api.nvim_chan_send(chan, '\027]4;1;?;4;?\007\027]4;1;#123456\007\027]4;1;?\027\\')
