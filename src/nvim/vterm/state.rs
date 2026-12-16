@@ -2477,12 +2477,15 @@ fn request_status_string(state: &mut VTermStateFull, frag: VTermStringFragment) 
 
     match key {
         KEY_M => {
-            // Query SGR
-            let mut args = [0_i64; 20];
-            let argc = vterm_state_getpen(state, &mut args);
-            let mut s = String::from("1$r");
-            for argi in 0..(argc as usize) {
-                let sep = if argi == (argc as usize) - 1 {
+            // Query SGR, with room for the longest pen and reply so that each
+            // is allocated once.
+            let mut args = Vec::with_capacity(24);
+            vterm_state_getpen(state, &mut args);
+            let argc = args.len();
+            let mut s = String::with_capacity(128);
+            s.push_str("1$r");
+            for argi in 0..argc {
+                let sep = if argi == argc - 1 {
                     ""
                 } else if csi_arg_has_more(args[argi]) {
                     ":"

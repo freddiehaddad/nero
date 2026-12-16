@@ -3660,6 +3660,13 @@ mod tests {
         push(b"\x1b[0;38:2:24:68:112;48:2:13:57:101m", vt);
         push(b"\x1bP$qm\x1b\\", vt);
         expect_output(b"\x1bP1$r38:2:24:68:112;48:2:13:57:101m\x1b\\");
+        // A pen with more than 20 parameters (#613).
+        push(
+            b"\x1b[0;1;2;3;4:3;5;7;8;9;11;38;2;1;2;3;48;2;4;5;6;53;73m",
+            vt,
+        );
+        push(b"\x1bP$qm\x1b\\", vt);
+        expect_output(b"\x1bP1$r1;2;3;4:3;5;7;8;9;11;38:2:1:2:3;48:2:4:5:6;53;73m\x1b\\");
         // S8C1T is ignored, so replies stay 7-bit (#544).
         push(b"\x1b G", vt);
         push(b"\x1b[5n", vt);

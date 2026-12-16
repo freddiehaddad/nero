@@ -793,113 +793,85 @@ pub fn vterm_state_setpen(state: &mut VTermStateFull, args: &[i64]) {
     }
 }
 
-fn vterm_state_getpen_color(col: &VTermColor, mut argi: i32, args: &mut [i64], fg: bool) -> i32 {
+fn vterm_state_getpen_color(col: &VTermColor, args: &mut Vec<i64>, fg: bool) {
     if (fg && col.is_default_fg()) || (!fg && col.is_default_bg()) {
-        return argi;
+        return;
     }
 
     let more = CSI_ARG_FLAG_MORE_U32 as i64;
     if col.is_indexed() {
         let idx = col.idx();
         if idx < 8 {
-            args[argi as usize] = i64::from(idx) + if fg { 30 } else { 40 };
-            argi += 1;
+            args.push(i64::from(idx) + if fg { 30 } else { 40 });
         } else if idx < 16 {
-            args[argi as usize] = i64::from(idx - 8) + if fg { 90 } else { 100 };
-            argi += 1;
+            args.push(i64::from(idx - 8) + if fg { 90 } else { 100 });
         } else {
-            args[argi as usize] = more | if fg { 38 } else { 48 };
-            argi += 1;
-            args[argi as usize] = more | 5;
-            argi += 1;
-            args[argi as usize] = i64::from(idx);
-            argi += 1;
+            args.push(more | if fg { 38 } else { 48 });
+            args.push(more | 5);
+            args.push(i64::from(idx));
         }
     } else if col.is_rgb() {
-        args[argi as usize] = more | if fg { 38 } else { 48 };
-        argi += 1;
-        args[argi as usize] = more | 2;
-        argi += 1;
-        args[argi as usize] = more | i64::from(col.red());
-        argi += 1;
-        args[argi as usize] = more | i64::from(col.green());
-        argi += 1;
-        args[argi as usize] = i64::from(col.blue());
-        argi += 1;
+        args.push(more | if fg { 38 } else { 48 });
+        args.push(more | 2);
+        args.push(more | i64::from(col.red()));
+        args.push(more | i64::from(col.green()));
+        args.push(i64::from(col.blue()));
     }
-    argi
 }
 
-pub fn vterm_state_getpen(state: &mut VTermStateFull, args: &mut [i64]) -> i32 {
-    let mut argi: i32 = 0;
+/// Appends the SGR arguments that select the current pen to `args`.
+pub fn vterm_state_getpen(state: &VTermStateFull, args: &mut Vec<i64>) {
     let more = CSI_ARG_FLAG_MORE_U32 as i64;
 
     if state.pen.bold() != 0 {
-        args[argi as usize] = 1;
-        argi += 1;
+        args.push(1);
     }
     if state.pen.dim() != 0 {
-        args[argi as usize] = 2;
-        argi += 1;
+        args.push(2);
     }
     if state.pen.italic() != 0 {
-        args[argi as usize] = 3;
-        argi += 1;
+        args.push(3);
     }
     if state.pen.underline() == VTERM_UNDERLINE_SINGLE {
-        args[argi as usize] = 4;
-        argi += 1;
+        args.push(4);
     }
     if state.pen.underline() == VTERM_UNDERLINE_CURLY {
-        args[argi as usize] = 4 | more;
-        argi += 1;
-        args[argi as usize] = 3;
-        argi += 1;
+        args.push(4 | more);
+        args.push(3);
     }
     if state.pen.blink() != 0 {
-        args[argi as usize] = 5;
-        argi += 1;
+        args.push(5);
     }
     if state.pen.reverse() != 0 {
-        args[argi as usize] = 7;
-        argi += 1;
+        args.push(7);
     }
     if state.pen.conceal() != 0 {
-        args[argi as usize] = 8;
-        argi += 1;
+        args.push(8);
     }
     if state.pen.strike() != 0 {
-        args[argi as usize] = 9;
-        argi += 1;
+        args.push(9);
     }
     if state.pen.font() != 0 {
-        args[argi as usize] = (10 + state.pen.font()) as i64;
-        argi += 1;
+        args.push((10 + state.pen.font()) as i64);
     }
     if state.pen.underline() == VTERM_UNDERLINE_DOUBLE {
-        args[argi as usize] = 21;
-        argi += 1;
+        args.push(21);
     }
 
-    argi = vterm_state_getpen_color(&state.pen.fg, argi, args, true);
-    argi = vterm_state_getpen_color(&state.pen.bg, argi, args, false);
+    vterm_state_getpen_color(&state.pen.fg, args, true);
+    vterm_state_getpen_color(&state.pen.bg, args, false);
 
     if state.pen.overline() != 0 {
-        args[argi as usize] = 53;
-        argi += 1;
+        args.push(53);
     }
 
     if state.pen.small() != 0 {
         if state.pen.baseline() == VTERM_BASELINE_RAISE {
-            args[argi as usize] = 73;
-            argi += 1;
+            args.push(73);
         } else if state.pen.baseline() == VTERM_BASELINE_LOWER {
-            args[argi as usize] = 74;
-            argi += 1;
+            args.push(74);
         }
     }
-
-    argi
 }
 
 pub fn vterm_state_set_penattr(
