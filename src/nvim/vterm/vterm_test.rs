@@ -1675,6 +1675,14 @@ mod tests {
         expect(b"dcs [zm\ncontrol 07\ndcs ]");
         push(b"\x1bXab\x1b\x07\x1b\\", vt);
         expect(b"sos [ab\ncontrol 07\nsos ]");
+        // In an OSC string, ESC BEL ends the string as BEL does, as in xterm (#626).
+        push(b"\x1b]2;ab\x1b\x07Y", vt);
+        expect(b"osc [2;ab]\ntext 59");
+        push(b"\x1b]2;cd\x1b", vt);
+        push(b"\x07Y", vt);
+        expect(b"osc [2;cd\nosc ]\ntext 59");
+        push(b"\x1b]2\x1b\x07Y", vt);
+        expect(b"osc [2;]\ntext 59");
         push(b"\x00", vt);
         push(b"\x1b[12\x003m", vt);
         expect(b"csi 6d 123");

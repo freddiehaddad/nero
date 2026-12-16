@@ -341,6 +341,29 @@ pub fn vterm_input_write(vt: &mut VTerm, bytes: &[u8]) -> usize {
         } else if c == 0x07 && matches!(vt.parser.state, OSC_COMMAND | OSC) {
             // BEL ends an OSC string, but no other string, as in xterm and libghostty-vt
             // (#621). In DCS, APC, PM and SOS it is a C0 control like the others.
+            if vt.parser.in_esc != 0 {
+                // So does ESC BEL, as in xterm: the string ends before the ESC, with the
+                // terminator BEL, and the bell doesn't ring. Upstream ends the string at the
+                // ESC, as it does any string that ESC cuts off, then rings the bell; Nero
+                // discards those strings (#617, #626).
+                vt.parser.in_esc = 0;
+                if vt.parser.state == OSC {
+                    let start = string_start.unwrap_or(pos);
+                    let end = text_end_before_esc(bytes, start, pos);
+                    string_fragment(
+                        vt,
+                        &bytes[start..end],
+                        end - start,
+                        true,
+                        VTERM_TERMINATOR_BEL,
+                    );
+                    vt.parser.state = NORMAL;
+                    string_start = None;
+                    pos += 1;
+                    continue;
+                }
+                // In the command, it is BEL.
+            }
         } else if c < 0x20 && !is_string_control(vt, c) {
             // Other C0. Inside a string, or the command of an OSC or DCS string, a control isn't
             // executed, as in xterm, DEC's terminals and libghostty-vt (#606). It isn't part of

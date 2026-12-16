@@ -1142,6 +1142,44 @@ describe(':terminal buffer', function()
       end)
     end)
 
+    -- Upstream ends the string at the ESC, as it does any string that ESC cuts off, then rings
+    -- the bell, and the byte after BEL ends an escape sequence. Nero discards cut-off strings
+    -- (#617), so it ends the string at ESC BEL as xterm does.
+    it('ends an OSC string at ESC BEL, as xterm does #626', function()
+      local screen = Screen.new(50, 7)
+      command('set belloff=')
+      command('autocmd! nvim.terminal TermRequest')
+      local term = exec_lua(function()
+        _G.requests = {}
+        local term = vim.api.nvim_open_term(0, {})
+        vim.api.nvim_create_autocmd('TermRequest', {
+          buf = 0,
+          callback = function(ev)
+            table.insert(_G.requests, { ev.data.sequence, ev.data.terminator })
+          end,
+        })
+        return term
+      end)
+      api.nvim_chan_send(term, 'X\027]2;ab\027\007Y\r\n')
+      api.nvim_chan_send(term, 'X\027]2;cd\027\007\027\\Y\r\n')
+      api.nvim_chan_send(term, 'X\027]1337;ef\027\007Y')
+      local line = 'XY' .. (' '):rep(48) .. '|'
+      screen:expect({
+        grid = table.concat({ '^' .. line, line, line, (' '):rep(50) .. '|*4' }, '\n'),
+        condition = function()
+          eq(false, screen.bell)
+        end,
+      })
+      retry(nil, nil, function()
+        eq({
+          { '\027]2;ab', '\007' },
+          { '\027]2;cd', '\007' },
+          { '\027]1337;ef', '\007' },
+        }, exec_lua('return _G.requests'))
+        eq('cd', api.nvim_buf_get_var(0, 'term_title'))
+      end)
+    end)
+
     it('reports DECRQSS, which the terminal also answers #604', function()
       command('autocmd! nvim.terminal TermRequest')
       local term = exec_lua(function()
