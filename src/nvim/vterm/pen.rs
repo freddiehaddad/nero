@@ -651,7 +651,8 @@ pub fn vterm_state_setpen(state: &mut VTermStateFull, args: &[i64]) {
                 }
                 setpenattr_int(state, VTERM_ATTR_UNDERLINE, state.pen.underline() as i32);
             }
-            5 => {
+            // Rapid blink (6) sets the one blink attribute, as in xterm (#616).
+            5 | 6 => {
                 state.pen.set_blink(1);
                 setpenattr_bool(state, VTERM_ATTR_BLINK, 1);
             }

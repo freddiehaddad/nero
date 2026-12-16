@@ -3711,6 +3711,10 @@ mod tests {
         push(b"\x1b[1;5;7m", vt);
         push(b"\x1bP$qm\x1b\\", vt);
         expect_output(b"\x1bP1$r0;1;5;7m\x1b\\");
+        // Rapid blink is reported as blink (#616).
+        push(b"\x1b[0;6m", vt);
+        push(b"\x1bP$qm\x1b\\", vt);
+        expect_output(b"\x1bP1$r0;5m\x1b\\");
         push(b"\x1b[0;31;42m", vt);
         push(b"\x1bP$qm\x1b\\", vt);
         expect_output(b"\x1bP1$r0;31;42m\x1b\\");
@@ -3992,6 +3996,13 @@ mod tests {
         push(b"\x1b[25m", vt);
         pen("blink", 0, state);
         push(b"\x1b[5m\x1b[m", vt);
+        pen("blink", 0, state);
+        // Rapid blink is the same attribute (#616).
+        push(b"\x1b[6m", vt);
+        pen("blink", 1, state);
+        push(b"\x1b[25m", vt);
+        pen("blink", 0, state);
+        push(b"\x1b[6m\x1b[m", vt);
         pen("blink", 0, state);
         push(b"\x1b[7m", vt);
         pen("reverse", 1, state);

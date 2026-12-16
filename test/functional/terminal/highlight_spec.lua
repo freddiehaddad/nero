@@ -218,6 +218,21 @@ it(':terminal erased cells have only the background color #529', function()
   ]])
 end)
 
+it(':terminal draws rapid blink (SGR 6) as blink #616', function()
+  clear()
+  local screen = Screen.new(20, 3)
+  local chan = api.nvim_open_term(0, {})
+  api.nvim_chan_send(chan, '\027[6mH\027[0m \027[5mI\027[0m \027[6;25mJ\027[0m')
+  screen:expect([[
+    ^H I J               |
+                        |*2
+  ]])
+  -- Screen tests don't compare blink, so read the drawn cells' attributes.
+  eq({ blink = true }, api.nvim__inspect_cell(1, 0, 0)[2])
+  eq({ blink = true }, api.nvim__inspect_cell(1, 0, 2)[2])
+  eq({}, api.nvim__inspect_cell(1, 0, 4)[2])
+end)
+
 it('CursorLine and CursorColumn work in :terminal buffer in Normal mode', function()
   clear()
   local screen = Screen.new(50, 7)
