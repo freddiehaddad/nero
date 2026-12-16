@@ -4254,6 +4254,44 @@ mod tests {
         push(b"\x1b]52;c;", vt);
         push(b"\x07", vt);
         expect(b"selection-set mask=0001 []");
+        // Data without padding keeps its last group, also when the string ends in a later write
+        // or the group completes no bytes there (#630).
+        push(b"\x1b]52;c;aGVsbG8\x1b\\", vt);
+        expect(b"selection-set mask=0001 [hello]");
+        push(b"\x1b]52;c;aGVsbA\x07", vt);
+        expect(b"selection-set mask=0001 [hell]");
+        push(b"\x1b]52;c;aA\x1b\\", vt);
+        expect(b"selection-set mask=0001 [h]");
+        push(b"\x1b]52;c;aGVsbG", vt);
+        expect(b"selection-set mask=0001 [hel");
+        push(b"8\x1b\\", vt);
+        expect(b"selection-set mask=0001 lo]");
+        push(b"\x1b]52;c;aGVsbG8", vt);
+        expect(b"selection-set mask=0001 [hel");
+        push(b"\x1b\\", vt);
+        expect(b"selection-set mask=0001 lo]");
+        push(b"\x1b]52;c;aA", vt);
+        expect_nothing();
+        push(b"\x1b\\", vt);
+        expect(b"selection-set mask=0001 [h]");
+        push(
+            b"\x1b]52;c;LS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0\x1b\\",
+            vt,
+        );
+        expect(
+            b"selection-set mask=0001 [---------------\nselection-set mask=0001 ---------------\nselection-set mask=0001 --]",
+        );
+        // A final group of one character holds no whole byte.
+        push(b"\x1b]52;c;aGVsb\x1b\\", vt);
+        expect(b"selection-set mask=0001 [hel]");
+        push(b"\x1b]52;c;a\x1b\\", vt);
+        expect(b"selection-set mask=0001 []");
+        // A group left by a string that ESC cut off isn't part of the next string.
+        push(b"\x1b]52;c;aA\x1b7", vt);
+        let _ = take_test_output();
+        push(b"\x1b]52;c;", vt);
+        push(b"\x1b\\", vt);
+        expect(b"selection-set mask=0001 []");
         vterm_free(vt);
     }
 

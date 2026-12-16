@@ -134,4 +134,28 @@ describe(':terminal', function()
     end
     eq(expected, exec_lua('return _G.copies'))
   end)
+
+  it('keeps the end of base64 data without padding #630', function()
+    local term = open_recording_term()
+    local cases = {
+      { '\027]52;c;aGVsbG8\027\\' },
+      { '\027]52;c;aGVsbA\007' },
+      { '\027]52;c;aA\007' },
+      { '\027]52;c;aGVsbG', '8\007' },
+      { '\027]52;c;aGVsbG8', '\027\\' },
+      { '\027]52;c;' .. ('aGVsbG8g'):rep(600) .. 'aGVsbG8\007' },
+    }
+    for _, parts in ipairs(cases) do
+      for _, part in ipairs(parts) do
+        api.nvim_chan_send(term, part)
+      end
+    end
+    retry(nil, 1000, function()
+      eq(#cases, exec_lua('return #_G.copies'))
+    end)
+    eq(
+      { 'hello', 'hell', 'h', 'hello', 'hello', ('hello '):rep(600) .. 'hello' },
+      exec_lua('return _G.copies')
+    )
+  end)
 end)

@@ -2223,6 +2223,23 @@ const fn unbase64one(c: u8) -> u8 {
     }
 }
 
+/// Decodes the bytes of an incomplete base64 group: `n` characters whose bits are the low bits of
+/// `x`. Two characters hold 1 byte and three hold 2; one holds no whole byte.
+fn unbase64partial(buf: &mut [u8], x: u32, n: i32) -> usize {
+    match n {
+        2 => {
+            buf[0] = ((x >> 4) & 0xff) as u8;
+            1
+        }
+        3 => {
+            buf[0] = ((x >> 10) & 0xff) as u8;
+            buf[1] = ((x >> 2) & 0xff) as u8;
+            2
+        }
+        _ => 0,
+    }
+}
+
 fn osc_selection(state: &mut VTermStateFull, frag: VTermStringFragment) {
     let mut frag_bytes = frag.as_bytes();
     let frag_initial = frag.initial();
@@ -2231,6 +2248,8 @@ fn osc_selection(state: &mut VTermStateFull, frag: VTermStringFragment) {
     if frag_initial {
         set_tmp_selection_mask(state, 0);
         set_tmp_selection_state(state, SELECTION_INITIAL);
+        // A string cut off by ESC never ended, so it may have left a group behind.
+        set_tmp_selection_recvpartial(state, 0);
     }
 
     while tmp_selection_state(state) == 0 && !frag_bytes.is_empty() {
@@ -2281,15 +2300,23 @@ fn osc_selection(state: &mut VTermStateFull, frag: VTermStringFragment) {
             && let Some(sel_cbs) = sel_callbacks
             && let Some(set_cb) = sel_cbs.set
         {
-            let empty_frag = VTermStringFragment::new(
-                &[],
+            // Data without padding can end with an incomplete group (#630).
+            let recvpartial = tmp_selection_recvpartial(state);
+            set_tmp_selection_recvpartial(state, 0);
+            let len = unbase64partial(
+                &mut state.selection.buffer,
+                recvpartial & 0x03ffff,
+                (recvpartial >> 24) as i32,
+            );
+            let end_frag = VTermStringFragment::new(
+                &state.selection.buffer[..len],
                 tmp_selection_state(state) != SELECTION_SET,
                 true,
                 0 as VTermTerminator,
             );
             let _ = set_cb(
                 i32::from(tmp_selection_mask(state)),
-                empty_frag,
+                end_frag,
                 state.term_opt().as_mut(),
             );
         }
@@ -2339,15 +2366,7 @@ fn osc_selection(state: &mut VTermStateFull, frag: VTermStringFragment) {
 
         while (buflen - bufcur) >= 3 && !frag_bytes.is_empty() {
             if frag_bytes[0] == b'=' {
-                if n == 2 {
-                    state.selection.buffer[bufcur] = ((x >> 4) & 0xff) as u8;
-                    bufcur += 1;
-                }
-                if n == 3 {
-                    state.selection.buffer[bufcur] = ((x >> 10) & 0xff) as u8;
-                    state.selection.buffer[bufcur + 1] = ((x >> 2) & 0xff) as u8;
-                    bufcur += 2;
-                }
+                bufcur += unbase64partial(&mut state.selection.buffer[bufcur..], x, n);
 
                 while !frag_bytes.is_empty() && frag_bytes[0] == b'=' {
                     frag_bytes = &frag_bytes[1..];
@@ -2383,11 +2402,18 @@ fn osc_selection(state: &mut VTermStateFull, frag: VTermStringFragment) {
             }
 
             if frag_bytes.is_empty() || (buflen - bufcur) < 3 {
-                if bufcur != 0 {
+                let end = frag_final && frag_bytes.is_empty();
+                if end {
+                    // Data without padding can end with an incomplete group (#630). The last
+                    // character didn't complete a group, so the buffer still has room for it.
+                    bufcur += unbase64partial(&mut state.selection.buffer[bufcur..], x, n);
+                    n = 0;
+                }
+                if bufcur != 0 || end {
                     let chunk_frag = VTermStringFragment::new(
                         &state.selection.buffer[..bufcur],
                         tmp_selection_state(state) == SELECTION_SET_INITIAL,
-                        frag_final && frag_bytes.is_empty(),
+                        end,
                         0 as VTermTerminator,
                     );
                     let _ = set_cb(
