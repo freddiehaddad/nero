@@ -4033,6 +4033,12 @@ mod tests {
         push(b"\x1b[H\x1bM", vt);
         push(b"\x1b[20;6HFG", vt);
         expect(b"putglyph 46 1 19,5 dwl\nputglyph 47 1 19,6 dwl");
+        // DECSTR keeps a double-width line, as xterm does, and RIS clears it (#562).
+        reset(Some(state), None);
+        push(b"\x1b#6\x1b[!p\x1b[1;40HAB", vt);
+        expect(b"putglyph 41 1 0,39 dwl\nputglyph 42 1 1,0");
+        push(b"\x1b[1;1H\x1bc\x1b[1;40HAB", vt);
+        expect(b"putglyph 41 1 0,39\nputglyph 42 1 0,40");
         vterm_free(vt);
     }
 

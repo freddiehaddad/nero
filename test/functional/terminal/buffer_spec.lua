@@ -3299,6 +3299,22 @@ describe('terminal reset', function()
     end
   end)
 
+  -- A double-width line holds half the columns, as on DEC's terminals and in xterm; upstream
+  -- ignores the line-size sequences. DECSTR keeps the line's size, as xterm does (#562).
+  it('keeps double-width lines on DECSTR and clears them on RIS #562', function()
+    local x50 = ('x'):rep(50)
+    for _, case in ipairs({
+      { '\027#6\027[!p\027[1;1H' .. x50, { ('x'):rep(40), ('x'):rep(10) } },
+      { '\027#6\027c\027[1;1H' .. x50, { x50, '' } },
+    }) do
+      open_term()
+      send(case[1])
+      retry(nil, nil, function()
+        eq(case[2], api.nvim_buf_get_lines(0, 0, #case[2], false), vim.inspect(case[1]))
+      end)
+    end
+  end)
+
   it('keeps focus reports, bracketed paste and LNM on DECSTR, but not on RIS #552', function()
     open_term()
     send('\027[?1004h\027[?2004h\027[20h\027[!p')

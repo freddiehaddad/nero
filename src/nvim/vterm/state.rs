@@ -2872,8 +2872,12 @@ pub fn vterm_state_reset(state: &mut VTermStateFull, hard: i32) {
         }
     }
 
-    for row in 0..state.rows {
-        set_lineinfo(state, row, FORCE, DWL_OFF, DHL_OFF);
+    // DECSTR keeps double-width and double-height lines, as xterm does; RIS makes every line
+    // single width (#562).
+    if hard != 0 {
+        for row in 0..state.rows {
+            set_lineinfo(state, row, FORCE, DWL_OFF, DHL_OFF);
+        }
     }
 
     if let Some(callbacks) = state.callbacks
