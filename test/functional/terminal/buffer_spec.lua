@@ -2758,6 +2758,12 @@ describe('terminal saved cursor', function()
       { 'top\027[999;80H\027[?7l漢\027[HX', { 'Xop' } },
       -- Turning autowrap back on before the next character wraps it.
       { '\027[1;80Ha\027[?7l\027[?7hbZ', { (' '):rep(79) .. 'a', 'bZ' } },
+      -- Upstream shows a combining mark after a wide character that isn't written on the
+      -- character before it (`x́Z`), and in insert mode it clears the last column of the right
+      -- margin. The maintainer kept Nero's behavior: the program never sent `x́`, and insert
+      -- mode makes room only for a character that is written (#585).
+      { '\027[?7l\027[1;79Hx漢\204\129Z', { (' '):rep(78) .. 'xZ', '' } },
+      { fill .. margins .. '\027[?7l\027[2;10H\027[4h漢', { row, row, row } },
     })
   end)
 
