@@ -159,6 +159,40 @@ describe(':terminal', function()
     )
   end)
 
+  it('leaves the clipboard unchanged for data that is not valid base64 #629', function()
+    local term = open_recording_term()
+    local cases = {
+      { '\027]52;c;aGVs!bG8=\007' },
+      { '\027]52;c;aGVs bG8=\007' },
+      { '\027]52;c;aA==;\007' },
+      { '\027]52;c;!\007' },
+      { '\027]52;c;aGVsb\007' },
+      { '\027]52;c;a\007' },
+      { '\027]52;c;=\007' },
+      { '\027]52;c;aA=\007' },
+      { '\027]52;c;aGVsbG8==\007' },
+      { '\027]52;c;aA==b\007' },
+      { '\027]52;c;aGk=aGk=\007' },
+      { '\027]52;c;aGVs', '!bG8=\007' },
+      { '\027]52;c;' .. ('aGVsbG8g'):rep(600), 'b\027\\' },
+    }
+    local expected = {}
+    for i, parts in ipairs(cases) do
+      for _, part in ipairs(parts) do
+        api.nvim_chan_send(term, part)
+      end
+      -- A write after the case shows that the case's own write, if any, was handled.
+      local marker = 'case ' .. i
+      local encoded = exec_lua('return vim.base64.encode(...)', marker)
+      api.nvim_chan_send(term, '\027]52;c;' .. encoded .. '\027\\')
+      table.insert(expected, marker)
+      retry(nil, 1000, function()
+        eq(marker, exec_lua('return _G.copies[#_G.copies]'))
+      end)
+    end
+    eq(expected, exec_lua('return _G.copies'))
+  end)
+
   -- xterm sets every selection a write names; upstream ignores a write that names more than one.
   it('sets the register of each selection that a write names #631', function()
     exec_lua(function()

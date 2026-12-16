@@ -4343,11 +4343,11 @@ mod tests {
         push(b"\x1b]52;c;\x1b\\", vt);
         expect(b"selection-set mask=0001 []");
         push(b"\x1b]52;c;SGVs*SGVsbG8s\x1b\\", vt);
-        expect(b"selection-set mask=0001 []");
+        expect_nothing();
         push(b"\x1b]52;c;?\x1b\\", vt);
         expect(b"selection-query mask=0001");
-        // A query or a missing data field writes nothing, and invalid data is reported once, also
-        // when the terminator comes in a later write (#628).
+        // A query, a missing data field and invalid data write nothing, also when the terminator
+        // comes in a later write (#628, #629).
         push(b"\x1b]52;c;?", vt);
         expect(b"selection-query mask=0001");
         push(b"\x1b\\", vt);
@@ -4366,7 +4366,7 @@ mod tests {
         push(b"\x1b]52;\x1b\\", vt);
         expect_nothing();
         push(b"\x1b]52;c;SGVs*", vt);
-        expect(b"selection-set mask=0001 []");
+        expect_nothing();
         push(b"\x1b\\", vt);
         expect_nothing();
         push(b"\x1b]52;c;", vt);
@@ -4399,11 +4399,57 @@ mod tests {
         expect(
             b"selection-set mask=0001 [---------------\nselection-set mask=0001 ---------------\nselection-set mask=0001 --]",
         );
-        // A final group of one character holds no whole byte.
+        // A final group of one character holds no whole byte, so the data is invalid (#629).
         push(b"\x1b]52;c;aGVsb\x1b\\", vt);
-        expect(b"selection-set mask=0001 [hel]");
+        expect_nothing();
         push(b"\x1b]52;c;a\x1b\\", vt);
-        expect(b"selection-set mask=0001 []");
+        expect_nothing();
+        // Padding must complete the last group, and nothing may follow it (#629).
+        for data in [
+            &b"="[..],
+            b"==",
+            b"aA=",
+            b"aA===",
+            b"aGVsbG8==",
+            b"aGVs=",
+            b"aGVsb==",
+            b"aA==b",
+            b"aGk=aGk=",
+            b"aA=A",
+            b"aGVs bG8=",
+            b"aA==;",
+        ] {
+            push(b"\x1b]52;c;", vt);
+            push(data, vt);
+            push(b"\x07", vt);
+            expect_nothing();
+        }
+        push(b"\x1b]52;c;aA=", vt);
+        push(b"=\x1b\\", vt);
+        expect(b"selection-set mask=0001 [h]");
+        push(b"\x1b]52;c;aA==", vt);
+        push(b"\x1b\\", vt);
+        expect(b"selection-set mask=0001 [h]");
+        push(b"\x1b]52;c;aA=", vt);
+        push(b"\x1b\\", vt);
+        expect_nothing();
+        push(b"\x1b]52;c;aA==", vt);
+        push(b"b\x1b\\", vt);
+        expect_nothing();
+        // Invalid data after a fragment that was sent ends the write without its final fragment.
+        push(b"\x1b]52;c;aGVs", vt);
+        expect(b"selection-set mask=0001 [hel");
+        push(b"!bG8=\x1b\\", vt);
+        expect_nothing();
+        push(b"\x1b]52;c;aGVs", vt);
+        expect(b"selection-set mask=0001 [hel");
+        push(b"b\x1b\\", vt);
+        expect_nothing();
+        // The bits of the last group that make no whole byte are ignored, as in libghostty-vt.
+        push(b"\x1b]52;c;aB==\x07", vt);
+        expect(b"selection-set mask=0001 [h]");
+        push(b"\x1b]52;c;aGm\x07", vt);
+        expect(b"selection-set mask=0001 [hi]");
         // A group left by a string that ESC cut off isn't part of the next string.
         push(b"\x1b]52;c;aA\x1b7", vt);
         let _ = take_test_output();

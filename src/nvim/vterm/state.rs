@@ -2249,6 +2249,31 @@ fn unbase64partial(buf: &mut [u8], x: u32, n: i32) -> usize {
     }
 }
 
+/// Decodes the last group of OSC 52 data when the string ends: `n` characters whose bits are the
+/// low bits of `x`, then `pads` `=`. As in libghostty-vt's strict decoder, padding is optional, but
+/// padding that is present must complete the group, and a last group of one character is invalid
+/// (#629). Returns `None` for invalid data.
+fn unbase64end(buf: &mut [u8], x: u32, n: i32, pads: i32) -> Option<usize> {
+    if n == 1 || (pads != 0 && n + pads != 4) {
+        return None;
+    }
+    Some(unbase64partial(buf, x, n))
+}
+
+/// Packs the incomplete last group of OSC 52 data, for the next fragment of the string.
+const fn base64_tail(x: u32, n: i32, pads: i32) -> u32 {
+    ((pads as u32) << 28) | ((n as u32) << 24) | x
+}
+
+/// Unpacks what `base64_tail` packed: the bits, characters and padding of the last group.
+const fn unbase64_tail(tail: u32) -> (u32, i32, i32) {
+    (
+        tail & 0x03ffff,
+        ((tail >> 24) & 0x3) as i32,
+        ((tail >> 28) & 0x3) as i32,
+    )
+}
+
 fn osc_selection(state: &mut VTermStateFull, frag: VTermStringFragment) {
     let mut frag_bytes = frag.as_bytes();
     let frag_initial = frag.initial();
@@ -2299,8 +2324,8 @@ fn osc_selection(state: &mut VTermStateFull, frag: VTermStringFragment) {
     let sel_callbacks = state.selection.callbacks;
 
     if frag_bytes.is_empty() {
-        // Only data that has begun can end here. A query or a missing data field writes nothing,
-        // and invalid data has already been reported (#628).
+        // Only data that has begun can end here. A query or a missing data field writes nothing
+        // (#628), and neither does invalid data (#629).
         if frag_final
             && matches!(
                 tmp_selection_state(state),
@@ -2310,13 +2335,12 @@ fn osc_selection(state: &mut VTermStateFull, frag: VTermStringFragment) {
             && let Some(set_cb) = sel_cbs.set
         {
             // Data without padding can end with an incomplete group (#630).
-            let recvpartial = tmp_selection_recvpartial(state);
+            let (x, n, pads) = unbase64_tail(tmp_selection_recvpartial(state));
             set_tmp_selection_recvpartial(state, 0);
-            let len = unbase64partial(
-                &mut state.selection.buffer,
-                recvpartial & 0x03ffff,
-                (recvpartial >> 24) as i32,
-            );
+            let Some(len) = unbase64end(&mut state.selection.buffer, x, n, pads) else {
+                set_tmp_selection_state(state, SELECTION_INVALID);
+                return;
+            };
             let end_frag = VTermStringFragment::new(
                 &state.selection.buffer[..len],
                 tmp_selection_state(state) != SELECTION_SET,
@@ -2363,51 +2387,42 @@ fn osc_selection(state: &mut VTermStateFull, frag: VTermStringFragment) {
         let mut bufcur: usize = 0;
         let buflen = state.selection.buffer.len();
 
-        let mut x: u32 = 0;
-        let mut n: i32 = 0;
-
-        let recvpartial = tmp_selection_recvpartial(state);
-        if recvpartial != 0 {
-            n = (recvpartial >> 24) as i32;
-            x = recvpartial & 0x03ffff;
-            set_tmp_selection_recvpartial(state, 0);
-        }
+        let (mut x, mut n, mut pads) = unbase64_tail(tmp_selection_recvpartial(state));
+        set_tmp_selection_recvpartial(state, 0);
 
         while (buflen - bufcur) >= 3 && !frag_bytes.is_empty() {
-            if frag_bytes[0] == b'=' {
-                bufcur += unbase64partial(&mut state.selection.buffer[bufcur..], x, n);
+            let c = frag_bytes[0];
+            frag_bytes = &frag_bytes[1..];
 
-                while !frag_bytes.is_empty() && frag_bytes[0] == b'=' {
-                    frag_bytes = &frag_bytes[1..];
-                }
-
-                n = 0;
+            // As libghostty-vt's strict decoder does, reject a byte outside the alphabet, data
+            // after padding, and padding that doesn't complete the group: two `=` after two
+            // characters, one after three. Invalid data writes nothing, although earlier fragments
+            // may have been sent: the write never gets its final fragment (#629).
+            let valid = if c == b'=' {
+                pads += 1;
+                n >= 2 && n + pads <= 4
             } else {
-                let b = unbase64one(frag_bytes[0]);
-                if b == 0xff {
-                    set_tmp_selection_state(state, SELECTION_INVALID);
-                    let err_frag = VTermStringFragment::new(&[], true, true, 0 as VTermTerminator);
-                    let _ = set_cb(
-                        i32::from(tmp_selection_mask(state)),
-                        err_frag,
-                        state.term_opt().as_mut(),
-                    );
-                    break;
+                let b = unbase64one(c);
+                let valid = b != 0xff && pads == 0;
+                if valid {
+                    x = (x << 6) | u32::from(b);
+                    n += 1;
                 }
+                valid
+            };
+            if !valid {
+                set_tmp_selection_state(state, SELECTION_INVALID);
+                return;
+            }
 
-                x = (x << 6) | u32::from(b);
-                n += 1;
-                frag_bytes = &frag_bytes[1..];
+            if n == 4 {
+                state.selection.buffer[bufcur] = ((x >> 16) & 0xff) as u8;
+                state.selection.buffer[bufcur + 1] = ((x >> 8) & 0xff) as u8;
+                state.selection.buffer[bufcur + 2] = (x & 0xff) as u8;
 
-                if n == 4 {
-                    state.selection.buffer[bufcur] = ((x >> 16) & 0xff) as u8;
-                    state.selection.buffer[bufcur + 1] = ((x >> 8) & 0xff) as u8;
-                    state.selection.buffer[bufcur + 2] = (x & 0xff) as u8;
-
-                    bufcur += 3;
-                    x = 0;
-                    n = 0;
-                }
+                bufcur += 3;
+                x = 0;
+                n = 0;
             }
 
             if frag_bytes.is_empty() || (buflen - bufcur) < 3 {
@@ -2415,7 +2430,12 @@ fn osc_selection(state: &mut VTermStateFull, frag: VTermStringFragment) {
                 if end {
                     // Data without padding can end with an incomplete group (#630). The last
                     // character didn't complete a group, so the buffer still has room for it.
-                    bufcur += unbase64partial(&mut state.selection.buffer[bufcur..], x, n);
+                    let Some(len) = unbase64end(&mut state.selection.buffer[bufcur..], x, n, pads)
+                    else {
+                        set_tmp_selection_state(state, SELECTION_INVALID);
+                        return;
+                    };
+                    bufcur += len;
                     n = 0;
                 }
                 if bufcur != 0 || end {
@@ -2438,7 +2458,7 @@ fn osc_selection(state: &mut VTermStateFull, frag: VTermStringFragment) {
         }
 
         if n != 0 {
-            set_tmp_selection_recvpartial(state, ((n as u32) << 24) | x);
+            set_tmp_selection_recvpartial(state, base64_tail(x, n, pads));
         }
     }
 }
