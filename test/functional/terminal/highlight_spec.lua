@@ -285,6 +285,26 @@ it(':terminal keeps the underline color in the scrollback and through a resize #
   ]])
 end)
 
+-- As kitty, foot and VTE do; upstream's reply leaves the underline color out.
+it(':terminal reports the underline color in a DECRQSS SGR reply #632', function()
+  clear()
+  local chan = exec_lua(function()
+    _G.input = {}
+    return vim.api.nvim_open_term(0, {
+      on_input = function(_, _, _, data)
+        table.insert(_G.input, data)
+      end,
+    })
+  end)
+  api.nvim_chan_send(chan, '\027[58;5;100m\027P$qm\027\\\027[0;4;58:2::1:2:3m\027P$qm\027\\')
+  retry(nil, nil, function()
+    eq(
+      '\027P1$r0;58:5:100m\027\\\027P1$r0;4;58:2::1:2:3m\027\\',
+      table.concat(exec_lua('return _G.input'))
+    )
+  end)
+end)
+
 it('CursorLine and CursorColumn work in :terminal buffer in Normal mode', function()
   clear()
   local screen = Screen.new(50, 7)

@@ -914,12 +914,28 @@ pub fn vterm_state_setpen(state: &mut VTermStateFull, args: &[i64]) {
     }
 }
 
+/// Appends `code:5:n` for an indexed color or `code:2::r:g:b` for an RGB one to `args`.
+fn push_extended_color(col: &VTermColor, code: i64, args: &mut Vec<i64>) {
+    let more = CSI_ARG_FLAG_MORE_U32 as i64;
+    args.push(more | code);
+    if col.is_indexed() {
+        args.push(more | 5);
+        args.push(i64::from(col.idx()));
+    } else {
+        args.push(more | 2);
+        // The empty color-space ID of ITU T.416, as xterm writes it.
+        args.push(more | i64::from(CSI_ARG_MISSING));
+        args.push(more | i64::from(col.red()));
+        args.push(more | i64::from(col.green()));
+        args.push(i64::from(col.blue()));
+    }
+}
+
 fn vterm_state_getpen_color(col: &VTermColor, args: &mut Vec<i64>, fg: bool) {
     if (fg && col.is_default_fg()) || (!fg && col.is_default_bg()) {
         return;
     }
 
-    let more = CSI_ARG_FLAG_MORE_U32 as i64;
     if col.is_indexed() {
         let idx = col.idx();
         if idx < 8 {
@@ -927,18 +943,10 @@ fn vterm_state_getpen_color(col: &VTermColor, args: &mut Vec<i64>, fg: bool) {
         } else if idx < 16 {
             args.push(i64::from(idx - 8) + if fg { 90 } else { 100 });
         } else {
-            args.push(more | if fg { 38 } else { 48 });
-            args.push(more | 5);
-            args.push(i64::from(idx));
+            push_extended_color(col, if fg { 38 } else { 48 }, args);
         }
     } else if col.is_rgb() {
-        args.push(more | if fg { 38 } else { 48 });
-        args.push(more | 2);
-        // The empty color-space ID of ITU T.416, as xterm writes it.
-        args.push(more | i64::from(CSI_ARG_MISSING));
-        args.push(more | i64::from(col.red()));
-        args.push(more | i64::from(col.green()));
-        args.push(i64::from(col.blue()));
+        push_extended_color(col, if fg { 38 } else { 48 }, args);
     }
 }
 
@@ -991,6 +999,12 @@ pub fn vterm_state_getpen(state: &VTermStateFull, args: &mut Vec<i64>) {
 
     vterm_state_getpen_color(&state.pen.fg, args, true);
     vterm_state_getpen_color(&state.pen.bg, args, false);
+    // The underline color, as kitty, foot and VTE report it; libghostty-vt leaves it out (#632).
+    if let Some(ul) = state.pen.ul_color()
+        && (ul.is_indexed() || ul.is_rgb())
+    {
+        push_extended_color(&ul, 58, args);
+    }
 
     if state.pen.overline() != 0 {
         args.push(53);

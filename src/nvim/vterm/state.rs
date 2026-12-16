@@ -2577,7 +2577,7 @@ fn request_status_string(state: &mut VTermStateFull, frag: VTermStringFragment) 
             // Query SGR, with room for the longest pen and reply so that each
             // is allocated once. As in xterm, the reply starts with 0 so that
             // it restores the pen rather than adding to it.
-            let mut args = Vec::with_capacity(24);
+            let mut args = Vec::with_capacity(30);
             vterm_state_getpen(state, &mut args);
             let mut s = String::with_capacity(128);
             s.push_str("1$r0");

@@ -3805,6 +3805,27 @@ mod tests {
         push(b"\x1b[0;4:5m", vt);
         push(b"\x1bP$qm\x1b\\", vt);
         expect_output(b"\x1bP1$r0;4:5m\x1b\\");
+        // The underline color, after the background color (#632).
+        push(b"\x1b[0;58;5;100m", vt);
+        push(b"\x1bP$qm\x1b\\", vt);
+        expect_output(b"\x1bP1$r0;58:5:100m\x1b\\");
+        push(b"\x1b[0;58;5;3m", vt);
+        push(b"\x1bP$qm\x1b\\", vt);
+        expect_output(b"\x1bP1$r0;58:5:3m\x1b\\");
+        push(b"\x1b[0;4;31;58:2::1:2:3m", vt);
+        push(b"\x1bP$qm\x1b\\", vt);
+        expect_output(b"\x1bP1$r0;4;31;58:2::1:2:3m\x1b\\");
+        push(b"\x1b[59m", vt);
+        push(b"\x1bP$qm\x1b\\", vt);
+        expect_output(b"\x1bP1$r0;4;31m\x1b\\");
+        // The longest pen: 30 parameters, set with two SGR sequences because the parser ignores a
+        // sequence with more than 24 parameters, counting each colon-separated part.
+        push(b"\x1b[0;1;2;3;4:3;5;7;8;9;11;38;2;1;2;3m", vt);
+        push(b"\x1b[48;2;4;5;6;58;2;7;8;9;53;73m", vt);
+        push(b"\x1bP$qm\x1b\\", vt);
+        expect_output(
+            b"\x1bP1$r0;1;2;3;4:3;5;7;8;9;11;38:2::1:2:3;48:2::4:5:6;58:2::7:8:9;53;73m\x1b\\",
+        );
         // S8C1T is ignored, so replies stay 7-bit (#544).
         push(b"\x1b G", vt);
         push(b"\x1b[5n", vt);
