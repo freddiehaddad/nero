@@ -2805,7 +2805,10 @@ fn refresh_scrollback(term_id: TermId, buf: &FileBuf) {
 
         old_height = old_height.min(buf.b_ml.ml_line_count.get());
         while term.sb_pending > 0 {
-            fetch_row(term_id, term, -term.sb_pending, width);
+            // A pending row keeps every cell it was pushed with; a resize since
+            // then may have made the terminal narrower.
+            let row_cols = term.sb_buffer[(term.sb_pending - 1) as usize].len() as i32;
+            fetch_row(term_id, term, -term.sb_pending, row_cols);
             let buf_index = buf.b_ml.ml_line_count.get() - old_height;
             let line_bytes = crate::memory::bytes_until_nul(&term.textbuf);
             ml_append_buf(buf, buf_index, line_bytes, 0, false);

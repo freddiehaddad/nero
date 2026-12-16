@@ -1426,3 +1426,55 @@ describe('scrollback is correct', function()
     end)
   end)
 end)
+
+describe('terminal width decreases', function()
+  local text = {} --- @type string[]
+  for i = 1, 20 do
+    text[i] = ('%02d'):format(i) .. ('a'):rep(56) .. 'Z'
+  end
+
+  local buf, chan --- @type integer, integer
+
+  before_each(function()
+    clear()
+    -- 80x9 terminal: 11 of the 20 lines go into history. After `40vsplit` (which adds a
+    -- status line) it is 40x8, and lines 17-20 fill the screen.
+    Screen.new(80, 10)
+    buf = api.nvim_get_current_buf()
+    chan = api.nvim_open_term(buf, {})
+  end)
+
+  --- Waits until the 40-column screen ends with the second row of line 20, then checks
+  --- that the buffer still has all the text of lines 1-16, which are in history: 1-11 from
+  --- the output and 12-16 pushed by the resize.
+  local function expect_history_text()
+    retry(nil, 5000, function()
+      eq(('a'):rep(18) .. 'Z', vim.trim(api.nvim_buf_get_lines(buf, -2, -1, true)[1]))
+    end)
+    local all = table.concat(api.nvim_buf_get_lines(buf, 0, -1, true))
+    local missing = {} --- @type string[]
+    for i = 1, 16 do
+      if not all:find(text[i], 1, true) then
+        missing[#missing + 1] = text[i]:sub(1, 2)
+      end
+    end
+    eq({}, missing)
+  end
+
+  it('keeps the text of lines that the resize pushes into history #594', function()
+    api.nvim_chan_send(chan, table.concat(text, '\r\n'))
+    retry(nil, 5000, function()
+      eq(text[20], api.nvim_buf_get_lines(buf, -2, -1, true)[1])
+    end)
+    command('40vsplit')
+    expect_history_text()
+  end)
+
+  it('keeps the text of lines output in the same refresh cycle #594', function()
+    exec_lua(function()
+      vim.api.nvim_chan_send(chan, table.concat(text, '\r\n'))
+      vim.cmd('40vsplit')
+    end)
+    expect_history_text()
+  end)
+end)
