@@ -79,6 +79,7 @@ struct VTermTestState {
     want_state_settermprop: bool,
     want_state_scrollback: bool,
     want_screen_scrollback: bool,
+    want_screen_damage: bool,
     state_pen: StatePenRecord,
 }
 
@@ -94,6 +95,7 @@ impl VTermTestState {
             want_state_settermprop: false,
             want_state_scrollback: false,
             want_screen_scrollback: false,
+            want_screen_damage: false,
             state_pen: StatePenRecord {
                 bold: 0,
                 underline: 0,
@@ -539,6 +541,20 @@ pub fn state_sb_clear(_user: Option<&mut VTermScreen>) -> i32 {
     0
 }
 
+pub fn screen_damage(rect: VTermRect, _user: Option<&mut TermId>) -> i32 {
+    if !VT_TEST_STATE.with_borrow(|st| st.want_screen_damage) {
+        return 1;
+    }
+    let mut out = Vec::new();
+    let _ = writeln!(
+        out,
+        "damage {}..{},{}..{}",
+        rect.start_row, rect.end_row, rect.start_col, rect.end_col
+    );
+    append_test_output(&out);
+    1
+}
+
 pub fn screen_sb_pushline(cells: &[VTermScreenCell], _user: Option<&mut TermId>) -> i32 {
     if !VT_TEST_STATE.with_borrow(|st| st.want_screen_scrollback) {
         return 1;
@@ -857,9 +873,11 @@ mod tests {
     };
     use crate::vterm::pen::VTermStateCallbacks;
     use crate::vterm::screen::{
-        VTermScreenCallbacks, vterm_obtain_screen, vterm_screen_convert_color_to_rgb,
-        vterm_screen_enable_altscreen, vterm_screen_enable_reflow, vterm_screen_get_cell,
-        vterm_screen_reset, vterm_screen_set_callbacks,
+        VTERM_DAMAGE_CELL, VTERM_DAMAGE_ROW, VTERM_DAMAGE_SCREEN, VTERM_DAMAGE_SCROLL,
+        VTermDamageSize, VTermScreenCallbacks, vterm_obtain_screen,
+        vterm_screen_convert_color_to_rgb, vterm_screen_enable_altscreen,
+        vterm_screen_enable_reflow, vterm_screen_flush_damage, vterm_screen_get_cell,
+        vterm_screen_reset, vterm_screen_set_callbacks, vterm_screen_set_damage_merge,
     };
     use crate::vterm::state::{
         VTERM_PROP_CURSORSHAPE_BAR_LEFT, VTERM_PROP_CURSORSHAPE_BLOCK,
@@ -940,7 +958,7 @@ mod tests {
     };
 
     static SCREEN_CBS: VTermScreenCallbacks = VTermScreenCallbacks {
-        damage: None,
+        damage: Some(screen_damage),
         moverect: Some(state_moverect),
         movecursor: Some(state_movecursor),
         settermprop: Some(state_settermprop),
@@ -1037,6 +1055,7 @@ mod tests {
             st.want_state_settermprop = false;
             st.want_state_scrollback = false;
             st.want_screen_scrollback = false;
+            st.want_screen_damage = false;
         });
         TEST_VT.with_borrow_mut(|slot| *slot = Some(vt));
         TestVt
@@ -1096,6 +1115,25 @@ mod tests {
             }
         });
         TestVt
+    }
+
+    /// The damage part of libvterm's `WANTSCREEN d`: report damage as `damage` lines.
+    fn want_screen_damage(want: bool) {
+        VT_TEST_STATE.with_borrow_mut(|st| st.want_screen_damage = want);
+    }
+
+    /// libvterm's `DAMAGEMERGE`.
+    fn damagemerge(size: VTermDamageSize, _screen: TestVt) {
+        TEST_VT.with_borrow_mut(|vt| {
+            vterm_screen_set_damage_merge(vterm_obtain_screen(vt.as_mut().unwrap()), size);
+        });
+    }
+
+    /// libvterm's `DAMAGEFLUSH`.
+    fn damageflush(_screen: TestVt) {
+        TEST_VT.with_borrow_mut(|vt| {
+            vterm_screen_flush_damage(vterm_obtain_screen(vt.as_mut().unwrap()));
+        });
     }
 
     fn reset(state: Option<TestVt>, screen: Option<TestVt>) {
@@ -4364,6 +4402,197 @@ mod tests {
             b"{} width=1 attrs={} dwl fg=rgb(240,240,240) bg=rgb(0,0,0)",
             screen,
         );
+        vterm_free(vt);
+    }
+
+    /// `t/62screen_damage.test` from libvterm 0.3.3, the version Neovim vendored; upstream's
+    /// `vterm_spec.lua` leaves it pending. libvterm's harness also prints the damaged cells from
+    /// inside the damage callback, which can't read the screen here while a write holds it, so the
+    /// text is checked after each step where it is still what the callback would have seen.
+    #[test]
+    fn spec_62screen_damage() {
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let screen = wantscreen(
+            vt,
+            ScreenOpts {
+                a: true,
+                b: true,
+                c: false,
+                m: false,
+                p: false,
+                r: false,
+            },
+        );
+        want_screen_damage(true);
+        // Putglyph
+        reset(None, Some(screen));
+        expect(b"damage 0..25,0..80");
+        push(b"123", vt);
+        expect(b"damage 0..1,0..1\ndamage 0..1,1..2\ndamage 0..1,2..3");
+        screen_row(0, b"123", screen, 80);
+        // Erase
+        push(b"\x1b[H", vt);
+        push(b"\x1b[3X", vt);
+        expect(b"damage 0..1,0..3");
+        // Scroll damages entire line in two chunks
+        push(b"\x1b[H\x1b[5@", vt);
+        expect(b"damage 0..1,5..80\ndamage 0..1,0..5");
+        // Scroll down damages entire screen in two chunks
+        push(b"\x1b[T", vt);
+        expect(b"damage 1..25,0..80\ndamage 0..1,0..80");
+        // Altscreen damages entire area
+        push(b"\x1b[?1049h", vt);
+        expect(b"damage 0..25,0..80");
+        push(b"\x1b[?1049l", vt);
+        expect(b"damage 0..25,0..80");
+        wantscreen(
+            vt,
+            ScreenOpts {
+                a: true,
+                b: true,
+                c: false,
+                m: true,
+                p: false,
+                r: false,
+            },
+        );
+        // Scroll invokes moverect but not damage
+        push(b"\x1b[5@", vt);
+        expect(b"moverect 0..1,0..75 -> 0..1,5..80\ndamage 0..1,0..5");
+        let screen = wantscreen(
+            vt,
+            ScreenOpts {
+                a: true,
+                b: true,
+                c: false,
+                m: false,
+                p: false,
+                r: false,
+            },
+        );
+        // Merge to cells
+        reset(None, Some(screen));
+        expect(b"damage 0..25,0..80");
+        damagemerge(VTERM_DAMAGE_CELL, screen);
+        push(b"A", vt);
+        expect(b"damage 0..1,0..1");
+        push(b"B", vt);
+        expect(b"damage 0..1,1..2");
+        push(b"C", vt);
+        expect(b"damage 0..1,2..3");
+        screen_row(0, b"ABC", screen, 80);
+        // Merge entire rows
+        reset(None, Some(screen));
+        expect(b"damage 0..25,0..80");
+        damagemerge(VTERM_DAMAGE_ROW, screen);
+        push(b"ABCDE\r\nEFGH", vt);
+        expect(b"damage 0..1,0..5");
+        damageflush(screen);
+        expect(b"damage 1..2,0..4");
+        screen_row(0, b"ABCDE", screen, 80);
+        screen_row(1, b"EFGH", screen, 80);
+        push(b"\x1b[3;6r\x1b[6H\x1bD", vt);
+        expect(b"damage 2..5,0..80");
+        damageflush(screen);
+        expect(b"damage 5..6,0..80");
+        // Merge entire screen
+        reset(None, Some(screen));
+        expect(b"damage 0..25,0..80");
+        damagemerge(VTERM_DAMAGE_SCREEN, screen);
+        push(b"ABCDE\r\nEFGH", vt);
+        expect_nothing();
+        damageflush(screen);
+        expect(b"damage 0..2,0..5");
+        screen_row(0, b"ABCDE", screen, 80);
+        screen_row(1, b"EFGH", screen, 80);
+        push(b"\x1b[3;6r\x1b[6H\x1bD", vt);
+        expect_nothing();
+        damageflush(screen);
+        expect(b"damage 2..6,0..80");
+        // Merge entire screen with moverect
+        let screen = wantscreen(
+            vt,
+            ScreenOpts {
+                a: true,
+                b: true,
+                c: false,
+                m: true,
+                p: false,
+                r: false,
+            },
+        );
+        reset(None, Some(screen));
+        expect(b"damage 0..25,0..80");
+        damagemerge(VTERM_DAMAGE_SCREEN, screen);
+        push(b"ABCDE\r\nEFGH", vt);
+        screen_row(0, b"ABCDE", screen, 80);
+        screen_row(1, b"EFGH", screen, 80);
+        push(b"\x1b[3;6r\x1b[6H\x1bD", vt);
+        expect(b"damage 0..2,0..5\nmoverect 3..6,0..80 -> 2..5,0..80");
+        damageflush(screen);
+        expect(b"damage 5..6,0..80");
+        // Merge scroll
+        reset(None, Some(screen));
+        expect(b"damage 0..25,0..80");
+        damagemerge(VTERM_DAMAGE_SCROLL, screen);
+        push(b"\x1b[H1\r\n2\r\n3", vt);
+        push(b"\x1b[25H\n\n\n", vt);
+        expect(b"sb_pushline 80 = 31\nsb_pushline 80 = 32\nsb_pushline 80 = 33");
+        damageflush(screen);
+        expect(b"moverect 3..25,0..80 -> 0..22,0..80\ndamage 0..25,0..80");
+        // Merge scroll with damage
+        push(b"\x1b[25H", vt);
+        push(b"ABCDE\r\nEFGH\r\n", vt);
+        expect(b"sb_pushline 80 =\nsb_pushline 80 =");
+        damageflush(screen);
+        expect(b"moverect 2..25,0..80 -> 0..23,0..80\ndamage 22..25,0..80");
+        screen_row(22, b"ABCDE", screen, 80);
+        screen_row(23, b"EFGH", screen, 80);
+        // Merge scroll with damage past region
+        push(b"\x1b[3;6r\x1b[6H1\r\n2\r\n3\r\n4\r\n5", vt);
+        expect_nothing();
+        damageflush(screen);
+        expect(b"damage 2..6,0..80");
+        screen_row(2, b"2", screen, 80);
+        screen_row(3, b"3", screen, 80);
+        screen_row(4, b"4", screen, 80);
+        screen_row(5, b"5", screen, 80);
+        // Damage entirely outside scroll region
+        push(b"\x1b[HABC\x1b[3;6r\x1b[6H\r\n6", vt);
+        expect(b"damage 0..1,0..3");
+        screen_row(0, b"ABC", screen, 80);
+        damageflush(screen);
+        expect(b"moverect 3..6,0..80 -> 2..5,0..80\ndamage 5..6,0..80");
+        screen_row(5, b"6", screen, 80);
+        // Damage overlapping scroll region
+        push(b"\x1b[H\x1b[2J", vt);
+        damageflush(screen);
+        expect(b"damage 0..25,0..80");
+        push(b"\x1b[HABCD\r\nEFGH\r\nIJKL\x1b[2;5r\x1b[5H\r\nMNOP", vt);
+        expect_nothing();
+        damageflush(screen);
+        // libvterm's test asks whether the damage should cover the rows the scroll moved.
+        expect(b"moverect 2..5,0..80 -> 1..4,0..80\ndamage 0..5,0..80");
+        screen_row(0, b"ABCD", screen, 80);
+        screen_row(1, b"IJKL", screen, 80);
+        // Merge scroll*2 with damage
+        reset(None, Some(screen));
+        expect(b"damage 0..25,0..80");
+        damagemerge(VTERM_DAMAGE_SCROLL, screen);
+        push(b"\x1b[25H\r\nABCDE\x08\x08\x08\x1b[2P\r\n", vt);
+        expect(
+            b"sb_pushline 80 =\n\
+              moverect 1..25,0..80 -> 0..24,0..80\n\
+              damage 24..25,0..80\n\
+              moverect 24..25,4..80 -> 24..25,2..78\n\
+              damage 24..25,78..80\n\
+              sb_pushline 80 =",
+        );
+        damageflush(screen);
+        expect(b"moverect 1..25,0..80 -> 0..24,0..80\ndamage 24..25,0..80");
+        screen_row(23, b"ABE", screen, 80);
         vterm_free(vt);
     }
 

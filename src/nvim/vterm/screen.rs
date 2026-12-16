@@ -20,9 +20,9 @@ use crate::vterm::vterm::{vterm_get_size, vterm_scroll_rect};
 use crate::grid::Schar;
 pub type VTermDamageSize = i32;
 
-const VTERM_DAMAGE_CELL: VTermDamageSize = 0;
-const VTERM_DAMAGE_ROW: VTermDamageSize = 1;
-const VTERM_DAMAGE_SCREEN: VTermDamageSize = 2;
+pub(crate) const VTERM_DAMAGE_CELL: VTermDamageSize = 0;
+pub(crate) const VTERM_DAMAGE_ROW: VTermDamageSize = 1;
+pub(crate) const VTERM_DAMAGE_SCREEN: VTermDamageSize = 2;
 pub(crate) const VTERM_DAMAGE_SCROLL: VTermDamageSize = 3;
 
 pub(crate) const VTERM_PROP_ALTSCREEN: VTermProp = 3;
@@ -454,7 +454,27 @@ fn alloc_buffer(screen: &mut VTermScreen, rows: i32, cols: i32) -> Vec<ScreenCel
     new_buffer
 }
 
+/// Records damage to `rect`. Merging, the mode `:terminal` uses, runs for every cell the emulator
+/// changes and makes no calls, so it is kept apart from the modes that flush or report damage:
+/// their stack frame would otherwise be set up on every call, depending on inlining (#608).
+#[inline]
 fn damagerect(screen: &mut VTermScreen, rect: VTermRect) {
+    if matches!(
+        screen.damage_merge,
+        VTERM_DAMAGE_SCREEN | VTERM_DAMAGE_SCROLL
+    ) {
+        if screen.damaged.start_row == -1 {
+            screen.damaged = rect;
+        } else {
+            rect_expand(&mut screen.damaged, &rect);
+        }
+        return;
+    }
+    damagerect_report(screen, rect);
+}
+
+#[inline(never)]
+fn damagerect_report(screen: &mut VTermScreen, rect: VTermRect) {
     let emit = match screen.damage_merge {
         VTERM_DAMAGE_CELL => rect,
         VTERM_DAMAGE_ROW => {
@@ -477,14 +497,6 @@ fn damagerect(screen: &mut VTermScreen, rect: VTermRect) {
                 screen.damaged = rect;
                 prev
             }
-        }
-        VTERM_DAMAGE_SCREEN | VTERM_DAMAGE_SCROLL => {
-            if screen.damaged.start_row == -1 {
-                screen.damaged = rect;
-            } else {
-                rect_expand(&mut screen.damaged, &rect);
-            }
-            return;
         }
         _ => return,
     };
@@ -1676,6 +1688,7 @@ pub fn vterm_screen_convert_color_to_rgb(vt: &VTerm, col: &mut VTermColor) {
     crate::vterm::pen::vterm_state_convert_color_to_rgb(vt.state_ref(), col);
 }
 
+#[inline]
 pub fn rect_expand(dst: &mut VTermRect, src: &VTermRect) {
     if dst.start_row > src.start_row {
         dst.start_row = src.start_row;
