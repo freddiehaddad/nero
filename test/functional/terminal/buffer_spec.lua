@@ -1029,6 +1029,44 @@ describe(':terminal buffer', function()
       end)
     end)
 
+    it('runs no OSC command whose number is followed by a byte other than ; #627', function()
+      command('autocmd! nvim.terminal TermRequest')
+      local cases = {
+        { '\027]2x;title\007' },
+        { '\027]2 ;title\007' },
+        { '\027]2title\027\\' },
+        { '\027]0x;title\007' },
+        { '\027]2\195\169;title\007' },
+        { '\027]2', 'x;title\007' },
+      }
+      local term = exec_lua(function()
+        _G.requests = {}
+        local term = vim.api.nvim_open_term(0, { force_crlf = false })
+        vim.api.nvim_create_autocmd('TermRequest', {
+          buf = 0,
+          callback = function(ev)
+            table.insert(_G.requests, ev.data.sequence)
+          end,
+        })
+        return term
+      end)
+      api.nvim_chan_send(term, '\027]2;before\007')
+      local expected = { '\027]2;before' } --- @type string[]
+      for _, parts in ipairs(cases) do
+        for _, data in ipairs(parts) do
+          api.nvim_chan_send(term, data)
+        end
+        local sent = table.concat(parts)
+        table.insert(expected, (sent:gsub('\027\\$', ''):gsub('\007$', '')))
+      end
+      api.nvim_chan_send(term, 'X')
+      retry(nil, nil, function()
+        eq(expected, exec_lua('return _G.requests'))
+        eq('before', api.nvim_buf_get_var(0, 'term_title'))
+        eq({ 'X' }, api.nvim_buf_get_lines(0, 0, 1, false))
+      end)
+    end)
+
     it('reports DECRQSS, which the terminal also answers #604', function()
       command('autocmd! nvim.terminal TermRequest')
       local term = exec_lua(function()

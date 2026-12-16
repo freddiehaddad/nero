@@ -1528,6 +1528,18 @@ mod tests {
         expect(b"osc [1234;]");
         push(b"\x1b]1234\x1b\\", vt);
         expect(b"osc [1234;]");
+        // A number followed by anything but `;` or the terminator isn't a command (#627).
+        push(b"\x1b]2x;Hello\x07", vt);
+        expect(b"osc [x;Hello]");
+        push(b"\x1b]2 ;Hello\x07", vt);
+        expect(b"osc [ ;Hello]");
+        push(b"\x1b]2Hello\x1b\\", vt);
+        expect(b"osc [Hello]");
+        push(b"\x1b]2", vt);
+        push(b"x;Hello\x07", vt);
+        expect(b"osc [x;Hello]");
+        push(b"\x1b]02;Hello\x07", vt);
+        expect(b"osc [2;Hello]");
         push(b"\x1b]Something\x1b9", vt);
         expect(b"escape 9");
         // After the ESC that ends a string, the next byte starts an escape sequence as it

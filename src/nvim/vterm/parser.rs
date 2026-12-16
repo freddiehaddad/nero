@@ -471,6 +471,11 @@ pub fn vterm_input_write(vt: &mut VTerm, bytes: &[u8]) -> usize {
                     string_start = Some(pos + 1);
                     break 'state_machine;
                 }
+                // A number followed by anything but `;` or the terminator isn't a command,
+                // as in xterm and libghostty-vt (#627).
+                if c != 0x07 && !(c1_allowed && c == 0x9c) {
+                    vt.parser.osc.command = -1;
+                }
 
                 string_start = Some(pos);
                 string_len = 0;
