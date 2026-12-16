@@ -36,7 +36,7 @@ pub struct VTermScreenCellAttrs {
 }
 
 /// The bits of `ScreenPen::flags` that a `VTermScreenCellAttrs` keeps: all but the protection.
-const PEN_CELL_ATTRS: u32 = 0x001f_ffff & !(0x01 << 17);
+const PEN_CELL_ATTRS: u32 = 0x003f_ffff & !(0x01 << 17);
 
 impl VTermScreenCellAttrs {
     #[inline]
@@ -45,7 +45,8 @@ impl VTermScreenCellAttrs {
     }
     #[inline]
     pub const fn underline(&self) -> u32 {
-        (self.flags >> 1) & 0x03
+        // The style's third bit (dotted and dashed, #615) is bit 21, as in the pen.
+        ((self.flags >> 1) & 0x03) | ((self.flags >> 19) & 0x04)
     }
     #[inline]
     pub const fn italic(&self) -> u32 {
@@ -120,11 +121,14 @@ impl ScreenPen {
     #[cfg(test)]
     #[inline]
     pub const fn underline(&self) -> u32 {
-        (self.flags >> 1) & 0x03
+        // The style's third bit (dotted and dashed, #615) is bit 21, after the other fields.
+        ((self.flags >> 1) & 0x03) | ((self.flags >> 19) & 0x04)
     }
     #[inline]
     pub const fn set_underline(&mut self, val: u32) {
-        self.flags = (self.flags & !(0x03 << 1)) | ((val & 0x03) << 1);
+        self.flags = (self.flags & !((0x03 << 1) | (0x01 << 21)))
+            | ((val & 0x03) << 1)
+            | ((val & 0x04) << 19);
     }
     #[cfg(test)]
     #[inline]

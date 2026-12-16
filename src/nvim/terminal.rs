@@ -102,8 +102,9 @@ use crate::vterm::parser::{
 };
 use crate::vterm::pen::{
     VTERM_COLOR_DEFAULT_BG, VTERM_COLOR_DEFAULT_FG, VTERM_COLOR_INDEXED, VTERM_UNDERLINE_CURLY,
-    VTERM_UNDERLINE_DOUBLE, VTERM_UNDERLINE_SINGLE, VTermProp, VTermRect, VTermValue,
-    vterm_state_convert_color_to_rgb, vterm_state_set_palette_color,
+    VTERM_UNDERLINE_DASHED, VTERM_UNDERLINE_DOTTED, VTERM_UNDERLINE_DOUBLE, VTERM_UNDERLINE_SINGLE,
+    VTermProp, VTermRect, VTermValue, vterm_state_convert_color_to_rgb,
+    vterm_state_set_palette_color,
 };
 use crate::vterm::screen::{
     VTERM_DAMAGE_SCROLL, VTERM_PROP_ALTSCREEN, VTermScreenCallbacks, VTermScreenCell,
@@ -132,8 +133,8 @@ use crate::arglist::ML_EMPTY;
 use crate::cmdexpand::CTRL_N;
 use crate::drawline::{HL_OVERLINE, HL_STRIKETHROUGH, K_OPT_CULOPT_FLAG_NUMBER};
 use crate::eval::funcs::{
-    HL_BLINK, HL_BOLD, HL_CONCEALED, HL_DIM, HL_INVERSE, HL_ITALIC, HL_UNDERCURL, HL_UNDERDOUBLE,
-    HL_UNDERLINE,
+    HL_BLINK, HL_BOLD, HL_CONCEALED, HL_DIM, HL_INVERSE, HL_ITALIC, HL_UNDERCURL, HL_UNDERDASHED,
+    HL_UNDERDOTTED, HL_UNDERDOUBLE, HL_UNDERLINE,
 };
 use crate::ex_getln::{CTRL_BSL, CTRL_O, K_EVENT, K_LUA};
 use crate::extmark::K_EXTMARK_UNDO;
@@ -1822,6 +1823,8 @@ const fn get_underline_hl_flag(attrs: VTermScreenCellAttrs) -> i32 {
         VTERM_UNDERLINE_SINGLE => HL_UNDERLINE,
         VTERM_UNDERLINE_DOUBLE => HL_UNDERDOUBLE,
         VTERM_UNDERLINE_CURLY => HL_UNDERCURL,
+        VTERM_UNDERLINE_DOTTED => HL_UNDERDOTTED,
+        VTERM_UNDERLINE_DASHED => HL_UNDERDASHED,
         _ => HL_UNDERLINE,
     }
 }

@@ -40,6 +40,8 @@ pub(crate) const VTERM_ATTR_OVERLINE: VTermAttr = 15;
 pub(crate) const VTERM_UNDERLINE_SINGLE: u32 = 1;
 pub(crate) const VTERM_UNDERLINE_DOUBLE: u32 = 2;
 pub(crate) const VTERM_UNDERLINE_CURLY: u32 = 3;
+pub(crate) const VTERM_UNDERLINE_DOTTED: u32 = 4;
+pub(crate) const VTERM_UNDERLINE_DASHED: u32 = 5;
 
 const VTERM_BASELINE_NORMAL: u32 = 0;
 const VTERM_BASELINE_RAISE: u32 = 1;
@@ -296,11 +298,14 @@ impl VTermPen {
     }
     #[inline]
     pub const fn underline(&self) -> u32 {
-        (self.flags >> 1) & 0x03
+        // The style's third bit (dotted and dashed, #615) is bit 17, after the other fields.
+        ((self.flags >> 1) & 0x03) | ((self.flags >> 15) & 0x04)
     }
     #[inline]
     pub const fn set_underline(&mut self, val: u32) {
-        self.flags = (self.flags & !(0x03 << 1)) | ((val & 0x03) << 1);
+        self.flags = (self.flags & !((0x03 << 1) | (0x01 << 17)))
+            | ((val & 0x03) << 1)
+            | ((val & 0x04) << 15);
     }
     #[inline]
     pub const fn italic(&self) -> u32 {
@@ -646,6 +651,8 @@ pub fn vterm_state_setpen(state: &mut VTermStateFull, args: &[i64]) {
                         1 => state.pen.set_underline(VTERM_UNDERLINE_SINGLE),
                         2 => state.pen.set_underline(VTERM_UNDERLINE_DOUBLE),
                         3 => state.pen.set_underline(VTERM_UNDERLINE_CURLY),
+                        4 => state.pen.set_underline(VTERM_UNDERLINE_DOTTED),
+                        5 => state.pen.set_underline(VTERM_UNDERLINE_DASHED),
                         _ => {}
                     }
                 }
@@ -841,6 +848,14 @@ pub fn vterm_state_getpen(state: &VTermStateFull, args: &mut Vec<i64>) {
     if state.pen.underline() == VTERM_UNDERLINE_CURLY {
         args.push(4 | more);
         args.push(3);
+    }
+    if state.pen.underline() == VTERM_UNDERLINE_DOTTED {
+        args.push(4 | more);
+        args.push(4);
+    }
+    if state.pen.underline() == VTERM_UNDERLINE_DASHED {
+        args.push(4 | more);
+        args.push(5);
     }
     if state.pen.blink() != 0 {
         args.push(5);

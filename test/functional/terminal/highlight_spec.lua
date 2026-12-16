@@ -33,6 +33,8 @@ describe(':terminal highlight', function()
       [11] = { background = 11 },
       [12] = { bold = true, underdouble = true },
       [13] = { italic = true, undercurl = true },
+      [14] = { underdotted = true },
+      [15] = { underdashed = true },
     })
     command(("enew | call jobstart(['%s'], {'term':v:true})"):format(testprg('tty-test')))
     feed('i')
@@ -123,6 +125,12 @@ describe(':terminal highlight', function()
   descr('italics and undercurl', 13, function()
     tt.set_italic()
     tt.set_undercurl()
+  end)
+  descr('underdotted #615', 14, function()
+    tt.feed_csi('4:4m')
+  end)
+  descr('underdashed #615', 15, function()
+    tt.feed_csi('4:5m')
   end)
 end)
 

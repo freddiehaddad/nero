@@ -129,6 +129,7 @@ TERMINAL
 • |:terminal| supports alternate scroll mode (1007): when a program enables
   it, the mouse wheel on the alternate screen sends cursor keys to the
   program, see |terminal-input|.
+• |:terminal| draws dotted and dashed underlines (SGR 4:4 and 4:5).
 
 TREESITTER
 

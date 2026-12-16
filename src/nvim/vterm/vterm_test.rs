@@ -3734,6 +3734,13 @@ mod tests {
         );
         push(b"\x1bP$qm\x1b\\", vt);
         expect_output(b"\x1bP1$r0;1;2;3;4:3;5;7;8;9;11;38:2::1:2:3;48:2::4:5:6;53;73m\x1b\\");
+        // Dotted and dashed underlines (#615).
+        push(b"\x1b[0;4:4m", vt);
+        push(b"\x1bP$qm\x1b\\", vt);
+        expect_output(b"\x1bP1$r0;4:4m\x1b\\");
+        push(b"\x1b[0;4:5m", vt);
+        push(b"\x1bP$qm\x1b\\", vt);
+        expect_output(b"\x1bP1$r0;4:5m\x1b\\");
         // S8C1T is ignored, so replies stay 7-bit (#544).
         push(b"\x1b G", vt);
         push(b"\x1b[5n", vt);
@@ -3983,6 +3990,21 @@ mod tests {
         pen("underline", 2, state);
         push(b"\x1b[4:3m", vt);
         pen("underline", 3, state);
+        // Dotted and dashed need a third bit, which other styles must clear (#615).
+        push(b"\x1b[4:4m", vt);
+        pen("underline", 4, state);
+        push(b"\x1b[4:5m", vt);
+        pen("underline", 5, state);
+        push(b"\x1b[4:1m", vt);
+        pen("underline", 1, state);
+        push(b"\x1b[4:4m\x1b[21m", vt);
+        pen("underline", 2, state);
+        push(b"\x1b[4:5m\x1b[24m", vt);
+        pen("underline", 0, state);
+        push(b"\x1b[4:5m\x1b[4m", vt);
+        pen("underline", 1, state);
+        push(b"\x1b[4:4m\x1b[4:0m", vt);
+        pen("underline", 0, state);
         push(b"\x1b[4m\x1b[m", vt);
         pen("underline", 0, state);
         push(b"\x1b[3m", vt);
@@ -4985,6 +5007,20 @@ mod tests {
             0,
             12,
             b"{4a} width=1 attrs={O} fg=rgb(240,240,240) bg=rgb(0,0,0)",
+            screen,
+        );
+        // Dotted and dashed underlines reach the screen cell (#615).
+        push(b"\x1b[4:4mK\x1b[4:5mL\x1b[m", vt);
+        screen_cell(
+            0,
+            13,
+            b"{4b} width=1 attrs={U4} fg=rgb(240,240,240) bg=rgb(0,0,0)",
+            screen,
+        );
+        screen_cell(
+            0,
+            14,
+            b"{4c} width=1 attrs={U5} fg=rgb(240,240,240) bg=rgb(0,0,0)",
             screen,
         );
         push(b"\x1b[H\x1b[7;33;44m\x1b[K", vt);
