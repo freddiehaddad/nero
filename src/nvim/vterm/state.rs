@@ -2547,17 +2547,19 @@ fn request_status_string(state: &mut VTermStateFull, frag: VTermStringFragment) 
 
 fn on_dcs(command: &[u8], frag: VTermStringFragment, state: Option<&mut VTermStateFull>) -> i32 {
     let state = state.unwrap();
-    if command == b"$q" {
+    // The fallback sees DECRQSS too: every DCS triggers TermRequest (`:help TermRequest`).
+    let status_request = command == b"$q";
+    if status_request {
         request_status_string(state, frag);
-        return 1;
-    } else if let Some(fallbacks) = state.fallbacks
+    }
+    if let Some(fallbacks) = state.fallbacks
         && let Some(cb) = fallbacks.dcs
         && cb(command, frag, state.term_opt().as_mut()) != 0
     {
         return 1;
     }
 
-    0
+    i32::from(status_request)
 }
 
 fn on_apc(frag: VTermStringFragment, state: Option<&mut VTermStateFull>) -> i32 {

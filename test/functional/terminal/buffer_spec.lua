@@ -855,6 +855,35 @@ describe(':terminal buffer', function()
       end)
     end)
 
+    it('reports DECRQSS, which the terminal also answers #604', function()
+      command('autocmd! nvim.terminal TermRequest')
+      local term = exec_lua(function()
+        _G.input = {}
+        _G.requests = {}
+        local term = vim.api.nvim_open_term(0, {
+          on_input = function(_, _, _, data)
+            table.insert(_G.input, data)
+          end,
+        })
+        vim.api.nvim_create_autocmd('TermRequest', {
+          buf = 0,
+          callback = function(ev)
+            table.insert(_G.requests, { ev.data.sequence, ev.data.terminator })
+          end,
+        })
+        return term
+      end)
+      api.nvim_chan_send(term, '\027P$qr\027\\')
+      -- The request arrives in two writes.
+      api.nvim_chan_send(term, '\027P$q')
+      api.nvim_chan_send(term, 'r\027\\')
+      local reply = ('\027P1$r1;%dr\027\\'):format(api.nvim_win_get_height(0))
+      retry(nil, nil, function()
+        eq({ { '\027P$qr', '\027\\' }, { '\027P$qr', '\027\\' } }, exec_lua('return _G.requests'))
+        eq(reply .. reply, table.concat(exec_lua('return _G.input')))
+      end)
+    end)
+
     it('synchronization #27572', function()
       command('autocmd! nvim.terminal TermRequest')
       local term = exec_lua([[
