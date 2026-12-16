@@ -2,7 +2,6 @@
 #![forbid(unsafe_code)]
 
 use crate::option::{K_OPT_BUFTYPE, OPT_LOCAL, OptInt, SB_MAX, set_option_value};
-use crate::vterm::state::VTERM_SELECTION_CLIPBOARD;
 use crate::vterm::state::VTERM_SELECTION_PRIMARY;
 
 use crate::api::private::helpers::{
@@ -2227,10 +2226,16 @@ fn term_sb_clear(term_id: Option<&mut TermId>) -> i32 {
 }
 
 pub fn term_clipboard_set(mask: VTermSelectionMask, data: std::ffi::CString) {
-    let regname: &[u8] = match mask as u16 {
-        VTERM_SELECTION_CLIPBOARD => b"+",
-        VTERM_SELECTION_PRIMARY => b"*",
-        _ => b"+",
+    // The write sets the register of each selection it names: `*` for `p`, and `+` for `c` and for
+    // the selections that have no register (#631). For both, `"` makes the provider set `+`, and
+    // `*` too when `*` uses another tool, as for a yank with 'clipboard' "unnamed,unnamedplus".
+    let mask = mask as u16;
+    let primary = (mask & VTERM_SELECTION_PRIMARY) != 0;
+    let others = (mask & !VTERM_SELECTION_PRIMARY) != 0;
+    let regname: &[u8] = match (primary, others) {
+        (true, true) => b"\"",
+        (true, false) => b"*",
+        (false, _) => b"+",
     };
 
     let lines = tv_list_alloc(K_LIST_LEN_MAY_KNOW_CONST);

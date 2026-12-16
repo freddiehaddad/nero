@@ -158,4 +158,44 @@ describe(':terminal', function()
       exec_lua('return _G.copies')
     )
   end)
+
+  -- xterm sets every selection a write names; upstream ignores a write that names more than one.
+  it('sets the register of each selection that a write names #631', function()
+    exec_lua(function()
+      _G.copies = {}
+      local function copy(reg)
+        return function(lines)
+          table.insert(_G.copies, reg .. table.concat(lines, '\n'))
+        end
+      end
+      local function paste()
+        return {}
+      end
+      vim.g.clipboard = {
+        name = 'Test',
+        copy = { ['+'] = copy('+'), ['*'] = copy('*') },
+        paste = { ['+'] = paste, ['*'] = paste },
+      }
+    end)
+    local term = exec_lua(function()
+      return vim.api.nvim_open_term(0, {})
+    end)
+    -- h, i, j, k, l, m and n.
+    for _, write in ipairs({
+      'cp;aA==',
+      'c;aQ==',
+      'p;ag==',
+      'pc;aw==',
+      'ps;bA==',
+      's0;bQ==',
+      ';bg==',
+    }) do
+      api.nvim_chan_send(term, '\027]52;' .. write .. '\007')
+    end
+    local expected = { '+h', '*h', '+i', '*j', '+k', '*k', '+l', '*l', '+m', '+n' }
+    retry(nil, 1000, function()
+      eq(#expected, exec_lua('return #_G.copies'))
+    end)
+    eq(expected, exec_lua('return _G.copies'))
+  end)
 end)
