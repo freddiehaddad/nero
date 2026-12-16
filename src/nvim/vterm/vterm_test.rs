@@ -3645,28 +3645,32 @@ mod tests {
         push(b"\x1b[3 q", vt);
         push(b"\x1bP$q q\x1b\\", vt);
         expect_output(b"\x1bP1$r3 q\x1b\\");
+        // SGR replies are in xterm's format: they start with 0, and direct
+        // colors have an empty color-space ID (#605).
+        push(b"\x1bP$qm\x1b\\", vt);
+        expect_output(b"\x1bP1$r0m\x1b\\");
         push(b"\x1b[1;5;7m", vt);
         push(b"\x1bP$qm\x1b\\", vt);
-        expect_output(b"\x1bP1$r1;5;7m\x1b\\");
+        expect_output(b"\x1bP1$r0;1;5;7m\x1b\\");
         push(b"\x1b[0;31;42m", vt);
         push(b"\x1bP$qm\x1b\\", vt);
-        expect_output(b"\x1bP1$r31;42m\x1b\\");
+        expect_output(b"\x1bP1$r0;31;42m\x1b\\");
         push(b"\x1b[0;93;104m", vt);
         push(b"\x1bP$qm\x1b\\", vt);
-        expect_output(b"\x1bP1$r93;104m\x1b\\");
+        expect_output(b"\x1bP1$r0;93;104m\x1b\\");
         push(b"\x1b[0;38:5:56;48:5:78m", vt);
         push(b"\x1bP$qm\x1b\\", vt);
-        expect_output(b"\x1bP1$r38:5:56;48:5:78m\x1b\\");
+        expect_output(b"\x1bP1$r0;38:5:56;48:5:78m\x1b\\");
         push(b"\x1b[0;38:2:24:68:112;48:2:13:57:101m", vt);
         push(b"\x1bP$qm\x1b\\", vt);
-        expect_output(b"\x1bP1$r38:2:24:68:112;48:2:13:57:101m\x1b\\");
+        expect_output(b"\x1bP1$r0;38:2::24:68:112;48:2::13:57:101m\x1b\\");
         // A pen with more than 20 parameters (#613).
         push(
             b"\x1b[0;1;2;3;4:3;5;7;8;9;11;38;2;1;2;3;48;2;4;5;6;53;73m",
             vt,
         );
         push(b"\x1bP$qm\x1b\\", vt);
-        expect_output(b"\x1bP1$r1;2;3;4:3;5;7;8;9;11;38:2:1:2:3;48:2:4:5:6;53;73m\x1b\\");
+        expect_output(b"\x1bP1$r0;1;2;3;4:3;5;7;8;9;11;38:2::1:2:3;48:2::4:5:6;53;73m\x1b\\");
         // S8C1T is ignored, so replies stay 7-bit (#544).
         push(b"\x1b G", vt);
         push(b"\x1b[5n", vt);

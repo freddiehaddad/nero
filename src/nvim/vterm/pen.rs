@@ -813,6 +813,8 @@ fn vterm_state_getpen_color(col: &VTermColor, args: &mut Vec<i64>, fg: bool) {
     } else if col.is_rgb() {
         args.push(more | if fg { 38 } else { 48 });
         args.push(more | 2);
+        // The empty color-space ID of ITU T.416, as xterm writes it.
+        args.push(more | i64::from(CSI_ARG_MISSING));
         args.push(more | i64::from(col.red()));
         args.push(more | i64::from(col.green()));
         args.push(i64::from(col.blue()));

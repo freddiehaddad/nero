@@ -2478,22 +2478,20 @@ fn request_status_string(state: &mut VTermStateFull, frag: VTermStringFragment) 
     match key {
         KEY_M => {
             // Query SGR, with room for the longest pen and reply so that each
-            // is allocated once.
+            // is allocated once. As in xterm, the reply starts with 0 so that
+            // it restores the pen rather than adding to it.
             let mut args = Vec::with_capacity(24);
             vterm_state_getpen(state, &mut args);
-            let argc = args.len();
             let mut s = String::with_capacity(128);
-            s.push_str("1$r");
-            for argi in 0..argc {
-                let sep = if argi == argc - 1 {
-                    ""
-                } else if csi_arg_has_more(args[argi]) {
-                    ":"
-                } else {
-                    ";"
-                };
-                use std::fmt::Write as _;
-                let _ = write!(s, "{}{sep}", csi_arg(args[argi]));
+            s.push_str("1$r0");
+            let mut sep = ';';
+            for &arg in &args {
+                s.push(sep);
+                if !csi_arg_is_missing(arg) {
+                    use std::fmt::Write as _;
+                    let _ = write!(s, "{}", csi_arg(arg));
+                }
+                sep = if csi_arg_has_more(arg) { ':' } else { ';' };
             }
             s.push('m');
             vterm_push_output_str_bytes(state.vt(), C1_DCS, true, s.as_bytes());
