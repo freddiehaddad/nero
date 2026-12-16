@@ -667,6 +667,25 @@ describe(':terminal palette', function()
     end)
   end)
 
+  -- As in xterm; upstream reads `#fff` as ffffff, `rgb:8000/8000/8000` as 7f7f7f and
+  -- `rgbi:0.5/0.25/1` as 7f3fff, accepts `123456`, and rejects `RGB:12/34/56`.
+  it('reads a color specification as XParseColor does', function()
+    open_term()
+    api.nvim_chan_send(
+      chan,
+      '\027]4;1;#fff;2;rgb:8000/8000/8000;3;RGB:12/34/56;4;rgbi:0.5/0.25/1;5;123456;6;red\007'
+        .. '\027]4;1;?;2;?;3;?;4;?;5;?;6;?\007'
+    )
+    retry(nil, nil, function()
+      eq(
+        '\027]4;1;rgb:f0f0/f0f0/f0f0\007\027]4;2;rgb:8080/8080/8080\007'
+          .. '\027]4;3;rgb:1212/3434/5656\007\027]4;4;rgb:8080/4040/ffff\007'
+          .. '\027]4;5;rgb:e0e0/0000/e0e0\007\027]4;6;rgb:0000/e0e0/e0e0\007',
+        exec_lua('return _G.input')
+      )
+    end)
+  end)
+
   it('restores g:terminal_color_N with OSC 104, DECSTR and RIS', function()
     api.nvim_set_var('terminal_color_1', '#abcdef')
     open_term()

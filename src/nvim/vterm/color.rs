@@ -1,5 +1,6 @@
-//! OSC 4 and OSC 104, which set, query and reset palette colors, parsed as libghostty-vt 1.1.0
-//! parses them (`osc/parsers/color.zig`, and `RGB.parse` in `color.zig`) (#561).
+//! OSC 4 and OSC 104, which set, query and reset palette colors (#561). Their lists are parsed as
+//! libghostty-vt 1.1.0 parses them (`osc/parsers/color.zig`), and a color specification as
+//! XParseColor reads it.
 #![forbid(unsafe_code)]
 
 use std::cmp::Ordering;
@@ -140,17 +141,29 @@ fn x11_color(name: &[u8]) -> Option<[u8; 3]> {
         .map(|i| X11_COLORS[i].1)
 }
 
-/// One to four hexadecimal digits, scaled to 8 bits (libghostty-vt's `RGB.fromHex`).
-fn from_hex(digits: &[u8]) -> Option<u8> {
+/// The value of one to four hexadecimal digits.
+fn hex_value(digits: &[u8]) -> Option<u32> {
     if digits.is_empty() || digits.len() > 4 {
         return None;
     }
-    let mut value: u32 = 0;
-    for &b in digits {
-        value = value * 16 + char::from(b).to_digit(16)?;
-    }
-    let max = (1u32 << (4 * digits.len())) - 1;
-    Some((value * 255 / max) as u8)
+    digits.iter().try_fold(0, |value, &b| {
+        Some(value * 16 + char::from(b).to_digit(16)?)
+    })
+}
+
+/// An `rgb:` component: one to four hexadecimal digits, which XParseColor scales to 16 bits. The
+/// color keeps the high byte, as xterm's does on a display with 8 bits per color.
+fn from_scaled_hex(digits: &[u8]) -> Option<u8> {
+    hex_value(digits).map(|value| {
+        let max = (1u32 << (4 * digits.len())) - 1;
+        ((value * 0xffff / max) >> 8) as u8
+    })
+}
+
+/// A component of a `#` form: one to four hexadecimal digits, which are the most significant
+/// bits of the value in XParseColor.
+fn from_high_hex(digits: &[u8]) -> Option<u8> {
+    hex_value(digits).map(|value| ((value << (16 - 4 * digits.len())) >> 8) as u8)
 }
 
 /// A decimal fraction from 0 to 1, as libghostty-vt's `fraction.parse` reads it: an optional
@@ -185,56 +198,54 @@ fn parse_fraction(text: &[u8]) -> Option<f64> {
     (0.0..=1.0).contains(&value).then_some(value)
 }
 
-/// An `rgbi:` intensity, truncated to 8 bits (libghostty-vt's `RGB.fromIntensity`).
+/// An `rgbi:` intensity, rounded to the nearest of 256 levels, as kitty does. XParseColor's
+/// result depends on the display.
 fn from_intensity(text: &[u8]) -> Option<u8> {
-    parse_fraction(text).map(|value| (value * 255.0) as u8)
+    parse_fraction(text).map(|value| (value * 255.0).round() as u8)
 }
 
-/// Reads an OSC 4 color specification, as libghostty-vt's `RGB.parse` does: `rgb:r/g/b` with 1
-/// to 4 hexadecimal digits per component, `rgbi:r/g/b` with intensities from 0 to 1, `#rgb` and
-/// its 6-, 9- and 12-digit forms, the same digits without `#` in the 3- and 6-digit forms, or an
-/// X11 color name. Spaces and tabs around it are ignored.
+/// Case-insensitively strips `prefix` from `spec`.
+fn strip_prefix_ignore_case<'a>(spec: &'a [u8], prefix: &[u8]) -> Option<&'a [u8]> {
+    let (start, rest) = spec.split_at_checked(prefix.len())?;
+    start.eq_ignore_ascii_case(prefix).then_some(rest)
+}
+
+/// Reads an OSC 4 color specification as XParseColor reads it, which ctlseqs specifies:
+/// `rgb:r/g/b` with 1 to 4 hexadecimal digits per component, `rgbi:r/g/b` with intensities from 0
+/// to 1, `#rgb` and its 6-, 9- and 12-digit forms, or an X11 color name, all in any case. As in
+/// libghostty-vt, spaces and tabs around it are ignored, and an `rgb:` or `rgbi:` specification
+/// needs three components and nothing after them.
 pub(crate) fn parse_color_spec(spec: &[u8]) -> Option<[u8; 3]> {
     let spec = trim_blanks(spec);
     if spec.is_empty() {
         return None;
     }
 
-    let channels = |digits: &[u8], width: usize| -> Option<[u8; 3]> {
-        Some([
-            from_hex(&digits[..width])?,
-            from_hex(&digits[width..2 * width])?,
-            from_hex(&digits[2 * width..])?,
-        ])
-    };
-
     if let Some(digits) = spec.strip_prefix(b"#") {
-        return match digits.len() {
-            3 | 6 | 9 | 12 => channels(digits, digits.len() / 3),
-            _ => None,
+        let width = match digits.len() {
+            3 | 6 | 9 | 12 => digits.len() / 3,
+            _ => return None,
         };
+        return Some([
+            from_high_hex(&digits[..width])?,
+            from_high_hex(&digits[width..2 * width])?,
+            from_high_hex(&digits[2 * width..])?,
+        ]);
     }
 
     if let Some(rgb) = x11_color(spec) {
         return Some(rgb);
     }
 
-    if let 3 | 6 = spec.len() {
-        return channels(spec, spec.len() / 3);
-    }
-
-    if spec.len() < b"rgb:a/a/a".len() {
-        return None;
-    }
-    let (components, intensity) = match spec.strip_prefix(b"rgbi:") {
+    let (components, intensity) = match strip_prefix_ignore_case(spec, b"rgbi:") {
         Some(rest) => (rest, true),
-        None => (spec.strip_prefix(b"rgb:")?, false),
+        None => (strip_prefix_ignore_case(spec, b"rgb:")?, false),
     };
     let component = |text: &[u8]| {
         if intensity {
             from_intensity(text)
         } else {
-            from_hex(text)
+            from_scaled_hex(text)
         }
     };
     let mut parts = components.splitn(3, |&b| b == b'/');
@@ -271,24 +282,28 @@ mod tests {
             (b"rgb:1/2/3", Some([0x11, 0x22, 0x33])),
             (b"rgb:123/456/789", Some([0x12, 0x45, 0x78])),
             (b"rgb:ffff/0/8", Some([0xff, 0x00, 0x88])),
-            (b"rgb:8000/8000/8000", Some([0x7f, 0x7f, 0x7f])),
+            (b"rgb:8000/8000/8000", Some([0x80, 0x80, 0x80])),
+            (b"rgb:800/800/800", Some([0x80, 0x80, 0x80])),
             (b"rgb:12345/0/0", None),
             (b"rgb:12/34", None),
             (b"rgb:12/34/56/78", None),
             (b"rgb://", None),
             (b"rgb:12/34/5g", None),
-            (b"RGB:12/34/56", None),
-            (b"rgbi:0.5/0.25/1", Some([0x7f, 0x3f, 0xff])),
-            (b"rgbi:1./.5/-0", Some([0xff, 0x7f, 0x00])),
+            (b"RGB:12/34/56", Some([0x12, 0x34, 0x56])),
+            (b"rgbi:0.5/0.25/1", Some([0x80, 0x40, 0xff])),
+            (b"rgbi:1./.5/-0", Some([0xff, 0x80, 0x00])),
+            (b"rgbi:0.001/0.003/0.998", Some([0x00, 0x01, 0xfe])),
+            (b"RGBI:1/0/0", Some([0xff, 0x00, 0x00])),
             (b"rgbi:2/0/0", None),
             (b"rgbi:5e-1/0/0", None),
-            (b"#fff", Some([0xff, 0xff, 0xff])),
+            (b"#fff", Some([0xf0, 0xf0, 0xf0])),
+            (b"#ABC", Some([0xa0, 0xb0, 0xc0])),
             (b"#123456", Some([0x12, 0x34, 0x56])),
-            (b"#800800800", Some([0x7f, 0x7f, 0x7f])),
+            (b"#800800800", Some([0x80, 0x80, 0x80])),
             (b"#ffff00000000", Some([0xff, 0x00, 0x00])),
             (b"#12345", None),
-            (b"123456", Some([0x12, 0x34, 0x56])),
-            (b"abc", Some([0xaa, 0xbb, 0xcc])),
+            (b"123456", None),
+            (b"abc", None),
             (b"red", Some([0xff, 0x00, 0x00])),
             (b"Red", Some([0xff, 0x00, 0x00])),
             (b" red\t", Some([0xff, 0x00, 0x00])),
