@@ -43,14 +43,20 @@ impl Default for VTermParserCsi {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 pub struct VTermParserOsc {
     pub command: i32,
+    /// The bytes of the command as the program sent them: its digits and the `;` after them, if
+    /// any. `TermRequest` reports them as received (#540).
+    pub prefix: Vec<u8>,
 }
 
 impl VTermParserOsc {
     pub const fn new() -> Self {
-        Self { command: 0 }
+        Self {
+            command: 0,
+            prefix: Vec::new(),
+        }
     }
 }
 
@@ -75,7 +81,7 @@ impl Default for VTermParserDcs {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct VTermParser {
     pub state: i32,
     pub in_esc: u8,

@@ -29,6 +29,7 @@ const SOS: i32 = 10;
 #[derive(Clone, Copy)]
 pub struct VTermStringFragment<'a> {
     bytes: &'a [u8],
+    prefix: &'a [u8],
     initial: bool,
     final_: bool,
     pub terminator: VTermTerminator,
@@ -44,10 +45,25 @@ impl<'a> VTermStringFragment<'a> {
     ) -> Self {
         Self {
             bytes,
+            prefix: &[],
             initial,
             final_,
             terminator,
         }
+    }
+
+    /// The fragment with `prefix`, the bytes between the introducer and the string as the
+    /// program sent them, such as an OSC command's digits and `;`.
+    #[inline]
+    pub const fn with_prefix(self, prefix: &'a [u8]) -> Self {
+        Self { prefix, ..self }
+    }
+
+    /// The bytes between the introducer and the string as received, in the initial fragment of
+    /// an OSC string; empty otherwise.
+    #[inline]
+    pub const fn prefix(&self) -> &'a [u8] {
+        self.prefix
     }
 
     #[inline]
@@ -154,7 +170,12 @@ fn string_fragment(vt: &mut VTerm, bytes: &[u8], final_: bool, terminator: VTerm
             if let Some(cbs) = callbacks
                 && let Some(cb) = cbs.osc
             {
-                cb(vt.parser.osc.command, frag, state);
+                let prefix: &[u8] = if frag.initial() {
+                    &vt.parser.osc.prefix
+                } else {
+                    &[]
+                };
+                cb(vt.parser.osc.command, frag.with_prefix(prefix), state);
             }
         }
         DCS_VTERM => {
@@ -347,9 +368,11 @@ pub fn vterm_input_write(vt: &mut VTerm, bytes: &[u8]) -> usize {
                     vt.parser.osc.command = command
                         .saturating_mul(10)
                         .saturating_add(i32::from(c - b'0'));
+                    vt.parser.osc.prefix.push(c);
                     break 'state_machine;
                 }
                 if c == b';' {
+                    vt.parser.osc.prefix.push(c);
                     vt.parser.state = OSC;
                     string_start = Some(pos + 1);
                     break 'state_machine;
@@ -433,6 +456,7 @@ pub fn vterm_input_write(vt: &mut VTerm, bytes: &[u8]) -> usize {
                             0x9d => {
                                 // OSC
                                 vt.parser.osc.command = -1;
+                                vt.parser.osc.prefix.clear();
                                 vt.parser.string_initial = true;
                                 vt.parser.state = OSC_COMMAND;
                                 string_start = None;

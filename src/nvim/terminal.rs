@@ -309,6 +309,8 @@ pub struct Terminal {
     color_set: [bool; 16],
     selection: Vec<u8>,
     termrequest_buffer: Vec<u8>,
+    /// The length of the OSC command bytes after `ESC ]` in `termrequest_buffer`.
+    termrequest_osc_prefix_len: usize,
     termrequest_terminator: VTermTerminator,
     pending_uri_attr: Option<i32>,
     refcount: usize,
@@ -641,12 +643,9 @@ fn on_osc(command: i32, frag: VTermStringFragment, term_id: Option<&mut TermId>)
     with_term_mut(term_id, |term| {
         if frag.initial() {
             term.termrequest_buffer.clear();
-            let mut prefix = [0u8; 32];
-            let n = format_to_buf!(&mut prefix[..], c"\x1b]%d;", command);
-            if n > 0 {
-                term.termrequest_buffer
-                    .extend_from_slice(&prefix[..n as usize]);
-            }
+            term.termrequest_buffer.extend_from_slice(b"\x1b]");
+            term.termrequest_buffer.extend_from_slice(frag.prefix());
+            term.termrequest_osc_prefix_len = frag.prefix().len();
         }
         if !frag.is_empty() {
             term.termrequest_buffer.extend_from_slice(frag.as_bytes());
@@ -658,7 +657,7 @@ fn on_osc(command: i32, frag: VTermStringFragment, term_id: Option<&mut TermId>)
             }
             if command == 8 {
                 term.termrequest_buffer.push(0);
-                let off = b"\x1b]8;".len();
+                let off = b"\x1b]".len() + term.termrequest_osc_prefix_len;
                 if let Some(osc_tail) = term.termrequest_buffer.get(off..)
                     && let Some(attr) = parse_osc8(osc_tail)
                 {
@@ -832,6 +831,7 @@ pub fn terminal_alloc(buf: &FileBuf, mut opts: TerminalOptions) -> TermId {
         color_set: [false; 16],
         selection: Vec::new(),
         termrequest_buffer: Vec::new(),
+        termrequest_osc_prefix_len: 0,
         termrequest_terminator: 0,
         pending_uri_attr: None,
         refcount: 0,

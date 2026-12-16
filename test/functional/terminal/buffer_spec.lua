@@ -817,6 +817,44 @@ describe(':terminal buffer', function()
       eq(expected, eval('v:termrequest'))
     end)
 
+    it('reports an OSC sequence as the program sent it #540', function()
+      command('autocmd! nvim.terminal TermRequest')
+      local cases = {
+        { '\027]1337;a\007', '\027]1337;a' },
+        { '\027]1337;f\027\\', '\027]1337;f' },
+        { '\027]0001337;b\007', '\027]0001337;b' },
+        { '\027]052;c;?\007', '\027]052;c;?' },
+        { '\027]4294967298;c\007', '\027]4294967298;c' },
+        { '\027]abc\007', '\027]abc' },
+        { '\027];d\007', '\027];d' },
+        { '\027]1337\007', '\027]1337' },
+        { '\027]12abc;e\007', '\027]12abc;e' },
+        -- The command number arrives in three writes.
+        { { '\027]00', '13', '37;x\007' }, '\027]001337;x' },
+      }
+      local term = exec_lua(function()
+        _G.sequences = {}
+        local term = vim.api.nvim_open_term(0, {})
+        vim.api.nvim_create_autocmd('TermRequest', {
+          buf = 0,
+          callback = function(ev)
+            table.insert(_G.sequences, ev.data.sequence)
+          end,
+        })
+        return term
+      end)
+      local expected = {} --- @type string[]
+      for _, case in ipairs(cases) do
+        for _, data in ipairs(type(case[1]) == 'table' and case[1] or { case[1] }) do
+          api.nvim_chan_send(term, data)
+        end
+        table.insert(expected, case[2])
+      end
+      retry(nil, nil, function()
+        eq(expected, exec_lua('return _G.sequences'))
+      end)
+    end)
+
     it('synchronization #27572', function()
       command('autocmd! nvim.terminal TermRequest')
       local term = exec_lua([[
