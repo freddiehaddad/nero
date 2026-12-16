@@ -1101,6 +1101,47 @@ describe(':terminal buffer', function()
       end)
     end)
 
+    -- Upstream reports a string that ESC cuts off, with an ST terminator it didn't receive, and
+    -- applies it. Nero discards it, as xterm does: `:help TermRequest` gives the received
+    -- terminator, and the handlers of an incomplete string can't know what more was meant,
+    -- such as the rest of a URL or of OSC 52 data (#617).
+    it('discards a string that ESC cuts off #617', function()
+      command('autocmd! nvim.terminal TermRequest')
+      local term = exec_lua(function()
+        _G.input = {}
+        _G.requests = {}
+        local term = vim.api.nvim_open_term(0, {
+          on_input = function(_, _, _, data)
+            table.insert(_G.input, data)
+          end,
+        })
+        vim.api.nvim_create_autocmd('TermRequest', {
+          buf = 0,
+          callback = function(ev)
+            table.insert(_G.requests, { ev.data.sequence, ev.data.terminator })
+          end,
+        })
+        return term
+      end)
+      api.nvim_chan_send(term, 'X\027]13\027]1337;s\007Y\r\n')
+      api.nvim_chan_send(term, 'X\027]2;abc\027[2CY\r\n')
+      api.nvim_chan_send(term, 'X\027P$qm\027[2CY\r\n')
+      api.nvim_chan_send(term, 'X\027_ab\027[2CY\r\n')
+      api.nvim_chan_send(term, 'X\027]8;;https://exam\027[2CY\r\n')
+      -- Complete strings after the cases show that the cases have been handled.
+      api.nvim_chan_send(term, '\027]1337;end\007\027P$qm\027\\Z')
+      retry(nil, nil, function()
+        eq({
+          { '\027]1337;s', '\007' },
+          { '\027]1337;end', '\007' },
+          { '\027P$qm', '\027\\' },
+        }, exec_lua('return _G.requests'))
+        eq('\027P1$r0m\027\\', table.concat(exec_lua('return _G.input')))
+        eq({ 'XY', 'X  Y', 'X  Y', 'X  Y', 'X  Y', 'Z' }, api.nvim_buf_get_lines(0, 0, 6, false))
+        eq(0, fn.exists('b:term_title'))
+      end)
+    end)
+
     it('reports DECRQSS, which the terminal also answers #604', function()
       command('autocmd! nvim.terminal TermRequest')
       local term = exec_lua(function()
