@@ -29,6 +29,7 @@ const SOS: i32 = 10;
 #[derive(Clone, Copy)]
 pub struct VTermStringFragment<'a> {
     bytes: &'a [u8],
+    received: &'a [u8],
     prefix: &'a [u8],
     initial: bool,
     final_: bool,
@@ -45,11 +46,26 @@ impl<'a> VTermStringFragment<'a> {
     ) -> Self {
         Self {
             bytes,
+            received: bytes,
             prefix: &[],
             initial,
             final_,
             terminator,
         }
+    }
+
+    /// The fragment with `received`, the bytes read for it: its text, then the control, NUL or
+    /// DEL after the text, which isn't part of it (#606).
+    #[inline]
+    pub const fn with_received(self, received: &'a [u8]) -> Self {
+        Self { received, ..self }
+    }
+
+    /// The bytes of the string as received: the fragment's text, and the control, NUL or DEL
+    /// after it, if any. `TermRequest` reports these (#606).
+    #[inline]
+    pub const fn received(&self) -> &'a [u8] {
+        self.received
     }
 
     /// The fragment with `prefix`, the bytes between the introducer and the string as the
@@ -160,8 +176,21 @@ fn do_escape(vt: &mut VTerm, command: u8) {
     }
 }
 
-fn string_fragment(vt: &mut VTerm, bytes: &[u8], final_: bool, terminator: VTermTerminator) {
-    let frag = VTermStringFragment::new(bytes, vt.parser.string_initial, final_, terminator);
+/// Delivers the string bytes `received`, of which the first `text_len` are text.
+fn string_fragment(
+    vt: &mut VTerm,
+    received: &[u8],
+    text_len: usize,
+    final_: bool,
+    terminator: VTermTerminator,
+) {
+    let frag = VTermStringFragment::new(
+        &received[..text_len],
+        vt.parser.string_initial,
+        final_,
+        terminator,
+    )
+    .with_received(received);
     let callbacks = vt.parser.callbacks;
     let state = vt.state.as_deref_mut();
 
@@ -235,11 +264,25 @@ pub fn vterm_input_write(vt: &mut VTerm, bytes: &[u8]) -> usize {
         let mut c1_allowed = (vt.mode() & 0x01) == 0;
 
         if c == 0x00 || c == 0x7f {
-            // NUL, DEL
-            if is_string_state(vt.parser.state) {
-                let start = string_start.unwrap_or(pos);
-                string_fragment(vt, &bytes[start..pos], false, VTERM_TERMINATOR_ST);
-                string_start = Some(pos + 1);
+            // NUL, DEL: not part of a string's text, but `TermRequest` reports them unless they
+            // follow ESC (#606).
+            let in_esc = vt.parser.in_esc != 0;
+            match vt.parser.state {
+                OSC_COMMAND if !in_esc => vt.parser.osc.prefix.push(c),
+                DCS_COMMAND => vt.parser.dcs.prefix.push(c),
+                state if is_string_state(state) => {
+                    let start = string_start.unwrap_or(pos);
+                    let end = if in_esc { pos } else { pos + 1 };
+                    string_fragment(
+                        vt,
+                        &bytes[start..end],
+                        pos - start,
+                        false,
+                        VTERM_TERMINATOR_ST,
+                    );
+                    string_start = Some(pos + 1);
+                }
+                _ => {}
             }
             if vt.parser.emit_nul {
                 do_control(vt, c);
@@ -269,18 +312,38 @@ pub fn vterm_input_write(vt: &mut VTerm, bytes: &[u8]) -> usize {
         } else if c == 0x07 && is_string_state(vt.parser.state) {
             // BEL, can stand for ST in OSC or DCS state
         } else if c < 0x20 {
-            // other C0
-            if vt.parser.state == SOS {
-                pos += 1;
-                continue;
-            }
-            if is_string_state(vt.parser.state) {
-                let start = string_start.unwrap_or(pos);
-                string_fragment(vt, &bytes[start..pos], false, VTERM_TERMINATOR_ST);
-            }
-            do_control(vt, c);
-            if is_string_state(vt.parser.state) {
-                string_start = Some(pos + 1);
+            // Other C0. Inside a string, or the command of an OSC or DCS string, a control isn't
+            // executed, as in xterm, DEC's terminals and libghostty-vt (#606). It isn't part of
+            // the text except in SOS, but `TermRequest` reports it. After ESC, it is executed
+            // as in an escape sequence.
+            let in_esc = vt.parser.in_esc != 0;
+            match vt.parser.state {
+                SOS => {}
+                OSC_COMMAND if !in_esc => vt.parser.osc.prefix.push(c),
+                DCS_COMMAND => vt.parser.dcs.prefix.push(c),
+                state if is_string_state(state) => {
+                    let start = string_start.unwrap_or(pos);
+                    if in_esc {
+                        string_fragment(
+                            vt,
+                            &bytes[start..pos],
+                            pos - start,
+                            false,
+                            VTERM_TERMINATOR_ST,
+                        );
+                        do_control(vt, c);
+                    } else {
+                        string_fragment(
+                            vt,
+                            &bytes[start..=pos],
+                            pos - start,
+                            false,
+                            VTERM_TERMINATOR_ST,
+                        );
+                    }
+                    string_start = Some(pos + 1);
+                }
+                _ => do_control(vt, c),
             }
             pos += 1;
             continue;
@@ -419,6 +482,7 @@ pub fn vterm_input_write(vt: &mut VTerm, bytes: &[u8]) -> usize {
                         string_fragment(
                             vt,
                             &bytes[start..start + string_len],
+                            string_len,
                             true,
                             if c == 0x07 {
                                 VTERM_TERMINATOR_BEL
@@ -523,6 +587,7 @@ pub fn vterm_input_write(vt: &mut VTerm, bytes: &[u8]) -> usize {
             string_fragment(
                 vt,
                 &bytes[start..start + string_len],
+                string_len,
                 false,
                 VTERM_TERMINATOR_ST,
             );

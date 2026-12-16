@@ -878,6 +878,58 @@ describe(':terminal buffer', function()
       end)
     end)
 
+    it('does not execute controls inside a string, and reports them #606', function()
+      command('autocmd! nvim.terminal TermRequest')
+      local cases = {
+        { '\027]1337;a\rZ\007', '\027]1337;a\rZ' },
+        { '\027]1337;a\nb\007', '\027]1337;a\nb' },
+        { '\027]1337;a\bb\007', '\027]1337;a\bb' },
+        { '\027]13\r37;y\007', '\027]13\r37;y' },
+        { '\027]1\0013;y\007', '\027]1\0013;y' },
+        { '\027]1\0003;y\007', '\027]1\0003;y' },
+        { '\027]1\1273;y\007', '\027]1\1273;y' },
+        { '\027]1337;a\000b\127c\001d\007', '\027]1337;a\000b\127c\001d' },
+        { '\027_ab\rZ\027\\', '\027_ab\rZ' },
+        { '\027P$qm\rZ\027\\', '\027P$qm\rZ' },
+        { '\027P$\rq\000m\027\\', '\027P$\rq\000m' },
+        -- A control at the end of one write.
+        { { '\027]1337;a\r', '\nb\007' }, '\027]1337;a\r\nb' },
+      }
+      local term = exec_lua(function()
+        _G.sequences = {}
+        local term = vim.api.nvim_open_term(0, { force_crlf = false })
+        vim.api.nvim_create_autocmd('TermRequest', {
+          buf = 0,
+          callback = function(ev)
+            table.insert(_G.sequences, ev.data.sequence)
+          end,
+        })
+        return term
+      end)
+      local expected = {} --- @type string[]
+      local lines = {} --- @type string[]
+      for _, case in ipairs(cases) do
+        api.nvim_chan_send(term, 'X')
+        for _, data in ipairs(type(case[1]) == 'table' and case[1] or { case[1] }) do
+          api.nvim_chan_send(term, data)
+        end
+        api.nvim_chan_send(term, 'Y\r\n')
+        table.insert(expected, case[2])
+        table.insert(lines, 'XY')
+      end
+      -- After ESC, a control is executed, as in an escape sequence.
+      api.nvim_chan_send(term, 'X\027^a\027\r\027\\Y\r\n')
+      table.insert(lines, 'Y')
+      -- The title handler still gets the string without the control.
+      api.nvim_chan_send(term, '\027]2;ab\rcd\007')
+      table.insert(expected, '\027]2;ab\rcd')
+      retry(nil, nil, function()
+        eq(expected, exec_lua('return _G.sequences'))
+        eq('abcd', api.nvim_buf_get_var(0, 'term_title'))
+        eq(lines, api.nvim_buf_get_lines(0, 0, #lines, false))
+      end)
+    end)
+
     it('reports DECRQSS, which the terminal also answers #604', function()
       command('autocmd! nvim.terminal TermRequest')
       local term = exec_lua(function()

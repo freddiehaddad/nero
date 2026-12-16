@@ -309,8 +309,9 @@ pub struct Terminal {
     color_set: [bool; 16],
     selection: Vec<u8>,
     termrequest_buffer: Vec<u8>,
-    /// The length of the OSC command bytes after `ESC ]` in `termrequest_buffer`.
-    termrequest_osc_prefix_len: usize,
+    /// The text of the OSC 8 string being received, without the controls `termrequest_buffer`
+    /// keeps (#606).
+    osc8_buffer: Vec<u8>,
     termrequest_terminator: VTermTerminator,
     pending_uri_attr: Option<i32>,
     refcount: usize,
@@ -645,10 +646,13 @@ fn on_osc(command: i32, frag: VTermStringFragment, term_id: Option<&mut TermId>)
             term.termrequest_buffer.clear();
             term.termrequest_buffer.extend_from_slice(b"\x1b]");
             term.termrequest_buffer.extend_from_slice(frag.prefix());
-            term.termrequest_osc_prefix_len = frag.prefix().len();
+            if command == 8 {
+                term.osc8_buffer.clear();
+            }
         }
-        if !frag.is_empty() {
-            term.termrequest_buffer.extend_from_slice(frag.as_bytes());
+        term.termrequest_buffer.extend_from_slice(frag.received());
+        if command == 8 {
+            term.osc8_buffer.extend_from_slice(frag.as_bytes());
         }
         if frag.final_() {
             term.termrequest_terminator = frag.terminator;
@@ -656,11 +660,8 @@ fn on_osc(command: i32, frag: VTermStringFragment, term_id: Option<&mut TermId>)
                 schedule_termrequest(term);
             }
             if command == 8 {
-                term.termrequest_buffer.push(0);
-                let off = b"\x1b]".len() + term.termrequest_osc_prefix_len;
-                if let Some(osc_tail) = term.termrequest_buffer.get(off..)
-                    && let Some(attr) = parse_osc8(osc_tail)
-                {
+                term.osc8_buffer.push(0);
+                if let Some(attr) = parse_osc8(&term.osc8_buffer) {
                     term.pending_uri_attr = Some(attr);
                 }
             }
@@ -682,9 +683,7 @@ fn on_dcs(_command: &[u8], frag: VTermStringFragment, term_id: Option<&mut TermI
             // The command as received: `_command` holds only its first 16 bytes (#619).
             term.termrequest_buffer.extend_from_slice(frag.prefix());
         }
-        if !frag.is_empty() {
-            term.termrequest_buffer.extend_from_slice(frag.as_bytes());
-        }
+        term.termrequest_buffer.extend_from_slice(frag.received());
         if frag.final_() {
             term.termrequest_terminator = frag.terminator;
             schedule_termrequest(term);
@@ -705,9 +704,7 @@ fn on_apc(frag: VTermStringFragment, term_id: Option<&mut TermId>) -> i32 {
             term.termrequest_buffer.clear();
             term.termrequest_buffer.extend_from_slice(b"\x1b_");
         }
-        if !frag.is_empty() {
-            term.termrequest_buffer.extend_from_slice(frag.as_bytes());
-        }
+        term.termrequest_buffer.extend_from_slice(frag.received());
         if frag.final_() {
             term.termrequest_terminator = frag.terminator;
             schedule_termrequest(term);
@@ -830,7 +827,7 @@ pub fn terminal_alloc(buf: &FileBuf, mut opts: TerminalOptions) -> TermId {
         color_set: [false; 16],
         selection: Vec::new(),
         termrequest_buffer: Vec::new(),
-        termrequest_osc_prefix_len: 0,
+        osc8_buffer: Vec::new(),
         termrequest_terminator: 0,
         pending_uri_attr: None,
         refcount: 0,

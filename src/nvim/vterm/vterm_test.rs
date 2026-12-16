@@ -1546,8 +1546,11 @@ mod tests {
         expect(b"csi 43 2");
         push(b"\x1b]12\x18AB", vt);
         expect(b"text 41,42");
+        // A C0 control inside a string, or an OSC or DCS string's command, isn't executed (#606).
         push(b"\x1b]2;\nBye\x07", vt);
-        expect(b"osc [2;\ncontrol 0a\nosc Bye]");
+        expect(b"osc [2;\nosc Bye]");
+        push(b"\x1b]1\r3;x\x07", vt);
+        expect(b"osc [13;x]");
         push(b"\x1bPHello\x07", vt);
         expect(b"dcs [Hello]");
         push(b"\x1bPHello\x1b\\", vt);
@@ -1569,7 +1572,13 @@ mod tests {
         push(b"\x1bP12\x18AB", vt);
         expect(b"text 41,42");
         push(b"\x1bPBy\ne\x07", vt);
-        expect(b"dcs [By\ncontrol 0a\ndcs e]");
+        expect(b"dcs [By\ndcs e]");
+        push(b"\x1bP$\rqm\x1b\\", vt);
+        expect(b"dcs [$qm]");
+        push(b"\x1b_ab\rcd\x1b\\", vt);
+        expect(b"apc [ab\napc cd]");
+        push(b"\x1b^ab\x08cd\x1b\\", vt);
+        expect(b"pm [ab\npm cd]");
         push(b"\x1b_Hello\x07", vt);
         expect(b"apc [Hello]");
         push(b"\x1b_Hello\x1b\\", vt);
