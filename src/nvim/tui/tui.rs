@@ -270,7 +270,7 @@ struct TuiModuleState {
     cursor_style_enabled: std::cell::Cell<bool>,
     stty_erase_buf: std::cell::Cell<[u8; 2]>,
     stty_erase_inited: std::cell::Cell<bool>,
-    urls: std::cell::RefCell<Vec<std::ffi::CString>>,
+    urls: std::cell::RefCell<crate::memory::CStrSet>,
 }
 
 impl TuiModuleState {
@@ -279,7 +279,7 @@ impl TuiModuleState {
             cursor_style_enabled: std::cell::Cell::new(false),
             stty_erase_buf: std::cell::Cell::new([0, 0]),
             stty_erase_inited: std::cell::Cell::new(false),
-            urls: std::cell::RefCell::new(Vec::new()),
+            urls: std::cell::RefCell::new(crate::memory::CStrSet::new()),
         }
     }
 }
@@ -1878,15 +1878,8 @@ pub fn tui_add_url(_tui: &mut TUIData, url: NvimString) -> i32 {
     }
 
     let url_bytes = url.cstr_bytes();
-    TUI_MOD_STATE.with(|st| {
-        let mut urls = st.urls.borrow_mut();
-        if let Some(pos) = urls.iter().position(|u| u.as_bytes() == url_bytes) {
-            return pos as i32;
-        }
-        let idx = urls.len() as i32;
-        urls.push(crate::memory::bytes_to_cstring(url_bytes));
-        idx
-    })
+    let url = crate::memory::bytes_to_cstring(url_bytes);
+    TUI_MOD_STATE.with(|st| st.urls.borrow_mut().put(&url) as i32)
 }
 
 pub fn tui_hl_attr_define(

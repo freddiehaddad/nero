@@ -218,8 +218,8 @@ struct HighlightModuleState {
     combine_attr_entries: std::cell::RefCell<crate::memory::FxHashMap<u64, i32>>,
     blend_attr_entries: std::cell::RefCell<crate::memory::FxHashMap<u64, i32>>,
     blendthrough_attr_entries: std::cell::RefCell<crate::memory::FxHashMap<u64, i32>>,
-    urls: std::cell::RefCell<Vec<std::ffi::CString>>,
-    fonts: std::cell::RefCell<Vec<std::ffi::CString>>,
+    urls: std::cell::RefCell<crate::memory::CStrSet>,
+    fonts: std::cell::RefCell<crate::memory::CStrSet>,
     ns_hls: std::cell::RefCell<crate::memory::FxHashMap<ColorKey, ColorItem>>,
     ns_hl_attr: std::cell::RefCell<crate::memory::FxHashMap<i32, std::rc::Rc<NSHlAttr>>>,
     get_attr_entry_recursive: std::cell::Cell<bool>,
@@ -237,8 +237,8 @@ impl HighlightModuleState {
             combine_attr_entries: std::cell::RefCell::new(crate::memory::fx_hashmap()),
             blend_attr_entries: std::cell::RefCell::new(crate::memory::fx_hashmap()),
             blendthrough_attr_entries: std::cell::RefCell::new(crate::memory::fx_hashmap()),
-            urls: std::cell::RefCell::new(Vec::new()),
-            fonts: std::cell::RefCell::new(Vec::new()),
+            urls: std::cell::RefCell::new(crate::memory::CStrSet::new()),
+            fonts: std::cell::RefCell::new(crate::memory::CStrSet::new()),
             ns_hls: std::cell::RefCell::new(crate::memory::fx_hashmap()),
             ns_hl_attr: std::cell::RefCell::new(crate::memory::fx_hashmap()),
             get_attr_entry_recursive: std::cell::Cell::new(false),
@@ -778,16 +778,7 @@ pub fn hl_get_underline() -> i32 {
 
 pub fn hl_add_url(attr: i32, url: &CStr) -> i32 {
     let mut attrs = HLATTRS_INIT;
-    let k = hl_st(|st| {
-        let mut urls = st.urls.borrow_mut();
-        if let Some(pos) = urls.iter().position(|u| u.as_c_str() == url) {
-            pos
-        } else {
-            let idx = urls.len();
-            urls.push(url.to_owned());
-            idx
-        }
-    });
+    let k = hl_st(|st| st.urls.borrow_mut().put(url));
     attrs.url = k as i32;
 
     let new = get_attr_entry(HlEntry {
@@ -801,7 +792,7 @@ pub fn hl_add_url(attr: i32, url: &CStr) -> i32 {
 }
 
 pub fn hl_get_url(index: u32) -> std::ffi::CString {
-    hl_st(|st| st.urls.borrow()[index as usize].clone())
+    hl_st(|st| st.urls.borrow()[index as usize].to_owned())
 }
 
 pub fn hl_add_font_idx(font_name: Option<&[u8]>) -> i32 {
@@ -811,22 +802,15 @@ pub fn hl_add_font_idx(font_name: Option<&[u8]>) -> i32 {
     if font_bytes.is_empty() {
         return -1;
     }
-    hl_st(|st| {
-        let mut fonts = st.fonts.borrow_mut();
-        if let Some(pos) = fonts.iter().position(|f| f.as_bytes() == font_bytes) {
-            return pos as i32;
-        }
-        let idx = fonts.len() as i32;
-        fonts.push(crate::memory::bytes_to_cstring(font_bytes));
-        idx
-    })
+    let font = crate::memory::bytes_to_cstring(font_bytes);
+    hl_st(|st| st.fonts.borrow_mut().put(&font) as i32)
 }
 
 pub fn hl_get_font(index: i32) -> Option<std::ffi::CString> {
     if index < 0 {
         return None;
     }
-    hl_st(|st| st.fonts.borrow().get(index as usize).cloned())
+    hl_st(|st| st.fonts.borrow().get(index as usize).map(CStr::to_owned))
 }
 
 pub fn hl_get_term_attr(aep: &mut HlAttrs) -> i32 {
@@ -865,8 +849,8 @@ pub fn clear_hl_tables(reinit: bool) {
             *st.blendthrough_attr_entries.borrow_mut() = crate::memory::fx_hashmap();
             *st.ns_hls.borrow_mut() = crate::memory::fx_hashmap();
             *st.ns_hl_attr.borrow_mut() = crate::memory::fx_hashmap();
-            *st.urls.borrow_mut() = Vec::new();
-            *st.fonts.borrow_mut() = Vec::new();
+            *st.urls.borrow_mut() = crate::memory::CStrSet::new();
+            *st.fonts.borrow_mut() = crate::memory::CStrSet::new();
         });
     }
 }

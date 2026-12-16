@@ -1,5 +1,6 @@
 local t = require('test.testutil')
 local n = require('test.functional.testnvim')()
+local Screen = require('test.functional.ui.screen')
 
 t.describe('terminal scrollback', function()
   local path
@@ -45,4 +46,36 @@ t.describe('terminal scrollback', function()
       print(('\nterminal 100k lines (%d scrollback): %.1f ms'):format(limit, ms))
     end)
   end
+end)
+
+t.describe('terminal hyperlinks', function()
+  t.before_each(n.clear)
+
+  t.it('drains 50k lines with distinct OSC 8 hyperlinks', function()
+    local ms = n.exec_lua(function()
+      local lines = {}
+      for i = 1, 50000 do
+        lines[i] = ('\27]8;;file:///src/file%06d.c\27\\file%06d.c\27]8;;\27\\: compiled'):format(
+          i,
+          i
+        )
+      end
+      local data = table.concat(lines, '\r\n') .. '\r\nDONE'
+      local buf = vim.api.nvim_get_current_buf()
+      local chan = vim.api.nvim_open_term(buf, {})
+      local start = vim.uv.hrtime()
+      for i = 1, #data, 65536 do
+        vim.api.nvim_chan_send(chan, data:sub(i, i + 65535))
+      end
+      assert(vim.wait(90000, function()
+        return vim.api.nvim_buf_get_lines(buf, -2, -1, false)[1] == 'DONE'
+      end, 5))
+      return (vim.uv.hrtime() - start) / 1e6
+    end)
+    local screen = Screen.new(50, 5)
+    screen:add_extra_attr_ids({ [100] = { url = 'file:///src/file050000.c' } })
+    n.command('normal! G')
+    screen:expect({ any = vim.pesc('{100:file050000.c}: compiled') })
+    print(('\nterminal 50k distinct hyperlinks: %.1f ms'):format(ms))
+  end)
 end)

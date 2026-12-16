@@ -565,6 +565,57 @@ pub const fn fx_hashset<T>() -> FxHashSet<T> {
     std::collections::HashSet::with_hasher(std::hash::BuildHasherDefault::new())
 }
 
+/// Interned NUL-terminated strings, each identified by its position in insertion order, as
+/// upstream's `Set(cstr_t)` with `set_put_idx()`. A lookup takes expected constant time.
+pub struct CStrSet {
+    keys: Vec<std::rc::Rc<CStr>>,
+    index: FxHashMap<std::rc::Rc<CStr>, u32>,
+}
+
+impl CStrSet {
+    pub const fn new() -> Self {
+        Self {
+            keys: Vec::new(),
+            index: fx_hashmap(),
+        }
+    }
+
+    /// The index of `key`, after adding it as the last key if it is new.
+    pub fn put(&mut self, key: &CStr) -> u32 {
+        if let Some(&idx) = self.index.get(key) {
+            return idx;
+        }
+        let idx = self.keys.len() as u32;
+        let key: std::rc::Rc<CStr> = key.into();
+        self.keys.push(std::rc::Rc::clone(&key));
+        self.index.insert(key, idx);
+        idx
+    }
+
+    pub fn get(&self, idx: usize) -> Option<&CStr> {
+        self.keys.get(idx).map(|key| &**key)
+    }
+
+    pub fn clear(&mut self) {
+        self.keys.clear();
+        self.index.clear();
+    }
+}
+
+impl Default for CStrSet {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl std::ops::Index<usize> for CStrSet {
+    type Output = CStr;
+
+    fn index(&self, idx: usize) -> &CStr {
+        &self.keys[idx]
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -662,5 +713,24 @@ mod tests {
             assert_eq!(map.get(&(i * 17)), Some(&(i as usize)));
             assert!(set.contains(format!("key_{i}_long_suffix").as_bytes()));
         }
+    }
+
+    #[test]
+    fn cstr_set_numbers_keys_in_insertion_order() {
+        let keys: Vec<CString> = (0..1000)
+            .map(|i| CString::new(format!("file:///src/file{i:06}.c")).unwrap())
+            .collect();
+        let mut set = CStrSet::new();
+        for (i, key) in keys.iter().enumerate() {
+            assert_eq!(set.put(key), i as u32);
+        }
+        for (i, key) in keys.iter().enumerate().rev() {
+            assert_eq!(set.put(key), i as u32);
+            assert_eq!(&set[i], key.as_c_str());
+        }
+        assert_eq!(set.get(keys.len()), None);
+        set.clear();
+        assert_eq!(set.get(0), None);
+        assert_eq!(set.put(&keys[999]), 0);
     }
 }
