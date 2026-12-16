@@ -1586,9 +1586,10 @@ mod tests {
         expect(b"osc [2;\nosc Bye]");
         push(b"\x1b]1\r3;x\x07", vt);
         expect(b"osc [13;x]");
-        // BEL ends only an OSC string, as in xterm and libghostty-vt (#621).
+        // BEL ends only an OSC string, as in xterm and libghostty-vt (#621). In a DCS string's
+        // data, it is text (#620).
         push(b"\x1bPHello\x07World\x1b\\", vt);
-        expect(b"dcs [Hello\ndcs World]");
+        expect(b"dcs [Hello\x07World]");
         push(b"\x1bPHello\x1b\\", vt);
         expect(b"dcs [Hello]");
         push(b"\x90Hello\x9c", vt);
@@ -1608,9 +1609,27 @@ mod tests {
         push(b"\x1bP12\x18AB", vt);
         expect(b"text 41,42");
         push(b"\x1bPBy\ne\x1b\\", vt);
-        expect(b"dcs [By\ndcs e]");
+        expect(b"dcs [By\ne]");
         push(b"\x1bP$\rqm\x1b\\", vt);
         expect(b"dcs [$qm]");
+        // DEL is text in an OSC string, and NUL and C0 controls are text in a DCS string's
+        // data; NUL in an OSC string and DEL in a DCS string aren't, as in DEC's parser and
+        // libghostty-vt (#620).
+        push(b"\x1b]2;ab\x7fcd\x07", vt);
+        expect(b"osc [2;ab\x7fcd]");
+        push(b"\x1b]\x7f2;title\x07", vt);
+        expect(b"osc [\x7f2;title]");
+        push(b"\x1b]2\x7f;title\x07", vt);
+        expect(b"osc [\x7f;title]");
+        push(b"\x1b]2;ab", vt);
+        push(b"\x7fcd\x07", vt);
+        expect(b"osc [2;ab\nosc \x7fcd]");
+        push(b"\x1b]2;ab\x00cd\x07", vt);
+        expect(b"osc [2;ab\nosc cd]");
+        push(b"\x1bP$qm\x00\x01\t\x1b\\", vt);
+        expect(b"dcs [$qm\x00\x01\t]");
+        push(b"\x1bP$qab\x7fcd\x1b\\", vt);
+        expect(b"dcs [$qab\ndcs cd]");
         push(b"\x1b_ab\rcd\x1b\\", vt);
         expect(b"apc [ab\napc cd]");
         push(b"\x1b^ab\x08cd\x1b\\", vt);
@@ -1644,6 +1663,8 @@ mod tests {
         expect(b"dcs [zm\ncontrol 0a\ndcs ]");
         push(b"\x1b_ab\x1b\x7f\x1b\\", vt);
         expect(b"apc [ab\napc ]");
+        push(b"\x1b]2;ab\x1b\x7f\x1b\\", vt);
+        expect(b"osc [2;ab\nosc ]");
         push(b"\x1bXab\x1b\r\x1b\\", vt);
         expect(b"sos [ab\ncontrol 0d\nsos ]");
         push(b"\x1b]2;cd\x1b", vt);

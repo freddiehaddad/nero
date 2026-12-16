@@ -1067,6 +1067,40 @@ describe(':terminal buffer', function()
       end)
     end)
 
+    it('passes DEL to OSC handlers and controls to DCS handlers #620', function()
+      command('autocmd! nvim.terminal TermRequest')
+      local term = exec_lua(function()
+        _G.input = {}
+        return vim.api.nvim_open_term(0, {
+          on_input = function(_, _, _, data)
+            table.insert(_G.input, data)
+          end,
+        })
+      end)
+      -- DEL is part of a title, and a command number with DEL in it runs no command.
+      api.nvim_chan_send(term, '\027]2;ab\127cd\007\027]\1272;title\007\027]2\127;title\007')
+      -- C0 controls in the data of a DECRQSS request make it invalid. DEL is still dropped, and
+      -- so are controls in the part before the data.
+      local requests = {
+        { '\027P$q\rm\027\\', '\027P0$r\027\\' },
+        { '\027P$q\000m\027\\', '\027P0$r\027\\' },
+        { '\027P$q\001m\027\\', '\027P0$r\027\\' },
+        { '\027P$q\tm\027\\', '\027P0$r\027\\' },
+        { '\027P$qm\r\027\\', '\027P0$r\027\\' },
+        { '\027P$q\127m\027\\', '\027P1$r0m\027\\' },
+        { '\027P$\rqm\027\\', '\027P1$r0m\027\\' },
+      }
+      local expected = {} --- @type string[]
+      for _, request in ipairs(requests) do
+        api.nvim_chan_send(term, request[1])
+        table.insert(expected, request[2])
+      end
+      retry(nil, nil, function()
+        eq(table.concat(expected), table.concat(exec_lua('return _G.input')))
+        eq('ab\127cd', api.nvim_buf_get_var(0, 'term_title'))
+      end)
+    end)
+
     it('reports DECRQSS, which the terminal also answers #604', function()
       command('autocmd! nvim.terminal TermRequest')
       local term = exec_lua(function()

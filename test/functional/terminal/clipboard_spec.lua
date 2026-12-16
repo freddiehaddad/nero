@@ -193,6 +193,15 @@ describe(':terminal', function()
     eq(expected, exec_lua('return _G.copies'))
   end)
 
+  it('treats DEL in the data as a byte outside the base64 alphabet #620', function()
+    local term = open_recording_term()
+    api.nvim_chan_send(term, '\027]52;c;aGVs\127bG8=\007')
+    api.nvim_chan_send(term, '\027]52;c;aA==\007')
+    retry(nil, 1000, function()
+      eq({ 'h' }, exec_lua('return _G.copies'))
+    end)
+  end)
+
   -- xterm sets every selection a write names; upstream ignores a write that names more than one.
   it('sets the register of each selection that a write names #631', function()
     exec_lua(function()

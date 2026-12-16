@@ -765,6 +765,17 @@ describe(':terminal', function()
     ]])
   end)
 
+  it('keeps DEL in a URL, as upstream does #620', function()
+    local screen = Screen.new(50, 3)
+    screen:add_extra_attr_ids({ [100] = { url = 'http://ex\127ample.com/' } })
+    local chan = api.nvim_open_term(0, {})
+    api.nvim_chan_send(chan, '\027]8;;http://ex\127ample.com/\027\\L\027]8;;\027\\ink')
+    screen:expect([[
+      {100:^L}ink                                              |
+                                                        |*2
+    ]])
+  end)
+
   it('zoomout with large horizontal output #30374', function()
     skip(is_os('win'))
 

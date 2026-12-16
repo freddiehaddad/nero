@@ -141,6 +141,19 @@ fn is_string_state(state: i32) -> bool {
     state >= OSC_COMMAND
 }
 
+/// Whether control `c` is part of the string being parsed: DEL is part of an OSC string, and NUL
+/// and the C0 controls other than CAN, SUB and ESC are part of a DCS string's data, as in DEC's
+/// parser and libghostty-vt (#620). After ESC, they aren't (#623).
+#[inline]
+fn is_string_control(vt: &VTerm, c: u8) -> bool {
+    vt.parser.in_esc == 0
+        && match vt.parser.state {
+            OSC_COMMAND | OSC => c == 0x7f,
+            DCS_VTERM => c < 0x20 && !matches!(c, 0x18 | 0x1a | 0x1b),
+            _ => false,
+        }
+}
+
 fn do_control(vt: &mut VTerm, control: u8) {
     if let Some(callbacks) = vt.parser.callbacks
         && let Some(cb) = callbacks.control
@@ -274,7 +287,7 @@ pub fn vterm_input_write(vt: &mut VTerm, bytes: &[u8]) -> usize {
         let mut c = bytes[pos];
         let mut c1_allowed = (vt.mode() & 0x01) == 0;
 
-        if c == 0x00 || c == 0x7f {
+        if (c == 0x00 || c == 0x7f) && !is_string_control(vt, c) {
             // NUL, DEL: not part of a string's text, but `TermRequest` reports them (#606). After
             // ESC, they aren't part of the string, which ends before the ESC (#623).
             let in_esc = vt.parser.in_esc != 0;
@@ -328,11 +341,11 @@ pub fn vterm_input_write(vt: &mut VTerm, bytes: &[u8]) -> usize {
         } else if c == 0x07 && matches!(vt.parser.state, OSC_COMMAND | OSC) {
             // BEL ends an OSC string, but no other string, as in xterm and libghostty-vt
             // (#621). In DCS, APC, PM and SOS it is a C0 control like the others.
-        } else if c < 0x20 {
+        } else if c < 0x20 && !is_string_control(vt, c) {
             // Other C0. Inside a string, or the command of an OSC or DCS string, a control isn't
             // executed, as in xterm, DEC's terminals and libghostty-vt (#606). It isn't part of
-            // the text except in SOS, but `TermRequest` reports it. After ESC, it is executed
-            // as in an escape sequence, in SOS too (#623).
+            // the text except in SOS and a DCS string's data (#620), but `TermRequest` reports
+            // it. After ESC, it is executed as in an escape sequence, in SOS too (#623).
             let in_esc = vt.parser.in_esc != 0;
             match vt.parser.state {
                 SOS if !in_esc => {}
@@ -500,8 +513,8 @@ pub fn vterm_input_write(vt: &mut VTerm, bytes: &[u8]) -> usize {
 
             match vt.parser.state {
                 OSC | DCS_VTERM | APC | PM | SOS => {
-                    // BEL gets here only in OSC (#621).
-                    if c == 0x07 || (c1_allowed && c == 0x9c) {
+                    // BEL ends only an OSC string (#621); in a DCS string's data it is text (#620).
+                    if (c == 0x07 && vt.parser.state == OSC) || (c1_allowed && c == 0x9c) {
                         let start = string_start.unwrap_or(pos);
                         string_fragment(
                             vt,
