@@ -5152,6 +5152,117 @@ mod tests {
         vterm_free(vt);
     }
 
+    /// OSC 4 and OSC 104 set, query and reset the 256-color palette, as libghostty-vt does. A
+    /// cell's palette color is looked up when the cell is read (#561).
+    #[test]
+    fn spec_64screen_pen_palette() {
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let screen = wantscreen(vt, ScreenOpts::default());
+        reset(None, Some(screen));
+        let fg = |col: i32, expected: &[u8]| {
+            let mut cell = format!("{{{:x}}} width=1 attrs={{}} fg=", 0x41 + col).into_bytes();
+            cell.extend_from_slice(expected);
+            cell.extend_from_slice(b" bg=rgb(0,0,0)");
+            screen_cell(0, col, &cell, screen);
+        };
+        let set_default = |index: i32, [r, g, b]: [u8; 3]| {
+            TEST_VT.with_borrow_mut(|vt| {
+                let state = vt.as_mut().unwrap().state_mut();
+                let color = VTermColor {
+                    bytes: [0, r, g, b],
+                };
+                crate::vterm::pen::vterm_state_set_palette_color(state, index, &color);
+            });
+        };
+
+        push(b"\x1b[31mA\x1b[38;5;196mB\x1b[38;5;244mC\x1b[m", vt);
+        fg(0, b"rgb(224,0,0)");
+        fg(1, b"rgb(255,0,0)");
+        fg(2, b"rgb(133,133,133)");
+        push(b"\x1b]4;1;rgb:12/34/56;196;#010203;244;yellow\x1b\\", vt);
+        expect_nothing();
+        fg(0, b"rgb(18,52,86)");
+        fg(1, b"rgb(1,2,3)");
+        fg(2, b"rgb(255,255,0)");
+
+        // The replies to the queries of a string go out together, ended as the string was.
+        push(b"\x1b]4;1;?;2;?\x07", vt);
+        expect_output(b"\x1b]4;1;rgb:1212/3434/5656\x07\x1b]4;2;rgb:0000/e0e0/0000\x07");
+        push(b"\x1b]4;2;red;2;?\x1b\\", vt);
+        expect_output(b"\x1b]4;2;rgb:ffff/0000/0000\x1b\\");
+        // Special colors (256 to 260) do nothing, and the list goes on after them.
+        push(b"\x1b]4;256;red;3;blue;256;?;3;?\x07", vt);
+        expect_output(b"\x1b]4;3;rgb:0000/0000/ffff\x07");
+        // The list stops at an invalid color.
+        push(b"\x1b]4;3;red;3;bogus;3;green\x07\x1b]4;3;?\x07", vt);
+        expect_output(b"\x1b]4;3;rgb:ffff/0000/0000\x07");
+
+        // OSC 104 restores a color, or every color without a valid index.
+        push(b"\x1b]104;1\x07", vt);
+        fg(0, b"rgb(224,0,0)");
+        fg(1, b"rgb(1,2,3)");
+        push(b"\x1b]104\x07", vt);
+        fg(1, b"rgb(255,0,0)");
+        fg(2, b"rgb(133,133,133)");
+        push(b"\x1b]4;2;?;3;?\x07", vt);
+        expect_output(b"\x1b]4;2;rgb:0000/e0e0/0000\x07\x1b]4;3;rgb:e0e0/e0e0/0000\x07");
+
+        // A string can arrive in pieces.
+        push(b"\x1b]4;1;rgb:ab/", vt);
+        push(b"cd/ef\x1b\\", vt);
+        fg(0, b"rgb(171,205,239)");
+        // A string longer than libghostty-vt's 2048-byte capture is ignored.
+        let long_osc = |len: usize, spec: &[u8]| {
+            let mut osc = b"\x1b]4;1;".to_vec();
+            osc.resize(osc.len() + len - b"1;".len() - spec.len(), b' ');
+            osc.extend_from_slice(spec);
+            osc.extend_from_slice(b"\x1b\\");
+            osc
+        };
+        push(&long_osc(2048, b"red"), vt);
+        fg(0, b"rgb(255,0,0)");
+        push(&long_osc(2049, b"blue"), vt);
+        fg(0, b"rgb(255,0,0)");
+        let osc = long_osc(2049, b"blue");
+        push(&osc[..1000], vt);
+        push(&osc[1000..], vt);
+        fg(0, b"rgb(255,0,0)");
+        let osc = long_osc(2048, b"blue");
+        push(&osc[..1000], vt);
+        push(&osc[1000..], vt);
+        fg(0, b"rgb(0,0,255)");
+        // A string that CAN or ESC cancels changes nothing, and the next string doesn't keep its
+        // text.
+        push(b"\x1b]4;1;re\x1b[m", vt);
+        push(b"\x1b]4;1;bl", vt);
+        push(b"\x18", vt);
+        push(b"\x1b]4;1;?\x07", vt);
+        expect_output(b"\x1b]4;1;rgb:0000/0000/ffff\x07");
+        push(b"\x1b]4;1;r", vt);
+        push(b"ed\x07", vt);
+        fg(0, b"rgb(255,0,0)");
+
+        // DECSTR and RIS undo OSC 4.
+        push(b"\x1b]4;1;red\x07\x1b[!p", vt);
+        fg(0, b"rgb(224,0,0)");
+
+        // `g:terminal_color_N` sets the default, which OSC 104, DECSTR and RIS restore. It
+        // doesn't replace a color that OSC 4 set.
+        set_default(1, [1, 2, 3]);
+        fg(0, b"rgb(1,2,3)");
+        push(b"\x1b]4;2;red\x07", vt);
+        set_default(2, [4, 5, 6]);
+        push(b"\x1b]4;2;?\x07", vt);
+        expect_output(b"\x1b]4;2;rgb:ffff/0000/0000\x07");
+        push(b"\x1b]104;2\x07\x1b]4;2;?\x07", vt);
+        expect_output(b"\x1b]4;2;rgb:0404/0505/0606\x07");
+        push(b"\x1b]4;1;red\x07\x1bc\x1b]4;1;?\x07", vt);
+        expect_output(b"\x1b]4;1;rgb:0101/0202/0303\x07");
+        vterm_free(vt);
+    }
+
     #[test]
     fn spec_65screen_protect() {
         let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());

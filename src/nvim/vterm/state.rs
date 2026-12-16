@@ -6,6 +6,9 @@ use crate::grid::{Schar, schar_from_ascii, schar_from_bytes};
 use crate::mbyte::{utf_char2slice, utf_cluster_cells, utf_iscomposing};
 use crate::regexp::GRAPHEME_STATE_INIT;
 use crate::terminal::TermId;
+use crate::vterm::color::{
+    MAX_PALETTE_STRING_LEN, PaletteRequest, parse_osc4, parse_osc104, query_reply,
+};
 use crate::vterm::encoding::{VTermEncodingType, vterm_lookup_encoding};
 use crate::vterm::key_encode;
 use crate::vterm::keyboard::{
@@ -15,7 +18,8 @@ use crate::vterm::keyboard::{
 use crate::vterm::mouse::{CSI_ARGS_MAX, VTerm, VTermPos};
 use crate::vterm::mouse_encode::{Format as MouseFormat, Tracking as MouseTracking};
 use crate::vterm::parser::{
-    VTermParserCallbacks, VTermStringFragment, VTermTerminator, vterm_parser_set_callbacks,
+    VTERM_TERMINATOR_BEL, VTermParserCallbacks, VTermStringFragment, VTermTerminator,
+    vterm_parser_set_callbacks,
 };
 use crate::vterm::pen::{
     CSI_ARG_FLAG_MORE_U32, CSI_ARG_MASK_U32, VTERM_ATTR_URI, VTERM_VALUETYPE_INT, VTermProp,
@@ -26,7 +30,8 @@ use crate::vterm::screen::{
     VTERM_PROP_ALTSCREEN, VTERM_PROP_REVERSE, VTermGlyphInfo, VTermLineInfo, VTermStateFields,
 };
 use crate::vterm::vterm::{
-    vterm_push_output_ctrl_bytes, vterm_push_output_str_bytes, vterm_scroll_rect,
+    vterm_push_output_bytes_slice, vterm_push_output_ctrl_bytes, vterm_push_output_str_bytes,
+    vterm_scroll_rect,
 };
 
 pub type VTermSelectionMask = i32;
@@ -413,7 +418,8 @@ fn vterm_state_new(vt: &mut VTerm) -> Box<VTermStateFull> {
         pen: Default::default(),
         default_fg: Default::default(),
         default_bg: Default::default(),
-        colors: Default::default(),
+        palette: Default::default(),
+        palette_string: Vec::new(),
         bold_is_highbright: 0,
         protected_cell: 0,
         default_cursor_shape: VTERM_PROP_CURSORSHAPE_BLOCK,
@@ -2434,6 +2440,57 @@ fn osc_selection(state: &mut VTermStateFull, frag: VTermStringFragment) {
     }
 }
 
+/// Applies OSC 4 (set or query palette colors) or OSC 104 (reset them) once the whole string has
+/// arrived, as libghostty-vt does (#561). A string longer than `MAX_PALETTE_STRING_LEN` is
+/// ignored. The replies to the queries go out together, in order, ended as the string was.
+fn osc_palette(state: &mut VTermStateFull, command: i32, frag: VTermStringFragment) {
+    let whole = frag.initial() && frag.final_();
+    if !whole {
+        if frag.initial() {
+            state.palette_string.clear();
+        }
+        let room = (MAX_PALETTE_STRING_LEN + 1).saturating_sub(state.palette_string.len());
+        let bytes = frag.as_bytes();
+        state
+            .palette_string
+            .extend_from_slice(&bytes[..bytes.len().min(room)]);
+        if !frag.final_() {
+            return;
+        }
+    }
+    let text = if whole {
+        frag.as_bytes()
+    } else {
+        &state.palette_string[..]
+    };
+    let requests = if text.len() > MAX_PALETTE_STRING_LEN {
+        Vec::new()
+    } else if command == 4 {
+        parse_osc4(text)
+    } else {
+        parse_osc104(text)
+    };
+    if !whole {
+        state.palette_string = Vec::new();
+    }
+
+    let bel = frag.terminator == VTERM_TERMINATOR_BEL;
+    let mut replies = Vec::new();
+    for request in requests {
+        match request {
+            PaletteRequest::Set(index, rgb) => state.palette.set(index, rgb),
+            PaletteRequest::Query(index) => {
+                replies.extend(query_reply(index, state.palette.get(index), bel));
+            }
+            PaletteRequest::Reset(index) => state.palette.reset(index),
+            PaletteRequest::ResetAll => state.palette.reset_all(),
+        }
+    }
+    if !replies.is_empty() {
+        vterm_push_output_bytes_slice(state.vt(), &replies);
+    }
+}
+
 fn on_osc(command: i32, frag: VTermStringFragment, state: Option<&mut VTermStateFull>) -> i32 {
     let state = state.unwrap();
     match command {
@@ -2450,6 +2507,7 @@ fn on_osc(command: i32, frag: VTermStringFragment, state: Option<&mut VTermState
         52 if state.selection.callbacks.is_some() => {
             osc_selection(state, frag);
         }
+        4 | 104 => osc_palette(state, command, frag),
         _ => {}
     }
 
@@ -2798,6 +2856,9 @@ pub fn vterm_state_reset(state: &mut VTermStateFull, hard: i32) {
     }
 
     vterm_state_resetpen(state);
+
+    // Both resets undo OSC 4, as in xterm and libghostty-vt (#561).
+    state.palette.reset_all();
 
     reset_charsets(state);
 

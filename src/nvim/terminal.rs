@@ -1855,19 +1855,27 @@ pub fn terminal_get_line_attributes(term_id: TermId, linenr: i32, term_attrs: &m
             let fg_default = !color_valid || blank || (fg_type & VTERM_COLOR_DEFAULT_FG) != 0;
             let bg_default = !color_valid || (bg_type & VTERM_COLOR_DEFAULT_BG) != 0;
 
-            let vt_fg = if fg_default {
-                -1
-            } else {
-                with_vterm(term_id, |vt| get_rgb(vt.state_ref(), cell.fg))
-            };
-            let vt_bg = if bg_default {
-                -1
-            } else {
-                with_vterm(term_id, |vt| get_rgb(vt.state_ref(), cell.bg))
-            };
-
             let fg_indexed = !blank && (fg_type & VTERM_COLOR_INDEXED) != 0;
             let bg_indexed = (bg_type & VTERM_COLOR_INDEXED) != 0;
+
+            let (vt_fg, fg_changed) = if fg_default {
+                (-1, false)
+            } else {
+                with_vterm(term_id, |vt| {
+                    let state = vt.state_ref();
+                    let changed = fg_indexed && state.palette.differs_from_default(cell.fg.idx());
+                    (get_rgb(state, cell.fg), changed)
+                })
+            };
+            let (vt_bg, bg_changed) = if bg_default {
+                (-1, false)
+            } else {
+                with_vterm(term_id, |vt| {
+                    let state = vt.state_ref();
+                    let changed = bg_indexed && state.palette.differs_from_default(cell.bg.idx());
+                    (get_rgb(state, cell.bg), changed)
+                })
+            };
 
             let vt_fg_idx: i16 = if !fg_default && fg_indexed {
                 i16::from(cell.fg.bytes[1]) + 1
@@ -1880,10 +1888,12 @@ pub fn terminal_get_line_attributes(term_id: TermId, linenr: i32, term_attrs: &m
                 0
             };
 
-            let fg_set =
-                vt_fg_idx != 0 && vt_fg_idx <= 16 && term.color_set[(vt_fg_idx - 1) as usize];
-            let bg_set =
-                vt_bg_idx != 0 && vt_bg_idx <= 16 && term.color_set[(vt_bg_idx - 1) as usize];
+            // The UI may draw a palette color from its own palette, unless the user
+            // (g:terminal_color_N) or the program (OSC 4) changed it.
+            let fg_set = vt_fg_idx != 0
+                && ((vt_fg_idx <= 16 && term.color_set[(vt_fg_idx - 1) as usize]) || fg_changed);
+            let bg_set = vt_bg_idx != 0
+                && ((vt_bg_idx <= 16 && term.color_set[(vt_bg_idx - 1) as usize]) || bg_changed);
 
             let underline = get_underline_hl_flag(cell.attrs);
             // The underline color (SGR 58) belongs to the underline, so it's drawn only while the

@@ -242,6 +242,91 @@ const RAMP24: [u8; 24] = [
     0xB1, 0xBC, 0xC7, 0xD2, 0xDD, 0xE8, 0xF3, 0xFF,
 ];
 
+/// The 256-color palette (#561), as libghostty-vt's `DynamicPalette`: `current` is what cells are
+/// drawn with, and `default` what OSC 104, DECSTR and RIS restore. `g:terminal_color_N` changes
+/// the default; OSC 4 changes only the current palette.
+pub struct VTermPalette {
+    current: [[u8; 3]; 256],
+    default: [[u8; 3]; 256],
+    /// The entries that OSC 4 changed, which a new default doesn't replace.
+    changed: [u64; 4],
+}
+
+impl Default for VTermPalette {
+    /// The emulator's palette: the 16 ANSI colors, a 6×6×6 color cube and 24 grays.
+    fn default() -> Self {
+        let mut default = [[0; 3]; 256];
+        for (i, entry) in default.iter_mut().enumerate() {
+            *entry = match i {
+                0..16 => {
+                    let c = ANSI_COLORS[i];
+                    [c.red, c.green, c.blue]
+                }
+                16..232 => {
+                    let i = i - 16;
+                    [RAMP6[i / 36], RAMP6[(i / 6) % 6], RAMP6[i % 6]]
+                }
+                _ => [RAMP24[i - 232]; 3],
+            };
+        }
+        Self {
+            current: default,
+            default,
+            changed: [0; 4],
+        }
+    }
+}
+
+impl VTermPalette {
+    /// The color that entry `index` draws with.
+    #[inline]
+    pub fn get(&self, index: u8) -> [u8; 3] {
+        self.current[usize::from(index)]
+    }
+
+    /// Whether entry `index` differs from its default.
+    #[inline]
+    pub fn differs_from_default(&self, index: u8) -> bool {
+        self.current[usize::from(index)] != self.default[usize::from(index)]
+    }
+
+    fn mark(&mut self, index: u8, changed: bool) {
+        let (word, bit) = (usize::from(index / 64), index % 64);
+        if changed {
+            self.changed[word] |= 1 << bit;
+        } else {
+            self.changed[word] &= !(1 << bit);
+        }
+    }
+
+    /// Sets entry `index` (OSC 4).
+    pub fn set(&mut self, index: u8, rgb: [u8; 3]) {
+        self.mark(index, true);
+        self.current[usize::from(index)] = rgb;
+    }
+
+    /// Restores the default of entry `index` (OSC 104).
+    pub fn reset(&mut self, index: u8) {
+        self.mark(index, false);
+        self.current[usize::from(index)] = self.default[usize::from(index)];
+    }
+
+    /// Restores every default (OSC 104 without an index, DECSTR, RIS).
+    pub fn reset_all(&mut self) {
+        self.changed = [0; 4];
+        self.current = self.default;
+    }
+
+    /// Sets the default of entry `index`, which is also its color unless OSC 4 changed it.
+    pub fn set_default(&mut self, index: u8, rgb: [u8; 3]) {
+        let (word, bit) = (usize::from(index / 64), index % 64);
+        self.default[usize::from(index)] = rgb;
+        if self.changed[word] & (1 << bit) == 0 {
+            self.current[usize::from(index)] = rgb;
+        }
+    }
+}
+
 impl VTermColor {
     #[inline]
     pub const fn type_byte(&self) -> u8 {
@@ -421,39 +506,6 @@ impl VTermPen {
 use crate::vterm::state::{CSI_ARG_MISSING, csi_arg, csi_arg_has_more, csi_arg_is_missing};
 use crate::vterm::vterm::vterm_get_attr_type;
 
-fn lookup_default_colour_ansi(idx: isize, col: &mut VTermColor) {
-    if (0..16).contains(&idx) {
-        let c = ANSI_COLORS[idx as usize];
-        col.set_rgb(c.red, c.green, c.blue);
-    }
-}
-
-fn lookup_colour_ansi(state: &VTermStateFull, index: isize, col: &mut VTermColor) -> bool {
-    if (0..16).contains(&index) {
-        *col = state.colors[index as usize];
-        return true;
-    }
-    false
-}
-
-fn lookup_colour_palette(state: &VTermStateFull, mut index: isize, col: &mut VTermColor) -> bool {
-    if (0..16).contains(&index) {
-        lookup_colour_ansi(state, index, col)
-    } else if (16..232).contains(&index) {
-        index -= 16;
-        let idx = index as usize;
-        col.set_rgb(RAMP6[(idx / 36) % 6], RAMP6[(idx / 6) % 6], RAMP6[idx % 6]);
-        true
-    } else if (232..256).contains(&index) {
-        index -= 232;
-        let v = RAMP24[index as usize];
-        col.set_rgb(v, v, v);
-        true
-    } else {
-        false
-    }
-}
-
 fn lookup_colour(
     _state: &VTermStateFull,
     palette: i32,
@@ -552,10 +604,6 @@ pub fn vterm_state_newpen(state: &mut VTermStateFull) {
     let dfg = state.default_fg;
     let dbg = state.default_bg;
     vterm_state_set_default_colors(state, Some(&dfg), Some(&dbg));
-
-    for (col, color) in state.colors.iter_mut().enumerate() {
-        lookup_default_colour_ansi(col as isize, color);
-    }
 }
 
 pub fn vterm_state_resetpen(state: &mut VTermStateFull) {
@@ -637,15 +685,20 @@ pub fn vterm_state_set_default_colors(
     }
 }
 
+/// Sets the default of ANSI color `index` (`g:terminal_color_N`), which OSC 104, DECSTR and RIS
+/// restore.
 pub fn vterm_state_set_palette_color(state: &mut VTermStateFull, index: i32, col: &VTermColor) {
     if (0..16).contains(&index) {
-        state.colors[index as usize] = *col;
+        state
+            .palette
+            .set_default(index as u8, [col.bytes[1], col.bytes[2], col.bytes[3]]);
     }
 }
 
 pub fn vterm_state_convert_color_to_rgb(state: &VTermStateFull, col: &mut VTermColor) {
     if col.is_indexed() {
-        lookup_colour_palette(state, col.idx() as isize, col);
+        let [r, g, b] = state.palette.get(col.idx());
+        col.set_rgb(r, g, b);
     }
     let t = col.type_byte() & VTERM_COLOR_TYPE_MASK;
     col.set_type_byte(t);

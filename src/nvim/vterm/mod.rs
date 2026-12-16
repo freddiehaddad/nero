@@ -1,5 +1,6 @@
 #![deny(unsafe_code)]
 
+pub mod color;
 pub mod encoding;
 pub mod key_encode;
 pub mod keyboard;
@@ -12,3 +13,4 @@ pub mod state;
 pub mod vterm;
 #[cfg(test)]
 pub mod vterm_test;
+mod x11_colors;

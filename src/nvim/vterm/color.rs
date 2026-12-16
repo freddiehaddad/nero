@@ -1,0 +1,365 @@
+//! OSC 4 and OSC 104, which set, query and reset palette colors, parsed as libghostty-vt 1.1.0
+//! parses them (`osc/parsers/color.zig`, and `RGB.parse` in `color.zig`) (#561).
+#![forbid(unsafe_code)]
+
+use std::cmp::Ordering;
+
+use super::x11_colors::X11_COLORS;
+
+/// The longest OSC 4 or OSC 104 string that is applied, without its command number. A longer one
+/// is ignored, as libghostty-vt's parser ignores one that overflows its fixed capture (`MAX_BUF`).
+pub(crate) const MAX_PALETTE_STRING_LEN: usize = 2048;
+
+/// A request in an OSC 4 or OSC 104 string.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PaletteRequest {
+    /// OSC 4 `index;spec`.
+    Set(u8, [u8; 3]),
+    /// OSC 4 `index;?`, answered with the color.
+    Query(u8),
+    /// An OSC 104 index.
+    Reset(u8),
+    /// OSC 104 without a valid index.
+    ResetAll,
+}
+
+/// What an OSC 4 or OSC 104 index names.
+enum Target {
+    Palette(u8),
+    /// 256 to 260, xterm's special colors (bold, underline, blink, reverse, italic), which have
+    /// no effect.
+    Special,
+}
+
+/// Reads an index: decimal digits only, as libghostty-vt's `parseInt(u9, ..)`. `None` for any
+/// other text and for an index above 260.
+fn parse_target(field: &[u8]) -> Option<Target> {
+    if field.is_empty() {
+        return None;
+    }
+    let mut index: u16 = 0;
+    for &b in field {
+        if !b.is_ascii_digit() {
+            return None;
+        }
+        index = index * 10 + u16::from(b - b'0');
+        if index > 511 {
+            return None;
+        }
+    }
+    match index {
+        0..=255 => Some(Target::Palette(index as u8)),
+        256..=260 => Some(Target::Special),
+        _ => None,
+    }
+}
+
+/// The fields of a color string: separated by `;`, with empty ones left out.
+fn fields(body: &[u8]) -> impl Iterator<Item = &[u8]> {
+    body.split(|&b| b == b';').filter(|field| !field.is_empty())
+}
+
+/// Parses the text of OSC 4 after `4;`: `index;spec` pairs, where a spec of `?` queries the color.
+/// As in xterm and libghostty-vt, the list stops at the first pair whose index or spec is invalid.
+pub(crate) fn parse_osc4(body: &[u8]) -> Vec<PaletteRequest> {
+    let mut requests = Vec::new();
+    let mut fields = fields(body);
+    while let (Some(index), Some(spec)) = (fields.next(), fields.next()) {
+        let Some(target) = parse_target(index) else {
+            break;
+        };
+        if spec == b"?" {
+            if let Target::Palette(i) = target {
+                requests.push(PaletteRequest::Query(i));
+            }
+            continue;
+        }
+        let Some(rgb) = parse_color_spec(spec) else {
+            break;
+        };
+        if let Target::Palette(i) = target {
+            requests.push(PaletteRequest::Set(i, rgb));
+        }
+    }
+    requests
+}
+
+/// Parses the text of OSC 104 after `104;`: indexes to reset. As in libghostty-vt and kitty, an
+/// invalid index is skipped; without a valid one, every color is reset.
+pub(crate) fn parse_osc104(body: &[u8]) -> Vec<PaletteRequest> {
+    let mut requests = Vec::new();
+    let mut any = false;
+    for field in fields(body) {
+        match parse_target(field) {
+            Some(Target::Palette(i)) => {
+                requests.push(PaletteRequest::Reset(i));
+                any = true;
+            }
+            Some(Target::Special) => any = true,
+            None => {}
+        }
+    }
+    if !any {
+        requests.push(PaletteRequest::ResetAll);
+    }
+    requests
+}
+
+/// The reply to an OSC 4 query, in xterm's form, ended as the query was.
+pub(crate) fn query_reply(index: u8, [r, g, b]: [u8; 3], bel: bool) -> Vec<u8> {
+    let wide = |c: u8| u16::from(c) * 257;
+    let mut reply = format!(
+        "\x1b]4;{index};rgb:{:04x}/{:04x}/{:04x}",
+        wide(r),
+        wide(g),
+        wide(b)
+    )
+    .into_bytes();
+    reply.extend_from_slice(if bel { b"\x07" } else { b"\x1b\\" });
+    reply
+}
+
+/// Leaves out spaces and tabs at both ends.
+fn trim_blanks(spec: &[u8]) -> &[u8] {
+    let blank = |b: &u8| *b == b' ' || *b == b'\t';
+    let start = spec.iter().position(|b| !blank(b)).unwrap_or(spec.len());
+    let end = spec
+        .iter()
+        .rposition(|b| !blank(b))
+        .map_or(start, |end| end + 1);
+    &spec[start..end]
+}
+
+/// The color named `name` in X11's `rgb.txt`, in any case.
+fn x11_color(name: &[u8]) -> Option<[u8; 3]> {
+    X11_COLORS
+        .binary_search_by(|(entry, _)| -> Ordering {
+            entry.bytes().cmp(name.iter().map(u8::to_ascii_lowercase))
+        })
+        .ok()
+        .map(|i| X11_COLORS[i].1)
+}
+
+/// One to four hexadecimal digits, scaled to 8 bits (libghostty-vt's `RGB.fromHex`).
+fn from_hex(digits: &[u8]) -> Option<u8> {
+    if digits.is_empty() || digits.len() > 4 {
+        return None;
+    }
+    let mut value: u32 = 0;
+    for &b in digits {
+        value = value * 16 + char::from(b).to_digit(16)?;
+    }
+    let max = (1u32 << (4 * digits.len())) - 1;
+    Some((value * 255 / max) as u8)
+}
+
+/// A decimal fraction from 0 to 1, as libghostty-vt's `fraction.parse` reads it: an optional
+/// sign, then digits with an optional decimal point and at least one digit.
+fn parse_fraction(text: &[u8]) -> Option<f64> {
+    let (negative, text) = match text.split_first() {
+        Some((b'+', rest)) => (false, rest),
+        Some((b'-', rest)) => (true, rest),
+        _ => (false, text),
+    };
+    let (int, frac) = match text.iter().position(|&b| b == b'.') {
+        Some(point) => (&text[..point], &text[point + 1..]),
+        None => (text, &[][..]),
+    };
+    if int.len() + frac.len() == 0
+        || !int.iter().all(u8::is_ascii_digit)
+        || !frac.iter().all(u8::is_ascii_digit)
+    {
+        return None;
+    }
+    let int_part = int
+        .iter()
+        .fold(0.0, |acc, &d| acc * 10.0 + f64::from(d - b'0'));
+    // Up to 15 fractional digits, so that the division below rounds once.
+    let (mut numerator, mut scale) = (0u64, 1u64);
+    for &d in frac.iter().take(15) {
+        numerator = numerator * 10 + u64::from(d - b'0');
+        scale *= 10;
+    }
+    let magnitude = int_part + numerator as f64 / scale as f64;
+    let value = if negative { -magnitude } else { magnitude };
+    (0.0..=1.0).contains(&value).then_some(value)
+}
+
+/// An `rgbi:` intensity, truncated to 8 bits (libghostty-vt's `RGB.fromIntensity`).
+fn from_intensity(text: &[u8]) -> Option<u8> {
+    parse_fraction(text).map(|value| (value * 255.0) as u8)
+}
+
+/// Reads an OSC 4 color specification, as libghostty-vt's `RGB.parse` does: `rgb:r/g/b` with 1
+/// to 4 hexadecimal digits per component, `rgbi:r/g/b` with intensities from 0 to 1, `#rgb` and
+/// its 6-, 9- and 12-digit forms, the same digits without `#` in the 3- and 6-digit forms, or an
+/// X11 color name. Spaces and tabs around it are ignored.
+pub(crate) fn parse_color_spec(spec: &[u8]) -> Option<[u8; 3]> {
+    let spec = trim_blanks(spec);
+    if spec.is_empty() {
+        return None;
+    }
+
+    let channels = |digits: &[u8], width: usize| -> Option<[u8; 3]> {
+        Some([
+            from_hex(&digits[..width])?,
+            from_hex(&digits[width..2 * width])?,
+            from_hex(&digits[2 * width..])?,
+        ])
+    };
+
+    if let Some(digits) = spec.strip_prefix(b"#") {
+        return match digits.len() {
+            3 | 6 | 9 | 12 => channels(digits, digits.len() / 3),
+            _ => None,
+        };
+    }
+
+    if let Some(rgb) = x11_color(spec) {
+        return Some(rgb);
+    }
+
+    if let 3 | 6 = spec.len() {
+        return channels(spec, spec.len() / 3);
+    }
+
+    if spec.len() < b"rgb:a/a/a".len() {
+        return None;
+    }
+    let (components, intensity) = match spec.strip_prefix(b"rgbi:") {
+        Some(rest) => (rest, true),
+        None => (spec.strip_prefix(b"rgb:")?, false),
+    };
+    let component = |text: &[u8]| {
+        if intensity {
+            from_intensity(text)
+        } else {
+            from_hex(text)
+        }
+    };
+    let mut parts = components.splitn(3, |&b| b == b'/');
+    let (Some(r), Some(g), Some(b)) = (parts.next(), parts.next(), parts.next()) else {
+        return None;
+    };
+    Some([component(r)?, component(g)?, component(b)?])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn x11_colors_are_sorted_lowercase_names() {
+        assert!(X11_COLORS.windows(2).all(|w| w[0].0 < w[1].0));
+        assert!(
+            X11_COLORS
+                .iter()
+                .all(|(name, _)| !name.bytes().any(|b| b.is_ascii_uppercase()))
+        );
+        assert_eq!(x11_color(b"Ghost White"), Some([248, 248, 255]));
+        assert_eq!(x11_color(b"GHOSTWHITE"), Some([248, 248, 255]));
+        assert_eq!(x11_color(b"alice blue"), Some([240, 248, 255]));
+        assert_eq!(x11_color(b"YellowGreen"), Some([154, 205, 50]));
+        assert_eq!(x11_color(b"ghost  white"), None);
+        assert_eq!(x11_color(b"notacolor"), None);
+    }
+
+    #[test]
+    fn color_specs() {
+        let cases: &[(&[u8], Option<[u8; 3]>)] = &[
+            (b"rgb:12/34/56", Some([0x12, 0x34, 0x56])),
+            (b"rgb:1/2/3", Some([0x11, 0x22, 0x33])),
+            (b"rgb:123/456/789", Some([0x12, 0x45, 0x78])),
+            (b"rgb:ffff/0/8", Some([0xff, 0x00, 0x88])),
+            (b"rgb:8000/8000/8000", Some([0x7f, 0x7f, 0x7f])),
+            (b"rgb:12345/0/0", None),
+            (b"rgb:12/34", None),
+            (b"rgb:12/34/56/78", None),
+            (b"rgb://", None),
+            (b"rgb:12/34/5g", None),
+            (b"RGB:12/34/56", None),
+            (b"rgbi:0.5/0.25/1", Some([0x7f, 0x3f, 0xff])),
+            (b"rgbi:1./.5/-0", Some([0xff, 0x7f, 0x00])),
+            (b"rgbi:2/0/0", None),
+            (b"rgbi:5e-1/0/0", None),
+            (b"#fff", Some([0xff, 0xff, 0xff])),
+            (b"#123456", Some([0x12, 0x34, 0x56])),
+            (b"#800800800", Some([0x7f, 0x7f, 0x7f])),
+            (b"#ffff00000000", Some([0xff, 0x00, 0x00])),
+            (b"#12345", None),
+            (b"123456", Some([0x12, 0x34, 0x56])),
+            (b"abc", Some([0xaa, 0xbb, 0xcc])),
+            (b"red", Some([0xff, 0x00, 0x00])),
+            (b"Red", Some([0xff, 0x00, 0x00])),
+            (b" red\t", Some([0xff, 0x00, 0x00])),
+            (b"", None),
+            (b"  ", None),
+            (b"CIELab:50/0/0", None),
+        ];
+        for &(spec, rgb) in cases {
+            assert_eq!(parse_color_spec(spec), rgb, "{}", spec.escape_ascii());
+        }
+    }
+
+    #[test]
+    fn osc4_lists() {
+        use PaletteRequest::{Query, Set};
+        let cases: &[(&[u8], &[PaletteRequest])] = &[
+            (b"1;red", &[Set(1, [255, 0, 0])]),
+            (b"1;?", &[Query(1)]),
+            (
+                b"1;red;2;?;3;blue",
+                &[Set(1, [255, 0, 0]), Query(2), Set(3, [0, 0, 255])],
+            ),
+            (b"1;;red", &[Set(1, [255, 0, 0])]),
+            (b"01;red", &[Set(1, [255, 0, 0])]),
+            (b"1;bogus;2;blue", &[]),
+            (b"1;red;bogus;blue;2;blue", &[Set(1, [255, 0, 0])]),
+            (b"256;red;1;blue", &[Set(1, [0, 0, 255])]),
+            (b"260;?;1;?", &[Query(1)]),
+            (b"261;red;1;blue", &[]),
+            (b"300;red;1;blue", &[]),
+            (b"-1;red", &[]),
+            (b" 1;red", &[]),
+            (b"+1;red", &[]),
+            (b"1", &[]),
+            (b"", &[]),
+            (b"255;red", &[Set(255, [255, 0, 0])]),
+        ];
+        for &(body, requests) in cases {
+            assert_eq!(parse_osc4(body), requests, "{}", body.escape_ascii());
+        }
+    }
+
+    #[test]
+    fn osc104_lists() {
+        use PaletteRequest::{Reset, ResetAll};
+        let cases: &[(&[u8], &[PaletteRequest])] = &[
+            (b"", &[ResetAll]),
+            (b"1", &[Reset(1)]),
+            (b"1;2", &[Reset(1), Reset(2)]),
+            (b"a;1", &[Reset(1)]),
+            (b"1x;2", &[Reset(2)]),
+            (b" 1", &[ResetAll]),
+            (b";", &[ResetAll]),
+            (b"300", &[ResetAll]),
+            (b"256", &[]),
+            (b"256;3", &[Reset(3)]),
+        ];
+        for &(body, requests) in cases {
+            assert_eq!(parse_osc104(body), requests, "{}", body.escape_ascii());
+        }
+    }
+
+    #[test]
+    fn query_replies() {
+        assert_eq!(
+            query_reply(1, [0x12, 0x34, 0x56], false),
+            b"\x1b]4;1;rgb:1212/3434/5656\x1b\\"
+        );
+        assert_eq!(
+            query_reply(255, [0xff, 0, 0x0a], true),
+            b"\x1b]4;255;rgb:ffff/0000/0a0a\x07"
+        );
+    }
+}

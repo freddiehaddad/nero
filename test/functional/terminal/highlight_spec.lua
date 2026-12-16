@@ -9,9 +9,11 @@ local feed, clear = n.feed, n.clear
 local api = n.api
 local testprg, command = n.testprg, n.command
 local fn, eval = n.fn, n.eval
+local exec_lua = n.exec_lua
 local nvim_set = n.nvim_set
 local is_os, eq = t.is_os, t.eq
 local skip = t.skip
+local retry = t.retry
 
 describe(':terminal highlight', function()
   local screen
@@ -401,6 +403,7 @@ describe(':terminal highlight forwarding', function()
       [3] = { { foreground = tonumber('0xff8000') }, {} },
       [4] = { { undercurl = true, special = tonumber('0xf08f68') }, { undercurl = true } },
       [5] = { { undercurl = true }, { undercurl = true } },
+      [6] = { { foreground = tonumber('0x123456') }, { foreground = 3 } },
     })
     command(("enew | call jobstart(['%s'], {'term':v:true})"):format(testprg('tty-test')))
     feed('i')
@@ -438,6 +441,17 @@ describe(':terminal highlight forwarding', function()
     screen:expect([[
       tty ready                                         |
       {2:text}{3:color}text^                                     |
+                                                        |*4
+      {1:-- TERMINAL --}                                    |
+    ]])
+    -- A palette color changed by the program (OSC 4) isn't drawn from the UI palette.
+    tt.feed_termcode(']4;3;rgb:12/34/56\027\\')
+    tt.set_fg(3)
+    tt.feed_data('new')
+    tt.clear_attrs()
+    screen:expect([[
+      tty ready                                         |
+      {6:text}{3:color}text{6:new}^                                  |
                                                         |*4
       {1:-- TERMINAL --}                                    |
     ]])
@@ -534,6 +548,101 @@ describe(':terminal highlight with custom palette', function()
     -- note: there is no warning for invalid value, it is just ignored
     command(("call jobstart(['%s'], {'term': v:true})"):format(testprg('tty-test')))
     eq('red', eval('g:terminal_color_0[0]'))
+  end)
+end)
+
+-- As in libghostty-vt, OSC 4 sets and queries palette colors, and OSC 104 restores them (#561).
+describe(':terminal palette', function()
+  local screen
+  local chan --- @type integer
+
+  before_each(function()
+    clear()
+    screen = Screen.new(50, 7)
+    screen:set_rgb_cterm(true)
+    screen:set_default_attr_ids({
+      [1] = { { fg_indexed = true, foreground = tonumber('0xe00000') }, { foreground = 1 } },
+      [2] = { { foreground = tonumber('0x123456') }, { foreground = 1 } },
+      [3] = { { bg_indexed = true, background = tonumber('0x0000e0') }, { background = 4 } },
+      [4] = { { background = tonumber('0x654321') }, { background = 4 } },
+    })
+  end)
+
+  local function open_term()
+    chan = exec_lua(function()
+      _G.input = ''
+      _G.requests = {}
+      vim.api.nvim_create_autocmd('TermRequest', {
+        callback = function(ev)
+          table.insert(_G.requests, ev.data.sequence)
+        end,
+      })
+      return vim.api.nvim_open_term(0, {
+        on_input = function(_, _, _, data)
+          _G.input = _G.input .. data
+        end,
+      })
+    end)
+  end
+
+  it('forwards a palette color that the program changed as RGB', function()
+    open_term()
+    api.nvim_chan_send(chan, '\027[31mA\027[m\027[44mB\027[m')
+    screen:expect([[
+      {1:^A}{3:B}                                                |
+                                                        |*6
+    ]])
+    api.nvim_chan_send(chan, '\027]4;1;#123456;4;#654321\027\\\027[31mC\027[m\027[44mD\027[m')
+    screen:expect([[
+      {2:^A}{4:B}{2:C}{4:D}                                              |
+                                                        |*6
+    ]])
+    api.nvim_chan_send(chan, '\027]104\007E')
+    screen:expect([[
+      {1:^A}{3:B}{1:C}{3:D}E                                             |
+                                                        |*6
+    ]])
+  end)
+
+  it('answers queries, which TermRequest still reports', function()
+    open_term()
+    api.nvim_chan_send(chan, '\027]4;1;?;4;?\007\027]4;1;#123456\007\027]4;1;?\027\\')
+    retry(nil, nil, function()
+      eq(
+        '\027]4;1;rgb:e0e0/0000/0000\007\027]4;4;rgb:0000/0000/e0e0\007'
+          .. '\027]4;1;rgb:1212/3434/5656\027\\',
+        exec_lua('return _G.input')
+      )
+      eq({ '\027]4;1;?;4;?', '\027]4;1;#123456', '\027]4;1;?' }, exec_lua('return _G.requests'))
+    end)
+  end)
+
+  it('restores g:terminal_color_N with OSC 104, DECSTR and RIS', function()
+    api.nvim_set_var('terminal_color_1', '#abcdef')
+    open_term()
+    local query = '\027]4;1;?\007'
+    local set = '\027]4;1;red\007'
+    api.nvim_chan_send(
+      chan,
+      query
+        .. set
+        .. query
+        .. '\027]104;1\007'
+        .. query
+        .. set
+        .. '\027[!p'
+        .. query
+        .. set
+        .. '\027c'
+        .. query
+    )
+    local custom = '\027]4;1;rgb:abab/cdcd/efef\007'
+    retry(nil, nil, function()
+      eq(
+        custom .. '\027]4;1;rgb:ffff/0000/0000\007' .. custom .. custom .. custom,
+        exec_lua('return _G.input')
+      )
+    end)
   end)
 end)
 
