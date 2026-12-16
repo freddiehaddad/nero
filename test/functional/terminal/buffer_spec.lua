@@ -2409,6 +2409,27 @@ describe('terminal saved cursor', function()
       { '漢abc\027[1;1H\027[P', { ' abc' } },
     })
   end)
+
+  -- As in xterm and libghostty-vt, a wide character that ends at the right edge or margin leaves
+  -- the cursor on its second column. Text written there replaces the whole character (#580).
+  it('leaves the cursor on the second column of a wide character at the edge #586', function()
+    for _, case in ipairs({
+      { '\027[1;79H漢\027[6n', '\027[1;80R' },
+      { '\027[?7l\027[1;79H漢\027[6n', '\027[1;80R' },
+      { '\027[?69h\027[1;10s\027[1;9H漢\027[6n', '\027[1;10R' },
+      { '\027[1;80Ha\027[6n', '\027[1;80R' },
+    }) do
+      open_term()
+      send(case[1])
+      eq(case[2], take_input(), vim.inspect(case[1]))
+    end
+    expect_lines({
+      { '\027[1;79H漢\bZ', { (' '):rep(78) .. 'Z' } },
+      { '\027[1;79H漢\027[DZ', { (' '):rep(78) .. 'Z' } },
+      { '\027[?7l\027[1;79H漢Z', { (' '):rep(79) .. 'Z' } },
+      { '\027[1;79H漢Z', { (' '):rep(78) .. '漢', 'Z' } },
+    })
+  end)
 end)
 
 describe('terminal mouse input', function()

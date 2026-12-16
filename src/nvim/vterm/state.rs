@@ -780,11 +780,24 @@ fn make_room_slow(
 #[inline]
 fn advance_cursor(state: &mut VTermStateFull, width: i32, right_limit: i32) {
     if state.pos.col + width >= right_limit {
-        if (state.mode & MODE_AUTOWRAP) != 0 {
-            state.at_phantom = 1;
-        }
+        reach_right_limit(state, width, right_limit);
     } else {
         state.pos.col += width;
+    }
+}
+
+/// The part of `advance_cursor` for a cluster that reaches the right limit: once per row with
+/// autowrap on, and for every character written in the last column with it off.
+#[cold]
+#[inline(never)]
+fn reach_right_limit(state: &mut VTermStateFull, width: i32, right_limit: i32) {
+    // A cluster that ends at the limit leaves the cursor on its last column, the second column of
+    // a wide character, as xterm's `CursorForward` and libghostty-vt's `print` do (#586).
+    if state.pos.col + width == right_limit {
+        state.pos.col += (width - 1).max(0);
+    }
+    if (state.mode & MODE_AUTOWRAP) != 0 {
+        state.at_phantom = 1;
     }
 }
 

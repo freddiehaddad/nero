@@ -3062,6 +3062,60 @@ mod tests {
     }
 
     #[test]
+    fn spec_20state_wrapping_wide_edge() {
+        // A wide character that ends at the right limit leaves the cursor on its second column,
+        // as in xterm and libghostty-vt (#586).
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let state = wantstate(
+            vt,
+            StateOpts {
+                g: true,
+                m: true,
+                ..StateOpts::default()
+            },
+        );
+        // With autowrap, the next character still wraps.
+        push(b"\x1b[1;79H\xef\xbc\x90", vt);
+        expect(b"putglyph ff10 2 0,78");
+        cursor(0, 79, state);
+        push(b"A", vt);
+        expect(b"putglyph 41 1 1,0");
+        cursor(1, 1, state);
+        // BS and CUB go back from the second column.
+        push(b"\x1b[3;79H\xef\xbc\x90\x08", vt);
+        expect(b"putglyph ff10 2 2,78");
+        cursor(2, 78, state);
+        push(b"\x1b[4;79H\xef\xbc\x90\x1b[D", vt);
+        expect(b"putglyph ff10 2 3,78");
+        cursor(3, 78, state);
+        // Without autowrap, the next character is written in the last column.
+        push(b"\x1b[?7l\x1b[5;79H\xef\xbc\x90", vt);
+        expect(b"putglyph ff10 2 4,78");
+        cursor(4, 79, state);
+        push(b"Z\x1b[?7h", vt);
+        expect(b"putglyph 5a 1 4,79");
+        cursor(4, 79, state);
+        // At the right margin.
+        push(b"\x1b[?69h\x1b[1;10s\x1b[6;9H\xef\xbc\x90", vt);
+        expect(b"putglyph ff10 2 5,8");
+        cursor(5, 9, state);
+        push(b"\x1b[?69l", vt);
+        // A combining mark that arrives afterwards still joins the character.
+        push(b"\x1b[7;79H\xef\xbc\x90", vt);
+        expect(b"putglyph ff10 2 6,78");
+        push(b"\xcc\x81", vt);
+        expect(b"putglyph ff10,301 2 6,78");
+        cursor(6, 79, state);
+        // A narrow character in the last column leaves the cursor there, as before.
+        push(b"\x1b[8;80Ha", vt);
+        expect(b"putglyph 61 1 7,79");
+        cursor(7, 79, state);
+        vterm_free(vt);
+    }
+
+    #[test]
     fn spec_21state_tabstops() {
         let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_test_output();
