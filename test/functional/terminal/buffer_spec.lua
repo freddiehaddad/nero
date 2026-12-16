@@ -3315,6 +3315,39 @@ describe('terminal reset', function()
     end
   end)
 
+  it('reports reverse video, keeps it on DECSTR and turns it off on RIS #554', function()
+    for _, case in ipairs({
+      { '\027[?5h', 1 },
+      { '\027[?5h\027[?5l', 2 },
+      { '\027[?5h\027[!p', 1 },
+      { '\027[?5h\027c', 2 },
+    }) do
+      open_term()
+      send(case[1])
+      take_input()
+      send('\027[?5$p')
+      eq(('\027[?5;%d$y'):format(case[2]), take_input(), vim.inspect(case[1]))
+    end
+  end)
+
+  -- Nero draws reverse video, as xterm does; upstream reports the mode set but doesn't draw it.
+  it('draws reverse video until RIS #554', function()
+    clear()
+    local screen = Screen.new(20, 4)
+    chan = api.nvim_open_term(0, {})
+    send('\027[?5hx')
+    screen:expect([[
+      {2:^x                   }|
+      {2:                    }|*2
+                          |
+    ]])
+    send('\027cy')
+    screen:expect([[
+      ^y                   |
+                          |*3
+    ]])
+  end)
+
   it('keeps focus reports, bracketed paste and LNM on DECSTR, but not on RIS #552', function()
     open_term()
     send('\027[?1004h\027[?2004h\027[20h\027[!p')

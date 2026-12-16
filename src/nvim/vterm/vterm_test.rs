@@ -5279,6 +5279,15 @@ mod tests {
             b"{} width=1 attrs={} fg=rgb(240,240,240) bg=rgb(0,0,0)",
             screen,
         );
+        // RIS turns reverse video off (#554).
+        push(b"\x1b[?5h\x1bc\x1b[?5$p", vt);
+        expect_output(b"\x1b[?5;2$y");
+        screen_cell(
+            1,
+            0,
+            b"{} width=1 attrs={} fg=rgb(240,240,240) bg=rgb(0,0,0)",
+            screen,
+        );
         reset(None, Some(screen));
         push(b"ABC\x1b[31mDEF\x1b[m", vt);
         screen_cell(

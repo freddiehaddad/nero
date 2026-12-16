@@ -106,8 +106,8 @@ use crate::vterm::pen::{
     vterm_state_set_palette_color,
 };
 use crate::vterm::screen::{
-    VTERM_DAMAGE_SCROLL, VTERM_PROP_ALTSCREEN, VTermScreenCallbacks, VTermScreenCell,
-    VTermScreenCellAttrs, vterm_obtain_screen, vterm_screen_enable_altscreen,
+    VTERM_DAMAGE_SCROLL, VTERM_PROP_ALTSCREEN, VTERM_PROP_REVERSE, VTermScreenCallbacks,
+    VTermScreenCell, VTermScreenCellAttrs, vterm_obtain_screen, vterm_screen_enable_altscreen,
     vterm_screen_enable_reflow, vterm_screen_flush_damage, vterm_screen_get_cell,
     vterm_screen_reset, vterm_screen_set_callbacks, vterm_screen_set_damage_merge,
     vterm_screen_set_unrecognised_fallbacks,
@@ -2129,6 +2129,9 @@ fn term_settermprop(prop: VTermProp, val: &mut VTermValue, term_id: Option<&mut 
             invalidate_terminal(term_id, term, -1, -1);
             1
         }
+        // The screen layer draws reverse video and damages the screen; accepting the property
+        // lets the state record the mode, so DECRQM reports it (#554).
+        VTERM_PROP_REVERSE => 1,
         _ => 0,
     })
 }

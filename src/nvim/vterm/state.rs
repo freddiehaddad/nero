@@ -2856,6 +2856,10 @@ pub fn vterm_state_reset(state: &mut VTermStateFull, hard: i32) {
         if (state.mode & MODE_THEME_UPDATES) != 0 {
             let _ = settermprop_bool(state, VTERM_PROP_THEMEUPDATES, 0);
         }
+        // RIS turns reverse video off, as in xterm and libghostty-vt; DECSTR keeps it (#554).
+        if (state.mode & MODE_SCREEN) != 0 {
+            let _ = settermprop_bool(state, VTERM_PROP_REVERSE, 0);
+        }
 
         set_mode_bit(&mut state.mode, MODE_BACKARROW, false);
         set_mode_bit(&mut state.mode, MODE_IGNORE_KEYPAD_WITH_NUMLOCK, true);
