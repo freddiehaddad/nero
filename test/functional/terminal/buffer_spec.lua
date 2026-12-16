@@ -788,6 +788,29 @@ describe(':terminal buffer', function()
     assert_alive()
   end)
 
+  it('starts the escape sequence that cuts off an OSC, DCS or APC string #603', function()
+    local screen = Screen.new(40, 8)
+    local chan = api.nvim_open_term(0, {})
+    api.nvim_chan_send(chan, 'A\027]13\027]1337;s\007B\r\n')
+    api.nvim_chan_send(chan, 'C\027]2;abc\027[2CD\r\n')
+    api.nvim_chan_send(chan, 'E\027P$qm\027[2CF\r\n')
+    api.nvim_chan_send(chan, 'G\027_ab\027[2CH\r\n')
+    api.nvim_chan_send(chan, 'I\027Xab\027^cd\027[2CJ\r\n')
+    -- The string and the sequence that cuts it off arrive in two writes.
+    api.nvim_chan_send(chan, 'K\027]2;abc')
+    api.nvim_chan_send(chan, '\027[1mL')
+    screen:expect([[
+      ^AB                                      |
+      C  D                                    |
+      E  F                                    |
+      G  H                                    |
+      I  J                                    |
+      K{5:L}                                      |
+                                              |*2
+    ]])
+    assert_alive()
+  end)
+
   describe('TermRequest', function()
     it('emits events #26972', function()
       local term = api.nvim_open_term(0, {})

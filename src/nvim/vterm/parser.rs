@@ -280,10 +280,14 @@ pub fn vterm_input_write(vt: &mut VTerm, bytes: &[u8]) -> usize {
         let mut string_len = string_start.map_or(0, |start| pos.saturating_sub(start));
 
         if vt.parser.in_esc != 0 {
-            if vt.parser.intermedlen == 0
-                && (0x40..0x60).contains(&c)
-                && (!is_string_state(vt.parser.state) || c == 0x5c)
-            {
+            if is_string_state(vt.parser.state) && (vt.parser.intermedlen != 0 || c != 0x5c) {
+                // ESC ends a string unless it starts ST. The string is dropped, and the
+                // byte after ESC starts an escape sequence as it does outside a string,
+                // as in xterm's sos_table.
+                string_start = None;
+                vt.parser.state = NORMAL;
+            }
+            if vt.parser.intermedlen == 0 && (0x40..0x60).contains(&c) {
                 c += 0x40;
                 c1_allowed = true;
                 string_len = string_len.saturating_sub(1);

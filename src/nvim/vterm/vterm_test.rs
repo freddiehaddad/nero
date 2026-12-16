@@ -1530,6 +1530,20 @@ mod tests {
         expect(b"osc [1234;]");
         push(b"\x1b]Something\x1b9", vt);
         expect(b"escape 9");
+        // After the ESC that ends a string, the next byte starts an escape sequence as it
+        // does outside a string (#603).
+        push(b"\x1b]Something\x1b[2C", vt);
+        expect(b"csi 43 2");
+        push(b"\x1b]1;Hello\x1b]2;Bye\x07", vt);
+        expect(b"osc [2;Bye]");
+        push(b"\x1b]13\x1b]1337;s\x07", vt);
+        expect(b"osc [1337;s]");
+        push(b"\x1b]1;Hello\x1bD", vt);
+        expect(b"control 84");
+        push(b"\x1b]1;Hello\x1b", vt);
+        expect(b"osc [1;Hello");
+        push(b"[2C", vt);
+        expect(b"csi 43 2");
         push(b"\x1b]12\x18AB", vt);
         expect(b"text 41,42");
         push(b"\x1b]2;\nBye\x07", vt);
@@ -1546,6 +1560,12 @@ mod tests {
         expect(b"dcs ]");
         push(b"\x1bPSomething\x1b9", vt);
         expect(b"escape 9");
+        push(b"\x1bPSomething\x1bP+q\x1b\\", vt);
+        expect(b"dcs [+q]");
+        push(b"\x1b_Hello\x1b_World\x1b\\", vt);
+        expect(b"apc [World]");
+        push(b"\x1bXHello\x1b[2C", vt);
+        expect(b"csi 43 2");
         push(b"\x1bP12\x18AB", vt);
         expect(b"text 41,42");
         push(b"\x1bPBy\ne\x07", vt);
