@@ -3476,6 +3476,21 @@ describe('terminal reset', function()
     end
   end)
 
+  -- A grapheme cluster always takes one cell, as wide as Nvim draws it, so DECRQM reports grapheme
+  -- cluster mode (2027) permanently set, and resetting it changes nothing. Upstream lets a program
+  -- reset it, and libghostty-vt then counts each character of a cluster separately.
+  it('answers DECRQM for grapheme cluster mode 2027 #648', function()
+    open_term()
+    local query = '\027[?2027$p'
+    send(query .. '\027[?2027l' .. query .. '\027[?2027h' .. query .. '\027c' .. query)
+    eq(('\027[?2027;3$y'):rep(4), take_input())
+    -- A family emoji takes two columns after `CSI ? 2027 l`. It is written in UTF-8 bytes because
+    -- PUC Lua 5.1 has no `\u{}` escape.
+    local family = '\240\159\145\168\226\128\141\240\159\145\169\226\128\141\240\159\145\167'
+    send('\027[?2027l\027[HA' .. family .. '\027[6n')
+    eq('\027[1;4R', take_input())
+  end)
+
   it('keeps tab stops and LNM on DECSTR, and DECRC moves home after a reset #552', function()
     for _, case in ipairs({
       -- One tab stop, at column 4.

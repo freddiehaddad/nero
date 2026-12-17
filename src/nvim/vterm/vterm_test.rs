@@ -4118,6 +4118,10 @@ mod tests {
         check(b"\x1b[?8l", b"\x1b[?8$p", "\x1b[?8;3$y");
         // DECSCLM is not IRM.
         check(b"\x1b[?4h", b"\x1b[4$p", "\x1b[4;2$y");
+        // Upstream reports `?2027;1` until `l`, and `?2027;2` after it (#648).
+        check(b"", b"\x1b[?2027$p", "\x1b[?2027;3$y");
+        check(b"\x1b[?2027l", b"\x1b[?2027$p", "\x1b[?2027;3$y");
+        check(b"\x1b[?2027h", b"\x1b[?2027$p", "\x1b[?2027;3$y");
         vterm_free(vt);
     }
 

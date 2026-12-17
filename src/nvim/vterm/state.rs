@@ -1450,6 +1450,11 @@ fn request_dec_mode(state: &mut VTermStateFull, num: i32) {
         // while pastes and keys still arrive as before (#647).
         4 | 117 | 5522 | 9001 => return push_dec_mode_report(state, num, 4),
         8 => return push_dec_mode_report(state, num, 3),
+        // A grapheme cluster always takes one cell, as wide as Nvim draws it, so grapheme cluster
+        // mode is permanently set. Upstream sets it by default and lets a program reset it, after
+        // which libghostty-vt counts each character of a cluster separately while Nvim still draws
+        // the whole cluster (#648).
+        2027 => return push_dec_mode_report(state, num, 3),
         _ => return push_dec_mode_report(state, num, 0),
     };
 
