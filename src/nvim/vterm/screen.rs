@@ -670,13 +670,17 @@ fn write_glyph(info: &VTermGlyphInfo, pos: VTermPos, screen: &mut VTermScreen, i
 }
 
 fn sb_pushline_from_row(screen: &mut VTermScreen, row: i32) {
-    let mut pos = VTermPos { row, col: 0 };
-    while pos.col < screen.cols {
-        let col_idx = pos.col as usize;
-        let mut cell = screen.sb_buffer[col_idx];
-        vterm_screen_get_cell(screen, pos, &mut cell);
-        screen.sb_buffer[col_idx] = cell;
-        pos.col += 1;
+    // Read the line once and write each cell in place, as `vterm_screen_get_cell` would.
+    if (0..screen.rows).contains(&row) && screen.cols > 0 {
+        let cols = screen.cols as usize;
+        let start = row as usize * cols;
+        let global_reverse = screen.global_reverse();
+        if let Some(line) = screen.buffers[screen.bufidx].get(start..start + cols) {
+            for (col, cell) in screen.sb_buffer[..cols].iter_mut().enumerate() {
+                let wide = line.get(col + 1).is_some_and(|next| next.schar == u32::MAX);
+                fill_cell(cell, &line[col], wide, global_reverse);
+            }
+        }
     }
 
     if let Some(callbacks) = screen.callbacks
@@ -1517,6 +1521,24 @@ pub fn vterm_screen_reset(vt: &mut VTerm, hard: i32) {
     vterm_screen_flush_damage(vt.screen_mut());
 }
 
+/// Fills `cell` from the screen cell `intcell`, which the next cell continues if `wide`.
+#[inline(always)]
+fn fill_cell(cell: &mut VTermScreenCell, intcell: &ScreenCell, wide: bool, global_reverse: u32) {
+    cell.schar = if intcell.schar == u32::MAX {
+        0
+    } else {
+        intcell.schar
+    };
+
+    cell.attrs.flags = (intcell.pen.flags & PEN_CELL_ATTRS) ^ (global_reverse << 5);
+
+    cell.fg = intcell.pen.fg;
+    cell.bg = intcell.pen.bg;
+    cell.uri = intcell.pen.uri;
+
+    cell.width = if wide { 2 } else { 1 };
+}
+
 pub fn vterm_screen_get_cell(
     screen: &VTermScreen,
     pos: VTermPos,
@@ -1526,27 +1548,11 @@ pub fn vterm_screen_get_cell(
         return false;
     };
 
-    cell.schar = if intcell.schar == u32::MAX {
-        0
-    } else {
-        intcell.schar
-    };
-
-    cell.attrs.flags = (intcell.pen.flags & PEN_CELL_ATTRS) ^ (screen.global_reverse() << 5);
-
-    cell.fg = intcell.pen.fg;
-    cell.bg = intcell.pen.bg;
-    cell.uri = intcell.pen.uri;
-
-    if pos.col < (screen.cols - 1)
+    let wide = pos.col < (screen.cols - 1)
         && screen
             .cell_ref(pos.row, pos.col + 1)
-            .is_some_and(|c| c.schar == u32::MAX)
-    {
-        cell.width = 2;
-    } else {
-        cell.width = 1;
-    }
+            .is_some_and(|c| c.schar == u32::MAX);
+    fill_cell(cell, intcell, wide, screen.global_reverse());
 
     true
 }
