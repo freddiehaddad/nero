@@ -1271,6 +1271,11 @@ fn set_dec_mode(state: &mut VTermStateFull, num: i32, val: i32) {
         1039 => {
             set_mode_bit(&mut state.mode, MODE_ALT_SENDS_ESCAPE, val != 0);
         }
+        // Switch screens without saving the cursor or clearing either screen, as xterm and
+        // libghostty-vt do (#641).
+        47 => {
+            let _ = settermprop_bool(state, VTERM_PROP_ALTSCREEN, val);
+        }
         1047 => {
             // Clear the alternate screen when leaving it, not when entering it, as xterm and
             // libghostty-vt do (#652).
@@ -1334,8 +1339,9 @@ fn request_dec_mode(state: &mut VTermStateFull, num: i32) {
         1039 => (state.mode & MODE_ALT_SENDS_ESCAPE) != 0,
         1047 => (state.mode & MODE_ALT_SCREEN) != 0,
         // Like 1047, whether the alternate screen is active, whichever mode switched to it, as in
-        // xterm. Upstream reports 1049 only after `?1049h`, and 1047 only after `?1047h` (#553).
-        1049 => (state.mode & MODE_ALT_SCREEN) != 0,
+        // xterm. Upstream reports each of 47, 1047 and 1049 as set from when that mode is set until
+        // it is reset, whichever screen is active (#553, #641).
+        47 | 1049 => (state.mode & MODE_ALT_SCREEN) != 0,
         2004 => (state.mode & MODE_BRACKETPASTE) != 0,
         2026 => (state.mode & MODE_SYNCHRONIZED_OUTPUT) != 0,
         2031 => (state.mode & MODE_THEME_UPDATES) != 0,

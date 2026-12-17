@@ -2546,6 +2546,41 @@ describe('terminal saved cursor', function()
     })
   end)
 
+  -- Mode 47 switches screens as in xterm and libghostty-vt: it neither saves nor restores the
+  -- cursor, and clears neither screen. DECRQM reports 47, like 1047 and 1049, from whether the
+  -- alternate screen is active, as xterm does; upstream reports each mode from when it is set
+  -- until it is reset (#553).
+  it('switches screens with mode 47 #641', function()
+    expect_lines({
+      { 'P\027[?47hA\027[?47lQ', { 'P Q' } },
+      { 'P\027[?47hA', { ' A' } },
+      { 'P\027[?47hA\027[?47l\027[?47h', { ' A' } },
+      { 'P\027[?47hA\027[?47l\027[?47hB', { ' AB' } },
+      { 'P\027[?1047hX\027[?1047l\027[?47h', { '' } },
+      { 'P\027[?47hX\027[?47l\027[?1047h', { ' X' } },
+      { 'P\027[?1049hX\027[?1049l\027[?47h', { ' X' } },
+      { 'P\027[?1047hX\027[?47l\027[?1047h', { ' X' } },
+      { 'P\027[?47hX\027[?1047lQ', { 'P Q' } },
+    })
+    for _, case in ipairs({
+      { '', '\027[?47$p', '\027[?47;2$y' },
+      {
+        '\027[?47h',
+        '\027[?47$p\027[?1047$p\027[?1049$p',
+        '\027[?47;1$y\027[?1047;1$y\027[?1049;1$y',
+      },
+      { '\027[?47h\027[?47l', '\027[?47$p', '\027[?47;2$y' },
+      { '\027[?1049h', '\027[?47$p', '\027[?47;1$y' },
+      { '\027[?47h\027[?1047l', '\027[?47$p', '\027[?47;2$y' },
+    }) do
+      open_term()
+      send(case[1])
+      take_input()
+      send(case[2])
+      eq(case[3], take_input(), vim.inspect(case[1]))
+    end
+  end)
+
   -- DECSC saves what VT510 lists: the position, SGR, the character sets and single shift, the
   -- wrap flag, origin mode and DECSCA. It doesn't save the cursor's visibility, blink or shape.
   it('saves what VT510 lists #558', function()
@@ -3313,6 +3348,7 @@ describe('terminal reset', function()
       { 1002, 1005 },
       { 1003, 1015 },
       { 1049 },
+      { 47 },
     }) do
       for _, reset in ipairs({ { '\027[!p', 1 }, { '\027c', 2 } }) do
         open_term()

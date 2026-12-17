@@ -4050,6 +4050,11 @@ mod tests {
         // Upstream reports `?1049;2`.
         check(b"\x1b[?1047h", b"\x1b[?1049$p", "\x1b[?1049;1$y");
         check(b"\x1b[?1047l", b"\x1b[?1049$p", "\x1b[?1049;2$y");
+        check(b"", b"\x1b[?47$p", "\x1b[?47;2$y");
+        check(b"\x1b[?47h", b"\x1b[?47$p", "\x1b[?47;1$y");
+        // Upstream reports `?1047;2` (#641).
+        check(b"", b"\x1b[?1047$p", "\x1b[?1047;1$y");
+        check(b"\x1b[?47l", b"\x1b[?47$p", "\x1b[?47;2$y");
         vterm_free(vt);
     }
 
@@ -4854,6 +4859,11 @@ mod tests {
         expect_nothing();
         push(b"\x1b[?1047l", vt);
         expect(b"damage 0..25,0..80\ndamage 0..25,0..80");
+        // 47 switches without erasing either screen (#641).
+        push(b"\x1b[?47h", vt);
+        expect(b"damage 0..25,0..80");
+        push(b"\x1b[?47l", vt);
+        expect(b"damage 0..25,0..80");
         wantscreen(
             vt,
             ScreenOpts {
