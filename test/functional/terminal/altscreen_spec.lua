@@ -4,6 +4,8 @@ local n = require('test.functional.testnvim')()
 local tt = require('test.functional.testterm')
 local describe, it, before_each = t.describe, t.it, t.before_each
 local clear, eq, api = n.clear, t.eq, n.api
+local poke_eventloop = n.poke_eventloop
+local retry = t.retry
 local feed = n.feed
 local command = n.command
 local feed_data = tt.feed_data
@@ -171,8 +173,12 @@ describe(':terminal altscreen', function()
     it('removes 2 lines from the bottom of the visible buffer', function()
       wait_removal()
       feed('<c-\\><c-n>4k')
+      -- The resize pushed line4, the primary screen's first row, into history. libvterm pushed a
+      -- blank row of the alternate screen instead (#636). Upstream adds the primary screen's rows
+      -- to history when the program leaves the alternate screen, so it shows line3 here, and has
+      -- 8 lines; adding them at once is an intentional difference (MAINTAIN.md).
       screen:expect([[
-        ^                                                  |
+        ^line4                                             |
                                                           |*2
         rows: 4, cols: 50                                 |
                                                           |
@@ -201,6 +207,37 @@ describe(':terminal altscreen', function()
           {5:-- TERMINAL --}                                    |
         ]])
       end)
+    end)
+  end)
+end)
+
+describe(':terminal altscreen resize', function()
+  -- A resize while the alternate screen is active pushes the primary screen's rows that no longer
+  -- fit into history. libvterm, and so Neovim 0.13, pushed the alternate screen's rows instead, and
+  -- the primary screen's were lost (#636).
+  it('pushes the primary screen into history #636', function()
+    clear()
+    local chan = api.nvim_open_term(0, {})
+    local primary, alternate = {}, {}
+    for i = 1, 30 do
+      primary[i] = 'P' .. i
+    end
+    for i = 1, 20 do
+      alternate[i] = 'A' .. i
+    end
+    api.nvim_chan_send(chan, table.concat(primary, '\r\n'))
+    api.nvim_chan_send(chan, '\027[?1049h\027[H' .. table.concat(alternate, '\r\n'))
+    poke_eventloop()
+    eq(true, api.nvim_win_get_height(0) > 20)
+    command('resize 8')
+    poke_eventloop()
+    api.nvim_chan_send(chan, '\027[?1049l')
+    retry(nil, nil, function()
+      local lines = api.nvim_buf_get_lines(0, 0, -1, false)
+      for i, line in ipairs(lines) do
+        lines[i] = line:gsub('%s+$', '')
+      end
+      eq(primary, lines)
     end)
   end)
 end)

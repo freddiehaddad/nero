@@ -762,13 +762,15 @@ fn write_glyph(info: &VTermGlyphInfo, pos: VTermPos, screen: &mut VTermScreen, i
     1
 }
 
-fn sb_pushline_from_row(screen: &mut VTermScreen, row: i32) {
+/// Pushes a row of the screen buffer `bufidx` into history. A resize pushes the primary screen's
+/// rows while the alternate screen is active, so this must not read the active buffer (#636).
+fn sb_pushline_from_row(screen: &mut VTermScreen, bufidx: usize, row: i32) {
     // Read the line once and write each cell in place, as `vterm_screen_get_cell` would.
     if (0..screen.rows).contains(&row) && screen.cols > 0 {
         let cols = screen.cols as usize;
         let start = row as usize * cols;
         let global_reverse = screen.global_reverse();
-        if let Some(line) = screen.buffers[screen.bufidx].get(start..start + cols) {
+        if let Some(line) = screen.buffers[bufidx].get(start..start + cols) {
             for (col, cell) in screen.sb_buffer[..cols].iter_mut().enumerate() {
                 let wide = line.get(col + 1).is_some_and(|next| next.schar == u32::MAX);
                 fill_cell(cell, &line[col], wide, global_reverse);
@@ -797,7 +799,7 @@ fn moverect_internal(dest: VTermRect, src: VTermRect, screen: Option<&mut VTermS
         && screen.bufidx == BUFIDX_PRIMARY
     {
         for row in 0..src.start_row {
-            sb_pushline_from_row(screen, row);
+            sb_pushline_from_row(screen, BUFIDX_PRIMARY, row);
         }
     }
 
@@ -1340,7 +1342,7 @@ fn resize_buffer(
             .is_some_and(|cbs| cbs.sb_pushline.is_some())
         {
             for row in 0..=old_row {
-                sb_pushline_from_row(screen, row);
+                sb_pushline_from_row(screen, bufidx, row);
             }
         }
         if active {
