@@ -2581,6 +2581,51 @@ describe('terminal saved cursor', function()
     end
   end)
 
+  -- A resize moves each saved cursor with its text and keeps the row it is on, as libghostty-vt
+  -- does. A saved cursor whose row goes into history moves to the top-left. One in the blanks
+  -- after a line's text stays as far after the text, where libghostty-vt moves it back onto the
+  -- text when the rewrapped line ends at the right edge.
+  it('moves with its text when the terminal is resized #653', function()
+    local lines =
+      'tty ready\r\nline1\r\nline2\r\nline3\r\nline4\r\nline5\r\nline6\r\nline7\r\nline8\r\n'
+    local text = ('abcdefghij'):rep(8)
+    for _, case in ipairs({
+      -- Saved on the blank row below line8, then up to line7: the blank row stays.
+      { lines .. '\0277\027[4;2H', { 'resize 4' }, '\0278X', 'X', 10 },
+      -- Saved on line4, which goes into history.
+      { lines .. '\027[1;4H\0277\027[6;1H', { 'resize 4' }, '\0278X', 'Xine6', 7 },
+      -- Saved on line8 while lines go into history and come back.
+      { lines .. '\027[5;3H\0277\027[6;1H', { 'resize 3', 'resize 6' }, '\0278X', 'liXe8', 9 },
+      -- Saved on column 66 of a line that rewraps.
+      {
+        text:sub(1, 70) .. '\r\n\027[1;66H\0277\027[3;1H',
+        { 'set columns=40' },
+        '\0278X',
+        'abcdefghijabcdefghijabcdeXghij',
+        2,
+      },
+      -- Saved while waiting to wrap: still waiting at the right edge, and one column right of the
+      -- text after a second resize.
+      { text .. '\0277\r\n', { 'set columns=40' }, '\0278XY', 'XY', 3 },
+      { text .. '\0277\r\n', { 'set columns=39', 'set columns=40' }, '\0278XY', 'XY', 3 },
+      -- Saved two columns after a 78-character line that ends at the right edge when rewrapped.
+      { text:sub(1, 78) .. '\027[C\0277\r\n', { 'set columns=39' }, '\0278X', ' X', 3 },
+    }) do
+      open_term()
+      command('resize 6')
+      send(case[1])
+      for _, cmd in ipairs(case[2]) do
+        command(cmd)
+        poke_eventloop()
+      end
+      send(case[3])
+      retry(nil, nil, function()
+        local line = api.nvim_buf_get_lines(0, case[5] - 1, case[5], false)[1] or ''
+        eq(case[4], (line:gsub('%s+$', '')), vim.inspect(case))
+      end)
+    end
+  end)
+
   -- DECSC saves what VT510 lists: the position, SGR, the character sets and single shift, the
   -- wrap flag, origin mode and DECSCA. It doesn't save the cursor's visibility, blink or shape.
   it('saves what VT510 lists #558', function()

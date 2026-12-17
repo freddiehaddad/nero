@@ -173,17 +173,18 @@ describe(':terminal altscreen', function()
     it('removes 2 lines from the bottom of the visible buffer', function()
       wait_removal()
       feed('<c-\\><c-n>4k')
-      -- The resize pushed line4, the primary screen's first row, into history. libvterm pushed a
-      -- blank row of the alternate screen instead (#636). Upstream adds the primary screen's rows
-      -- to history when the program leaves the alternate screen, so it shows line3 here, and has
-      -- 8 lines; adding them at once is an intentional difference (MAINTAIN.md).
+      -- The resize pushed line4 and line5, the primary screen's first rows, into history, and kept
+      -- the blank row its cursor is on (#653). libvterm pushed blank rows of the alternate screen
+      -- instead (#636). Upstream adds the primary screen's rows to history when the program leaves
+      -- the alternate screen, so it shows line3 here, and has 8 lines; adding them at once is an
+      -- intentional difference (MAINTAIN.md).
       screen:expect([[
-        ^line4                                             |
+        ^line5                                             |
                                                           |*2
         rows: 4, cols: 50                                 |
                                                           |
       ]])
-      eq(9, api.nvim_buf_line_count(0))
+      eq(10, api.nvim_buf_line_count(0))
     end)
 
     describe('and after exit', function()
@@ -193,17 +194,12 @@ describe(':terminal altscreen', function()
       end)
 
       it('restore buffer state', function()
-        screen:expect(t.is_os('win') and [[
+        -- The resize kept the row the primary screen's cursor was on (#653).
+        screen:expect([[
           line6                                             |
           line7                                             |
           line8                                             |
           ^                                                  |
-          {5:-- TERMINAL --}                                    |
-        ]] or [[
-          line5                                             |
-          line6                                             |
-          line7                                             |
-          ^line8                                             |
           {5:-- TERMINAL --}                                    |
         ]])
       end)
@@ -239,5 +235,36 @@ describe(':terminal altscreen resize', function()
       end
       eq(primary, lines)
     end)
+  end)
+
+  -- The resize keeps the row that the primary screen's cursor was on, so what the program prints
+  -- after leaving the alternate screen goes below line8 instead of over it (#653).
+  it("keeps the row of the primary screen's cursor #653", function()
+    local lines = { 'tty ready' }
+    for i = 1, 8 do
+      lines[#lines + 1] = 'line' .. i
+    end
+    for _, case in ipairs({
+      { '\027[?1049h\027[H', '\027[?1049lX', { 'X' } },
+      -- Mode 47 doesn't save the cursor: the cursor was on the blank row when the screens switched.
+      { '\027[?47h\027[2J\027[4;1Halt', '\027[?47l\r\nX', { '', 'X' } },
+    }) do
+      clear()
+      command('resize 6')
+      local chan = api.nvim_open_term(0, {})
+      api.nvim_chan_send(chan, table.concat(lines, '\r\n') .. '\r\n' .. case[1])
+      poke_eventloop()
+      command('resize 4')
+      poke_eventloop()
+      api.nvim_chan_send(chan, case[2])
+      local expected = vim.list_extend(vim.deepcopy(lines), case[3])
+      retry(nil, nil, function()
+        local got = api.nvim_buf_get_lines(0, 0, -1, false)
+        for i, line in ipairs(got) do
+          got[i] = line:gsub('%s+$', '')
+        end
+        eq(expected, got, case[1])
+      end)
+    end
   end)
 end)

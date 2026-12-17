@@ -385,6 +385,17 @@ impl VTermLineInfo {
 pub struct VTermStateFields {
     pub pos: VTermPos,
     pub lineinfos: [Vec<VTermLineInfo>; 2],
+    /// The cursor of the screen that isn't active, which a resize moves with its text (#653).
+    pub inactive_pos: VTermPos,
+    /// Each screen's saved cursor, which a resize moves with its text (#653).
+    pub saved: [Option<VTermSavedPos>; 2],
+}
+
+/// Where a saved cursor is, and whether it waits to wrap.
+#[derive(Clone, Copy)]
+pub struct VTermSavedPos {
+    pub pos: VTermPos,
+    pub at_phantom: bool,
 }
 
 pub type VTermSbPushLineFn = fn(cells: &[VTermScreenCell], user: Option<&mut TermId>) -> i32;
@@ -1172,8 +1183,17 @@ fn resize_buffer(
     let mut old_row = old_rows - 1;
     let mut new_row = new_rows - 1;
 
-    let old_cursor = statefields.pos;
+    // The screen's cursor, where it was when the screens switched if this screen isn't active,
+    // and its saved cursor. The resize keeps the rows they are on and moves them with their text,
+    // as libghostty-vt's `Screen.resize` tracks them (#653).
+    let old_cursor = if active {
+        statefields.pos
+    } else {
+        statefields.inactive_pos
+    };
     let mut new_cursor = VTermPos { row: -1, col: -1 };
+    let old_saved = statefields.saved[bufidx].map(|saved| saved.pos);
+    let mut new_saved = VTermPos { row: -1, col: -1 };
 
     let mut final_blank_row = new_rows;
     let do_reflow = screen.reflow() && (bufidx == BUFIDX_PRIMARY);
@@ -1202,7 +1222,15 @@ fn resize_buffer(
                 {
                     width += old_cols;
                 } else {
-                    width += line_popcount(old_buffer, row, old_rows, old_cols);
+                    let mut row_width = line_popcount(old_buffer, row, old_rows, old_cols);
+                    // The blanks up to a saved cursor after the text belong to the line, so the
+                    // saved cursor stays as far after the text as it was (#653).
+                    if let Some(saved) = old_saved
+                        && saved.row == row
+                    {
+                        row_width = row_width.max(saved.col + 1);
+                    }
+                    width += row_width;
                 }
             }
 
@@ -1230,7 +1258,8 @@ fn resize_buffer(
 
             if new_row_start < 0
                 && spare_rows >= 0
-                && (!active || new_cursor.row == -1 || (new_cursor.row - new_row_start) < new_rows)
+                && stays_on_screen(new_cursor, new_row_start, new_rows)
+                && (old_saved.is_none() || stays_on_screen(new_saved, new_row_start, new_rows))
             {
                 let mut downwards = -new_row_start;
                 if downwards > spare_rows {
@@ -1250,6 +1279,9 @@ fn resize_buffer(
 
                 if new_cursor.row >= 0 {
                     new_cursor.row += downwards;
+                }
+                if new_saved.row >= 0 {
+                    new_saved.row += downwards;
                 }
 
                 final_blank_row += downwards;
@@ -1282,6 +1314,12 @@ fn resize_buffer(
                         new_cursor.row = new_row;
                         new_cursor.col = new_col;
                     }
+                    if old_saved.is_some_and(|saved| saved.row == old_row && saved.col == old_col) {
+                        new_saved = VTermPos {
+                            row: new_row,
+                            col: new_col,
+                        };
+                    }
 
                     old_col += 1;
                     if old_col == old_cols {
@@ -1305,6 +1343,16 @@ fn resize_buffer(
                     if new_cursor.col >= new_cols {
                         new_cursor.col = new_cols - 1;
                     }
+                }
+                if old_row <= old_row_end
+                    && let Some(saved) = old_saved
+                    && saved.row == old_row
+                    && saved.col >= old_col
+                {
+                    new_saved = VTermPos {
+                        row: new_row,
+                        col: (saved.col - old_col + new_col).min(new_cols - 1),
+                    };
                 }
 
                 while new_col < new_cols {
@@ -1423,6 +1471,9 @@ fn resize_buffer(
         new_lineinfo_vec.copy_within(li_start..li_start + (moverows as usize), 0);
 
         new_cursor.row -= new_row + 1;
+        if new_saved.row >= 0 {
+            new_saved.row -= new_row + 1;
+        }
 
         for r in moverows..new_rows {
             for col in 0..new_cols {
@@ -1437,7 +1488,29 @@ fn resize_buffer(
 
     if active {
         statefields.pos = new_cursor;
+    } else {
+        statefields.inactive_pos = VTermPos {
+            row: new_cursor.row.max(0),
+            col: new_cursor.col.max(0),
+        };
     }
+    // A saved cursor whose row went into history moves to the top-left, as in libghostty-vt.
+    if let Some(saved) = statefields.saved[bufidx].as_mut() {
+        if new_saved.row < 0 {
+            *saved = VTermSavedPos {
+                pos: VTermPos::default(),
+                at_phantom: false,
+            };
+        } else {
+            saved.pos = new_saved;
+        }
+    }
+}
+
+/// Whether a position placed by `resize_buffer` stays on the screen when the rows placed so far
+/// move down by `-new_row_start`. A position not placed yet is above them.
+fn stays_on_screen(new: VTermPos, new_row_start: i32, new_rows: i32) -> bool {
+    new.row == -1 || (new.row - new_row_start) < new_rows
 }
 
 fn resize(

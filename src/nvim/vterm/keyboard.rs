@@ -158,6 +158,9 @@ pub struct VTermStateFull {
     /// The saved cursor of each screen, indexed by `bufidx()`: `None` until the program saves
     /// one, when DECRC restores the defaults (#557).
     pub saved: [Option<VTermStateSaved>; 2],
+    /// The cursor of the screen that isn't active, where it was when the screens last switched:
+    /// libghostty-vt keeps a cursor per screen, and a resize keeps that cursor's row (#653).
+    pub inactive_pos: VTermPos,
     pub tmp: VTermStateTmp,
     pub selection: VTermStateSelection,
     pub key_encoding_stacks: [VTermKeyEncodingStack; 2],

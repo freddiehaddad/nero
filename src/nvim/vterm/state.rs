@@ -27,8 +27,8 @@ use crate::vterm::pen::{
     vterm_state_resetpen, vterm_state_restorepen, vterm_state_set_penattr, vterm_state_setpen,
 };
 use crate::vterm::screen::{
-    VTERM_PROP_ALTSCREEN, VTERM_PROP_REVERSE, VTermGlyphInfo, VTermLineInfo, VTermStateFields,
-    vterm_screen_clear_altscreen,
+    VTERM_PROP_ALTSCREEN, VTERM_PROP_REVERSE, VTermGlyphInfo, VTermLineInfo, VTermSavedPos,
+    VTermStateFields, vterm_screen_clear_altscreen,
 };
 use crate::vterm::vterm::{
     vterm_push_output_bytes_slice, vterm_push_output_ctrl_bytes, vterm_push_output_str_bytes,
@@ -525,6 +525,7 @@ fn vterm_state_new(vt: &mut VTerm) -> Box<VTermStateFull> {
         default_cursor_blink: true,
         cursor_is_default: true,
         saved: Default::default(),
+        inactive_pos: VTermPos::default(),
         tmp: Default::default(),
         selection: VTermStateSelection {
             callbacks: None,
@@ -2935,10 +2936,30 @@ fn on_resize(rows: i32, cols: i32, state: Option<&mut VTermStateFull>) -> i32 {
         let mut fields = VTermStateFields {
             pos: state_ref.pos,
             lineinfos,
+            inactive_pos: state_ref.inactive_pos,
+            saved: state_ref.saved.map(|saved| {
+                saved.map(|saved| VTermSavedPos {
+                    pos: saved.pos,
+                    at_phantom: saved.at_phantom != 0,
+                })
+            }),
         };
         let _ = resize_cb(rows, cols, &mut fields, state_ref.screen_opt());
         state_ref.pos = fields.pos;
+        state_ref.inactive_pos = fields.inactive_pos;
         *state_ref.lineinfos.borrow_mut() = fields.lineinfos;
+        // The screen moved each saved cursor with its text. As libghostty-vt does, a pending wrap
+        // that is no longer at the right edge becomes a move one column right (#653).
+        for (saved, moved) in state_ref.saved.iter_mut().zip(fields.saved) {
+            if let (Some(saved), Some(moved)) = (saved.as_mut(), moved) {
+                saved.pos = moved.pos;
+                saved.at_phantom = i32::from(moved.at_phantom);
+                if saved.at_phantom != 0 && saved.pos.col < cols - 1 {
+                    saved.at_phantom = 0;
+                    saved.pos.col += 1;
+                }
+            }
+        }
     } else if rows != old_rows {
         let mut lineinfos = state_ref.lineinfos.borrow_mut();
         for bufidx in BUFIDX_PRIMARY..=BUFIDX_ALTSCREEN {
@@ -3108,6 +3129,7 @@ pub fn vterm_state_reset(state: &mut VTermStateFull, hard: i32) {
         if let Some(screen) = state.screen_opt() {
             vterm_screen_clear_altscreen(screen);
         }
+        state.inactive_pos = VTermPos::default();
     }
 
     // After either reset, DECRC restores the home position with the defaults, as in xterm and
@@ -3180,6 +3202,9 @@ pub fn vterm_state_set_termprop(
             1
         }
         VTERM_PROP_ALTSCREEN => {
+            if val.boolean() != ((state.mode & MODE_ALT_SCREEN) != 0) {
+                state.inactive_pos = state.pos;
+            }
             set_mode_bit(&mut state.mode, MODE_ALT_SCREEN, val.boolean());
             1
         }
