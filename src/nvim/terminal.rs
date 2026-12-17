@@ -39,7 +39,10 @@ use crate::eval::typval::{
     tv_dict_add_nr, tv_dict_set_keys_readonly, tv_list_alloc, tv_list_append_bytes,
     tv_list_append_list,
 };
-use crate::eval::vars::{VV_TERMREQUEST, get_globvar_dict, set_vim_var_bytes};
+use crate::eval::vars::{
+    VV_LNUM, VV_TERMREQUEST, VV_VIRTNUM, get_globvar_dict, get_vim_var_nr, set_vim_var_bytes,
+    set_vim_var_nr,
+};
 use crate::eval::{K_LIST_LEN_MAY_KNOW_CONST, eval_call_provider, get_v_event, restore_v_event};
 use crate::event::r#loop::loop_queues;
 use crate::event::multiqueue::{
@@ -76,7 +79,7 @@ use crate::mark::{K_MARK_ADJUST_TERM, mark_adjust_buf};
 use crate::mbyte::{mb_check_adjust_col, utf_char2slice, utf_slice2char, utf_slice2len};
 use crate::memline::{ml_append_buf, ml_delete_buf, ml_replace_buf};
 use crate::mouse::{
-    MSCR_DOWN, MSCR_LEFT, MSCR_RIGHT, MSCR_UP, do_mousescroll, mouse_find_win_inner,
+    MSCR_DOWN, MSCR_LEFT, MSCR_RIGHT, MSCR_UP, do_mousescroll, mouse_comp_pos, mouse_find_win_inner,
 };
 use crate::r#move::{curs_columns, set_topline, validate_cursor, win_col_off};
 use crate::msgpack_rpc::packer::ObjHandle;
@@ -125,7 +128,7 @@ use crate::vterm::vterm::{
     vterm_get_requested_size, vterm_get_size, vterm_new, vterm_output_set_callback, vterm_set_size,
     vterm_set_utf8,
 };
-use crate::window::{Winopt, may_trigger_win_scrolled_resized, win_valid};
+use crate::window::{WinInfoInfo, Winopt, may_trigger_win_scrolled_resized, win_valid};
 use std::collections::VecDeque;
 use std::ffi::CStr;
 
@@ -2495,14 +2498,25 @@ fn send_mouse_event(term_id: TermId, c: i32) -> bool {
         let tracking = with_vterm(term_id, |vt| vterm_state_mouse_modes(vt.state_ref()).0)
             != mouse_encode::Tracking::None;
         let offset = win_col_off(&mouse_win);
-        let in_terminal = !suspended
+        let in_window = !suspended
             && !closed
             && is_term_mouse_win
             && row >= 0
             && (grid > 1 || row + mouse_win.w_winbar_height.get() < mouse_win.w_height.get())
             && col >= offset
             && (grid > 1 || col < mouse_win.w_width.get());
-        if in_terminal && tracking {
+        // A window smaller than the terminal shows only part of it, and one larger than a
+        // 132-column terminal shows more: a history line or a column past the terminal is outside
+        // it, as the number column is (#655).
+        let cell = if in_window {
+            terminal_cell_at(term_id, &mouse_win, row, col)
+        } else {
+            None
+        };
+        let in_terminal = cell.is_some();
+        if let Some((cell_row, cell_col)) = cell
+            && tracking
+        {
             // Event in the terminal window and the program enabled mouse events: translate and
             // forward the event.
             let (button, pressed) = match c {
@@ -2525,7 +2539,7 @@ fn send_mouse_event(term_id: TermId, c: i32) -> bool {
             };
 
             let mods = convert_modifiers(input_state().mod_mask.get());
-            mouse_action(term_id, button, row, col - offset, pressed, mods);
+            mouse_action(term_id, button, cell_row, cell_col, pressed, mods);
             return false;
         }
 
@@ -2587,6 +2601,27 @@ fn send_mouse_event(term_id: TermId, c: i32) -> bool {
         true,
     );
     true
+}
+
+/// The terminal cell that window `wp` draws at `row` and `col` of its text area, found through
+/// the window's scroll, wrapping and number column as a click in a buffer finds its line and
+/// column, or `None` when the position shows no cell of the terminal's screen (#655).
+fn terminal_cell_at(term_id: TermId, wp: &WinInfoInfo, row: i32, col: i32) -> Option<(i32, i32)> {
+    let (mut row, mut col, mut lnum) = (row, col, 0);
+    // mouse_comp_pos() sets v:lnum and v:virtnum for 'statuscolumn' click handlers. An event in
+    // the terminal doesn't click the buffer, so keep their values.
+    let saved = (get_vim_var_nr(VV_LNUM), get_vim_var_nr(VV_VIRTNUM));
+    let below_last_line = mouse_comp_pos(wp, &mut row, &mut col, &mut lnum);
+    set_vim_var_nr(VV_LNUM, saved.0);
+    set_vim_var_nr(VV_VIRTNUM, saved.1);
+    let (mut rows, mut cols) = (0, 0);
+    with_vterm(term_id, |vt| vterm_get_size(vt, &mut rows, &mut cols));
+    // The buffer ends with the screen's rows as of its last refresh, which the window draws; the
+    // lines before them are history.
+    let screen_rows = with_term(term_id, |term| term.old_height);
+    let history = (wp.buf().b_ml.ml_line_count.get() - screen_rows).max(0);
+    let row = lnum - 1 - history;
+    (!below_last_line && (0..rows).contains(&row) && col < cols).then_some((row, col))
 }
 
 fn fetch_row(term_id: TermId, term: &mut Terminal, row: i32, end_col: i32) {

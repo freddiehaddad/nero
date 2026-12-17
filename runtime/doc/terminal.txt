@@ -101,7 +101,10 @@ use |:tlmenu| instead of |:tmenu|.
 Mouse input has the following behavior:
 
 - If the program has enabled mouse events, the corresponding events will be
-  forwarded to the program.
+  forwarded to the program, at the cell that the window shows under the
+  mouse. Over a line of the scrollback, or past the last column of the
+  terminal, terminal focus will be lost and the event will be processed as
+  in a normal buffer.
 - If mouse events are disabled (the default), terminal focus will be lost and
   the event will be processed as in a normal buffer.
 - Except: if the program has enabled alternate scroll mode ("CSI ? 1007 h";

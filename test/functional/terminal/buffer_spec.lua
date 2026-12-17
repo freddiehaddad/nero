@@ -3455,6 +3455,58 @@ describe('terminal mouse input', function()
       eq({ '', 'nt' }, { mouse('wheel', 'up', 1, 1) })
     end)
   end)
+
+  -- A window smaller than the terminal shows only part of it. The program gets the cell that the
+  -- window draws under the mouse, through the window's scroll. A position that shows no cell of
+  -- the terminal's screen, on a history line or past a 132-column terminal, is outside the
+  -- terminal, as the number column is, so the editor handles the click (#655).
+  it('reports the cell under the mouse in a window that shows part of the terminal #655', function()
+    local sgr = '\027[?1000h\027[?1006h'
+    -- A 40-column window, scrolled sideways to the cursor in column 100 of a terminal as wide as
+    -- the other window.
+    open_term(sgr)
+    send(('0123456789'):rep(10) .. '\027[1;100H')
+    feed([[<C-\><C-N>]])
+    command('vsplit | vertical resize 40')
+    feed('i')
+    poke_eventloop()
+    local leftcol = fn.winsaveview().leftcol
+    eq(true, leftcol > 0)
+    eq({ ('\027[<0;%d;1M'):format(leftcol + 6), 't' }, { mouse('left', 'press', 0, 5) })
+    eq({ ('\027[<0;%d;1m'):format(leftcol + 6), 't' }, { mouse('left', 'release', 0, 5) })
+
+    -- On a 3-row terminal, a 2-row window that shows its last 2 rows, and a 3-row window scrolled
+    -- up to the last history line and the first 2 rows.
+    open_term(sgr)
+    feed([[<C-\><C-N>]])
+    command('split | resize 2')
+    poke_eventloop()
+    send('\027[999;1H\027[6n')
+    eq('\027[3;1R', take_input())
+    local lines = {}
+    for i = 1, 9 do
+      lines[i] = 'r' .. i
+    end
+    send('\027[H' .. table.concat(lines, '\r\n'))
+    retry(nil, nil, function()
+      eq(lines, api.nvim_buf_get_lines(0, 0, -1, false))
+    end)
+    command('wincmd j | call winrestview({"topline": 6, "lnum": 7}) | wincmd k')
+    feed('i')
+    poke_eventloop()
+    eq(6, fn.getwininfo(fn.win_getid(2))[1].topline)
+    eq({ '\027[<0;1;2M', 't' }, { mouse('left', 'press', 0, 0) })
+    eq({ '\027[<0;1;2m', 't' }, { mouse('left', 'release', 0, 0) })
+    eq({ '\027[<0;1;1M', 't' }, { mouse('left', 'press', 4, 0) })
+    eq({ '\027[<0;1;1m', 't' }, { mouse('left', 'release', 4, 0) })
+    eq({ '', 'nt' }, { mouse('left', 'press', 3, 0) })
+
+    -- A 250-column window on a 132-column terminal.
+    open_term(sgr .. '\027[?40h\027[?3h')
+    eq({ '\027[<0;101;1M', 't' }, { mouse('left', 'press', 0, 100) })
+    eq({ '\027[<0;101;1m', 't' }, { mouse('left', 'release', 0, 100) })
+    eq({ '', 'nt' }, { mouse('left', 'press', 0, 200) })
+  end)
 end)
 
 describe('terminal reset', function()
