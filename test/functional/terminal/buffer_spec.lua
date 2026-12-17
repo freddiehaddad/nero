@@ -3044,6 +3044,63 @@ describe('terminal saved cursor', function()
   end)
 end)
 
+describe('terminal resize', function()
+  -- When lines rewrap, the blanks up to a cursor after a line's text rewrap with the line, as in
+  -- libghostty-vt, so the next character goes as far after the text as it would have without the
+  -- resize instead of replacing the line's last character. That holds for the cursor of the
+  -- screen that isn't shown too.
+  it('keeps the cursor after the text when lines rewrap #654', function()
+    local text = ('0123456789'):rep(8)
+    local text78 = text:sub(1, 78)
+    for _, case in ipairs({
+      -- Right after a 78-character line, which ends at the right edge when rewrapped.
+      { text78, { 'set columns=39' }, 'X', { text:sub(1, 39), text:sub(40, 78), 'X' } },
+      {
+        text78 .. '\027[C',
+        { 'set columns=39' },
+        'X',
+        { text:sub(1, 39), text:sub(40, 78), ' X' },
+      },
+      -- Column 71 of an empty line.
+      { 'abc\r\n\027[71G', { 'set columns=39' }, 'X', { 'abc', '', (' '):rep(31) .. 'X' } },
+      -- Waiting to wrap after 80 characters: the first resize moves the cursor one column right of
+      -- the text, and the second keeps it there.
+      {
+        text,
+        { 'set columns=39', 'set columns=40' },
+        'X',
+        { text:sub(1, 40), text:sub(41, 80), 'X' },
+      },
+      -- The primary screen's cursor while mode 47 shows the alternate screen keeps its row, so
+      -- what the program writes on the last row after leaving doesn't replace the line.
+      {
+        'a\r\nb\r\nc\r\nd\r\ne\r\n' .. text78 .. '\027[?47h',
+        { 'set columns=39' },
+        '\027[?47l\027[6;1H\027[2KX',
+        { 'a', 'b', 'c', 'd', 'e', text:sub(1, 39), text:sub(40, 78), 'X' },
+      },
+    }) do
+      clear()
+      command('resize 6')
+      local chan = api.nvim_open_term(0, {})
+      api.nvim_chan_send(chan, case[1])
+      poke_eventloop()
+      for _, cmd in ipairs(case[2]) do
+        command(cmd)
+        poke_eventloop()
+      end
+      api.nvim_chan_send(chan, case[3])
+      retry(nil, nil, function()
+        local got = api.nvim_buf_get_lines(0, 0, #case[4], false)
+        for i, line in ipairs(got) do
+          got[i] = line:gsub('%s+$', '')
+        end
+        eq(case[4], got, vim.inspect(case))
+      end)
+    end
+  end)
+end)
+
 describe('terminal mouse input', function()
   local screen --- @type test.functional.ui.screen
   local chan --- @type integer

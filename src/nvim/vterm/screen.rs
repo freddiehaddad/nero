@@ -1223,8 +1223,13 @@ fn resize_buffer(
                     width += old_cols;
                 } else {
                     let mut row_width = line_popcount(old_buffer, row, old_rows, old_cols);
-                    // The blanks up to a saved cursor after the text belong to the line, so the
-                    // saved cursor stays as far after the text as it was (#653).
+                    // The blanks up to the cursor or the saved cursor after the text belong to
+                    // the line, so both stay as far after the text as they were and the next
+                    // character doesn't replace the line's last one, as in libghostty-vt's
+                    // `reflowRow` (#653, #654).
+                    if old_cursor.row == row {
+                        row_width = row_width.max(old_cursor.col + 1);
+                    }
                     if let Some(saved) = old_saved
                         && saved.row == row
                     {
