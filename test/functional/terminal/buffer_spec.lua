@@ -3462,6 +3462,20 @@ describe('terminal reset', function()
     end
   end)
 
+  -- A program can't change smooth scrolling (4), key auto-repeat (8), erasing with the default
+  -- background (117), kitty paste events (5522) or win32-input-mode (9001), and DECRQM says so;
+  -- upstream reports 4, 8, 5522 and 9001 set after `h`, while nothing changes.
+  it('answers DECRQM for modes a program cannot change #647', function()
+    for _, case in ipairs({ { 4, 4 }, { 8, 3 }, { 117, 4 }, { 5522, 4 }, { 9001, 4 } }) do
+      local query = ('\027[?%d$p'):format(case[1])
+      open_term()
+      send(
+        query .. ('\027[?%dh'):format(case[1]) .. query .. ('\027[?%dl'):format(case[1]) .. query
+      )
+      eq(('\027[?%d;%d$y'):format(case[1], case[2]):rep(3), take_input(), tostring(case[1]))
+    end
+  end)
+
   it('keeps tab stops and LNM on DECSTR, and DECRC moves home after a reset #552', function()
     for _, case in ipairs({
       -- One tab stop, at column 4.

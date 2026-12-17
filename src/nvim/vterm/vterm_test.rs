@@ -4106,6 +4106,18 @@ mod tests {
         check(b"", b"\x1b[?1048$p", "\x1b[?1048;2$y");
         check(b"\x1b[?1048h", b"\x1b[?1048$p", "\x1b[?1048;1$y");
         check(b"\x1b[?1048l\x1b7", b"\x1b[?1048$p", "\x1b[?1048;2$y");
+        // Upstream reports `?4;1`, `?8;1`, `?5522;1` and `?9001;1` after `h`, and `?8;2` after `l`
+        // (#647).
+        for num in [4, 117, 5522, 9001] {
+            let query = format!("\x1b[?{num}$p");
+            let want = format!("\x1b[?{num};4$y");
+            check(format!("\x1b[?{num}h").as_bytes(), query.as_bytes(), &want);
+            check(format!("\x1b[?{num}l").as_bytes(), query.as_bytes(), &want);
+        }
+        check(b"\x1b[?8h", b"\x1b[?8$p", "\x1b[?8;3$y");
+        check(b"\x1b[?8l", b"\x1b[?8$p", "\x1b[?8;3$y");
+        // DECSCLM is not IRM.
+        check(b"\x1b[?4h", b"\x1b[4$p", "\x1b[4;2$y");
         vterm_free(vt);
     }
 

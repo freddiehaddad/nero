@@ -1408,7 +1408,8 @@ fn set_dec_mode(state: &mut VTermStateFull, num: i32, val: i32) {
 }
 
 fn request_dec_mode(state: &mut VTermStateFull, num: i32) {
-    let reply = match num {
+    // 1 set, 2 reset, 3 permanently set, 4 permanently reset, 0 not recognized.
+    let set = match num {
         1 => (state.mode & MODE_CURSOR) != 0,
         5 => (state.mode & MODE_SCREEN) != 0,
         6 => (state.mode & MODE_ORIGIN) != 0,
@@ -1442,14 +1443,21 @@ fn request_dec_mode(state: &mut VTermStateFull, num: i32) {
         2004 => (state.mode & MODE_BRACKETPASTE) != 0,
         2026 => (state.mode & MODE_SYNCHRONIZED_OUTPUT) != 0,
         2031 => (state.mode & MODE_THEME_UPDATES) != 0,
-        _ => {
-            let s = format!("?{num};0$y");
-            vterm_push_output_ctrl_bytes(state.vt(), C1_CSI, s.as_bytes());
-            return;
-        }
+        // A program can't change these modes, and DECRQM says so: smooth scrolling (DECSCLM, 4),
+        // erasing with the default background (DECECM, 117), kitty paste events (5522) and
+        // win32-input-mode (9001) are permanently reset, and key auto-repeat (DECARM, 8), which the
+        // host controls, is permanently set. Upstream reports 4, 8, 5522 and 9001 set after `h`,
+        // while pastes and keys still arrive as before (#647).
+        4 | 117 | 5522 | 9001 => return push_dec_mode_report(state, num, 4),
+        8 => return push_dec_mode_report(state, num, 3),
+        _ => return push_dec_mode_report(state, num, 0),
     };
 
-    let s = format!("?{num};{}$y", if reply { 1 } else { 2 });
+    push_dec_mode_report(state, num, 2 - u8::from(set));
+}
+
+fn push_dec_mode_report(state: &mut VTermStateFull, num: i32, reply: u8) {
+    let s = format!("?{num};{reply}$y");
     vterm_push_output_ctrl_bytes(state.vt(), C1_CSI, s.as_bytes());
 }
 
