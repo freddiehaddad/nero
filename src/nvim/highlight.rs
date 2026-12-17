@@ -34,7 +34,7 @@ pub type OptionalKeys = u64;
 use crate::msgpack_rpc::channel::RemoteUI;
 pub type HlKind = i32;
 
-const MAX_TYPENR: u32 = 65535;
+pub(crate) const MAX_TYPENR: u32 = 65535;
 
 pub(crate) const HLF_NONE: usize = 0;
 pub(crate) const HLF_PNI: i32 = 41;

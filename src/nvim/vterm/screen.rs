@@ -104,9 +104,13 @@ pub struct VTermScreenCell {
 pub struct ScreenPen {
     pub fg: VTermColor,
     pub bg: VTermColor,
-    pub uri: i32,
+    /// The highlight attribute of the cell's OSC 8 hyperlink, or 0.
+    pub uri: u16,
     pub flags: u32,
 }
+
+// Highlight attribute ids are below `MAX_TYPENR`, so a hyperlink's fits in `ScreenPen::uri`.
+const _: () = assert!(crate::highlight::MAX_TYPENR <= 1 << 16);
 
 impl ScreenPen {
     #[cfg(test)]
@@ -984,7 +988,7 @@ fn setpenattr(attr: VTermAttr, val: &mut VTermValue, screen: Option<&mut VTermSc
             1
         }
         VTERM_ATTR_URI => {
-            screen.pen.uri = val.number();
+            screen.pen.uri = u16::try_from(val.number()).unwrap_or(0);
             1
         }
         VTERM_ATTR_DIM => {
@@ -1285,7 +1289,7 @@ fn resize_buffer(
 
                 dst.pen.fg = src.fg;
                 dst.pen.bg = src.bg;
-                dst.pen.uri = src.uri;
+                dst.pen.uri = u16::try_from(src.uri).unwrap_or(0);
 
                 let width = i32::from(src.width);
                 if width == 2 && pos.col < (new_cols - 1) {
@@ -1534,7 +1538,7 @@ fn fill_cell(cell: &mut VTermScreenCell, intcell: &ScreenCell, wide: bool, globa
 
     cell.fg = intcell.pen.fg;
     cell.bg = intcell.pen.bg;
-    cell.uri = intcell.pen.uri;
+    cell.uri = i32::from(intcell.pen.uri);
 
     cell.width = if wide { 2 } else { 1 };
 }
