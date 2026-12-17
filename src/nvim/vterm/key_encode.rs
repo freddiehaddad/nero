@@ -1,10 +1,10 @@
 //! Key encoding for the child process of a terminal, ported from libghostty-vt 1.1.0
 //! (`src/input/key_encode.zig`, `src/input/function_keys.zig` and `src/input/kitty.zig`).
 //!
-//! The port covers the events that `terminal_send_key()` creates, as upstream's glue does: key
-//! presses that are not composing and consume no modifiers, with the Shift, Ctrl, Alt and Super
-//! modifiers. It omits release and repeat events, lock and side modifiers, modifier keys, the keys
-//! that upstream never sends, and win32-input-mode, which upstream never enables. Upstream always
+//! The port covers the events that `terminal_send_key()` creates: key presses that are not
+//! composing, with the Shift, Ctrl, Alt and Super modifiers, some of which the text can consume.
+//! It omits release and repeat events, lock and side modifiers, modifier keys, the keys that
+//! upstream never sends, and win32-input-mode, which upstream never enables. Upstream always
 //! treats the macOS Option key as Alt (`GHOSTTY_OPTION_AS_ALT_TRUE`), so that setting is fixed.
 #![forbid(unsafe_code)]
 
@@ -143,6 +143,20 @@ pub(crate) struct KeyEvent<'a> {
     pub(crate) utf8: &'a [u8],
     /// The codepoint of the key without Shift, or 0 if unknown.
     pub(crate) unshifted_codepoint: u32,
+    /// The modifiers that the text already reflects, such as Shift for `A`.
+    pub(crate) consumed_mods: Mods,
+}
+
+impl KeyEvent<'_> {
+    /// The modifiers that the text does not reflect (`effectiveMods`). Without text, all are.
+    #[inline]
+    fn effective_mods(&self) -> Mods {
+        if self.utf8.is_empty() {
+            self.mods
+        } else {
+            self.mods.without(self.consumed_mods)
+        }
+    }
 }
 
 /// Appends the encoding of `event` to `out`; some events produce nothing (`encode`).
@@ -158,6 +172,7 @@ pub(crate) fn encode(out: &mut Vec<u8>, event: &KeyEvent<'_>, opts: &Options) {
 fn kitty(out: &mut Vec<u8>, event: &KeyEvent<'_>, opts: &Options) {
     let flags = opts.kitty_flags;
     let mods = event.mods;
+    let binding_mods = event.effective_mods();
 
     let entry = kitty_entry(event.key).or_else(|| {
         // Otherwise use the unshifted codepoint of the key.
@@ -178,7 +193,7 @@ fn kitty(out: &mut Vec<u8>, event: &KeyEvent<'_>, opts: &Options) {
     if flags & KITTY_REPORT_ALL == 0 {
         // Enter, Tab and Backspace send their legacy bytes, so that a shell stays usable after a
         // program that enabled the protocol crashes.
-        if mods.is_empty() {
+        if binding_mods.is_empty() {
             let byte = match event.key {
                 Key::Enter => Some(b'\r'),
                 Key::Tab => Some(b'\t'),
@@ -191,9 +206,9 @@ fn kitty(out: &mut Vec<u8>, event: &KeyEvent<'_>, opts: &Options) {
             }
         }
 
-        // Unmodified printable text is sent as is.
+        // Printable text without modifiers that it does not reflect is sent as is.
         if !event.utf8.is_empty()
-            && mods.is_empty()
+            && binding_mods.is_empty()
             && std::str::from_utf8(event.utf8)
                 .is_ok_and(|text| !text.chars().any(|c| is_control(u32::from(c))))
         {
@@ -385,6 +400,7 @@ impl KittySequence<'_> {
 /// encoding (`legacy`).
 fn legacy(out: &mut Vec<u8>, event: &KeyEvent<'_>, opts: &Options) {
     let mods = event.mods;
+    let binding_mods = event.effective_mods();
 
     if let Some(seq) = pc_style_function_key(event.key, mods, opts) {
         // With dead keys, Backspace, Enter and Escape act on the input method: Backspace sends
@@ -421,7 +437,7 @@ fn legacy(out: &mut Vec<u8>, event: &KeyEvent<'_>, opts: &Options) {
 
     if let Some(byte) = ctrl_seq(event.key, event.utf8, event.unshifted_codepoint, mods) {
         // C0 bytes take an ESC prefix for Alt.
-        if mods.contains(Mods::ALT) {
+        if binding_mods.contains(Mods::ALT) {
             out.push(0x1b);
         }
         out.push(byte);
@@ -430,7 +446,7 @@ fn legacy(out: &mut Vec<u8>, event: &KeyEvent<'_>, opts: &Options) {
 
     // Without text, only the ESC prefix of an unshifted codepoint remains.
     if event.utf8.is_empty() {
-        legacy_alt_prefix(out, event, opts);
+        legacy_alt_prefix(out, event, binding_mods, opts);
         return;
     }
 
@@ -456,7 +472,7 @@ fn legacy(out: &mut Vec<u8>, event: &KeyEvent<'_>, opts: &Options) {
         return;
     }
 
-    if legacy_alt_prefix(out, event, opts) {
+    if legacy_alt_prefix(out, event, binding_mods, opts) {
         return;
     }
 
@@ -469,9 +485,14 @@ fn legacy(out: &mut Vec<u8>, event: &KeyEvent<'_>, opts: &Options) {
 }
 
 /// Writes the text of an Alt-modified key with an ESC prefix if mode 1036 is set, and returns
-/// whether it did (`legacyAltPrefix`).
-fn legacy_alt_prefix(out: &mut Vec<u8>, event: &KeyEvent<'_>, opts: &Options) -> bool {
-    if !event.mods.contains(Mods::ALT) || !opts.alt_esc_prefix {
+/// whether it did (`legacyAltPrefix`). Alt counts only if the text does not reflect it.
+fn legacy_alt_prefix(
+    out: &mut Vec<u8>,
+    event: &KeyEvent<'_>,
+    binding_mods: Mods,
+    opts: &Options,
+) -> bool {
+    if !binding_mods.contains(Mods::ALT) || !opts.alt_esc_prefix {
         return false;
     }
 
@@ -963,9 +984,9 @@ fn push_decimal(out: &mut Vec<u8>, mut n: u32) {
 #[cfg(test)]
 mod tests {
     //! The applicable tests of libghostty-vt 1.1.0 `src/input/key_encode.zig`: key presses
-    //! without composing, consumed modifiers, lock or side modifiers, or win32-input-mode. Keys
-    //! that Nero never sends, such as `key_a`, are `Unidentified`, where the physical key does not
-    //! change the result.
+    //! without composing, lock or side modifiers, a macOS Option key that is not Alt, or
+    //! win32-input-mode. Keys that Nero never sends, such as `key_a`, are `Unidentified`, where the
+    //! physical key does not change the result.
     use super::*;
 
     const NONE: Mods = Mods::NONE;
@@ -983,12 +1004,24 @@ mod tests {
         | KITTY_REPORT_ASSOCIATED;
 
     fn enc(key: Key, mods: Mods, utf8: &str, unshifted_codepoint: u32, opts: Options) -> String {
+        enc_consumed(key, mods, NONE, utf8, unshifted_codepoint, opts)
+    }
+
+    fn enc_consumed(
+        key: Key,
+        mods: Mods,
+        consumed_mods: Mods,
+        utf8: &str,
+        unshifted_codepoint: u32,
+        opts: Options,
+    ) -> String {
         let mut out = Vec::new();
         let event = KeyEvent {
             key,
             mods,
             utf8: utf8.as_bytes(),
             unshifted_codepoint,
+            consumed_mods,
         };
         encode(&mut out, &event, &opts);
         String::from_utf8(out).unwrap()
@@ -1118,7 +1151,11 @@ mod tests {
     fn kitty_modified_enter_backspace_tab_emit_csi_u() {
         let opts = kitty_opts(DISAMBIGUATE);
         assert_eq!(enc(Key::Backspace, SHIFT, "", 0, opts), "\x1b[127;2u");
-        assert_eq!(enc(Key::Backspace, ALT, "", 0, opts), "\x1b[127;3u");
+        // Without text, a consumed modifier still counts.
+        assert_eq!(
+            enc_consumed(Key::Backspace, ALT, ALT, "", 0, opts),
+            "\x1b[127;3u"
+        );
         assert_eq!(enc(Key::Enter, SHIFT, "", 0, opts), "\x1b[13;2u");
         assert_eq!(enc(Key::Tab, SHIFT, "", 0, opts), "\x1b[9;2u");
         let alternates = kitty_opts(DISAMBIGUATE | KITTY_REPORT_ALTERNATES);
@@ -1155,6 +1192,34 @@ mod tests {
         assert_eq!(
             enc(Key::Unidentified, SHIFT, "A", 97, opts),
             "\x1b[97:65;2u"
+        );
+    }
+
+    // `terminal_send_key()` passes Shift as consumed for an uppercase letter in Kitty mode
+    // (#545); not a libghostty-vt test.
+    #[test]
+    fn kitty_consumed_shift() {
+        let shift_a =
+            |flags| enc_consumed(Key::Unidentified, SHIFT, SHIFT, "A", 97, kitty_opts(flags));
+        assert_eq!(shift_a(DISAMBIGUATE), "A");
+        assert_eq!(shift_a(DISAMBIGUATE | KITTY_REPORT_EVENTS), "A");
+        assert_eq!(shift_a(KITTY_REPORT_ALL), "\x1b[97;2u");
+        assert_eq!(
+            shift_a(KITTY_REPORT_ALL | KITTY_REPORT_ALTERNATES),
+            "\x1b[97:65;2u"
+        );
+        assert_eq!(shift_a(ALL_FLAGS), "\x1b[97:65;2;65u");
+        // A modifier that the text does not reflect still prevents plain text.
+        assert_eq!(
+            enc_consumed(
+                Key::Unidentified,
+                ALT | SHIFT,
+                SHIFT,
+                "A",
+                97,
+                kitty_opts(DISAMBIGUATE)
+            ),
+            "\x1b[97;4u"
         );
     }
 
@@ -1373,7 +1438,7 @@ mod tests {
             ..legacy_opts()
         };
         assert_eq!(
-            enc(Key::Unidentified, CTRL | SHIFT, "H", 0, mok2),
+            enc_consumed(Key::Unidentified, CTRL | SHIFT, SHIFT, "H", 0, mok2),
             "\x1b[27;6;72~"
         );
         assert_eq!(enc(Key::Unidentified, CTRL, "p", 0, mok2), "\x1b[27;5;112~");
@@ -1404,7 +1469,29 @@ mod tests {
 
     #[test]
     fn legacy_shift_function_key() {
-        assert_eq!(enc(Key::ArrowUp, SHIFT, "", 0, legacy_opts()), "\x1b[1;2A");
+        assert_eq!(
+            enc_consumed(Key::ArrowUp, SHIFT, SHIFT, "", 0, legacy_opts()),
+            "\x1b[1;2A"
+        );
+    }
+
+    // Nero never passes a consumed Alt; not a libghostty-vt test.
+    #[test]
+    fn legacy_consumed_alt() {
+        let opts = Options {
+            alt_esc_prefix: true,
+            ..legacy_opts()
+        };
+        assert_eq!(enc(Key::Unidentified, ALT, "\u{e5}", 0, opts), "\x1b\u{e5}");
+        assert_eq!(
+            enc_consumed(Key::Unidentified, ALT, ALT, "\u{e5}", 0, opts),
+            "\u{e5}"
+        );
+        assert_eq!(enc(Key::Unidentified, CTRL | ALT, "a", 0, opts), "\x1b\x01");
+        assert_eq!(
+            enc_consumed(Key::Unidentified, CTRL | ALT, ALT, "a", 0, opts),
+            "\x01"
+        );
     }
 
     #[test]

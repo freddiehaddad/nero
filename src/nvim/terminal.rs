@@ -1680,7 +1680,7 @@ fn numpad_text(key: Key) -> &'static [u8] {
     }
 }
 
-fn send_key_event(term_id: TermId, key: Key, mods: Mods, utf8: &[u8]) {
+fn send_key_event(term_id: TermId, key: Key, mut mods: Mods, utf8: &[u8]) {
     let (opts, newline_mode) = with_vterm(term_id, |vt| {
         let state = vt.state_ref();
         (
@@ -1688,11 +1688,21 @@ fn send_key_event(term_id: TermId, key: Key, mods: Mods, utf8: &[u8]) {
             vterm_state_newline_mode(state),
         )
     });
+    // Vim folds Shift into an uppercase letter. While Kitty flags are set, report Shift, as the
+    // protocol requires, as consumed by the text, so that the letter is still sent as text unless
+    // "report all keys" is set; upstream reports no Shift (#545). Other modes stay unchanged:
+    // modifyOtherKeys 2 would send a letter with Shift as `CSI 27;2;65~`.
+    let mut consumed_mods = Mods::NONE;
+    if opts.kitty_flags != 0 && matches!(utf8, [b'A'..=b'Z']) {
+        mods |= Mods::SHIFT;
+        consumed_mods = Mods::SHIFT;
+    }
     let event = KeyEvent {
         key,
         mods,
         utf8,
         unshifted_codepoint: get_unshifted_codepoint(utf8),
+        consumed_mods,
     };
     let mut buf = Vec::new();
     key_encode::encode(&mut buf, &event, &opts);

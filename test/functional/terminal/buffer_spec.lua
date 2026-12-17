@@ -2347,6 +2347,35 @@ describe('terminal input', function()
     eq('\027[59;5u\027[32;5u\027[97;4u\027[228;3u', exec_lua([[return _G.input_data]]))
   end)
 
+  -- Vim folds Shift into an uppercase letter, and upstream sends the letter without Shift, so that
+  -- with "report all keys" a program receives `a` for `A` (#545).
+  it('reports Shift for an uppercase letter in Kitty mode #545', function()
+    local function input(keys)
+      feed(keys)
+      return exec_lua(function()
+        local data = _G.input_data
+        _G.input_data = ''
+        return data
+      end)
+    end
+    local function send(data)
+      api.nvim_chan_send(chan, data)
+      poke_eventloop()
+    end
+
+    eq('A', input('A'))
+    -- With modifyOtherKeys 2, a letter with Shift would be `CSI 27;2;65~`.
+    send('\027[>4;2m')
+    eq('A', input('A'))
+    send('\027[>1u')
+    eq('AZ', input('A<S-z>'))
+    eq('\027[97;10u', input('<D-A>'))
+    send('\027[>8u')
+    eq('\027[97;2u\027[122;2u\027[97u', input('A<S-z>a'))
+    send('\027[>31u')
+    eq('\027[97:65;2;65u', input('<S-a>'))
+  end)
+
   -- Upstream sends CR alone (#543). As in xterm and the Ghostty app, every CR that a key sends
   -- becomes CR LF while LNM is on; pasted text is unchanged.
   it('sends CR LF for each CR of a key while LNM is on', function()
