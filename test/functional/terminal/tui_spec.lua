@@ -1324,6 +1324,53 @@ describe('TUI', function()
     end)
   end)
 
+  -- A terminal that supports in-band resize reports (mode 2048) answers the TUI turning the mode
+  -- on with a report of its size. If that size is unchanged, the TUI doesn't resize, which would
+  -- clear the screen and erase a shown message. Later reports always resize (#656).
+  it('keeps the screen when the terminal answers mode 2048 with an unchanged size #656', function()
+    child_session:request('nvim_echo', { { 'foo' } }, false, {})
+    screen:expect([[
+      ^                                                  |
+      {100:~}                                                 |*3
+      {3:[No Name]                                         }|
+      foo                                               |
+      {5:-- TERMINAL --}                                    |
+    ]])
+    -- The terminal reports that it supports the mode, and the TUI turns it on.
+    feed_data('\027[?2048;2$y')
+    feed_data('\027[48;6;50;0;0t')
+    poke_both_eventloop()
+    child_session:request('nvim_buf_set_lines', 0, 0, -1, true, { 'bar' })
+    screen:expect([[
+      ^bar                                               |
+      {100:~}                                                 |*3
+      {3:[No Name] [+]                                     }|
+      foo                                               |
+      {5:-- TERMINAL --}                                    |
+    ]])
+    -- A later report resizes, even with an unchanged size, which redraws the screen.
+    feed_data('\027[48;6;50;0;0t')
+    screen:expect([[
+      ^bar                                               |
+      {100:~}                                                 |*3
+      {3:[No Name] [+]                                     }|
+                                                        |
+      {5:-- TERMINAL --}                                    |
+    ]])
+  end)
+
+  it('resizes when the first in-band resize report has a new size #656', function()
+    feed_data('\027[48;5;40;0;0t')
+    retry(nil, nil, function()
+      eq({ true, { 40, 5 } }, { child_session:request('nvim_eval', '[&columns, &lines]') })
+    end)
+    feed_data('\027[?2048;2$y')
+    feed_data('\027[48;6;50;0;0t')
+    retry(nil, nil, function()
+      eq({ true, { 50, 6 } }, { child_session:request('nvim_eval', '[&columns, &lines]') })
+    end)
+  end)
+
   it('accepts resize while pager is active', function()
     local chan = ({ child_session:request('nvim_get_api_info') })[2][1]
     child_session:request(

@@ -162,6 +162,9 @@ pub struct TUIData {
     pub cursor_has_color: bool,
     pub is_starting: bool,
     pub resize_events_enabled: bool,
+    /// The TUI turned in-band resize reports (mode 2048) on, and the terminal's first report, which
+    /// answers that request, hasn't arrived yet.
+    pub awaiting_initial_size_report: bool,
     pub modes_grapheme_clusters: bool,
     pub modes_theme_updates: bool,
     pub modes_resize_events: bool,
@@ -227,6 +230,7 @@ impl TUIData {
             cursor_has_color: false,
             is_starting: true,
             resize_events_enabled: false,
+            awaiting_initial_size_report: false,
             modes_grapheme_clusters: false,
             modes_theme_updates: false,
             modes_resize_events: false,
@@ -417,6 +421,7 @@ pub fn tui_handle_term_mode(tui: &mut TUIData, mode: TermMode, state: TermModeSt
                     if !is_set {
                         tui_set_term_mode(tui, mode, true);
                         tui.modes_resize_events = true;
+                        tui.awaiting_initial_size_report = true;
                     }
                     tui.resize_events_enabled = true;
                 }
@@ -728,6 +733,7 @@ fn terminfo_start(tui: &mut TUIData) {
     tui.set_cursor_color_as_str = false;
     tui.cursor_has_color = false;
     tui.resize_events_enabled = false;
+    tui.awaiting_initial_size_report = false;
     tui.modes_grapheme_clusters = false;
     tui.modes_resize_events = false;
     tui.modes_theme_updates = false;

@@ -694,7 +694,15 @@ fn handle_unknown_csi(tui: &mut TUIData, key: &TermKeyKey) {
                 if args[0] == 48 {
                     let height_chars = args[1];
                     let width_chars = args[2];
-                    tui_set_size(tui, width_chars, height_chars);
+                    // The terminal answers the TUI turning mode 2048 on with a report of its size.
+                    // If the TUI already has that size, resizing would only clear the screen,
+                    // erasing a message that is shown. Upstream resizes for every report. Later
+                    // reports always resize: one with an unchanged size means that the terminal
+                    // resized and restored its screen, which may have cut off text (#656).
+                    let initial = std::mem::take(&mut tui.awaiting_initial_size_report);
+                    if !initial || width_chars != tui.width || height_chars != tui.height {
+                        tui_set_size(tui, width_chars, height_chars);
+                    }
                 }
             }
         }
