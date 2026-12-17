@@ -2100,6 +2100,54 @@ mod tests {
     }
 
     #[test]
+    fn spec_11state_movecursor_reverse_wrap() {
+        // With autowrap set, BS and CUB continue at the end of the row above with reverse
+        // wraparound (45) if that row wrapped, and with extended reverse wraparound (1045) whether
+        // or not it did, as libghostty-vt's `cursorLeft` does (#642).
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let state = wantstate(vt, StateOpts::default());
+        push(b"\x1b[?45h", vt);
+        push(&[b'a'; 85], vt);
+        push(b"\x1b[2;1H\x08", vt);
+        cursor(0, 79, state);
+        push(b"\x1b[2;1H\x1b[3D", vt);
+        cursor(0, 77, state);
+        // 45 stops at the top margin.
+        push(b"\x1b[2;1H\x1b[99D", vt);
+        cursor(0, 0, state);
+        // The row above row 2 didn't wrap.
+        push(b"\x1b[3;1H\x08", vt);
+        cursor(2, 0, state);
+        // A pending wrap takes one move.
+        push(b"\x1b[4;1H", vt);
+        push(&[b'b'; 80], vt);
+        push(b"\x08", vt);
+        cursor(3, 79, state);
+        // 1045 continues whether or not the row above wrapped, and from the top margin at the
+        // bottom margin.
+        push(b"\x1b[?45l\x1b[?1045h\x1b[3;1H\x08", vt);
+        cursor(1, 79, state);
+        push(b"\x1b[1;1H\x08", vt);
+        cursor(24, 79, state);
+        push(b"\x1b[5;10r\x1b[5;1H\x1b[2D", vt);
+        cursor(9, 78, state);
+        // Each cycle of the margins takes 480 moves.
+        push(b"\x1b[5;1H\x1b[65535D", vt);
+        cursor(6, 65, state);
+        // Above the top margin, it stops at row 0.
+        push(b"\x1b[1;1H\x1b[3D", vt);
+        cursor(0, 0, state);
+        // Without autowrap, or after DECSTR, it stops at the left margin.
+        push(b"\x1b[r\x1b[?7l\x1b[3;1H\x08", vt);
+        cursor(2, 0, state);
+        push(b"\x1b[?7h\x1b[!p\x1b[3;1H\x08", vt);
+        cursor(2, 0, state);
+        vterm_free(vt);
+    }
+
+    #[test]
     fn spec_12state_scroll() {
         let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_test_output();

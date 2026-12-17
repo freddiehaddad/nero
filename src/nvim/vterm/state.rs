@@ -113,6 +113,10 @@ const MODE_ALT_SENDS_ESCAPE: u32 = 1 << 20;
 const MODE_ALT_SCROLL: u32 = 1 << 21;
 /// Mode 1048 was set last rather than reset, which only DECRQM reports (#643).
 const MODE_SAVE_CURSOR: u32 = 1 << 22;
+/// Mode 45 (reverse wraparound).
+const MODE_REVERSE_WRAP: u32 = 1 << 23;
+/// Mode 1045 (extended reverse wraparound).
+const MODE_REVERSE_WRAP_EXTENDED: u32 = 1 << 24;
 
 pub(crate) const VT_MODE_UTF8: u32 = 1 << 0;
 
@@ -243,6 +247,84 @@ fn cursor_right_limit(state: &VTermStateFull) -> i32 {
 fn cursor_left_limit(state: &VTermStateFull) -> i32 {
     let left = scrollregion_left(state);
     if state.pos.col >= left { left } else { 0 }
+}
+
+/// Whether BS and CUB wrap back to the previous row: mode 45 or 1045 with autowrap set.
+#[inline]
+fn reverse_wraps(state: &VTermStateFull) -> bool {
+    (state.mode & MODE_AUTOWRAP) != 0
+        && (state.mode & (MODE_REVERSE_WRAP | MODE_REVERSE_WRAP_EXTENDED)) != 0
+}
+
+/// Moves the cursor `count` columns left for BS and CUB with reverse wraparound, as
+/// libghostty-vt's `cursorLeft` does, following xterm (#642). A pending wrap takes one of the
+/// moves. From the left margin, mode 45 continues at the right margin of the row above if that row
+/// wrapped into this one, and stops at the top margin; mode 1045 continues whether or not it
+/// wrapped, and from the top margin at the bottom margin.
+fn reverse_wrap_left(state: &mut VTermStateFull, mut count: i32) {
+    let extended = (state.mode & MODE_REVERSE_WRAP_EXTENDED) != 0;
+    if state.at_phantom != 0 {
+        state.at_phantom = 0;
+        count -= 1;
+        if count <= 0 {
+            return;
+        }
+    }
+
+    let top = state.scrollregion_top;
+    let bottom = scrollregion_bottom(state) - 1;
+    let right = scrollregion_right(state) - 1;
+    let left = cursor_left_limit(state);
+
+    if !extended && state.pos.col == left && state.pos.row <= top {
+        state.pos = VTermPos {
+            row: top,
+            col: left,
+        };
+        return;
+    }
+
+    loop {
+        let amount = (state.pos.col - left).min(count);
+        count -= amount;
+        state.pos.col -= amount;
+        if count == 0 {
+            break;
+        }
+
+        if state.pos.row == top {
+            if !extended {
+                break;
+            }
+            state.pos = VTermPos {
+                row: bottom,
+                col: right,
+            };
+            count -= 1;
+            // From here every cycle of the margins takes the same number of moves and ends where
+            // it started, so skip whole cycles.
+            count %= (bottom - top + 1) * (right - left + 1);
+            continue;
+        }
+
+        // Above the top margin, row 0 has no row above it to wrap to.
+        if state.pos.row == 0 {
+            break;
+        }
+
+        if !extended && !state.lineinfo_at(state.pos.row as usize).continuation() {
+            break;
+        }
+
+        state.pos = VTermPos {
+            row: state.pos.row - 1,
+            col: right,
+        };
+        count -= 1;
+    }
+
+    // A double-width row has half as many columns.
+    state.pos.col = state.pos.col.min(thisrowwidth(state) - 1);
 }
 
 /// Moves the cursor to the left margin in origin mode or while it is inside the margins, and to
@@ -841,7 +923,9 @@ fn on_control(control: u8, state: Option<&mut VTermStateFull>) -> i32 {
         }
         0x08 => {
             // BS - ECMA-48 8.3.5
-            if state.pos.col > cursor_left_limit(state) {
+            if reverse_wraps(state) {
+                reverse_wrap_left(state, 1);
+            } else if state.pos.col > cursor_left_limit(state) {
                 state.pos.col -= 1;
             }
         }
@@ -1273,6 +1357,12 @@ fn set_dec_mode(state: &mut VTermStateFull, num: i32, val: i32) {
         1039 => {
             set_mode_bit(&mut state.mode, MODE_ALT_SENDS_ESCAPE, val != 0);
         }
+        45 => {
+            set_mode_bit(&mut state.mode, MODE_REVERSE_WRAP, val != 0);
+        }
+        1045 => {
+            set_mode_bit(&mut state.mode, MODE_REVERSE_WRAP_EXTENDED, val != 0);
+        }
         // Switch screens without saving the cursor or clearing either screen, as xterm and
         // libghostty-vt do (#641).
         47 => {
@@ -1340,6 +1430,8 @@ fn request_dec_mode(state: &mut VTermStateFull, num: i32) {
         1035 => (state.mode & MODE_IGNORE_KEYPAD_WITH_NUMLOCK) != 0,
         1036 => (state.mode & MODE_ALT_ESC_PREFIX) != 0,
         1039 => (state.mode & MODE_ALT_SENDS_ESCAPE) != 0,
+        45 => (state.mode & MODE_REVERSE_WRAP) != 0,
+        1045 => (state.mode & MODE_REVERSE_WRAP_EXTENDED) != 0,
         1047 => (state.mode & MODE_ALT_SCREEN) != 0,
         // Whether 1048 was set last, as in libghostty-vt; DECSC doesn't set it (#643).
         1048 => (state.mode & MODE_SAVE_CURSOR) != 0,
@@ -1617,8 +1709,12 @@ fn on_csi(
             // CUB - ECMA-48 8.3.18. CUB stops at the left margin unless the cursor is left of it
             // (#564).
             let count = csi_arg_count(first_arg);
-            let min_col = cursor_left_limit(state);
-            state.pos.col = state.pos.col.saturating_sub(count).max(min_col);
+            if reverse_wraps(state) {
+                reverse_wrap_left(state, count);
+            } else {
+                let min_col = cursor_left_limit(state);
+                state.pos.col = state.pos.col.saturating_sub(count).max(min_col);
+            }
             state.at_phantom = 0;
         }
         0x45 => {
@@ -2902,6 +2998,9 @@ pub fn vterm_state_reset(state: &mut VTermStateFull, hard: i32) {
     set_mode_bit(&mut state.mode, MODE_INSERT, false);
     set_mode_bit(&mut state.mode, MODE_ORIGIN, false);
     set_mode_bit(&mut state.mode, MODE_LEFTRIGHTMARGIN, false);
+    // Both resets turn reverse wraparound off, as in libghostty-vt's `softReset` (#642).
+    set_mode_bit(&mut state.mode, MODE_REVERSE_WRAP, false);
+    set_mode_bit(&mut state.mode, MODE_REVERSE_WRAP_EXTENDED, false);
     state.modify_other_keys_2 = false;
 
     // A soft reset (DECSTR) keeps the other modes, the tab stops and these keyboard settings, as in

@@ -2688,6 +2688,55 @@ describe('terminal saved cursor', function()
     })
   end)
 
+  -- With autowrap set, BS and CUB at the left margin continue at the right margin of the row above,
+  -- as in xterm and libghostty-vt: with reverse wraparound (45) if that row wrapped into this one,
+  -- stopping at the top margin, and with extended reverse wraparound (1045) whether or not it did,
+  -- going from the top margin to the bottom margin. A pending wrap takes one of the moves.
+  it('moves BS and CUB back across lines with reverse wraparound #642', function()
+    local a85 = ('a'):rep(85)
+    local sp = (' '):rep(79)
+    expect_lines({
+      { '\027[?45h' .. a85 .. '\027[2;1H\bX', { ('a'):rep(79) .. 'X', 'aaaaa' } },
+      { '\027[?45h' .. a85 .. '\027[2;1H\027[3DX', { ('a'):rep(77) .. 'Xaa', 'aaaaa' } },
+      { '\027[?45h' .. a85 .. '\027[2;1H\027[99DX', { 'X' .. ('a'):rep(79), 'aaaaa' } },
+      {
+        '\027[?45h' .. ('a'):rep(165) .. '\027[3;1H\027[82DX',
+        { ('a'):rep(78) .. 'Xa', ('a'):rep(80), 'aaaaa' },
+      },
+      { '\027[?45hab\r\ncd\027[2;1H\bX', { 'ab', 'Xd' } },
+      { '\027[?45h' .. ('a'):rep(80) .. '\bX', { ('a'):rep(79) .. 'X' } },
+      { '\027[?45hab\027[1;1H\bX', { 'Xb' } },
+      { '\027[?45h\027[3;5r\027[2;1H\bX', { '', '', 'X' } },
+      { '\027[?1045hab\r\ncd\027[2;1H\bX', { 'ab' .. sp:sub(3) .. 'X', 'cd' } },
+      { '\027[?1045hab\027[1;3r\bX', { 'ab', '', sp .. 'X' } },
+      { '\027[?1045h\027[1;3r\027[2;5H\027[1000DX', { sp:sub(36) .. 'X' } },
+      { '\027[?1045h\027[1;3r\027[2;5H\027[65535DX', { sp:sub(11) .. 'X' } },
+      { '\027[?1045h\027[3;5r\027[1;1H\027[3DX', { 'X' } },
+      {
+        '\027[?45h' .. margins .. '\027[2;5Habcdefghij\027[3;5H\bX',
+        { '', '    abcdef', '    Xhij' },
+      },
+      {
+        '\027[?1045h' .. margins .. '\027[2;5Habcdefghij\027[3;5H\bX',
+        { '', '    abcdeX', '    ghij' },
+      },
+      {
+        '\027[?1045h' .. margins .. '\027[2;5Habcdefghij\027[3;2H\027[3DX',
+        { '', '    abcdXf', '    ghij' },
+      },
+      -- Without autowrap, or after DECSTR, BS stops at the left margin.
+      { '\027[?45h\027[?7l' .. a85 .. '\027[2;1H\bX', { ('a'):rep(80), 'X' } },
+      { '\027[?45h\027[!p' .. a85 .. '\027[2;1H\bX', { ('a'):rep(80), 'Xaaaa' } },
+    })
+    open_term()
+    send('\027[?45$p\027[?1045$p\027[?45h\027[?1045h\027[?45$p\027[?1045$p')
+    send('\027[?45l\027[?45$p\027[!p\027[?1045$p')
+    eq(
+      '\027[?45;2$y\027[?1045;2$y\027[?45;1$y\027[?1045;1$y\027[?45;2$y\027[?1045;2$y',
+      take_input()
+    )
+  end)
+
   -- As in xterm and libghostty-vt, CUU, CUD, CNL and CPL stop at the top and bottom margins unless
   -- the cursor starts outside them.
   it('keeps vertical cursor movement within the top and bottom margins #565', function()
