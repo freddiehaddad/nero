@@ -509,6 +509,7 @@ pub fn ui_detach_impl(ui_rc: &std::rc::Rc<std::cell::RefCell<RemoteUI>>, chanid:
     }
 
     do_autocmd_uienter(chanid, false);
+    crate::terminal::terminal_check_visibility();
 }
 
 pub fn ui_set_ext_option(

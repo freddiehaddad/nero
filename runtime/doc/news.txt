@@ -137,6 +137,9 @@ TERMINAL
 • |:terminal| supports in-band resize reports (mode 2048): a program that sets
   the mode receives its size at once and after each resize, instead of
   relying on SIGWINCH.
+• |:terminal| supports visibility reports (mode 2033): a program that sets
+  the mode learns whether a window shows the terminal, so it can stop drawing
+  while nobody can see it.
 
 TREESITTER
 

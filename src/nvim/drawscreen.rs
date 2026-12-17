@@ -1082,6 +1082,9 @@ pub fn update_screen() -> bool {
         workspace_state().curbuf.set(curwin().w_buffer.get());
     }
 
+    // The windows on the screen now decide which terminals may be visible (#645).
+    crate::terminal::terminal_check_visibility();
+
     true
 }
 

@@ -4039,6 +4039,198 @@ describe('terminal in-band resize reports (mode 2048)', function()
   end)
 end)
 
+describe('terminal visibility reports (mode 2033)', function()
+  local visible, hidden = '\027[?999;1n', '\027[?999;2n'
+  local screen --- @type test.functional.ui.screen
+  local chan --- @type integer
+  local term_buf --- @type integer
+
+  --- Makes the current buffer a terminal whose program input collects in `_G.input_data`.
+  local function open_term()
+    chan = exec_lua(function()
+      _G.input_data = ''
+      return vim.api.nvim_open_term(0, {
+        on_input = function(_, _, _, data)
+          _G.input_data = _G.input_data .. data
+        end,
+      })
+    end)
+    term_buf = api.nvim_get_current_buf()
+  end
+
+  before_each(function()
+    clear()
+    screen = Screen.new(50, 7)
+    open_term()
+  end)
+
+  local function take_input()
+    return exec_lua(function()
+      local data = _G.input_data
+      _G.input_data = ''
+      return data
+    end)
+  end
+
+  local function send(data)
+    api.nvim_chan_send(chan, data)
+    poke_eventloop()
+  end
+
+  --- Waits until the events queued so far have run.
+  local function wait_events()
+    exec_lua(function()
+      local done = false
+      vim.schedule(function()
+        done = true
+      end)
+      vim.wait(10000, function()
+        return done
+      end)
+    end)
+  end
+
+  --- Redraws, which queues a report if the windows changed the visibility, and waits until it has
+  --- been sent.
+  local function sync()
+    command('redraw')
+    wait_events()
+  end
+
+  --- Runs `cmd` and checks that the program then gets exactly `input`.
+  local function expect_after(cmd, input)
+    command(cmd)
+    sync()
+    eq(input, take_input())
+  end
+
+  it('reports the visibility when the mode is set and when asked #645', function()
+    send('\027[?2033$p')
+    eq('\027[?2033;2$y', take_input())
+    send('\027[?998n')
+    eq(visible, take_input())
+    send('\027[?2033h')
+    eq(visible, take_input())
+    send('\027[?2033$p')
+    eq('\027[?2033;1$y', take_input())
+    -- Setting the mode again reports again.
+    send('\027[?2033h')
+    eq(visible, take_input())
+    -- Resetting the mode reports nothing, and a later change isn't reported.
+    send('\027[?2033l')
+    eq('', take_input())
+    expect_after('enew', '')
+    send('\027[?998n')
+    eq(hidden, take_input())
+  end)
+
+  it('reports when windows show or hide the terminal #645', function()
+    send('\027[?2033h')
+    take_input()
+    expect_after('enew', hidden)
+    expect_after('sbuffer ' .. term_buf, visible)
+    -- A second window on the terminal changes nothing, nor does closing one of the two.
+    expect_after('split', '')
+    expect_after('close', '')
+    expect_after('close', hidden)
+    expect_after('buffer ' .. term_buf, visible)
+    -- A window without rows doesn't show the terminal.
+    command('set winminheight=0')
+    expect_after('new', '')
+    expect_after('resize', hidden)
+    expect_after('wincmd =', visible)
+  end)
+
+  it('reports when another tab page is shown #645', function()
+    send('\027[?2033h')
+    take_input()
+    expect_after('tabnew', hidden)
+    expect_after('sbuffer ' .. term_buf, visible)
+    expect_after('close', hidden)
+    expect_after('tabprevious', visible)
+  end)
+
+  it('reports when the only floating window on the terminal is hidden #645', function()
+    send('\027[?2033h')
+    take_input()
+    local win = api.nvim_open_win(
+      term_buf,
+      false,
+      { relative = 'editor', row = 1, col = 1, width = 20, height = 2 }
+    )
+    expect_after('enew', '')
+    api.nvim_win_set_config(win, { hide = true })
+    sync()
+    eq(hidden, take_input())
+    api.nvim_win_set_config(win, { hide = false })
+    sync()
+    eq(visible, take_input())
+    api.nvim_win_close(win, true)
+    sync()
+    eq(hidden, take_input())
+  end)
+
+  it('reports when a UI attaches or detaches #645', function()
+    send('\027[?2033h')
+    take_input()
+    -- Without a redraw: no UI may redraw after the last one detaches.
+    screen:detach()
+    wait_events()
+    eq(hidden, take_input())
+    screen:attach()
+    wait_events()
+    eq(visible, take_input())
+
+    -- A terminal opened while no UI is attached is not visible.
+    clear()
+    open_term()
+    send('\027[?2033h')
+    eq(hidden, take_input())
+    screen = Screen.new(50, 7)
+    wait_events()
+    eq(visible, take_input())
+  end)
+
+  it('knows whether a new terminal may be visible before a redraw #645', function()
+    --- Opens a terminal on a new buffer, shown in the current window if `shown`, and sets the mode
+    --- before Nvim redraws.
+    local function open(shown)
+      return exec_lua(function(shown_)
+        local buf = vim.api.nvim_create_buf(false, true)
+        if shown_ then
+          vim.api.nvim_set_current_buf(buf)
+        end
+        local data = ''
+        local new_chan = vim.api.nvim_open_term(buf, {
+          on_input = function(_, _, _, d)
+            data = data .. d
+          end,
+        })
+        vim.api.nvim_chan_send(new_chan, '\027[?2033h')
+        return data
+      end, shown)
+    end
+    eq(visible, open(true))
+    eq(hidden, open(false))
+  end)
+
+  it('keeps the mode on DECSTR and resets it on RIS, which keeps the visibility #645', function()
+    send('\027[?2033h\027[!p')
+    take_input()
+    send('\027[?2033$p')
+    eq('\027[?2033;1$y', take_input())
+    expect_after('enew', hidden)
+    send('\027c')
+    send('\027[?2033$p')
+    eq('\027[?2033;2$y', take_input())
+    send('\027[?998n')
+    eq(hidden, take_input())
+    expect_after('buffer ' .. term_buf, '')
+    send('\027[?998n')
+    eq(visible, take_input())
+  end)
+end)
+
 describe('terminal input', function()
   it('sends various special keys with modifiers', function()
     clear()

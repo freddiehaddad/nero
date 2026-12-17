@@ -170,6 +170,9 @@ pub struct VTermStateFull {
     /// Whether modifyOtherKeys is in state 2 (`CSI > 4 ; 2 m`), as libghostty-vt's
     /// `modify_other_keys_2` flag.
     pub modify_other_keys_2: bool,
+    /// Whether the terminal may be visible, which the embedder sets. It belongs to the views of
+    /// the terminal, so resets keep it, as libghostty-vt's `flags.visible` (#645).
+    pub visible: bool,
 }
 
 impl VTermOut for VTermStateFull {

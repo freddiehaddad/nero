@@ -123,6 +123,8 @@ const MODE_ALLOW_DECCOLM: u32 = 1 << 25;
 const MODE_132_COLUMNS: u32 = 1 << 26;
 /// Mode 2048: in-band resize reports (#646).
 const MODE_INBAND_RESIZE: u32 = 1 << 27;
+/// Mode 2033: visibility reports (#645).
+const MODE_VISIBILITY_REPORTS: u32 = 1 << 28;
 
 /// The width of the terminal in 132-column mode.
 const DECCOLM_COLUMNS: i32 = 132;
@@ -572,6 +574,7 @@ fn vterm_state_new(vt: &mut VTerm) -> Box<VTermStateFull> {
         },
         key_encoding_stacks: Default::default(),
         modify_other_keys_2: false,
+        visible: true,
     });
 
     vterm_state_newpen(&mut state);
@@ -1458,6 +1461,14 @@ fn set_dec_mode(state: &mut VTermStateFull, num: i32, val: i32) {
             set_mode_bit(&mut state.mode, MODE_INBAND_RESIZE, val != 0);
             vterm_state_report_size(state);
         }
+        // Setting mode 2033 reports the visibility at once, also when it is already set, as the
+        // visibility reports specification requires (#645).
+        2033 => {
+            set_mode_bit(&mut state.mode, MODE_VISIBILITY_REPORTS, val != 0);
+            if val != 0 {
+                push_visibility_report(state);
+            }
+        }
         _ => {}
     }
 }
@@ -1501,6 +1512,7 @@ fn request_dec_mode(state: &mut VTermStateFull, num: i32) {
         2026 => (state.mode & MODE_SYNCHRONIZED_OUTPUT) != 0,
         2031 => (state.mode & MODE_THEME_UPDATES) != 0,
         2048 => (state.mode & MODE_INBAND_RESIZE) != 0,
+        2033 => (state.mode & MODE_VISIBILITY_REPORTS) != 0,
         // A program can't change these modes, and DECRQM says so: smooth scrolling (DECSCLM, 4),
         // erasing with the default background (DECECM, 117), kitty paste events (5522) and
         // win32-input-mode (9001) are permanently reset, and key auto-repeat (DECARM, 8), which the
@@ -2229,6 +2241,8 @@ fn on_csi(
                         vterm_push_output_ctrl_bytes(state.vt(), C1_CSI, s);
                     }
                 }
+                // Answered whether or not mode 2033 is set, as the specification requires (#645).
+                998 if leader_byte == b'?' as i32 => push_visibility_report(state),
                 _ => {}
             }
         }
@@ -3133,6 +3147,7 @@ pub fn vterm_state_reset(state: &mut VTermStateFull, hard: i32) {
         set_mode_bit(&mut state.mode, MODE_ALT_SENDS_ESCAPE, false);
         set_mode_bit(&mut state.mode, MODE_SAVE_CURSOR, false);
         set_mode_bit(&mut state.mode, MODE_INBAND_RESIZE, false);
+        set_mode_bit(&mut state.mode, MODE_VISIBILITY_REPORTS, false);
         state.key_encoding_stacks = Default::default();
 
         for col in 0..state.cols {
@@ -3313,6 +3328,29 @@ pub fn vterm_state_report_size(state: &mut VTermStateFull) {
     if (state.mode & MODE_INBAND_RESIZE) != 0 {
         let s = format!("48;{};{};0;0t", state.rows, state.cols);
         vterm_push_output_ctrl_bytes(state.vt(), C1_CSI, s.as_bytes());
+    }
+}
+
+/// Sends the visibility report: `CSI ? 999 ; 1 n` if the terminal may be visible, `CSI ? 999 ; 2 n`
+/// if it isn't (#645).
+fn push_visibility_report(state: &mut VTermStateFull) {
+    let s: &[u8] = if state.visible {
+        b"?999;1n"
+    } else {
+        b"?999;2n"
+    };
+    vterm_push_output_ctrl_bytes(state.vt(), C1_CSI, s);
+}
+
+/// Sets whether the terminal may be visible. If that changes while the program has set mode 2033,
+/// the program gets a visibility report (#645).
+pub fn vterm_state_set_visible(state: &mut VTermStateFull, visible: bool) {
+    if state.visible == visible {
+        return;
+    }
+    state.visible = visible;
+    if (state.mode & MODE_VISIBILITY_REPORTS) != 0 {
+        push_visibility_report(state);
     }
 }
 

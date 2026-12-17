@@ -1049,6 +1049,12 @@ mod tests {
         });
     }
 
+    fn vterm_state_set_visible(_state: TestVt, visible: bool) {
+        TEST_VT.with_borrow_mut(|vt| {
+            crate::vterm::state::vterm_state_set_visible(vt.as_mut().unwrap().state_mut(), visible);
+        });
+    }
+
     fn vterm_state_focus_out(_state: TestVt) {
         TEST_VT.with_borrow_mut(|vt| {
             crate::vterm::state::vterm_state_focus_out(vt.as_mut().unwrap().state_mut());
@@ -3107,6 +3113,56 @@ mod tests {
         expect_output(b"\x1b[48;30;100;0;0t");
         vterm_state_report_size(state);
         assert!(take_test_output().is_empty());
+        vterm_free(vt);
+    }
+
+    #[test]
+    fn spec_16state_visibility_report() {
+        // `CSI ? 998 n` reports the visibility whether or not mode 2033 is set. Setting the mode
+        // reports it at once, also when it is already set, and while the mode is set, a change
+        // that the embedder makes is reported, once. DECSTR keeps the mode; RIS resets it and keeps
+        // the visibility, which belongs to the views (#645).
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let state = wantstate(vt, StateOpts::default());
+        let mode = |reply: u8| {
+            push(b"\x1b[?2033$p", vt);
+            expect_output(format!("\x1b[?2033;{reply}$y").as_bytes());
+        };
+        mode(2);
+        push(b"\x1b[?998n", vt);
+        expect_output(b"\x1b[?999;1n");
+        push(b"\x1b[998n", vt);
+        assert!(take_test_output().is_empty());
+        vterm_state_set_visible(state, false);
+        assert!(take_test_output().is_empty());
+        push(b"\x1b[?998n", vt);
+        expect_output(b"\x1b[?999;2n");
+        mode(2);
+
+        push(b"\x1b[?2033h", vt);
+        expect_output(b"\x1b[?999;2n");
+        mode(1);
+        push(b"\x1b[?2033h", vt);
+        expect_output(b"\x1b[?999;2n");
+        vterm_state_set_visible(state, true);
+        expect_output(b"\x1b[?999;1n");
+        vterm_state_set_visible(state, true);
+        assert!(take_test_output().is_empty());
+
+        push(b"\x1b[!p", vt);
+        mode(1);
+        push(b"\x1b[?2033l", vt);
+        assert!(take_test_output().is_empty());
+        vterm_state_set_visible(state, false);
+        assert!(take_test_output().is_empty());
+
+        push(b"\x1b[?2033h\x1bc", vt);
+        expect_output(b"\x1b[?999;2n");
+        mode(2);
+        push(b"\x1b[?998n", vt);
+        expect_output(b"\x1b[?999;2n");
         vterm_free(vt);
     }
 

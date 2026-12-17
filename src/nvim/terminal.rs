@@ -123,6 +123,7 @@ use crate::vterm::state::{
     vterm_state_alternate_scroll_key, vterm_state_focus_in, vterm_state_focus_out,
     vterm_state_key_encode_options, vterm_state_mouse_modes, vterm_state_newline_mode,
     vterm_state_report_size, vterm_state_set_default_cursor, vterm_state_set_selection_callbacks,
+    vterm_state_set_visible,
 };
 use crate::vterm::vterm::{
     vterm_get_requested_size, vterm_get_size, vterm_new, vterm_output_set_callback, vterm_set_size,
@@ -302,6 +303,8 @@ pub struct Terminal {
     suspended: bool,
     closed: bool,
     destroy: bool,
+    /// Whether the terminal may be visible, as its emulator last reported (#645).
+    visible: bool,
     /// The held mouse buttons, a bit per `MouseButton` (`ghostty_mouse_buttons`).
     mouse_buttons: u16,
     mouse_encoder: mouse_encode::Encoder,
@@ -348,6 +351,8 @@ impl Drop for Terminal {
 thread_local! {
     static REFRESH_TIMER: TimeWatcher = TimeWatcher::new();
     static REFRESH_PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// `terminal_visibility_event()` is queued (#645).
+    static VISIBILITY_EVENT_PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static INVALIDATED_TERMINALS: std::cell::RefCell<Vec<TermId>> = const {
         std::cell::RefCell::new(Vec::new())
     };
@@ -821,6 +826,7 @@ pub fn terminal_alloc(buf: &FileBuf, mut opts: TerminalOptions) -> TermId {
         suspended: false,
         closed: false,
         destroy: false,
+        visible: false,
         mouse_buttons: 0,
         mouse_encoder: mouse_encode::Encoder::new(opts.width, opts.height),
         invalid_start: 0,
@@ -856,6 +862,9 @@ pub fn terminal_alloc(buf: &FileBuf, mut opts: TerminalOptions) -> TermId {
     TERMINALS.with(|terms| terms.borrow_mut()[idx] = Some(term));
 
     buf.terminal.set(term_id);
+    // Later changes reach the program through terminal_visibility_event().
+    let visible = shown_terminals().contains(&term_id);
+    with_term_mut(term_id, |t| t.visible = visible);
     vterm_set_utf8(&mut vt, 1);
 
     let _ = vterm_obtain_state(&mut vt);
@@ -881,6 +890,7 @@ pub fn terminal_alloc(buf: &FileBuf, mut opts: TerminalOptions) -> TermId {
 
         let (shape, blink) = default_cursor_from_guicursor();
         vterm_state_set_default_cursor(state, shape, blink);
+        state.visible = visible;
     }
     VTERMS.with(|vts| vts.borrow_mut()[idx] = Some(vt));
 
@@ -1134,6 +1144,81 @@ pub fn terminal_check_size(term_id: TermId) {
     with_term_mut(term_id, |term| {
         invalidate_terminal(term_id, term, -1, -1);
     });
+}
+
+/// The terminals that a UI may show: those whose buffer a window in the current tab page shows,
+/// unless it is a hidden floating window or has no rows or columns. None while no UI is attached,
+/// such as while the only UI, Nvim's TUI, is suspended, which detaches it (#645).
+fn shown_terminals() -> Vec<TermId> {
+    let mut shown = Vec::new();
+    if crate::ui::ui_active() == 0 {
+        return shown;
+    }
+    for wp in for_all_windows_in_tab_ptr(&curtab()) {
+        if is_ctx_win(&wp)
+            || wp.config_hide()
+            || wp.w_view_height.get() <= 0
+            || wp.w_view_width.get() <= 0
+            || wp.w_buffer.get().is_null()
+        {
+            continue;
+        }
+        if let Some(term_id) = (*wp).buf().terminal.get().opt()
+            && !shown.contains(&term_id)
+        {
+            shown.push(term_id);
+        }
+    }
+    shown
+}
+
+/// The terminals whose visibility differs from `shown`, with their new visibility.
+fn visibility_changes(shown: &[TermId]) -> Vec<(TermId, bool)> {
+    TERMINALS.with(|terms| {
+        terms
+            .borrow()
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, term)| {
+                let term = term.as_ref().filter(|term| !term.closed)?;
+                let term_id = TermId((idx + 1) as u32);
+                let visible = shown.contains(&term_id);
+                (term.visible != visible).then_some((term_id, visible))
+            })
+            .collect()
+    })
+}
+
+/// Called after a redraw, which shows any change of the windows or UIs, and when a UI detaches,
+/// after which no redraw may follow. If the visibility of a terminal changed, queues
+/// `terminal_visibility_event()` to tell its program: a report can call an `nvim_open_term()`
+/// callback, which must not run during a redraw (#645).
+pub fn terminal_check_visibility() {
+    if VISIBILITY_EVENT_PENDING.get()
+        || TERMINALS.with(|terms| terms.borrow().iter().all(Option::is_none))
+    {
+        return;
+    }
+    if !visibility_changes(&shown_terminals()).is_empty() {
+        VISIBILITY_EVENT_PENDING.set(true);
+        multiqueue_put_event(main_loop_events(), Event::TermVisibility);
+    }
+}
+
+/// Sets the visibility of each terminal whose visibility changed. A program that has set mode 2033
+/// gets a visibility report (#645).
+pub fn terminal_visibility_event() {
+    VISIBILITY_EVENT_PENDING.set(false);
+    for (term_id, visible) in visibility_changes(&shown_terminals()) {
+        // The callback of an earlier report may have closed the terminal.
+        if with_term_opt(term_id, |term| term.closed) != Some(false) {
+            continue;
+        }
+        with_term_mut(term_id, |term| term.visible = visible);
+        with_vterm_mut(term_id, |vt| {
+            vterm_state_set_visible(vterm_obtain_state(vt), visible);
+        });
+    }
 }
 
 /// Called when the grid changes size: when the windows resize the terminal, and when the program

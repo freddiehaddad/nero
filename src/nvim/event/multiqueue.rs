@@ -64,6 +64,7 @@ pub enum Event {
     TermRequest(Box<crate::terminal::TermRequestEvent>),
     TermStateChange(crate::msgpack_rpc::packer::ObjHandle),
     TermSyncFlush(crate::msgpack_rpc::packer::ObjHandle),
+    TermVisibility,
     TermClipboardSet {
         mask: i32,
         data: CString,
@@ -186,6 +187,7 @@ impl Event {
                 crate::terminal::terminal_state_change_event(buf_handle);
             }
             Self::TermSyncFlush(buf_handle) => crate::terminal::on_sync_flush(buf_handle),
+            Self::TermVisibility => crate::terminal::terminal_visibility_event(),
             Self::TermClipboardSet { mask, data } => {
                 crate::terminal::term_clipboard_set(mask, data);
             }

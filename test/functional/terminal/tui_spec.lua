@@ -1400,6 +1400,47 @@ describe('TUI', function()
     end
   end)
 
+  -- The TUI detaches while it is suspended, so a terminal in the editor is not visible. On Windows,
+  -- :suspend does nothing.
+  it('a terminal is not visible while the TUI is suspended #645', function()
+    child_exec_lua([[
+      _G.input_data = ''
+      local chan = vim.api.nvim_open_term(0, {
+        on_input = function(_, _, _, data)
+          _G.input_data = _G.input_data .. data
+        end,
+      })
+      vim.api.nvim_chan_send(chan, '\027[?2033h')
+    ]])
+    local visible, hidden = '\027[?999;1n', '\027[?999;2n'
+    eq(visible, child_exec_lua('return _G.input_data'))
+    feed_data(':suspend\r')
+    if is_os('win') then
+      screen:expect({ any = ':suspend' })
+      -- Wait until a report that the redraw queued would have been sent.
+      child_exec_lua([[
+        vim.cmd('redraw')
+        local done = false
+        vim.schedule(function()
+          done = true
+        end)
+        vim.wait(10000, function()
+          return done
+        end)
+      ]])
+      eq(visible, child_exec_lua('return _G.input_data'))
+      return
+    end
+    screen:expect({ any = vim.pesc('[Process suspended]') })
+    retry(nil, nil, function()
+      eq(visible .. hidden, child_exec_lua('return _G.input_data'))
+    end)
+    n.feed('<Space>')
+    retry(nil, nil, function()
+      eq(visible .. hidden .. visible, child_exec_lua('return _G.input_data'))
+    end)
+  end)
+
   it('accepts resize while pager is active', function()
     local chan = ({ child_session:request('nvim_get_api_info') })[2][1]
     child_session:request(
