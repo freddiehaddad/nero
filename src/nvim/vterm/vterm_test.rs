@@ -1345,8 +1345,8 @@ mod tests {
                 actual.push(if cell.attrs.baseline() == 1 { '^' } else { '_' });
             }
             actual.push_str("} ");
-            let dwl = (cell.attrs.flags >> 12) & 0x01;
-            let dhl = (cell.attrs.flags >> 13) & 0x03;
+            let dwl = (cell.attrs.flags >> 18) & 0x01;
+            let dhl = (cell.attrs.flags >> 19) & 0x03;
             if dwl != 0 {
                 actual.push_str("dwl ");
             }

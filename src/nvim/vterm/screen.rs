@@ -28,10 +28,15 @@ pub(crate) const VTERM_DAMAGE_SCROLL: VTermDamageSize = 3;
 pub(crate) const VTERM_PROP_ALTSCREEN: VTermProp = 3;
 pub(crate) const VTERM_PROP_REVERSE: VTermProp = 6;
 
+/// A cell's attributes, in the bits of `ScreenPen::flags`, so `vterm_screen_get_cell` copies
+/// them in one step. Bit 17, the pen's protection, is always clear.
 #[derive(Clone, Copy, Default)]
 pub struct VTermScreenCellAttrs {
     pub flags: u32,
 }
+
+/// The bits of `ScreenPen::flags` that a `VTermScreenCellAttrs` keeps: all but the protection.
+const PEN_CELL_ATTRS: u32 = 0x001f_ffff & !(0x01 << 17);
 
 impl VTermScreenCellAttrs {
     #[inline]
@@ -39,104 +44,48 @@ impl VTermScreenCellAttrs {
         self.flags & 0x01
     }
     #[inline]
-    pub const fn set_bold(&mut self, val: u32) {
-        self.flags = (self.flags & !0x01) | (val & 0x01);
-    }
-    #[inline]
     pub const fn underline(&self) -> u32 {
         (self.flags >> 1) & 0x03
-    }
-    #[inline]
-    pub const fn set_underline(&mut self, val: u32) {
-        self.flags = (self.flags & !(0x03 << 1)) | ((val & 0x03) << 1);
     }
     #[inline]
     pub const fn italic(&self) -> u32 {
         (self.flags >> 3) & 0x01
     }
     #[inline]
-    pub const fn set_italic(&mut self, val: u32) {
-        self.flags = (self.flags & !(0x01 << 3)) | ((val & 0x01) << 3);
-    }
-    #[inline]
     pub const fn blink(&self) -> u32 {
         (self.flags >> 4) & 0x01
-    }
-    #[inline]
-    pub const fn set_blink(&mut self, val: u32) {
-        self.flags = (self.flags & !(0x01 << 4)) | ((val & 0x01) << 4);
     }
     #[inline]
     pub const fn reverse(&self) -> u32 {
         (self.flags >> 5) & 0x01
     }
     #[inline]
-    pub const fn set_reverse(&mut self, val: u32) {
-        self.flags = (self.flags & !(0x01 << 5)) | ((val & 0x01) << 5);
-    }
-    #[inline]
     pub const fn conceal(&self) -> u32 {
         (self.flags >> 6) & 0x01
-    }
-    #[inline]
-    pub const fn set_conceal(&mut self, val: u32) {
-        self.flags = (self.flags & !(0x01 << 6)) | ((val & 0x01) << 6);
     }
     #[inline]
     pub const fn strike(&self) -> u32 {
         (self.flags >> 7) & 0x01
     }
     #[inline]
-    pub const fn set_strike(&mut self, val: u32) {
-        self.flags = (self.flags & !(0x01 << 7)) | ((val & 0x01) << 7);
-    }
-    #[inline]
     pub const fn font(&self) -> u32 {
         (self.flags >> 8) & 0x0f
     }
     #[inline]
-    pub const fn set_font(&mut self, val: u32) {
-        self.flags = (self.flags & !(0x0f << 8)) | ((val & 0x0f) << 8);
-    }
-    #[inline]
-    pub const fn set_dwl(&mut self, val: u32) {
-        self.flags = (self.flags & !(0x01 << 12)) | ((val & 0x01) << 12);
-    }
-    #[inline]
-    pub const fn set_dhl(&mut self, val: u32) {
-        self.flags = (self.flags & !(0x03 << 13)) | ((val & 0x03) << 13);
-    }
-    #[inline]
     pub const fn small(&self) -> u32 {
-        (self.flags >> 15) & 0x01
-    }
-    #[inline]
-    pub const fn set_small(&mut self, val: u32) {
-        self.flags = (self.flags & !(0x01 << 15)) | ((val & 0x01) << 15);
+        (self.flags >> 12) & 0x01
     }
     #[inline]
     pub const fn baseline(&self) -> u32 {
-        (self.flags >> 16) & 0x03
-    }
-    #[inline]
-    pub const fn set_baseline(&mut self, val: u32) {
-        self.flags = (self.flags & !(0x03 << 16)) | ((val & 0x03) << 16);
+        (self.flags >> 13) & 0x03
     }
     #[inline]
     pub const fn dim(&self) -> u32 {
-        (self.flags >> 18) & 0x01
-    }
-    #[inline]
-    pub const fn set_dim(&mut self, val: u32) {
-        self.flags = (self.flags & !(0x01 << 18)) | ((val & 0x01) << 18);
+        (self.flags >> 15) & 0x01
     }
     #[inline]
     pub const fn overline(&self) -> u32 {
-        (self.flags >> 19) & 0x01
-    }
-    #[inline]
-    pub const fn set_overline(&mut self, val: u32) {
-        self.flags = (self.flags & !(0x01 << 19)) | ((val & 0x01) << 19);
+        (self.flags >> 16) & 0x01
     }
 }
 
@@ -159,6 +108,7 @@ pub struct ScreenPen {
 }
 
 impl ScreenPen {
+    #[cfg(test)]
     #[inline]
     pub const fn bold(&self) -> u32 {
         self.flags & 0x01
@@ -167,6 +117,7 @@ impl ScreenPen {
     pub const fn set_bold(&mut self, val: u32) {
         self.flags = (self.flags & !0x01) | (val & 0x01);
     }
+    #[cfg(test)]
     #[inline]
     pub const fn underline(&self) -> u32 {
         (self.flags >> 1) & 0x03
@@ -175,6 +126,7 @@ impl ScreenPen {
     pub const fn set_underline(&mut self, val: u32) {
         self.flags = (self.flags & !(0x03 << 1)) | ((val & 0x03) << 1);
     }
+    #[cfg(test)]
     #[inline]
     pub const fn italic(&self) -> u32 {
         (self.flags >> 3) & 0x01
@@ -183,6 +135,7 @@ impl ScreenPen {
     pub const fn set_italic(&mut self, val: u32) {
         self.flags = (self.flags & !(0x01 << 3)) | ((val & 0x01) << 3);
     }
+    #[cfg(test)]
     #[inline]
     pub const fn blink(&self) -> u32 {
         (self.flags >> 4) & 0x01
@@ -191,6 +144,7 @@ impl ScreenPen {
     pub const fn set_blink(&mut self, val: u32) {
         self.flags = (self.flags & !(0x01 << 4)) | ((val & 0x01) << 4);
     }
+    #[cfg(test)]
     #[inline]
     pub const fn reverse(&self) -> u32 {
         (self.flags >> 5) & 0x01
@@ -199,6 +153,7 @@ impl ScreenPen {
     pub const fn set_reverse(&mut self, val: u32) {
         self.flags = (self.flags & !(0x01 << 5)) | ((val & 0x01) << 5);
     }
+    #[cfg(test)]
     #[inline]
     pub const fn conceal(&self) -> u32 {
         (self.flags >> 6) & 0x01
@@ -207,6 +162,7 @@ impl ScreenPen {
     pub const fn set_conceal(&mut self, val: u32) {
         self.flags = (self.flags & !(0x01 << 6)) | ((val & 0x01) << 6);
     }
+    #[cfg(test)]
     #[inline]
     pub const fn strike(&self) -> u32 {
         (self.flags >> 7) & 0x01
@@ -215,6 +171,7 @@ impl ScreenPen {
     pub const fn set_strike(&mut self, val: u32) {
         self.flags = (self.flags & !(0x01 << 7)) | ((val & 0x01) << 7);
     }
+    #[cfg(test)]
     #[inline]
     pub const fn font(&self) -> u32 {
         (self.flags >> 8) & 0x0f
@@ -223,6 +180,7 @@ impl ScreenPen {
     pub const fn set_font(&mut self, val: u32) {
         self.flags = (self.flags & !(0x0f << 8)) | ((val & 0x0f) << 8);
     }
+    #[cfg(test)]
     #[inline]
     pub const fn small(&self) -> u32 {
         (self.flags >> 12) & 0x01
@@ -231,6 +189,7 @@ impl ScreenPen {
     pub const fn set_small(&mut self, val: u32) {
         self.flags = (self.flags & !(0x01 << 12)) | ((val & 0x01) << 12);
     }
+    #[cfg(test)]
     #[inline]
     pub const fn baseline(&self) -> u32 {
         (self.flags >> 13) & 0x03
@@ -239,6 +198,7 @@ impl ScreenPen {
     pub const fn set_baseline(&mut self, val: u32) {
         self.flags = (self.flags & !(0x03 << 13)) | ((val & 0x03) << 13);
     }
+    #[cfg(test)]
     #[inline]
     pub const fn dim(&self) -> u32 {
         (self.flags >> 15) & 0x01
@@ -247,6 +207,7 @@ impl ScreenPen {
     pub const fn set_dim(&mut self, val: u32) {
         self.flags = (self.flags & !(0x01 << 15)) | ((val & 0x01) << 15);
     }
+    #[cfg(test)]
     #[inline]
     pub const fn overline(&self) -> u32 {
         (self.flags >> 16) & 0x01
@@ -264,16 +225,8 @@ impl ScreenPen {
         self.flags = (self.flags & !(0x01 << 17)) | ((val & 0x01) << 17);
     }
     #[inline]
-    pub const fn dwl(&self) -> u32 {
-        (self.flags >> 18) & 0x01
-    }
-    #[inline]
     pub const fn set_dwl(&mut self, val: u32) {
         self.flags = (self.flags & !(0x01 << 18)) | ((val & 0x01) << 18);
-    }
-    #[inline]
-    pub const fn dhl(&self) -> u32 {
-        (self.flags >> 19) & 0x03
     }
     #[inline]
     pub const fn set_dhl(&mut self, val: u32) {
@@ -1575,22 +1528,7 @@ pub fn vterm_screen_get_cell(
         intcell.schar
     };
 
-    cell.attrs.set_bold(intcell.pen.bold());
-    cell.attrs.set_underline(intcell.pen.underline());
-    cell.attrs.set_italic(intcell.pen.italic());
-    cell.attrs.set_blink(intcell.pen.blink());
-    cell.attrs
-        .set_reverse(intcell.pen.reverse() ^ screen.global_reverse());
-    cell.attrs.set_conceal(intcell.pen.conceal());
-    cell.attrs.set_strike(intcell.pen.strike());
-    cell.attrs.set_font(intcell.pen.font());
-    cell.attrs.set_small(intcell.pen.small());
-    cell.attrs.set_baseline(intcell.pen.baseline());
-    cell.attrs.set_dim(intcell.pen.dim());
-    cell.attrs.set_overline(intcell.pen.overline());
-
-    cell.attrs.set_dwl(intcell.pen.dwl());
-    cell.attrs.set_dhl(intcell.pen.dhl());
+    cell.attrs.flags = (intcell.pen.flags & PEN_CELL_ATTRS) ^ (screen.global_reverse() << 5);
 
     cell.fg = intcell.pen.fg;
     cell.bg = intcell.pen.bg;
