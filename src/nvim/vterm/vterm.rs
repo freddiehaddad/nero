@@ -27,7 +27,20 @@ pub fn vterm_new(rows: i32, cols: i32) -> VTerm {
     vt
 }
 
+/// The size of the terminal's grid. In 132-column mode its width differs from the size that
+/// `vterm_set_size` last gave it (#644).
 pub fn vterm_get_size(vt: &VTerm, rowsp: &mut i32, colsp: &mut i32) {
+    if let Some(state) = vt.state.as_deref() {
+        *rowsp = state.rows;
+        *colsp = state.cols;
+    } else {
+        *rowsp = vt.rows;
+        *colsp = vt.cols;
+    }
+}
+
+/// The size that `vterm_set_size` last gave the terminal.
+pub fn vterm_get_requested_size(vt: &VTerm, rowsp: &mut i32, colsp: &mut i32) {
     *rowsp = vt.rows;
     *colsp = vt.cols;
 }

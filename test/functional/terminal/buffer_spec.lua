@@ -3712,6 +3712,155 @@ describe('terminal reset', function()
   end)
 end)
 
+-- While mode 40 allows it, `CSI ? 3 h` makes the terminal 132 columns wide whatever the width of
+-- its windows, which follow the cursor sideways, and `CSI ? 3 l` returns it to that width. Both
+-- erase the screen and move the cursor home, as in xterm. Upstream makes its grid 132 columns wide
+-- but keeps the window's width, so the text past it is hidden, and keeps the 132 columns after RIS.
+describe('terminal 132-column mode (DECCOLM)', function()
+  local chan --- @type integer
+
+  local function open_term()
+    clear()
+    chan = exec_lua(function()
+      _G.input_data = ''
+      return vim.api.nvim_open_term(0, {
+        on_input = function(_, _, _, data)
+          _G.input_data = _G.input_data .. data
+        end,
+      })
+    end)
+  end
+
+  local function take_input()
+    return exec_lua(function()
+      local data = _G.input_data
+      _G.input_data = ''
+      return data
+    end)
+  end
+
+  local function send(data)
+    api.nvim_chan_send(chan, data)
+    poke_eventloop()
+  end
+
+  --- The terminal's width: the column of the cursor moved as far right as it goes.
+  local function terminal_width()
+    send('\027[1;999H\027[6n')
+    return tonumber(take_input():match('%[%d+;(%d+)R'))
+  end
+
+  --- The buffer's lines without trailing blanks or trailing blank lines.
+  local function text()
+    local lines = api.nvim_buf_get_lines(0, 0, -1, false)
+    for i, line in ipairs(lines) do
+      lines[i] = line:gsub('%s+$', '')
+    end
+    while lines[#lines] == '' do
+      table.remove(lines)
+    end
+    return lines
+  end
+
+  local long = ('x'):rep(100)
+
+  it('is ignored without mode 40 #644', function()
+    open_term()
+    local width = api.nvim_win_get_width(0)
+    send('\027[?3h' .. long)
+    eq(width, terminal_width())
+    send('\027[?3$p\027[?40$p')
+    eq('\027[?3;2$y\027[?40;2$y', take_input())
+  end)
+
+  it('gives the program 132 columns #644', function()
+    open_term()
+    local width = api.nvim_win_get_width(0)
+    eq(true, width < 132)
+    send('ABC\r\nDEF\027[?40h\027[?3h' .. long)
+    retry(nil, nil, function()
+      eq({ long }, text())
+    end)
+    eq(132, terminal_width())
+    send('\027[?3$p\027[?40$p')
+    eq('\027[?3;1$y\027[?40;1$y', take_input())
+
+    send('\027[?3l' .. long)
+    retry(nil, nil, function()
+      eq({ long:sub(1, width), long:sub(width + 1) }, text())
+    end)
+    eq(width, terminal_width())
+    send('\027[?3$p')
+    eq('\027[?3;2$y', take_input())
+  end)
+
+  it('keeps 132 columns when the windows change and returns to their width #644', function()
+    open_term()
+    command('vsplit')
+    poke_eventloop()
+    send('\027[?40h\027[?3h')
+    eq(132, terminal_width())
+    command('only')
+    poke_eventloop()
+    eq(132, terminal_width())
+    send('\027[?3l')
+    eq(api.nvim_win_get_width(0), terminal_width())
+    command('vsplit | vertical resize 30')
+    poke_eventloop()
+    send('\027[?3h\027[?3l')
+    local widest =
+      math.max(api.nvim_win_get_width(fn.win_getid(1)), api.nvim_win_get_width(fn.win_getid(2)))
+    eq(true, widest < api.nvim_get_option_value('columns', {}))
+    eq(widest, terminal_width())
+  end)
+
+  -- The screen is erased before the resize, so history neither gains the erased rows nor loses
+  -- rows to the screen.
+  it('keeps history #644', function()
+    open_term()
+    local lines = {}
+    for i = 1, 40 do
+      lines[i] = 'P' .. i
+    end
+    send(table.concat(lines, '\r\n'))
+    local height = api.nvim_win_get_height(0)
+    local history = { unpack(lines, 1, 40 - height) }
+    send('\027[?40h\027[?3h')
+    retry(nil, nil, function()
+      eq(history, text())
+    end)
+    send('\027[?3l')
+    retry(nil, nil, function()
+      eq(history, text())
+    end)
+  end)
+
+  -- DECSTR keeps both modes. RIS resets them and returns to the window's width, as xterm returns to
+  -- 80 columns.
+  it('keeps 132 columns on DECSTR and leaves them on RIS #644', function()
+    open_term()
+    local width = api.nvim_win_get_width(0)
+    send('\027[?40h\027[?3h\027[!p')
+    eq(132, terminal_width())
+    send('\027c')
+    eq(width, terminal_width())
+    send('\027[?3$p\027[?40$p')
+    eq('\027[?3;2$y\027[?40;2$y', take_input())
+  end)
+
+  -- The program's pty follows the terminal's width. On Windows, ConPTY passes neither mode 40 nor
+  -- mode 3 on to the terminal, so a program there can't switch to 132 columns.
+  it("resizes the program's pty #644", function()
+    skip(is_os('win'), 'ConPTY passes neither mode 40 nor mode 3 on to the terminal')
+    clear()
+    local screen = tt.setup_screen()
+    tt.feed_data('\027[?40h\027[?3h')
+    screen:expect({ any = 'rows: 6, cols: 132' })
+    tt.feed_data('\027[?3l')
+    screen:expect({ any = 'rows: 6, cols: 50' })
+  end)
+end)
+
 describe('terminal input', function()
   it('sends various special keys with modifiers', function()
     clear()

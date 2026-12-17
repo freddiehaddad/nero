@@ -122,7 +122,8 @@ use crate::vterm::state::{
     vterm_state_set_default_cursor, vterm_state_set_selection_callbacks,
 };
 use crate::vterm::vterm::{
-    vterm_get_size, vterm_new, vterm_output_set_callback, vterm_set_size, vterm_set_utf8,
+    vterm_get_requested_size, vterm_get_size, vterm_new, vterm_output_set_callback, vterm_set_size,
+    vterm_set_utf8,
 };
 use crate::window::{Winopt, may_trigger_win_scrolled_resized, win_valid};
 use std::collections::VecDeque;
@@ -452,7 +453,7 @@ static VTERM_SCREEN_CALLBACKS: VTermScreenCallbacks = VTermScreenCallbacks {
     movecursor: Some(term_movecursor),
     settermprop: Some(term_settermprop),
     bell: Some(term_bell),
-    resize: None,
+    resize: Some(term_resize),
     theme: Some(term_theme),
     sb_pushline: Some(term_sb_push),
     sb_popline: Some(term_sb_pop),
@@ -1095,10 +1096,12 @@ pub fn terminal_check_size(term_id: TermId) {
         return;
     }
 
+    // Compare with the size the windows gave the terminal last time, which in 132-column mode
+    // differs from the grid's width (#644).
     let mut curwidth: i32 = 0;
     let mut curheight: i32 = 0;
     with_vterm(term_id, |vt| {
-        vterm_get_size(vt, &mut curheight, &mut curwidth)
+        vterm_get_requested_size(vt, &mut curheight, &mut curwidth)
     });
     let mut width: u16 = 0;
     let mut height: u16 = 0;
@@ -1126,10 +1129,22 @@ pub fn terminal_check_size(term_id: TermId) {
         vterm_screen_flush_damage(vt.screen_mut());
     });
     with_term_mut(term_id, |term| {
-        term.mouse_encoder.set_size(width, height);
+        invalidate_terminal(term_id, term, -1, -1);
+    });
+}
+
+/// Called when the grid changes size: when the windows resize the terminal, and when the program
+/// switches between 80 and 132 columns (DECCOLM) in the middle of its output (#644).
+fn term_resize(rows: i32, cols: i32, term_id: Option<&mut TermId>) -> i32 {
+    let term_id = *term_id.unwrap();
+    let rows = u16::try_from(rows).unwrap_or(u16::MAX);
+    let cols = u16::try_from(cols).unwrap_or(u16::MAX);
+    with_term_mut(term_id, |term| {
+        term.mouse_encoder.set_size(cols, rows);
         term.pending.resize = true;
         invalidate_terminal(term_id, term, -1, -1);
     });
+    1
 }
 
 fn set_terminal_winopts(s: &mut TerminalState) {

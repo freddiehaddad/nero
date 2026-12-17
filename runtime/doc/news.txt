@@ -131,6 +131,9 @@ TERMINAL
   program, see |terminal-input|.
 • |:terminal| draws dotted and dashed underlines (SGR 4:4 and 4:5).
 • |:terminal| draws the underline color (SGR 58 and 59).
+• |:terminal| supports 132-column mode (DECCOLM): after a program allows it
+  with mode 40, "CSI ? 3 h" makes the terminal 132 columns wide whatever the
+  width of its windows, which scroll sideways to show it.
 
 TREESITTER
 

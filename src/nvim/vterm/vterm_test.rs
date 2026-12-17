@@ -903,7 +903,9 @@ mod tests {
         vterm_state_reset, vterm_state_set_callbacks, vterm_state_set_selection_callbacks,
         vterm_state_set_unrecognised_fallbacks,
     };
-    use crate::vterm::vterm::{vterm_new, vterm_output_set_callback, vterm_set_size};
+    use crate::vterm::vterm::{
+        vterm_get_size, vterm_new, vterm_output_set_callback, vterm_set_size,
+    };
 
     static VTERM_TEST_LOCK: Mutex<()> = Mutex::new(());
 
@@ -2997,6 +2999,70 @@ mod tests {
         push(b"C", vt);
         expect(b"putglyph 43 1 0,80");
         cursor(0, 81, state);
+        vterm_free(vt);
+    }
+
+    #[test]
+    fn spec_16state_resize_deccolm() {
+        // While mode 40 allows it, DECCOLM makes the terminal 132 columns wide or returns it to the
+        // width that `vterm_set_size` gave it, as in xterm, and erases the screen, makes every line
+        // single width, resets the margins and moves the cursor home (#644).
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let state = wantstate(
+            vt,
+            StateOpts {
+                g: true,
+                ..StateOpts::default()
+            },
+        );
+        let size = || {
+            let (mut rows, mut cols) = (0, 0);
+            TEST_VT.with_borrow(|vt| vterm_get_size(vt.as_ref().unwrap(), &mut rows, &mut cols));
+            (rows, cols)
+        };
+        let modes = |reply_3: u8, reply_40: u8| {
+            push(b"\x1b[?3$p", vt);
+            expect_output(format!("\x1b[?3;{reply_3}$y").as_bytes());
+            push(b"\x1b[?40$p", vt);
+            expect_output(format!("\x1b[?40;{reply_40}$y").as_bytes());
+        };
+        push(b"\x1b[?3h\x1b[1;200H", vt);
+        assert_eq!(size(), (25, 80));
+        cursor(0, 79, state);
+        modes(2, 2);
+
+        push(b"\x1b#6\x1b[5;10r\x1b[3;4H\x1b[?40h\x1b[?3h", vt);
+        assert_eq!(size(), (25, 132));
+        cursor(0, 0, state);
+        lineinfo(0, false, false, false, state);
+        modes(1, 1);
+        push(b"\x1b[1;200HX", vt);
+        expect(b"putglyph 58 1 0,131");
+        push(b"\x1b[10;1H\n", vt);
+        cursor(10, 0, state);
+
+        // The embedder's height applies at once, and its width after `CSI ? 3 l`.
+        resize(30, 100, vt);
+        assert_eq!(size(), (30, 132));
+        push(b"\x1b[?3l", vt);
+        assert_eq!(size(), (30, 100));
+        cursor(0, 0, state);
+        modes(2, 1);
+
+        // DECSTR keeps both modes. RIS resets them and returns to the embedder's width.
+        push(b"\x1b[?3h\x1b[!p", vt);
+        assert_eq!(size(), (30, 132));
+        modes(1, 1);
+        push(b"\x1bc", vt);
+        assert_eq!(size(), (30, 100));
+        modes(2, 2);
+
+        // Without mode 40, `CSI ? 3 l` doesn't leave 132-column mode either.
+        push(b"\x1b[?40h\x1b[?3h\x1b[?40l\x1b[?3l", vt);
+        assert_eq!(size(), (30, 132));
+        modes(1, 2);
         vterm_free(vt);
     }
 

@@ -117,6 +117,13 @@ const MODE_SAVE_CURSOR: u32 = 1 << 22;
 const MODE_REVERSE_WRAP: u32 = 1 << 23;
 /// Mode 1045 (extended reverse wraparound).
 const MODE_REVERSE_WRAP_EXTENDED: u32 = 1 << 24;
+/// Mode 40, which lets DECCOLM (mode 3) change the width, as in xterm (#644).
+const MODE_ALLOW_DECCOLM: u32 = 1 << 25;
+/// Mode 3 (DECCOLM): the terminal is 132 columns wide, whatever width the embedder gives it.
+const MODE_132_COLUMNS: u32 = 1 << 26;
+
+/// The width of the terminal in 132-column mode.
+const DECCOLM_COLUMNS: i32 = 132;
 
 pub(crate) const VT_MODE_UTF8: u32 = 1 << 0;
 
@@ -479,6 +486,35 @@ fn erase_screen(state: &mut VTermStateFull) {
     erase(state, rect, 0);
 }
 
+/// DECCOLM while mode 40 allows it: makes the terminal 132 columns wide, or returns it to the
+/// embedder's width, and erases the screen, makes every line single width, resets the margins and
+/// moves the cursor home, as xterm's `srm_DECCOLM` and `set_column_mode()` do (#644). The screen
+/// is erased before the resize, so that the resize neither pushes the erased rows into history nor
+/// brings history rows back onto the screen.
+fn set_column_mode(state: &mut VTermStateFull, wide: bool) {
+    set_mode_bit(&mut state.mode, MODE_132_COLUMNS, wide);
+    for row in 0..state.rows {
+        set_lineinfo(state, row, FORCE, DWL_OFF, DHL_OFF);
+    }
+    erase_screen(state);
+    state.scrollregion_top = 0;
+    state.scrollregion_bottom = -1;
+    state.scrollregion_left = 0;
+    state.scrollregion_right = -1;
+    let oldpos = state.pos;
+    state.pos = VTermPos { row: 0, col: 0 };
+    state.at_phantom = 0;
+    let cols = if wide {
+        DECCOLM_COLUMNS
+    } else {
+        state.requested_cols
+    };
+    if cols != state.cols {
+        resize_grid(state, state.rows, cols);
+    }
+    updatecursor(state, &oldpos, 1);
+}
+
 fn vterm_state_new(vt: &mut VTerm) -> Box<VTermStateFull> {
     let rows = vt.rows;
     let cols = vt.cols;
@@ -489,6 +525,7 @@ fn vterm_state_new(vt: &mut VTerm) -> Box<VTermStateFull> {
         fallbacks: None,
         rows,
         cols,
+        requested_cols: cols,
         pos: VTermPos::default(),
         at_phantom: 0,
         scrollregion_top: 0,
@@ -1272,6 +1309,15 @@ fn set_dec_mode(state: &mut VTermStateFull, num: i32, val: i32) {
         1 => {
             set_mode_bit(&mut state.mode, MODE_CURSOR, val != 0);
         }
+        // DECCOLM takes effect only while mode 40 allows it, as in xterm and libghostty-vt (#644).
+        3 => {
+            if (state.mode & MODE_ALLOW_DECCOLM) != 0 {
+                set_column_mode(state, val != 0);
+            }
+        }
+        40 => {
+            set_mode_bit(&mut state.mode, MODE_ALLOW_DECCOLM, val != 0);
+        }
         5 => {
             let _ = settermprop_bool(state, VTERM_PROP_REVERSE, val);
         }
@@ -1412,6 +1458,8 @@ fn request_dec_mode(state: &mut VTermStateFull, num: i32) {
     // 1 set, 2 reset, 3 permanently set, 4 permanently reset, 0 not recognized.
     let set = match num {
         1 => (state.mode & MODE_CURSOR) != 0,
+        3 => (state.mode & MODE_132_COLUMNS) != 0,
+        40 => (state.mode & MODE_ALLOW_DECCOLM) != 0,
         5 => (state.mode & MODE_SCREEN) != 0,
         6 => (state.mode & MODE_ORIGIN) != 0,
         7 => (state.mode & MODE_AUTOWRAP) != 0,
@@ -2888,6 +2936,21 @@ fn on_sos(frag: VTermStringFragment, state: Option<&mut VTermStateFull>) -> i32 
 
 fn on_resize(rows: i32, cols: i32, state: Option<&mut VTermStateFull>) -> i32 {
     let state = state.unwrap();
+    state.requested_cols = cols;
+    // In 132-column mode the terminal keeps its width and follows only the embedder's height (#644).
+    if (state.mode & MODE_132_COLUMNS) != 0 {
+        if rows != state.rows {
+            resize_grid(state, rows, DECCOLM_COLUMNS);
+        }
+    } else {
+        resize_grid(state, rows, cols);
+    }
+    1
+}
+
+/// Resizes the terminal: the screen layer reflows the primary screen and moves its rows between the
+/// screen and history.
+fn resize_grid(state: &mut VTermStateFull, rows: i32, cols: i32) {
     let state_ref = &mut *state;
     let oldpos = state_ref.pos;
 
@@ -2989,8 +3052,6 @@ fn on_resize(rows: i32, cols: i32, state: Option<&mut VTermStateFull>) -> i32 {
     }
 
     updatecursor(state, &oldpos, 1);
-
-    1
 }
 
 static PARSER_CALLBACKS: VTermParserCallbacks = VTermParserCallbacks {
@@ -3130,6 +3191,16 @@ pub fn vterm_state_reset(state: &mut VTermStateFull, hard: i32) {
             vterm_screen_clear_altscreen(screen);
         }
         state.inactive_pos = VTermPos::default();
+        // RIS leaves 132-column mode for the embedder's width, as xterm returns to 80 columns, and
+        // turns mode 40 off, as libghostty-vt does. The screen is already erased, so the resize
+        // leaves history unchanged (#644).
+        set_mode_bit(&mut state.mode, MODE_ALLOW_DECCOLM, false);
+        if (state.mode & MODE_132_COLUMNS) != 0 {
+            set_mode_bit(&mut state.mode, MODE_132_COLUMNS, false);
+            if state.cols != state.requested_cols {
+                resize_grid(state, state.rows, state.requested_cols);
+            }
+        }
     }
 
     // After either reset, DECRC restores the home position with the defaults, as in xterm and

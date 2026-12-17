@@ -116,6 +116,9 @@ pub struct VTermStateFull {
     pub fallbacks: Option<&'static crate::vterm::state::VTermStateFallbacks>,
     pub rows: i32,
     pub cols: i32,
+    /// The width that the embedder last gave the terminal (`vterm_set_size`), which `cols` returns
+    /// to when DECCOLM leaves 132-column mode (#644).
+    pub requested_cols: i32,
     pub pos: VTermPos,
     pub at_phantom: i32,
     pub scrollregion_top: i32,
