@@ -1313,6 +1313,9 @@ fn request_dec_mode(state: &mut VTermStateFull, num: i32) {
         1036 => (state.mode & MODE_ALT_ESC_PREFIX) != 0,
         1039 => (state.mode & MODE_ALT_SENDS_ESCAPE) != 0,
         1047 => (state.mode & MODE_ALT_SCREEN) != 0,
+        // Like 1047, whether the alternate screen is active, whichever mode switched to it, as in
+        // xterm. Upstream reports 1049 only after `?1049h`, and 1047 only after `?1047h` (#553).
+        1049 => (state.mode & MODE_ALT_SCREEN) != 0,
         2004 => (state.mode & MODE_BRACKETPASTE) != 0,
         2026 => (state.mode & MODE_SYNCHRONIZED_OUTPUT) != 0,
         2031 => (state.mode & MODE_THEME_UPDATES) != 0,
@@ -1324,6 +1327,26 @@ fn request_dec_mode(state: &mut VTermStateFull, num: i32) {
     };
 
     let s = format!("?{num};{}$y", if reply { 1 } else { 2 });
+    vterm_push_output_ctrl_bytes(state.vt(), C1_CSI, s.as_bytes());
+}
+
+/// DECRQM for an ANSI mode (`CSI Ps $ p`), as libghostty-vt's `ModeState.getReport()` answers it
+/// (#553).
+fn request_ansi_mode(state: &mut VTermStateFull, num: u16) {
+    // 1 set, 2 reset, 3 permanently set, 4 permanently reset, 0 not recognized.
+    let reply = match num {
+        4 => 2 - u8::from((state.mode & MODE_INSERT) != 0),
+        20 => 2 - u8::from((state.mode & MODE_NEWLINE) != 0),
+        // A program can neither lock the keyboard (KAM) nor turn on local echo (SRM): a lock looks
+        // like a frozen terminal that typing can't recover, and echo would show typed text twice.
+        // Upstream stores both settings without acting on them and reports them (#553).
+        2 => 4,
+        12 => 3,
+        // Modes that xterm and libghostty-vt also report as permanently reset.
+        1 | 5 | 7 | 10 | 11 | 13..=19 => 4,
+        _ => 0,
+    };
+    let s = format!("{num};{reply}$y");
     vterm_push_output_ctrl_bytes(state.vt(), C1_CSI, s.as_bytes());
 }
 
@@ -1502,6 +1525,7 @@ fn on_csi(
     const CMD_XTMODKEYS_DISABLE: i32 = leader(b'>' as i32, 0x6e);
     const CMD_DECSTR: i32 = intermed(b'!' as i32, 0x70);
     const CMD_DECRQM: i32 = leader(b'?' as i32, intermed(b'$' as i32, 0x70));
+    const CMD_DECRQM_ANSI: i32 = intermed(b'$' as i32, 0x70);
     const CMD_XTVERSION: i32 = leader(b'>' as i32, 0x71);
     const CMD_DECSCUSR: i32 = intermed(b' ' as i32, 0x71);
     const CMD_DECSCA: i32 = intermed(b'"' as i32, 0x71);
@@ -2016,6 +2040,14 @@ fn on_csi(
         }
         CMD_DECRQM => {
             request_dec_mode(state, csi_arg(first_arg));
+        }
+        CMD_DECRQM_ANSI => {
+            // libghostty-vt answers only a query with one parameter.
+            if let Some(params) = GhosttyCsiParams::new(args, command)
+                && let &[num] = params.as_slice()
+            {
+                request_ansi_mode(state, num);
+            }
         }
         CMD_XTVERSION => {
             // XTVERSION - xterm query version string

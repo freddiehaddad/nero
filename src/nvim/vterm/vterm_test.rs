@@ -3962,6 +3962,7 @@ mod tests {
             (b"\x1b[?1000h\x1b[?1006h", 1006),
             (b"\x1b[?1000h\x1b[?1015h", 1015),
             (b"\x1b[?1047h", 1047),
+            (b"\x1b[?1049h", 1049),
             (b"\x1b[?2004h", 2004),
             (b"\x1b[?2026h", 2026),
             (b"\x1b[?2031h", 2031),
@@ -3984,6 +3985,72 @@ mod tests {
                 vterm_free(vt);
             }
         }
+    }
+
+    /// DECRQM of the ANSI modes (`CSI Ps $ p`) and of 1049, as upstream nightly
+    /// v0.14.0-dev-26+gf6ee388dae answers them, except that KAM (2) and SRM (12) can't be changed
+    /// and 1049 reports the alternate screen that 1047 switched to (#553).
+    #[test]
+    fn spec_27state_request_mode() {
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let _ = wantstate(vt, StateOpts::default());
+        // Each check discards what `setup` logs, then compares the reply to `query`.
+        let check = |setup: &[u8], query: &[u8], reply: &str| {
+            push(setup, vt);
+            let _ = take_test_output();
+            push(query, vt);
+            let expected = if reply.is_empty() {
+                String::new()
+            } else {
+                output_line(reply.as_bytes())
+            };
+            assert_eq!(
+                String::from_utf8_lossy(&take_test_output()),
+                expected,
+                "{} {}",
+                String::from_utf8_lossy(setup),
+                String::from_utf8_lossy(query)
+            );
+        };
+
+        for num in (0..=25).chain([9999]) {
+            let reply = match num {
+                4 | 20 => 2,
+                12 => 3,
+                1 | 2 | 5 | 7 | 10 | 11 | 13..=19 => 4,
+                _ => 0,
+            };
+            let query = format!("\x1b[{num}$p");
+            check(b"", query.as_bytes(), &format!("\x1b[{num};{reply}$y"));
+        }
+        check(b"\x1b[4h", b"\x1b[4$p", "\x1b[4;1$y");
+        check(b"\x1b[4l", b"\x1b[4$p", "\x1b[4;2$y");
+        check(b"\x1b[20h", b"\x1b[20$p", "\x1b[20;1$y");
+        check(b"\x1b[20l", b"\x1b[20$p", "\x1b[20;2$y");
+        check(b"\x1b[4h\x1b[?4l", b"\x1b[4$p", "\x1b[4;1$y");
+        // DECSTR resets IRM and keeps LNM; RIS resets both.
+        check(b"\x1b[20h\x1b[!p", b"\x1b[4$p", "\x1b[4;2$y");
+        check(b"", b"\x1b[20$p", "\x1b[20;1$y");
+        check(b"\x1b[4h\x1bc", b"\x1b[4$p", "\x1b[4;2$y");
+        check(b"", b"\x1b[20$p", "\x1b[20;2$y");
+        // Upstream reports `2;1` and `12;2`.
+        check(b"\x1b[2h", b"\x1b[2$p", "\x1b[2;4$y");
+        check(b"\x1b[12l", b"\x1b[12$p", "\x1b[12;3$y");
+        // libghostty-vt answers only a query with one parameter.
+        check(b"", b"\x1b[$p", "");
+        check(b"", b"\x1b[4;20$p", "");
+        check(b"", b"\x1b[4:20$p", "");
+
+        check(b"", b"\x1b[?1049$p", "\x1b[?1049;2$y");
+        check(b"\x1b[?1049h", b"\x1b[?1049$p", "\x1b[?1049;1$y");
+        check(b"", b"\x1b[?1047$p", "\x1b[?1047;1$y");
+        check(b"\x1b[?1049l", b"\x1b[?1049$p", "\x1b[?1049;2$y");
+        // Upstream reports `?1049;2`.
+        check(b"\x1b[?1047h", b"\x1b[?1049$p", "\x1b[?1049;1$y");
+        check(b"\x1b[?1047l", b"\x1b[?1049$p", "\x1b[?1049;2$y");
+        vterm_free(vt);
     }
 
     #[test]

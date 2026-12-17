@@ -3290,6 +3290,7 @@ describe('terminal reset', function()
       { 1000, 1004, 1006, 1047, 2004, 2026, 2031 },
       { 1002, 1005 },
       { 1003, 1015 },
+      { 1049 },
     }) do
       for _, reset in ipairs({ { '\027[!p', 1 }, { '\027c', 2 } }) do
         open_term()
@@ -3305,6 +3306,33 @@ describe('terminal reset', function()
         eq(want, take_input(), vim.inspect(set .. reset[1]))
       end
     end
+  end)
+
+  -- A program can't lock the keyboard (KAM) or turn on local echo (SRM), and DECRQM says so;
+  -- upstream stores both settings and reports them. 1049, like 1047, reports whether the
+  -- alternate screen is active; upstream reports each mode only after it was set (#553).
+  it('answers DECRQM for ANSI modes and 1049 #553', function()
+    for _, case in ipairs({
+      { '', '\027[4$p\027[20$p\027[1$p\027[3$p', '\027[4;2$y\027[20;2$y\027[1;4$y\027[3;0$y' },
+      { '\027[4h\027[20h', '\027[4$p\027[20$p', '\027[4;1$y\027[20;1$y' },
+      { '\027[2h\027[12l', '\027[2$p\027[12$p', '\027[2;4$y\027[12;3$y' },
+      { '\027[?1049h', '\027[?1049$p\027[?1047$p', '\027[?1049;1$y\027[?1047;1$y' },
+      { '\027[?1049h\027[?1049l', '\027[?1049$p', '\027[?1049;2$y' },
+      { '\027[?1047h', '\027[?1049$p', '\027[?1049;1$y' },
+      { '', '\027[4;20$p\027[$p', '' },
+    }) do
+      open_term()
+      send(case[1])
+      take_input()
+      send(case[2])
+      eq(case[3], take_input(), vim.inspect(case[1] .. case[2]))
+    end
+
+    open_term()
+    send('\027[2h\027[12l')
+    feed('i')
+    eq('ab', input('ab'))
+    eq({ '' }, api.nvim_buf_get_lines(0, 0, 1, false))
   end)
 
   it('keeps tab stops and LNM on DECSTR, and DECRC moves home after a reset #552', function()
