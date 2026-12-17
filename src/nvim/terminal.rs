@@ -122,7 +122,7 @@ use crate::vterm::state::{
     VTermSelectionCallbacks, VTermSelectionMask, VTermStateFallbacks, vterm_obtain_state,
     vterm_state_alternate_scroll_key, vterm_state_focus_in, vterm_state_focus_out,
     vterm_state_key_encode_options, vterm_state_mouse_modes, vterm_state_newline_mode,
-    vterm_state_set_default_cursor, vterm_state_set_selection_callbacks,
+    vterm_state_report_size, vterm_state_set_default_cursor, vterm_state_set_selection_callbacks,
 };
 use crate::vterm::vterm::{
     vterm_get_requested_size, vterm_get_size, vterm_new, vterm_output_set_callback, vterm_set_size,
@@ -2837,6 +2837,13 @@ fn refresh_size(term_id: TermId) -> bool {
         term.channel_mut()
     });
     channel_term_resize(width as u16, height as u16, &chan);
+    // In-band resize reports (mode 2048) must not reach the program before the pty has the new
+    // size. Upstream reports from the emulator's resize, before it resizes the pty (#646).
+    if !with_term(term_id, |t| t.closed) {
+        with_vterm_mut(term_id, |vt| {
+            vterm_state_report_size(vterm_obtain_state(vt))
+        });
+    }
     true
 }
 

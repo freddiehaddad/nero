@@ -121,6 +121,8 @@ const MODE_REVERSE_WRAP_EXTENDED: u32 = 1 << 24;
 const MODE_ALLOW_DECCOLM: u32 = 1 << 25;
 /// Mode 3 (DECCOLM): the terminal is 132 columns wide, whatever width the embedder gives it.
 const MODE_132_COLUMNS: u32 = 1 << 26;
+/// Mode 2048: in-band resize reports (#646).
+const MODE_INBAND_RESIZE: u32 = 1 << 27;
 
 /// The width of the terminal in 132-column mode.
 const DECCOLM_COLUMNS: i32 = 132;
@@ -1450,6 +1452,12 @@ fn set_dec_mode(state: &mut VTermStateFull, num: i32, val: i32) {
         2031 => {
             let _ = settermprop_bool(state, VTERM_PROP_THEMEUPDATES, val);
         }
+        // Setting mode 2048 reports the size at once, also when it is already set, as the
+        // in-band resize specification requires. Upstream reports only after a resize (#646).
+        2048 => {
+            set_mode_bit(&mut state.mode, MODE_INBAND_RESIZE, val != 0);
+            vterm_state_report_size(state);
+        }
         _ => {}
     }
 }
@@ -1492,6 +1500,7 @@ fn request_dec_mode(state: &mut VTermStateFull, num: i32) {
         2004 => (state.mode & MODE_BRACKETPASTE) != 0,
         2026 => (state.mode & MODE_SYNCHRONIZED_OUTPUT) != 0,
         2031 => (state.mode & MODE_THEME_UPDATES) != 0,
+        2048 => (state.mode & MODE_INBAND_RESIZE) != 0,
         // A program can't change these modes, and DECRQM says so: smooth scrolling (DECSCLM, 4),
         // erasing with the default background (DECECM, 117), kitty paste events (5522) and
         // win32-input-mode (9001) are permanently reset, and key auto-repeat (DECARM, 8), which the
@@ -3123,6 +3132,7 @@ pub fn vterm_state_reset(state: &mut VTermStateFull, hard: i32) {
         set_mode_bit(&mut state.mode, MODE_ALT_ESC_PREFIX, true);
         set_mode_bit(&mut state.mode, MODE_ALT_SENDS_ESCAPE, false);
         set_mode_bit(&mut state.mode, MODE_SAVE_CURSOR, false);
+        set_mode_bit(&mut state.mode, MODE_INBAND_RESIZE, false);
         state.key_encoding_stacks = Default::default();
 
         for col in 0..state.cols {
@@ -3293,6 +3303,16 @@ pub fn vterm_state_set_termprop(
         }
         VTERM_PROP_PALETTE => 1,
         _ => 0,
+    }
+}
+
+/// Sends the in-band resize report (`CSI 48 ; rows ; columns ; 0 ; 0 t`) if the program has set
+/// mode 2048. Nvim doesn't know the size of a cell in pixels, so the pixel sizes are 0, as the
+/// specification allows (#646).
+pub fn vterm_state_report_size(state: &mut VTermStateFull) {
+    if (state.mode & MODE_INBAND_RESIZE) != 0 {
+        let s = format!("48;{};{};0;0t", state.rows, state.cols);
+        vterm_push_output_ctrl_bytes(state.vt(), C1_CSI, s.as_bytes());
     }
 }
 

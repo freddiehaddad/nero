@@ -1338,11 +1338,21 @@ describe('TUI', function()
     ]])
     -- The terminal reports that it supports the mode, and the TUI turns it on.
     feed_data('\027[?2048;2$y')
-    feed_data('\027[48;6;50;0;0t')
     poke_both_eventloop()
     child_session:request('nvim_buf_set_lines', 0, 0, -1, true, { 'bar' })
+    -- The TUI drew "bar" after it turned the mode on, so the terminal has sent its report by now.
     screen:expect([[
       ^bar                                               |
+      {100:~}                                                 |*3
+      {3:[No Name] [+]                                     }|
+      foo                                               |
+      {5:-- TERMINAL --}                                    |
+    ]])
+    -- The TUI has handled the report.
+    poke_both_eventloop()
+    child_session:request('nvim_buf_set_lines', 0, 0, -1, true, { 'baz' })
+    screen:expect([[
+      ^baz                                               |
       {100:~}                                                 |*3
       {3:[No Name] [+]                                     }|
       foo                                               |
@@ -1351,7 +1361,7 @@ describe('TUI', function()
     -- A later report resizes, even with an unchanged size, which redraws the screen.
     feed_data('\027[48;6;50;0;0t')
     screen:expect([[
-      ^bar                                               |
+      ^baz                                               |
       {100:~}                                                 |*3
       {3:[No Name] [+]                                     }|
                                                         |
@@ -1364,11 +1374,30 @@ describe('TUI', function()
     retry(nil, nil, function()
       eq({ true, { 40, 5 } }, { child_session:request('nvim_eval', '[&columns, &lines]') })
     end)
+    -- The TUI turns the mode on, and the terminal answers with a report of its size. The TUI sends
+    -- its request when it next flushes its output.
     feed_data('\027[?2048;2$y')
-    feed_data('\027[48;6;50;0;0t')
+    poke_both_eventloop()
+    child_session:request('nvim_command', 'redraw!')
     retry(nil, nil, function()
       eq({ true, { 50, 6 } }, { child_session:request('nvim_eval', '[&columns, &lines]') })
     end)
+  end)
+
+  -- The TUI turns on in-band resize reports (mode 2048) when the terminal supports them, and from
+  -- then on takes its size from the reports instead of from SIGWINCH. On Windows, ConPTY answers the
+  -- TUI's DECRQM query for the mode itself as not recognized, so there the TUI keeps using the
+  -- console's resize events.
+  it('follows resizes of :terminal #646', function()
+    for _, size in ipairs({ { 40, 10 }, { 30, 8 }, { 50, 7 } }) do
+      screen:try_resize(size[1], size[2])
+      retry(nil, nil, function()
+        eq(
+          { true, { size[1], size[2] - 1 } },
+          { child_session:request('nvim_eval', '[&columns, &lines]') }
+        )
+      end)
+    end
   end)
 
   it('accepts resize while pager is active', function()
@@ -3436,28 +3465,6 @@ describe('TUI', function()
       {1:~}                                                 |*3
       {3:[No Name]                                         }|
       {5:-- INSERT --}                                      |
-      {5:-- TERMINAL --}                                    |
-    ]])
-  end)
-
-  it('redraws on SIGWINCH even if terminal size is unchanged #23411', function()
-    -- On Windows, SIGWINCH cannot be sent as a signal with uv_kill(), while
-    -- SIGWINCH handlers are only called on terminal resize.
-    t.skip(is_os('win'), 'N/A for Windows')
-    child_session:request('nvim_echo', { { 'foo' } }, false, {})
-    screen:expect([[
-      ^                                                  |
-      {100:~}                                                 |*3
-      {3:[No Name]                                         }|
-      foo                                               |
-      {5:-- TERMINAL --}                                    |
-    ]])
-    exec_lua([[vim.uv.kill(vim.fn.jobpid(vim.bo.channel), 'sigwinch')]])
-    screen:expect([[
-      ^                                                  |
-      {100:~}                                                 |*3
-      {3:[No Name]                                         }|
-                                                        |
       {5:-- TERMINAL --}                                    |
     ]])
   end)

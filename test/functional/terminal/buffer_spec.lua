@@ -3913,6 +3913,132 @@ describe('terminal 132-column mode (DECCOLM)', function()
   end)
 end)
 
+describe('terminal in-band resize reports (mode 2048)', function()
+  local chan --- @type integer
+
+  before_each(function()
+    clear()
+    chan = exec_lua(function()
+      _G.input_data = ''
+      return vim.api.nvim_open_term(0, {
+        on_input = function(_, _, _, data)
+          _G.input_data = _G.input_data .. data
+        end,
+      })
+    end)
+  end)
+
+  local function take_input()
+    return exec_lua(function()
+      local data = _G.input_data
+      _G.input_data = ''
+      return data
+    end)
+  end
+
+  local function send(data)
+    api.nvim_chan_send(chan, data)
+    poke_eventloop()
+  end
+
+  --- The terminal's size: the position of the cursor moved as far as it goes.
+  local function size()
+    send('\027[999;999H\027[6n')
+    local rows, cols = take_input():match('^\027%[(%d+);(%d+)R$')
+    return tonumber(rows), tonumber(cols)
+  end
+
+  local function report(rows, cols)
+    return ('\027[48;%d;%d;0;0t'):format(rows, cols)
+  end
+
+  --- Waits for the report of a resize and checks that it gives the terminal's new size.
+  local function expect_resize_report()
+    local data --- @type string
+    retry(nil, nil, function()
+      data = exec_lua('return _G.input_data')
+      neq('', data)
+    end)
+    take_input()
+    eq(report(size()), data)
+  end
+
+  local marker = 0
+
+  --- Waits until the terminal has applied a pending resize. The terminal updates its size before
+  --- its buffer, so text written now reaches the buffer after that.
+  local function wait_resized()
+    marker = marker + 1
+    local text = 'marker' .. marker
+    send('\r\n' .. text)
+    retry(nil, nil, function()
+      eq(true, vim.tbl_contains(api.nvim_buf_get_lines(0, 0, -1, false), text))
+    end)
+  end
+
+  it('reports the size when the mode is set and after each resize #646', function()
+    send('\027[?2048$p')
+    eq('\027[?2048;2$y', take_input())
+    local rows, cols = size()
+    send('\027[?2048h')
+    eq(report(rows, cols), take_input())
+    send('\027[?2048$p')
+    eq('\027[?2048;1$y', take_input())
+    -- Setting the mode again reports again.
+    send('\027[?2048h')
+    eq(report(rows, cols), take_input())
+
+    command('vsplit')
+    expect_resize_report()
+    neq(cols, select(2, size()))
+    command('only')
+    expect_resize_report()
+    eq({ rows, cols }, { size() })
+    command('new')
+    expect_resize_report()
+    neq(rows, (size()))
+  end)
+
+  it(
+    'reports nothing once the mode is reset, keeps it on DECSTR and resets it on RIS #646',
+    function()
+      send('\027[?2048h\027[?2048l')
+      take_input()
+      command('vsplit')
+      wait_resized()
+      eq('', take_input())
+
+      send('\027[?2048h\027[!p')
+      take_input()
+      send('\027[?2048$p')
+      eq('\027[?2048;1$y', take_input())
+      command('only')
+      expect_resize_report()
+
+      send('\027c\027[?2048$p')
+      eq('\027[?2048;2$y', take_input())
+      command('vsplit')
+      wait_resized()
+      eq('', take_input())
+    end
+  )
+
+  it('reports the size after DECCOLM resizes the terminal #646', function()
+    local rows, cols = size()
+    send('\027[?2048h')
+    take_input()
+    send('\027[?40h\027[?3h')
+    retry(nil, nil, function()
+      eq(report(rows, 132), exec_lua('return _G.input_data'))
+    end)
+    take_input()
+    send('\027[?3l')
+    retry(nil, nil, function()
+      eq(report(rows, cols), exec_lua('return _G.input_data'))
+    end)
+  end)
+end)
+
 describe('terminal input', function()
   it('sends various special keys with modifiers', function()
     clear()

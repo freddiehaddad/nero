@@ -1043,6 +1043,12 @@ mod tests {
         });
     }
 
+    fn vterm_state_report_size(_state: TestVt) {
+        TEST_VT.with_borrow_mut(|vt| {
+            crate::vterm::state::vterm_state_report_size(vt.as_mut().unwrap().state_mut());
+        });
+    }
+
     fn vterm_state_focus_out(_state: TestVt) {
         TEST_VT.with_borrow_mut(|vt| {
             crate::vterm::state::vterm_state_focus_out(vt.as_mut().unwrap().state_mut());
@@ -3063,6 +3069,44 @@ mod tests {
         push(b"\x1b[?40h\x1b[?3h\x1b[?40l\x1b[?3l", vt);
         assert_eq!(size(), (30, 132));
         modes(1, 2);
+        vterm_free(vt);
+    }
+
+    #[test]
+    fn spec_16state_resize_inband_report() {
+        // Setting mode 2048 reports the size at once, also when it is already set. The embedder
+        // reports each resize with `vterm_state_report_size`, which sends nothing while the mode is
+        // reset. DECSTR keeps the mode and RIS resets it (#646).
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let state = wantstate(vt, StateOpts::default());
+        let mode = |reply: u8| {
+            push(b"\x1b[?2048$p", vt);
+            expect_output(format!("\x1b[?2048;{reply}$y").as_bytes());
+        };
+        mode(2);
+        vterm_state_report_size(state);
+        assert!(take_test_output().is_empty());
+        push(b"\x1b[?2048h", vt);
+        expect_output(b"\x1b[48;25;80;0;0t");
+        mode(1);
+        push(b"\x1b[?2048h", vt);
+        expect_output(b"\x1b[48;25;80;0;0t");
+
+        resize(30, 100, vt);
+        assert!(take_test_output().is_empty());
+        vterm_state_report_size(state);
+        expect_output(b"\x1b[48;30;100;0;0t");
+
+        push(b"\x1b[!p", vt);
+        mode(1);
+        push(b"\x1bc", vt);
+        mode(2);
+        push(b"\x1b[?2048h\x1b[?2048l", vt);
+        expect_output(b"\x1b[48;30;100;0;0t");
+        vterm_state_report_size(state);
+        assert!(take_test_output().is_empty());
         vterm_free(vt);
     }
 
