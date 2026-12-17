@@ -4055,6 +4055,9 @@ mod tests {
         // Upstream reports `?1047;2` (#641).
         check(b"", b"\x1b[?1047$p", "\x1b[?1047;1$y");
         check(b"\x1b[?47l", b"\x1b[?47$p", "\x1b[?47;2$y");
+        check(b"", b"\x1b[?1048$p", "\x1b[?1048;2$y");
+        check(b"\x1b[?1048h", b"\x1b[?1048$p", "\x1b[?1048;1$y");
+        check(b"\x1b[?1048l\x1b7", b"\x1b[?1048$p", "\x1b[?1048;2$y");
         vterm_free(vt);
     }
 

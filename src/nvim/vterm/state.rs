@@ -111,6 +111,8 @@ const MODE_ALT_ESC_PREFIX: u32 = 1 << 19;
 const MODE_ALT_SENDS_ESCAPE: u32 = 1 << 20;
 /// Mode 1007 (alternate scroll), off by default as in xterm (#549).
 const MODE_ALT_SCROLL: u32 = 1 << 21;
+/// Mode 1048 was set last rather than reset, which only DECRQM reports (#643).
+const MODE_SAVE_CURSOR: u32 = 1 << 22;
 
 pub(crate) const VT_MODE_UTF8: u32 = 1 << 0;
 
@@ -1285,6 +1287,7 @@ fn set_dec_mode(state: &mut VTermStateFull, num: i32, val: i32) {
             let _ = settermprop_bool(state, VTERM_PROP_ALTSCREEN, val);
         }
         1048 => {
+            set_mode_bit(&mut state.mode, MODE_SAVE_CURSOR, val != 0);
             savecursor(state, val);
         }
         1049 => {
@@ -1338,6 +1341,8 @@ fn request_dec_mode(state: &mut VTermStateFull, num: i32) {
         1036 => (state.mode & MODE_ALT_ESC_PREFIX) != 0,
         1039 => (state.mode & MODE_ALT_SENDS_ESCAPE) != 0,
         1047 => (state.mode & MODE_ALT_SCREEN) != 0,
+        // Whether 1048 was set last, as in libghostty-vt; DECSC doesn't set it (#643).
+        1048 => (state.mode & MODE_SAVE_CURSOR) != 0,
         // Like 1047, whether the alternate screen is active, whichever mode switched to it, as in
         // xterm. Upstream reports each of 47, 1047 and 1049 as set from when that mode is set until
         // it is reset, whichever screen is active (#553, #641).
@@ -2923,6 +2928,7 @@ pub fn vterm_state_reset(state: &mut VTermStateFull, hard: i32) {
         set_mode_bit(&mut state.mode, MODE_IGNORE_KEYPAD_WITH_NUMLOCK, true);
         set_mode_bit(&mut state.mode, MODE_ALT_ESC_PREFIX, true);
         set_mode_bit(&mut state.mode, MODE_ALT_SENDS_ESCAPE, false);
+        set_mode_bit(&mut state.mode, MODE_SAVE_CURSOR, false);
         state.key_encoding_stacks = Default::default();
 
         for col in 0..state.cols {

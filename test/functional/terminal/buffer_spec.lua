@@ -3349,6 +3349,7 @@ describe('terminal reset', function()
       { 1003, 1015 },
       { 1049 },
       { 47 },
+      { 1048 },
     }) do
       for _, reset in ipairs({ { '\027[!p', 1 }, { '\027c', 2 } }) do
         open_term()
@@ -3391,6 +3392,25 @@ describe('terminal reset', function()
     feed('i')
     eq('ab', input('ab'))
     eq({ '' }, api.nvim_buf_get_lines(0, 0, 1, false))
+  end)
+
+  -- 1048 reports whether it was set last, as in libghostty-vt; DECSC and 1049, which also save the
+  -- cursor, don't set it.
+  it('answers DECRQM for 1048 #643', function()
+    for _, case in ipairs({
+      { '', 2 },
+      { '\027[?1048h', 1 },
+      { '\027[?1048h\027[?1048l', 2 },
+      { '\0277', 2 },
+      { '\027[?1049h', 2 },
+      { '\027[?1048h\027[?1049h', 1 },
+    }) do
+      open_term()
+      send(case[1])
+      take_input()
+      send('\027[?1048$p')
+      eq(('\027[?1048;%d$y'):format(case[2]), take_input(), vim.inspect(case[1]))
+    end
   end)
 
   it('keeps tab stops and LNM on DECSTR, and DECRC moves home after a reset #552', function()
