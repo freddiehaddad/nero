@@ -28,6 +28,7 @@ use crate::vterm::pen::{
 };
 use crate::vterm::screen::{
     VTERM_PROP_ALTSCREEN, VTERM_PROP_REVERSE, VTermGlyphInfo, VTermLineInfo, VTermStateFields,
+    vterm_screen_clear_altscreen,
 };
 use crate::vterm::vterm::{
     vterm_push_output_bytes_slice, vterm_push_output_ctrl_bytes, vterm_push_output_str_bytes,
@@ -381,6 +382,17 @@ fn erase(state: &mut VTermStateFull, rect: VTermRect, selective: i32) {
     {
         let _ = cb(rect, selective, state.screen_opt());
     }
+}
+
+/// Erases the whole active screen, as modes 1047 and 1049 do when they switch screens.
+fn erase_screen(state: &mut VTermStateFull) {
+    let rect = VTermRect {
+        start_row: 0,
+        end_row: state.rows,
+        start_col: 0,
+        end_col: state.cols,
+    };
+    erase(state, rect, 0);
 }
 
 fn vterm_state_new(vt: &mut VTerm) -> Box<VTermStateFull> {
@@ -1260,6 +1272,11 @@ fn set_dec_mode(state: &mut VTermStateFull, num: i32, val: i32) {
             set_mode_bit(&mut state.mode, MODE_ALT_SENDS_ESCAPE, val != 0);
         }
         1047 => {
+            // Clear the alternate screen when leaving it, not when entering it, as xterm and
+            // libghostty-vt do (#652).
+            if val == 0 && (state.mode & MODE_ALT_SCREEN) != 0 {
+                erase_screen(state);
+            }
             let _ = settermprop_bool(state, VTERM_PROP_ALTSCREEN, val);
         }
         1048 => {
@@ -1271,6 +1288,9 @@ fn set_dec_mode(state: &mut VTermStateFull, num: i32, val: i32) {
             if val != 0 {
                 savecursor(state, 1);
                 let _ = settermprop_bool(state, VTERM_PROP_ALTSCREEN, 1);
+                if (state.mode & MODE_ALT_SCREEN) != 0 {
+                    erase_screen(state);
+                }
             } else {
                 let _ = settermprop_bool(state, VTERM_PROP_ALTSCREEN, 0);
                 savecursor(state, 0);
@@ -2957,6 +2977,13 @@ pub fn vterm_state_reset(state: &mut VTermStateFull, hard: i32) {
             end_col: state.cols,
         };
         erase(state, rect, 0);
+
+        // RIS empties the alternate screen and makes its lines single width, as libghostty-vt's
+        // `fullReset` removes that screen, so 1047 and 47 don't show it again (#652).
+        state.lineinfos.borrow_mut()[BUFIDX_ALTSCREEN].fill(VTermLineInfo::default());
+        if let Some(screen) = state.screen_opt() {
+            vterm_screen_clear_altscreen(screen);
+        }
     }
 
     // After either reset, DECRC restores the home position with the defaults, as in xterm and
@@ -3030,15 +3057,6 @@ pub fn vterm_state_set_termprop(
         }
         VTERM_PROP_ALTSCREEN => {
             set_mode_bit(&mut state.mode, MODE_ALT_SCREEN, val.boolean());
-            if (state.mode & MODE_ALT_SCREEN) != 0 {
-                let rect = VTermRect {
-                    start_row: 0,
-                    end_row: state.rows,
-                    start_col: 0,
-                    end_col: state.cols,
-                };
-                erase(state, rect, 0);
-            }
             1
         }
         VTERM_PROP_FOCUSREPORT => {

@@ -4842,11 +4842,18 @@ mod tests {
         // Scroll down damages entire screen in two chunks
         push(b"\x1b[T", vt);
         expect(b"damage 1..25,0..80\ndamage 0..1,0..80");
-        // Altscreen damages entire area
+        // Altscreen damages entire area. Switching screens damages the screen, and so does erasing
+        // the alternate screen, which 1049 does after entering it and 1047 before leaving it (#652).
         push(b"\x1b[?1049h", vt);
-        expect(b"damage 0..25,0..80");
+        expect(b"damage 0..25,0..80\ndamage 0..25,0..80");
         push(b"\x1b[?1049l", vt);
         expect(b"damage 0..25,0..80");
+        push(b"\x1b[?1047h", vt);
+        expect(b"damage 0..25,0..80");
+        push(b"\x1b[?1047h", vt);
+        expect_nothing();
+        push(b"\x1b[?1047l", vt);
+        expect(b"damage 0..25,0..80\ndamage 0..25,0..80");
         wantscreen(
             vt,
             ScreenOpts {

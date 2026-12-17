@@ -476,6 +476,15 @@ fn clearcell(screen: &VTermScreen, cell: &mut ScreenCell) {
     cell.pen = screen.pen;
 }
 
+/// Erases every cell of the alternate screen with the current pen.
+pub(crate) fn vterm_screen_clear_altscreen(screen: &mut VTermScreen) {
+    let mut cells = std::mem::take(&mut screen.buffers[BUFIDX_ALTSCREEN]);
+    for cell in &mut cells {
+        clearcell(screen, cell);
+    }
+    screen.buffers[BUFIDX_ALTSCREEN] = cells;
+}
+
 #[inline]
 fn vterm_rect_move(rect: &mut VTermRect, row_delta: i32, col_delta: i32) {
     rect.start_row += row_delta;
@@ -1098,12 +1107,15 @@ fn settermprop(prop: VTermProp, val: &mut VTermValue, screen: Option<&mut VTermS
             if val.boolean() && screen.buffers[BUFIDX_ALTSCREEN].is_empty() {
                 return 0;
             }
+            let previous = screen.bufidx;
             screen.bufidx = if val.boolean() {
                 BUFIDX_ALTSCREEN
             } else {
                 BUFIDX_PRIMARY
             };
-            if !val.boolean() {
+            // Entering the alternate screen shows what it last held, since 1047 clears it only when
+            // leaving it (#652).
+            if !val.boolean() || screen.bufidx != previous {
                 damagescreen(screen);
             }
         }

@@ -2524,6 +2524,28 @@ describe('terminal saved cursor', function()
     })
   end)
 
+  -- As in xterm and libghostty-vt, 1047 clears the alternate screen when it leaves it, not when it
+  -- enters it; 1049 clears it when it enters it.
+  it('clears the alternate screen when 1047 is reset #652', function()
+    expect_lines({
+      -- Setting 1047 again keeps what the program drew.
+      { 'P\027[?1047hX\027[?1047h', { ' X' } },
+      { 'P\027[?1047hX\027[?1047hY', { ' XY' } },
+      -- The alternate screen shows nothing of the primary screen when entered.
+      { 'P\027[?1047h', { '' } },
+      { 'P\027[?1047hX\027[?1047l\027[?1047h', { '' } },
+      { 'P\027[?1047hX\027[?1047lQ', { 'P Q' } },
+      { 'P\027[?1047lQ', { 'PQ' } },
+      { 'P\027[?1049hX\027[?1049h', { '' } },
+      -- 1049 doesn't clear the alternate screen when it leaves it.
+      { 'P\027[?1049hX\027[?1049l\027[?1047h', { ' X' } },
+      -- RIS empties the alternate screen and makes its lines single width, as libghostty-vt
+      -- removes that screen.
+      { 'P\027[?1047hX\027c\027[?1047hY', { 'Y' } },
+      { '\027[?1047h\027#6X\027c\027[?1047h' .. ('a'):rep(50), { ('a'):rep(50) } },
+    })
+  end)
+
   -- DECSC saves what VT510 lists: the position, SGR, the character sets and single shift, the
   -- wrap flag, origin mode and DECSCA. It doesn't save the cursor's visibility, blink or shape.
   it('saves what VT510 lists #558', function()
