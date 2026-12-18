@@ -4906,29 +4906,32 @@ describe('TUI', function()
     end)
   end)
 
+  -- The terminal answers every XTGETTCAP query as found, and answers DECRQSS with its pen, so a
+  -- truecolor query of either kind would make the child set 'termguicolors'. A terminal answers in
+  -- order, so once the child has the answer to a query that it sends after startup, it has handled
+  -- the answers to its startup queries. On Windows, ConPTY passes no XTGETTCAP to this terminal and
+  -- answers DECRQSS itself, so the later query there is a DECRQSS for the scroll region, which the
+  -- TUI never sends. Upstream checks instead that no DECRQSS for SGR arrives, with a pattern that
+  -- includes the terminator, which TermRequest reports separately, so that check can never fail
+  -- (#611).
   it('does not query the terminal for truecolor support if $COLORTERM is set', function()
     clear()
-    exec_lua([[
+    exec_lua(function()
+      local caps = {} ---@type table<string, boolean>
       vim.api.nvim_create_autocmd('TermRequest', {
         callback = function(ev)
-          local req = ev.data.sequence
-          vim.g.termrequest = req
-          local xtgettcap = req:match('^\027P%+q([%x;]+)$')
+          local xtgettcap = ev.data.sequence:match('^\027P%+q([%x;]+)$')
           if xtgettcap then
-            local t = {}
             for cap in vim.gsplit(xtgettcap, ';') do
-              local resp = string.format('\027P1+r%s\027\\', xtgettcap)
-              vim.api.nvim_chan_send(vim.bo[ev.buf].channel, resp)
-              t[vim.text.hexdecode(cap)] = true
+              caps[vim.text.hexdecode(cap)] = true
             end
-            vim.g.xtgettcap = t
-            return true
-          elseif req:match('^\027P$qm\027\\$') then
-            vim.g.decrqss = true
+            vim.g.xtgettcap = caps
+            local resp = ('\027P1+r%s\027\\'):format(xtgettcap)
+            vim.api.nvim_chan_send(vim.bo[ev.buf].channel, resp)
           end
         end,
       })
-    ]])
+    end)
 
     local child_server = new_pipename()
     screen = tt.setup_child_nvim({
@@ -4947,15 +4950,36 @@ describe('TUI', function()
     screen:expect({ any = '%[No Name%]' })
 
     local child_session = n.connect(child_server)
-    retry(nil, 1000, function()
-      local xtgettcap = eval("get(g:, 'xtgettcap', {})")
-      eq(nil, xtgettcap['Tc'])
-      eq(nil, xtgettcap['RGB'])
-      eq(nil, xtgettcap['setrgbf'])
-      eq(nil, xtgettcap['setrgbb'])
-      eq(0, eval([[get(g:, 'decrqss')]]))
-      eq({ true, 0 }, { child_session:request('nvim_eval', '&termguicolors') })
+    if is_os('win') then
+      child_session:request(
+        'nvim_exec_lua',
+        [[vim.tty.request('\027P$qr\027\\', { timeout = 0 }, function(resp)
+          if resp:match('^\027P1%$r[%d;]*r$') then
+            vim.g.sentinel = true
+            return true
+          end
+        end)]],
+        {}
+      )
+    else
+      child_session:request(
+        'nvim_exec_lua',
+        [[vim.tty.query('TestSentinel', function(_, found) vim.g.sentinel = found end)]],
+        {}
+      )
+    end
+    retry(nil, nil, function()
+      eq({ true, true }, { child_session:request('nvim_eval', [[get(g:, 'sentinel', v:null)]]) })
     end)
+    local xtgettcap = eval("get(g:, 'xtgettcap', {})")
+    if not is_os('win') then
+      eq(true, xtgettcap['TestSentinel'])
+    end
+    eq(nil, xtgettcap['Tc'])
+    eq(nil, xtgettcap['RGB'])
+    eq(nil, xtgettcap['setrgbf'])
+    eq(nil, xtgettcap['setrgbb'])
+    eq({ true, 0 }, { child_session:request('nvim_eval', '&termguicolors') })
   end)
 
   it('queries the terminal for OSC 52 support with XTGETTCAP', function()
