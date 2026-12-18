@@ -3028,6 +3028,29 @@ mod tests {
     }
 
     #[test]
+    fn spec_13state_wrap_in_place() {
+        // Text that wraps where the line feed can't move the cursor, on the screen's last row
+        // below the region, goes on over the same row, which then continues no other row (#695).
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let state = wantstate(vt, StateOpts::default());
+        resize(5, 10, vt);
+        push(b"\x1b[1;3r\x1b[4;1Habove\x1b[5;1HAAAAAAAAAABB", vt);
+        cursor(4, 2, state);
+        lineinfo(4, false, false, false, state);
+        // A wrap on the row above the last one still moves down and continues the row.
+        push(b"\x1b[2J\x1b[4;1HAAAAAAAAAABB", vt);
+        cursor(4, 2, state);
+        lineinfo(4, false, false, true, state);
+        // A row that a wrap reached keeps its mark when the text then wraps in place on it.
+        push(b"AAAAAAAAB", vt);
+        cursor(4, 1, state);
+        lineinfo(4, false, false, true, state);
+        vterm_free(vt);
+    }
+
+    #[test]
     fn spec_13state_edit_rep_none() {
         // After RIS there is no preceding character, so REP repeats nothing, as in xterm and
         // libghostty-vt (#579). REP before any printed character looped forever, so that case is in

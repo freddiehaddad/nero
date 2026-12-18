@@ -697,7 +697,9 @@ fn scroll(state: &mut VTermStateFull, rect: VTermRect, mut downward: i32, mut ri
     }
 }
 
-fn linefeed(state: &mut VTermStateFull) {
+/// Moves the cursor down a row, scrolling the region at its bottom margin. Returns whether it moved
+/// the cursor or scrolled: on the screen's last row below the region it does neither (#695).
+fn linefeed(state: &mut VTermStateFull) -> bool {
     if state.pos.row == scrollregion_bottom(state) - 1 {
         let rect = VTermRect {
             start_row: state.scrollregion_top,
@@ -715,8 +717,12 @@ fn linefeed(state: &mut VTermStateFull) {
         } else {
             end_wraps_after_line_edit(state, rect, 1, false);
         }
+        true
     } else if state.pos.row < state.rows - 1 {
         state.pos.row += 1;
+        true
+    } else {
+        false
     }
 }
 
@@ -1101,7 +1107,9 @@ fn make_room_slow(
         if (state.mode & MODE_AUTOWRAP) != 0 {
             // Text wraps to the left margin. Only a wrap at the row's edge continues the row; one
             // at a right margin leaves unrelated text outside the margins on both rows, so it is
-            // not a continuation, as in libghostty-vt's `printWrap` (#564).
+            // not a continuation, as in libghostty-vt's `printWrap` (#564). When the line feed
+            // can't move the cursor, the text goes on over the same row, which then continues no
+            // other row; libghostty-vt marks it as wrapping into the row below (#695).
             let continues_row = *right_limit == thisrowwidth(state);
             if state.at_phantom == 0 && width > 1 && state.pos.col == *right_limit - 1 {
                 // A wide cluster that doesn't fit in the last column it can use skips that column.
@@ -1109,10 +1117,10 @@ fn make_room_slow(
                 // character, as libghostty-vt's `print` does (#570).
                 putglyph(state, 0, 1, state.pos);
             }
-            linefeed(state);
+            let advanced = linefeed(state);
             state.pos.col = scrollregion_left(state);
             state.at_phantom = 0;
-            if continues_row {
+            if continues_row && advanced {
                 let row = state.pos.row as usize;
                 state.with_lineinfo_mut(|li| li[row].set_continuation(true));
             }
