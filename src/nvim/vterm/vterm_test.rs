@@ -2785,6 +2785,11 @@ mod tests {
         assert_eq!(after(b"\x1b[P"), (1, 79));
         assert_eq!(after(b"\x1b['}"), (1, 79));
         assert_eq!(after(b"\x1b['~"), (1, 79));
+        // Outside left and right margins at columns 10-20, ICH and DCH are ignored and keep it, as
+        // in xterm. Upstream clears it for ICH (see MAINTAIN.md).
+        push(b"\x1b[10;20s", vt);
+        assert_eq!(after(b"\x1b[@"), (2, 10));
+        assert_eq!(after(b"\x1b[P"), (2, 10));
         vterm_free(vt);
     }
 

@@ -3073,6 +3073,18 @@ describe('terminal saved cursor', function()
     })
   end)
 
+  -- DEC STD 070 resets the Last Column Flag when ICH or DCH is executed, and says both are ignored
+  -- when the cursor is outside the left and right margins. Like xterm, Nero keeps a pending wrap
+  -- there. Upstream clears it for ICH (see MAINTAIN.md).
+  it('keeps a pending wrap when ICH and DCH are ignored #574', function()
+    local wrapped = 'aaaa\r\n\027[?69h\027[10;20s\027[2;21H' .. ('x'):rep(60)
+    local kept = { 'aaaa', (' '):rep(20) .. ('x'):rep(60), (' '):rep(9) .. 'Z' }
+    expect_lines({
+      { wrapped .. '\027[@Z', kept },
+      { wrapped .. '\027[PZ', kept },
+    })
+  end)
+
   -- As in xterm and libghostty-vt, insert mode shifts the row by the character's width.
   it('shifts by the width of a wide character in insert mode #568', function()
     expect_lines({
