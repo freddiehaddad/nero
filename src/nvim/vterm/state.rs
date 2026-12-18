@@ -2400,7 +2400,8 @@ fn on_csi(
             }
         }
         CMD_DECIC => {
-            // DECIC
+            // DECIC. It applies ICH to each row of the region, so it clears the pending wrap when
+            // it takes effect, as ICH does and as libghostty-vt does (#574).
             let count = csi_arg_count(first_arg);
             if is_cursor_in_scrollregion(state) {
                 let rect = VTermRect {
@@ -2410,10 +2411,12 @@ fn on_csi(
                     end_col: scrollregion_right(state),
                 };
                 scroll(state, rect, 0, -count);
+                state.at_phantom = 0;
             }
         }
         CMD_DECDC => {
-            // DECDC
+            // DECDC. It applies DCH to each row of the region, so it clears the pending wrap when
+            // it takes effect, as DCH does and as libghostty-vt does (#574).
             let count = csi_arg_count(first_arg);
             if is_cursor_in_scrollregion(state) {
                 let rect = VTermRect {
@@ -2423,6 +2426,7 @@ fn on_csi(
                     end_col: scrollregion_right(state),
                 };
                 scroll(state, rect, 0, count);
+                state.at_phantom = 0;
             }
         }
         _ => {

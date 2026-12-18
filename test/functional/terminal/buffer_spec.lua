@@ -3020,7 +3020,8 @@ describe('terminal saved cursor', function()
 
   -- As DEC STD 070 lists, ICH and DCH (when they take effect), ECH, EL, ED, DECSEL and DECSED
   -- clear a pending wrap, so the next character overwrites the last column. ED 3 and unknown
-  -- modes keep it.
+  -- modes keep it. DECIC and DECDC apply ICH and DCH to each row of the region, and clear it too
+  -- when they take effect, as libghostty-vt does.
   it('clears a pending wrap after editing and erasing #574', function()
     local wrapped = 'aaaa\r\n' .. ('x'):rep(80)
     local kept = { 'aaaa', ('x'):rep(80), 'Z' }
@@ -3053,6 +3054,19 @@ describe('terminal saved cursor', function()
         'aaaa\r\n\027[?69h\027[70;80s\027[2;70H' .. ('x'):rep(11) .. '\027[PZ',
         { 'aaaa', (' '):rep(69) .. ('x'):rep(10) .. 'Z', '' },
       },
+      { wrapped .. "\027['}Z", { 'aaaa', x79z, '' } },
+      { wrapped .. "\027['~Z", { 'aaaa', x79z, '' } },
+      {
+        'aaaa\r\n\027[?69h\027[70;80s\027[2;70H' .. ('x'):rep(11) .. "\027['}Z",
+        { 'aaaa', (' '):rep(69) .. ('x'):rep(10) .. 'Z', '' },
+      },
+      {
+        'aaaa\r\n\027[?69h\027[70;80s\027[2;70H' .. ('x'):rep(11) .. "\027['~Z",
+        { 'aaaa', (' '):rep(69) .. ('x'):rep(10) .. 'Z', '' },
+      },
+      -- Outside the scroll region at rows 3-10, DECIC and DECDC are ignored.
+      { 'aaaa\r\n\027[3;10r\027[2;1H' .. ('x'):rep(80) .. "\027['}Z", kept },
+      { 'aaaa\r\n\027[3;10r\027[2;1H' .. ('x'):rep(80) .. "\027['~Z", kept },
       { wrapped .. '\027[3JZ', kept },
       { wrapped .. '\027[5KZ', kept },
       { wrapped .. '\027[5JZ', kept },
