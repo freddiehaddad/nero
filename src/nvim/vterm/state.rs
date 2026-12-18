@@ -2543,7 +2543,8 @@ fn on_csi(
         }
         0x75 => {
             // SCORC, the counterpart of SCOSC. As in xterm, CSI u with parameters does
-            // nothing (#559).
+            // nothing (#559). libghostty-vt restores the cursor whatever the parameters; the
+            // maintainer kept Nero's behavior.
             if argcount <= 1 && csi_arg_is_missing(first_arg) {
                 savecursor(state, 0);
             }

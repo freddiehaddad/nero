@@ -3773,7 +3773,8 @@ mod tests {
         cursor(2, 4, state);
         push(b"\x1b[4;6H\x1b7\x1b[H\x1b[u", vt);
         cursor(3, 5, state);
-        // CSI s and CSI u with parameters do nothing.
+        // CSI s and CSI u with parameters do nothing. For CSI u, this follows xterm; libghostty-vt
+        // restores the cursor whatever the parameters.
         push(b"\x1b[3;5H\x1b[2;10s\x1b[1s", vt);
         cursor(2, 4, state);
         push(b"\x1b[1u\x1b[0u", vt);

@@ -2833,7 +2833,8 @@ describe('terminal saved cursor', function()
 
   -- While DECLRMM (69) is reset, CSI s is SCOSC and CSI u is SCORC, sharing DECSC's saved cursor.
   -- As in xterm and libghostty-vt, CSI s with parameters does nothing then, and DECSLRM only sets
-  -- margins while DECLRMM is set.
+  -- margins while DECLRMM is set. As in xterm, CSI u with a parameter, `0` included, does nothing.
+  -- Upstream restores the cursor whatever the parameters; the maintainer kept Nero's behavior.
   it('saves the cursor with CSI s and restores it with CSI u #559', function()
     expect_lines({
       { '\027[3;5H\027[sX', { '', '', '    X' } },
@@ -2846,6 +2847,8 @@ describe('terminal saved cursor', function()
       { '\027[3;5H\027[2;10sX', { '', '', '    X' } },
       { '\027[3;5H\027[s\027[?69h\027[HX\027[uY', { 'X', '', '    Y' } },
       { '\027[?69h\027[3;5H\027[sX', { 'X', '', '' } },
+      { '\027[3;5H\027[s\027[HX\027[1uY', { 'XY', '', '' } },
+      { '\027[3;5H\027[s\027[HX\027[0uY', { 'XY', '', '' } },
     })
   end)
 
