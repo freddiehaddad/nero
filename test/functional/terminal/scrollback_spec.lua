@@ -854,6 +854,111 @@ describe(':terminal scrollback', function()
   end)
 end)
 
+describe(':terminal full reset (RIS) #556', function()
+  local screen --- @type test.functional.ui.screen
+
+  before_each(function()
+    clear()
+    screen = tt.setup_screen(nil, nil, 30)
+    local data = ''
+    for i = 1, 30 do
+      data = data .. 'line' .. i .. '\n'
+    end
+    feed_data(data)
+    screen:expect([[
+      line26                        |
+      line27                        |
+      line28                        |
+      line29                        |
+      line30                        |
+      ^                              |
+      {5:-- TERMINAL --}                |
+    ]])
+  end)
+
+  it('deletes the history and the marks of every line', function()
+    feed([[<C-\><C-N>M$]])
+    local row = fn.line('.')
+    fn.setpos("'h", { 0, 2, 2, 0 })
+    fn.setpos("'m", { 0, row, 4, 0 })
+    local ns = api.nvim_create_namespace('test')
+    api.nvim_buf_set_extmark(0, ns, row - 1, 0, { end_col = 6, hl_group = 'ErrorMsg' })
+    local line_count = api.nvim_buf_line_count(0)
+    -- DECSTR (`tput init`) keeps them.
+    feed_data('\027[!pkept')
+    screen:expect([[
+      line26                        |
+      line27                        |
+      {101:line2^8}                        |
+      line29                        |
+      line30                        |
+      kept                          |
+                                    |
+    ]])
+    eq(line_count, api.nvim_buf_line_count(0))
+    eq({ 0, 2, 2, 0 }, fn.getpos("'h"))
+    eq({ 0, row, 4, 0 }, fn.getpos("'m"))
+    feed_data('\027c')
+    screen:expect([[
+      ^                              |
+                                    |*6
+    ]])
+    eq(6, api.nvim_buf_line_count(0))
+    eq({ 0, 0, 0, 0 }, fn.getpos("'h"))
+    eq({ 0, 0, 0, 0 }, fn.getpos("'m"))
+    eq({ { 1, 0, 0 } }, api.nvim_buf_get_extmarks(0, ns, 0, -1, {}))
+    feed_data('after')
+    screen:expect([[
+      ^after                         |
+                                    |*6
+    ]])
+  end)
+
+  it('deletes the marks of the last line too', function()
+    -- Upstream keeps the last line, so its marks and extmarks move to line 1 (see MAINTAIN.md).
+    feed_data('abcdef')
+    screen:expect([[
+      line26                        |
+      line27                        |
+      line28                        |
+      line29                        |
+      line30                        |
+      abcdef^                        |
+      {5:-- TERMINAL --}                |
+    ]])
+    feed([[<C-\><C-N>]])
+    local last = api.nvim_buf_line_count(0)
+    fn.setpos("'z", { 0, last, 3, 0 })
+    local ns = api.nvim_create_namespace('test')
+    api.nvim_buf_set_extmark(0, ns, last - 1, 2, { end_col = 4, hl_group = 'ErrorMsg' })
+    feed_data('\027cafter')
+    screen:expect([[
+      after                         |
+                                    |*4
+      ^                              |
+                                    |
+    ]])
+    eq({ 0, 0, 0, 0 }, fn.getpos("'z"))
+    eq({ { 1, 0, 0 } }, api.nvim_buf_get_extmarks(0, ns, 0, -1, {}))
+  end)
+
+  it('deletes the history from the alternate screen', function()
+    feed_data('\027[?1049h\027[Halt')
+    screen:expect([[
+      alt^                           |
+                                    |*5
+      {5:-- TERMINAL --}                |
+    ]])
+    feed_data('\027cafter')
+    screen:expect([[
+      after^                         |
+                                    |*5
+      {5:-- TERMINAL --}                |
+    ]])
+    eq({ 'after', '', '', '', '', '' }, api.nvim_buf_get_lines(0, 0, -1, true))
+  end)
+end)
+
 describe(':terminal prints more lines than the screen height and exits', function()
   it('will push extra lines to scrollback', function()
     clear()

@@ -1261,6 +1261,15 @@ fn on_escape(bytes: &[u8], state: Option<&mut VTermStateFull>) -> i32 {
             // RIS - ECMA-48 8.3.105
             let oldpos = state.pos;
             vterm_state_reset(state, 1);
+            // RIS returns the terminal to its power-up state, which has no history: like xterm and
+            // libghostty-vt's `fullReset`, it discards the history and every row, after leaving
+            // the alternate screen and erasing the screen. Creating a terminal resets it without
+            // this (#556).
+            if let Some(callbacks) = state.callbacks
+                && let Some(cb) = callbacks.full_reset
+            {
+                let _ = cb(state.screen_opt());
+            }
             if let Some(callbacks) = state.callbacks
                 && let Some(cb) = callbacks.movecursor
             {

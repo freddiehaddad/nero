@@ -297,6 +297,9 @@ pub struct Terminal {
     sb_deleted: usize,
     old_sb_deleted: usize,
     old_height: i32,
+    /// RIS discarded every row since the last refresh, so no line shows the text that its marks
+    /// were set on (#556).
+    full_reset: bool,
     title: Vec<u8>,
     buf_handle: ObjHandle,
     in_altscreen: bool,
@@ -466,6 +469,7 @@ static VTERM_SCREEN_CALLBACKS: VTermScreenCallbacks = VTermScreenCallbacks {
     sb_pushline: Some(term_sb_push),
     sb_popline: Some(term_sb_pop),
     sb_clear: Some(term_sb_clear),
+    full_reset: Some(term_full_reset),
 };
 
 static VTERM_SELECTION_CALLBACKS: VTermSelectionCallbacks = VTermSelectionCallbacks {
@@ -820,6 +824,7 @@ pub fn terminal_alloc(buf: &FileBuf, mut opts: TerminalOptions) -> TermId {
         sb_deleted: 0,
         old_sb_deleted: 0,
         old_height: 1,
+        full_reset: false,
         title: Vec::new(),
         buf_handle: buf.b_fnum.get(),
         in_altscreen: false,
@@ -2385,6 +2390,21 @@ fn term_sb_clear(term_id: Option<&mut TermId>) -> i32 {
     })
 }
 
+/// Deletes the history as `term_sb_clear` does, and has the next refresh delete the marks of the
+/// screen's lines too: RIS replaced every row, as a new terminal would have (#556).
+fn term_full_reset(term_id: Option<&mut TermId>) -> i32 {
+    let term_id = *term_id.unwrap();
+    with_term_mut(term_id, |term| {
+        term.sb_deleted += term.sb_buffer.len();
+        term.sb_buffer.clear();
+        term.sb_pending = 0;
+        term.full_reset = true;
+        invalidate_terminal(term_id, term, -1, -1);
+
+        1
+    })
+}
+
 pub fn term_clipboard_set(mask: VTermSelectionMask, data: std::ffi::CString) {
     // The write sets the register of each selection it names: `*` for `p`, and `+` for `c` and for
     // the selections that have no register (#631). For both, `"` makes the provider set `+`, and
@@ -3032,14 +3052,23 @@ fn refresh_scrollback(term_id: TermId, buf: &FileBuf) {
     with_vterm(term_id, |vt| vterm_get_size(vt, &mut height, &mut width));
 
     with_term_mut(term_id, |term| {
+        let line_count = buf.b_ml.ml_line_count.get();
         let mut deleted = (term.sb_deleted - term.old_sb_deleted) as Linenr;
-        deleted = deleted.min(buf.b_ml.ml_line_count.get());
+        deleted = deleted.min(line_count);
+        // After a full reset, the screen's lines stay for refresh_screen to rewrite, but they no
+        // longer show what their marks were set on, so every mark goes, as with `:%d`. Upstream
+        // deletes every line but one and moves that line's marks to line 1 (#556).
+        let unmarked = if std::mem::take(&mut term.full_reset) {
+            line_count
+        } else {
+            deleted
+        };
         mark_adjust_buf(
             buf,
             1,
-            deleted,
+            unmarked,
             MAXLNUM,
-            -deleted,
+            -unmarked,
             true,
             K_MARK_ADJUST_TERM,
             K_EXTMARK_UNDO,

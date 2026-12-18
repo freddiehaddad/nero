@@ -143,6 +143,8 @@ pub struct VTermStateCallbacks {
     pub theme: Option<fn(dark: &mut bool, user: Option<&mut VTermScreen>) -> i32>,
     pub setlineinfo: Option<VTermSetLineInfoFn>,
     pub sb_clear: Option<fn(user: Option<&mut VTermScreen>) -> i32>,
+    /// RIS discarded the history and every row of the screen, which it has erased (#556).
+    pub full_reset: Option<fn(user: Option<&mut VTermScreen>) -> i32>,
 }
 
 #[derive(Clone, Copy)]

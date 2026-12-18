@@ -412,6 +412,8 @@ pub struct VTermScreenCallbacks {
     pub sb_pushline: Option<VTermSbPushLineFn>,
     pub sb_popline: Option<VTermSbPopLineFn>,
     pub sb_clear: Option<fn(user: Option<&mut TermId>) -> i32>,
+    /// RIS discarded the history and every row of the screen, which it has erased (#556).
+    pub full_reset: Option<fn(user: Option<&mut TermId>) -> i32>,
 }
 
 pub struct VTermScreen {
@@ -1633,6 +1635,17 @@ fn sb_clear(screen: Option<&mut VTermScreen>) -> i32 {
     0
 }
 
+fn full_reset(screen: Option<&mut VTermScreen>) -> i32 {
+    let screen = screen.unwrap();
+    if let Some(callbacks) = screen.callbacks
+        && let Some(cb) = callbacks.full_reset
+        && cb(screen.term_opt().as_mut()) != 0
+    {
+        return 1;
+    }
+    0
+}
+
 static STATE_CBS: VTermStateCallbacks = VTermStateCallbacks {
     putglyph: Some(putglyph),
     movecursor: Some(movecursor),
@@ -1647,6 +1660,7 @@ static STATE_CBS: VTermStateCallbacks = VTermStateCallbacks {
     theme: Some(theme),
     setlineinfo: Some(setlineinfo),
     sb_clear: Some(sb_clear),
+    full_reset: Some(full_reset),
 };
 
 fn screen_new(vt: &mut VTerm) -> Option<Box<VTermScreen>> {

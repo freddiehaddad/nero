@@ -547,6 +547,14 @@ pub fn state_sb_clear(_user: Option<&mut VTermScreen>) -> i32 {
     0
 }
 
+pub fn state_full_reset(_user: Option<&mut VTermScreen>) -> i32 {
+    if !VT_TEST_STATE.with_borrow(|st| st.want_state_scrollback) {
+        return 1;
+    }
+    append_test_output(b"full_reset\n");
+    0
+}
+
 pub fn screen_damage(rect: VTermRect, _user: Option<&mut TermId>) -> i32 {
     if !VT_TEST_STATE.with_borrow(|st| st.want_screen_damage) {
         return 1;
@@ -605,6 +613,14 @@ pub fn screen_sb_clear(_user: Option<&mut TermId>) -> i32 {
         return 1;
     }
     append_test_output(b"sb_clear\n");
+    0
+}
+
+pub fn screen_full_reset(_user: Option<&mut TermId>) -> i32 {
+    if !VT_TEST_STATE.with_borrow(|st| st.want_screen_scrollback) {
+        return 1;
+    }
+    append_test_output(b"full_reset\n");
     0
 }
 
@@ -960,6 +976,7 @@ mod tests {
         theme: None,
         setlineinfo: Some(state_setlineinfo),
         sb_clear: Some(state_sb_clear),
+        full_reset: Some(state_full_reset),
     };
 
     static SELECTION_CBS: VTermSelectionCallbacks = VTermSelectionCallbacks {
@@ -988,6 +1005,7 @@ mod tests {
         sb_pushline: Some(screen_sb_pushline),
         sb_popline: Some(screen_sb_popline),
         sb_clear: Some(screen_sb_clear),
+        full_reset: Some(screen_full_reset),
     };
 
     #[derive(Default)]
@@ -2489,6 +2507,12 @@ mod tests {
         cursor(1, 1, state);
         push(b"\x1b[3J", vt);
         expect(b"sb_clear");
+        // RIS discards the history and every row, after erasing the screen, and DECSTR keeps
+        // them (#556).
+        push(b"\x1bc", vt);
+        expect(b"erase 0..25,0..80\nfull_reset");
+        push(b"\x1b[!p", vt);
+        expect_nothing();
         reset(Some(state), None);
         expect(b"erase 0..25,0..80");
         push(b"\x1b[5;5H", vt);
