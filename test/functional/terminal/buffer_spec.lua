@@ -3184,6 +3184,20 @@ describe('terminal saved cursor', function()
     })
   end)
 
+  -- REP repeats the last character printed as the screen shows it: with the combining marks that
+  -- joined it, and in the character set it was printed with. Upstream repeats the character's
+  -- code point alone, through the character set in use when REP runs, which shows `éeee` and
+  -- `─qqq`. The maintainer kept Nero's behavior (#582).
+  it('repeats the character as it is displayed #582', function()
+    local acute = '\204\129'
+    expect_lines({
+      { 'e' .. acute .. '\027[3bZ', { ('e' .. acute):rep(4) .. 'Z' } },
+      { 'ab\027[D\027[C' .. acute .. '\027[bZ', { 'a' .. ('b' .. acute):rep(2) .. 'Z' } },
+      { '\027*0\027Nq\027[3bZ', { ('─'):rep(4) .. 'Z' } },
+      { '\027(0q\027(B\027[3bZ', { ('─'):rep(4) .. 'Z' } },
+    })
+  end)
+
   -- As in xterm and libghostty-vt, an operation that changes only one cell of a wide character
   -- erases both, so that the row keeps the program's columns. `漢` takes 2 columns, and `m` sets
   -- the left and right margins to columns 1-10 after the text is printed.

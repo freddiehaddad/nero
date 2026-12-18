@@ -4642,6 +4642,14 @@ mod tests {
         reset(Some(state), None);
         push(b"e\xcc\x81\x1b[b", vt);
         expect(b"putglyph 65,301 1 0,0\nputglyph 65,301 1 0,1");
+        // It repeats the character as it is displayed, in the character set it was printed with,
+        // also after a single shift (#582).
+        reset(Some(state), None);
+        push(b"\x1b(0q\x1b(B\x1b[b", vt);
+        expect(b"putglyph 2500 1 0,0\nputglyph 2500 1 0,1");
+        reset(Some(state), None);
+        push(b"\x1b*0\x1bNq\x1b[b", vt);
+        expect(b"putglyph 2500 1 0,0\nputglyph 2500 1 0,1");
         reset(Some(state), None);
         // REP prints as text, so a count past the end of the row wraps (#567).
         push(b"a\x1b[1000bb", vt);

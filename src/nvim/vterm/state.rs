@@ -2243,6 +2243,9 @@ fn on_csi(
             // insert mode and keeps to the margins as printed text does, as xterm's `CASE_REP`
             // and libghostty-vt's `printRepeat` do (#567). With no preceding graphic character
             // there is nothing to repeat; a width of 0 would never move the cursor (#579).
+            // It repeats the cluster as it is displayed, with its combining marks and in the
+            // character set it was printed with; libghostty-vt repeats the code point alone
+            // through the character set in use now. The maintainer kept Nero's behavior (#582).
             if state.grapheme_len > 0 && state.combine_width > 0 {
                 let count = csi_arg_count(first_arg);
                 let width = state.combine_width;
