@@ -247,7 +247,9 @@ fn thisrowwidth(state: &VTermStateFull) -> i32 {
 
 /// The column after the last one that text, CUF and HT can reach from the cursor: the right margin,
 /// or the row's edge once the cursor is right of the right margin, as in xterm's `dotext` and
-/// libghostty-vt's `print` (#564).
+/// libghostty-vt's `print` (#564). For HT and CHT right of the right margin, libghostty-vt's
+/// `horizontalTab` leaves the cursor in place and xterm's `TabToNextStop` moves it back to the
+/// right margin; the maintainer kept Nero's next tab stop.
 #[inline]
 fn cursor_right_limit(state: &VTermStateFull) -> i32 {
     let row_width = thisrowwidth(state);
@@ -347,8 +349,8 @@ fn reverse_wrap_left(state: &mut VTermStateFull, mut count: i32) {
 
 /// Moves the cursor to the left margin in origin mode or while it is inside the margins, and to
 /// column 0 otherwise, as xterm's `CarriageReturn` does with its default `marginOptions`.
-/// libghostty-vt also moves a cursor right of the right margin to the left margin; that case is
-/// left to the maintainer on #564.
+/// libghostty-vt also moves a cursor right of the right margin to the left margin; the maintainer
+/// kept xterm's column 0 (#564).
 fn carriage_return(state: &mut VTermStateFull) {
     let left = scrollregion_left(state);
     let inside = state.pos.col >= left && state.pos.col < scrollregion_right(state);

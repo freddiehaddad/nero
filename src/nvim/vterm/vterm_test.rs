@@ -2574,7 +2574,10 @@ mod tests {
     #[test]
     fn spec_13state_edit_lrmargins() {
         // Text, IRM, CR, LF with LNM, NEL, CNL, CPL, BS, CUB, CUF, HT and CHT respect the left and
-        // right margins, as in xterm and libghostty-vt (#564).
+        // right margins, as in xterm and libghostty-vt (#564). Right of the right margin, CR goes to
+        // column 0, as in xterm, and HT and CHT go to the next tab stop. libghostty-vt moves CR to
+        // the left margin and leaves HT and CHT in place there, and xterm moves HT and CHT back to
+        // the right margin; the maintainer kept Nero's behavior.
         let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_test_output();
         let vt = init();
@@ -2656,6 +2659,8 @@ mod tests {
         push(b"\x1b[3;6H\x1b[2I", vt);
         cursor(2, 9, state);
         push(b"\x1b[3;12H\t", vt);
+        cursor(2, 16, state);
+        push(b"\x1b[3;12H\x1b[I", vt);
         cursor(2, 16, state);
         vterm_free(vt);
     }

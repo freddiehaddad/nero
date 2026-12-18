@@ -2874,7 +2874,10 @@ describe('terminal saved cursor', function()
 
   -- As in xterm and libghostty-vt, text, IRM, CR and horizontal cursor movement stay within the
   -- left and right margins. Margins are at columns 5-10, and rows 1-3 are filled first where the
-  -- expected row shows it.
+  -- expected row shows it. Right of the right margin, CR goes to column 1, as in xterm, and HT and
+  -- CHT go to the next tab stop. Upstream moves CR to the left margin and leaves HT and CHT in
+  -- place there, and xterm moves HT and CHT back to the right margin; the maintainer kept Nero's
+  -- behavior.
   local fill = '\027[1;1H0123456789ABCDEF\r\n0123456789ABCDEF\r\n0123456789ABCDEF'
   local margins = '\027[?69h\027[5;10s'
   local row = '0123456789ABCDEF'
@@ -2912,6 +2915,9 @@ describe('terminal saved cursor', function()
       { fill .. margins .. '\027[2;12H\027[10CZ', { row, '0123456789ABCDEF     Z', row } },
       { margins .. '\027[2;6H\t\tZ', { '', '         Z' } },
       { margins .. '\027[2;6H\027[2IZ', { '', '         Z' } },
+      { fill .. margins .. '\027[2;12H\rZ', { row, 'Z123456789ABCDEF', row } },
+      { margins .. '\027[2;12H\tZ', { '', (' '):rep(16) .. 'Z' } },
+      { margins .. '\027[2;12H\027[IZ', { '', (' '):rep(16) .. 'Z' } },
     })
   end)
 
