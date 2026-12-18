@@ -3379,6 +3379,7 @@ pub(crate) fn vterm_state_key_encode_options(state: &VTermStateFull) -> key_enco
         alt_esc_prefix: (state.mode & MODE_ALT_ESC_PREFIX) != 0,
         modify_other_keys: state.modify_other_keys,
         kitty_flags: state.key_encoding_stacks[state.bufidx()].current(),
+        win32_input: false,
     }
 }
 

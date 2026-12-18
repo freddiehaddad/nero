@@ -13,4 +13,5 @@ pub mod state;
 pub mod vterm;
 #[cfg(test)]
 pub mod vterm_test;
+mod win32;
 mod x11_colors;

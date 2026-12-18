@@ -3,10 +3,13 @@
 //!
 //! The port covers the events that `terminal_send_key()` creates: key presses that are not
 //! composing, with the Shift, Ctrl, Alt and Super modifiers, some of which the text can consume.
-//! It omits release and repeat events, lock and side modifiers, modifier keys, the keys that
-//! upstream never sends, and win32-input-mode, which upstream never enables. Upstream always
-//! treats the macOS Option key as Alt (`GHOSTTY_OPTION_AS_ALT_TRUE`), so that setting is fixed.
+//! It omits release and repeat events, lock and side modifiers, modifier keys and the keys that
+//! upstream never sends. Upstream always treats the macOS Option key as Alt
+//! (`GHOSTTY_OPTION_AS_ALT_TRUE`), so that setting is fixed. Upstream never enables
+//! win32-input-mode; Nero sends its key records (`win32.rs`) when a terminal opts in.
 #![forbid(unsafe_code)]
+
+use super::win32;
 
 /// The keys that upstream's `convert_key()` produces, as libghostty-vt's `key.Key`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -76,7 +79,7 @@ impl Mods {
     }
 
     #[inline]
-    const fn without(self, other: Self) -> Self {
+    pub(super) const fn without(self, other: Self) -> Self {
         Self(self.0 & !other.0)
     }
 
@@ -147,6 +150,9 @@ pub(crate) struct Options {
     pub(crate) modify_other_keys: ModifyOtherKeys,
     /// The Kitty keyboard flags of the active screen.
     pub(crate) kitty_flags: u8,
+    /// Whether keys are sent as win32-input-mode key records. The caller decides, as
+    /// libghostty-vt's `Options.fromTerminal` leaves it unset.
+    pub(crate) win32_input: bool,
 }
 
 impl Options {
@@ -184,8 +190,12 @@ impl KeyEvent<'_> {
 
 /// Appends the encoding of `event` to `out`; some events produce nothing (`encode`).
 pub(crate) fn encode(out: &mut Vec<u8>, event: &KeyEvent<'_>, opts: &Options) {
+    // Kitty flags win, as in Windows Terminal, which ignores win32-input-mode while a program uses
+    // the Kitty keyboard protocol.
     if opts.kitty_flags != 0 {
         kitty(out, event, opts);
+    } else if opts.win32_input {
+        win32::encode(out, event);
     } else {
         legacy(out, event, opts);
     }
@@ -1044,9 +1054,10 @@ fn push_decimal(out: &mut Vec<u8>, mut n: u32) {
 #[cfg(test)]
 mod tests {
     //! The applicable tests of libghostty-vt 1.1.0 `src/input/key_encode.zig`: key presses
-    //! without composing, lock or side modifiers, a macOS Option key that is not Alt, or
-    //! win32-input-mode. Keys that Nero never sends, such as `key_a`, are `Unidentified`, where the
-    //! physical key does not change the result.
+    //! without composing, lock or side modifiers, or a macOS Option key that is not Alt. The
+    //! "win32: ..." tests are in `win32.rs`, except for the Kitty precedence test. Keys that Nero
+    //! never sends, such as `key_a`, are `Unidentified`, where the physical key does not change
+    //! the legacy or Kitty result.
     use super::*;
 
     const NONE: Mods = Mods::NONE;
@@ -1687,6 +1698,181 @@ mod tests {
             enc(Key::Unidentified, SUPER | SHIFT, "B", 0, legacy_opts()),
             ""
         );
+    }
+
+    fn win32_opts() -> Options {
+        Options {
+            win32_input: true,
+            ..Options::default()
+        }
+    }
+
+    /// Every key that Nero sends, with text for a character key.
+    fn all_keys() -> Vec<(Key, &'static str, u32)> {
+        let mut keys: Vec<(Key, &'static str, u32)> = [
+            Key::Backspace,
+            Key::Tab,
+            Key::Enter,
+            Key::Escape,
+            Key::ArrowUp,
+            Key::ArrowDown,
+            Key::ArrowLeft,
+            Key::ArrowRight,
+            Key::Insert,
+            Key::Delete,
+            Key::Home,
+            Key::End,
+            Key::PageUp,
+            Key::PageDown,
+            Key::NumpadDecimal,
+            Key::NumpadDivide,
+            Key::NumpadMultiply,
+            Key::NumpadSubtract,
+            Key::NumpadAdd,
+            Key::NumpadEnter,
+            Key::NumpadComma,
+            Key::NumpadEqual,
+        ]
+        .into_iter()
+        .map(|key| (key, "", key.codepoint().unwrap_or(0)))
+        .collect();
+        keys.extend((0..=9).map(|d| (Key::Numpad(d), "", u32::from(b'0' + d))));
+        keys.extend((1..=25).map(|n| (Key::F(n), "", 0)));
+        keys.extend(
+            [
+                "a", "A", "1", "!", "?", " ", "\x01", "\x1f", "\x7f", "\u{e4}",
+            ]
+            .map(|text| (Key::Unidentified, text, 0)),
+        );
+        keys
+    }
+
+    // win32: kitty flags take precedence
+    #[test]
+    fn win32_kitty_flags_take_precedence() {
+        for flags in [DISAMBIGUATE, DISAMBIGUATE | KITTY_REPORT_EVENTS, ALL_FLAGS] {
+            let kitty = kitty_opts(flags);
+            let both = Options {
+                win32_input: true,
+                ..kitty
+            };
+            for (key, text, unshifted) in all_keys() {
+                for mods in [NONE, CTRL, SHIFT | ALT] {
+                    assert_eq!(
+                        enc(key, mods, text, unshifted, both),
+                        enc(key, mods, text, unshifted, kitty),
+                        "{key:?} {text:?} {mods:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn win32_press_and_release() {
+        // Each key is pressed and released at once.
+        assert_eq!(
+            enc(Key::Unidentified, NONE, "a", 0, win32_opts()),
+            "\x1b[65;30;97;1;0;1_\x1b[65;30;97;0;0;1_"
+        );
+        assert_eq!(
+            enc(Key::Enter, SHIFT, "", 0, win32_opts()),
+            "\x1b[13;28;13;1;16;1_\x1b[13;28;13;0;16;1_"
+        );
+        assert_eq!(
+            enc(Key::Enter, CTRL, "", 0, win32_opts()),
+            "\x1b[13;28;10;1;8;1_\x1b[13;28;10;0;8;1_"
+        );
+        assert_eq!(
+            enc(Key::Tab, SHIFT, "", 0, win32_opts()),
+            "\x1b[9;15;9;1;16;1_\x1b[9;15;9;0;16;1_"
+        );
+        assert_eq!(
+            enc(Key::Escape, NONE, "", 0, win32_opts()),
+            "\x1b[27;1;27;1;0;1_\x1b[27;1;27;0;0;1_"
+        );
+        assert_eq!(
+            enc(Key::F(5), NONE, "", 0, win32_opts()),
+            "\x1b[116;63;0;1;0;1_\x1b[116;63;0;0;0;1_"
+        );
+        assert_eq!(
+            enc(Key::ArrowLeft, CTRL, "", 0, win32_opts()),
+            "\x1b[37;75;0;1;264;1_\x1b[37;75;0;0;264;1_"
+        );
+        // Alt drops the character from the release, as in Windows.
+        assert_eq!(
+            enc(Key::Unidentified, ALT, "a", 0, win32_opts()),
+            "\x1b[65;30;97;1;2;1_\x1b[65;30;0;0;2;1_"
+        );
+    }
+
+    #[test]
+    fn win32_characters_take_their_us_key() {
+        let cases = [
+            ("A", NONE, "\x1b[65;30;65;1;16;1_\x1b[65;30;65;0;16;1_"),
+            ("!", NONE, "\x1b[49;2;33;1;16;1_\x1b[49;2;33;0;16;1_"),
+            ("?", NONE, "\x1b[191;53;63;1;16;1_\x1b[191;53;63;0;16;1_"),
+            ("|", NONE, "\x1b[220;43;124;1;16;1_\x1b[220;43;124;0;16;1_"),
+            (" ", NONE, "\x1b[32;57;32;1;0;1_\x1b[32;57;32;0;0;1_"),
+            ("1", ALT, "\x1b[49;2;49;1;2;1_\x1b[49;2;0;0;2;1_"),
+            // Ctrl with a character that Vim keeps as a key with Ctrl.
+            (" ", CTRL, "\x1b[32;57;32;1;8;1_\x1b[32;57;32;0;8;1_"),
+            ("a", CTRL, "\x1b[65;30;1;1;8;1_\x1b[65;30;1;0;8;1_"),
+            (
+                "A",
+                CTRL | SHIFT,
+                "\x1b[65;30;1;1;24;1_\x1b[65;30;1;0;24;1_",
+            ),
+            ("1", CTRL, "\x1b[49;2;0;1;8;1_\x1b[49;2;0;0;8;1_"),
+            (
+                "A",
+                ALT | SHIFT,
+                "\x1b[65;30;65;1;18;1_\x1b[65;30;0;0;18;1_",
+            ),
+        ];
+        for (text, mods, want) in cases {
+            assert_eq!(
+                enc(Key::Unidentified, mods, text, 0, win32_opts()),
+                want,
+                "{text:?} {mods:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn win32_control_characters() {
+        // A control character is Ctrl with the key that Vim names it by.
+        let cases = [
+            ("\x01", NONE, "\x1b[65;30;1;1;8;1_\x1b[65;30;1;0;8;1_"),
+            ("\x1a", NONE, "\x1b[90;44;26;1;8;1_\x1b[90;44;26;0;8;1_"),
+            ("\x00", NONE, "\x1b[50;3;0;1;24;1_\x1b[50;3;0;0;24;1_"),
+            ("\x1b", NONE, "\x1b[219;26;27;1;8;1_\x1b[219;26;27;0;8;1_"),
+            ("\x1c", NONE, "\x1b[220;43;28;1;8;1_\x1b[220;43;28;0;8;1_"),
+            ("\x1d", NONE, "\x1b[221;27;29;1;8;1_\x1b[221;27;29;0;8;1_"),
+            ("\x1e", NONE, "\x1b[54;7;30;1;24;1_\x1b[54;7;30;0;24;1_"),
+            ("\x1f", NONE, "\x1b[189;12;31;1;24;1_\x1b[189;12;31;0;24;1_"),
+            ("\x7f", NONE, "\x1b[191;53;0;1;24;1_\x1b[191;53;0;0;24;1_"),
+            ("\x01", ALT, "\x1b[65;30;0;1;10;1_\x1b[65;30;0;0;10;1_"),
+            ("\x7f", ALT, "\x1b[191;53;0;1;26;1_\x1b[191;53;0;0;26;1_"),
+        ];
+        for (text, mods, want) in cases {
+            assert_eq!(
+                enc(Key::Unidentified, mods, text, 0, win32_opts()),
+                want,
+                "{text:?} {mods:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn win32_text_without_a_us_key() {
+        // As in libghostty-vt, text with no key code is written as plain text.
+        for text in ["\u{e4}", "\u{1f600}", "e\u{301}"] {
+            assert_eq!(enc(Key::Unidentified, NONE, text, 0, win32_opts()), text);
+            assert_eq!(enc(Key::Unidentified, ALT, text, 0, win32_opts()), text);
+        }
+        // A key that has no virtual key code sends nothing.
+        assert_eq!(enc(Key::F(25), NONE, "", 0, win32_opts()), "");
     }
 
     #[test]
