@@ -140,6 +140,9 @@ TERMINAL
 • |:terminal| supports visibility reports (mode 2033): a program that sets
   the mode learns whether a window shows the terminal, so it can stop drawing
   while nobody can see it.
+• |:terminal| supports win32-input-mode (mode 9001) where
+  |b:terminal_win32_input| is set: console programs on Windows, such as
+  PowerShell, receive keys with all their modifiers.
 
 TREESITTER
 

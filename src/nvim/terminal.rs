@@ -36,8 +36,8 @@ use crate::drawscreen::{
     status_redraw_buf, unshowmode, update_screen,
 };
 use crate::eval::typval::{
-    tv_dict_add_nr, tv_dict_set_keys_readonly, tv_list_alloc, tv_list_append_bytes,
-    tv_list_append_list,
+    TvValue, tv_dict_add_nr, tv_dict_find, tv_dict_set_keys_readonly, tv_list_alloc,
+    tv_list_append_bytes, tv_list_append_list,
 };
 use crate::eval::vars::{
     VV_LNUM, VV_TERMREQUEST, VV_VIRTNUM, get_globvar_dict, get_vim_var_nr, set_vim_var_bytes,
@@ -123,7 +123,7 @@ use crate::vterm::state::{
     vterm_state_alternate_scroll_key, vterm_state_focus_in, vterm_state_focus_out,
     vterm_state_key_encode_options, vterm_state_mouse_modes, vterm_state_newline_mode,
     vterm_state_report_size, vterm_state_set_default_cursor, vterm_state_set_selection_callbacks,
-    vterm_state_set_visible,
+    vterm_state_set_visible, vterm_state_win32_input_mode,
 };
 use crate::vterm::vterm::{
     vterm_get_requested_size, vterm_get_size, vterm_new, vterm_output_set_callback, vterm_set_size,
@@ -1783,14 +1783,45 @@ fn numpad_text(key: Key) -> &'static [u8] {
     }
 }
 
-fn send_key_event(term_id: TermId, key: Key, mut mods: Mods, utf8: &[u8]) {
-    let (opts, newline_mode) = with_vterm(term_id, |vt| {
+/// The key encoder options of the terminal, and whether LNM (mode 20) is set.
+fn key_encode_state(term_id: TermId) -> (key_encode::Options, bool) {
+    let (mut opts, newline_mode, win32_input_mode) = with_vterm(term_id, |vt| {
         let state = vt.state_ref();
         (
             vterm_state_key_encode_options(state),
             vterm_state_newline_mode(state),
+            vterm_state_win32_input_mode(state),
         )
     });
+    // Keys are sent as win32-input-mode records only where the terminal opts in, as ConPTY sets the
+    // mode for every program (#650).
+    opts.win32_input = win32_input_mode && win32_input_enabled(term_id);
+    (opts, newline_mode)
+}
+
+/// Whether `b:terminal_win32_input` is v:true or a nonzero Number.
+fn win32_input_enabled(term_id: TermId) -> bool {
+    let buf_handle = with_term(term_id, |t| t.buf_handle);
+    let Some(buf) = handle_get_buffer_opt(buf_handle) else {
+        return false;
+    };
+    let Some(di) = tv_dict_find(Some(&*buf.b_vars()), c"terminal_win32_input", -1) else {
+        return false;
+    };
+    match di.tv().value {
+        TvValue::Bool(value) => value,
+        TvValue::Number(value) => value != 0,
+        _ => false,
+    }
+}
+
+fn send_key_event(
+    term_id: TermId,
+    (opts, newline_mode): (key_encode::Options, bool),
+    key: Key,
+    mut mods: Mods,
+    utf8: &[u8],
+) {
     // Vim folds Shift into an uppercase letter. While Kitty flags are set, report Shift, as the
     // protocol requires, as consumed by the text, so that the letter is still sent as text unless
     // "report all keys" is set; upstream reports no Shift (#545). Other modes stay unchanged:
@@ -1847,7 +1878,13 @@ fn terminal_send_key(term_id: TermId, mut c: i32, mut modifiers: i32) {
     }
 
     if let Some(key) = convert_key(c) {
-        send_key_event(term_id, key, mods, numpad_text(key));
+        send_key_event(
+            term_id,
+            key_encode_state(term_id),
+            key,
+            mods,
+            numpad_text(key),
+        );
         return;
     }
 
@@ -1855,7 +1892,14 @@ fn terminal_send_key(term_id: TermId, mut c: i32, mut modifiers: i32) {
         return;
     }
 
+    let encode_state = key_encode_state(term_id);
     if c < 0x20 || c == DEL {
+        // With win32-input-mode, a control character is sent as the key record of Ctrl with the
+        // key that Vim names it by (#650).
+        if encode_state.0.win32_input && encode_state.0.kitty_flags == 0 {
+            send_key_event(term_id, encode_state, Key::Unidentified, mods, &[c as u8]);
+            return;
+        }
         // Simplified control key: Alt is an ESC prefix, e.g. <M-C-a> (from a mapping) => "\x1b\x01".
         let seq = [ESC as u8, c as u8];
         let alt = mods.contains(Mods::ALT);
@@ -1865,7 +1909,7 @@ fn terminal_send_key(term_id: TermId, mut c: i32, mut modifiers: i32) {
 
     let mut utf8 = [0u8; 6];
     let len = utf_char2slice(c, &mut utf8);
-    send_key_event(term_id, Key::Unidentified, mods, &utf8[..len]);
+    send_key_event(term_id, encode_state, Key::Unidentified, mods, &utf8[..len]);
 }
 
 pub fn on_sync_flush(buf_handle: ObjHandle) {

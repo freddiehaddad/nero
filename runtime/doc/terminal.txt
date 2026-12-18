@@ -54,6 +54,39 @@ system ConPTY, and logs which one (|$NVIM_LOG_FILE|): >
     Loaded new ConPTY from conpty.dll
     Loaded system ConPTY from kernel32.dll
 <
+                                                     *b:terminal_win32_input*
+ConPTY asks the terminal for win32-input-mode ("CSI ? 9001 h"), in which each
+key is sent as a key press record and a key release record
+("CSI Vk;Sc;Uc;Kd;Cs;Rc _") that a console program reads with all its
+modifiers. By default the terminal ignores the mode and sends the bytes of
+each key, so console programs such as PowerShell cannot tell <S-CR> or <C-CR>
+from <CR>, or <C-Space> from <C-@>. Set the buffer-local variable
+b:terminal_win32_input to |v:true| (or a non-zero Number) to send records
+instead. It applies to the keys typed after it is set, while the program has
+the mode set and no Kitty keyboard flags (Kitty takes precedence). Mouse,
+focus and paste input is sent as before.
+
+The records describe keys of a US keyboard layout: text that no US key types
+(such as "ä") is sent as it is, without its modifiers. The terminal sends no
+key releases on their own and no records for modifier keys.
+
+Do not enable it for programs that read the bytes of the terminal, such as WSL
+or a nested Nvim: ConPTY converts the records back with its own encoding,
+which differs from the terminal's. And once ConPTY has received a record, it
+holds back an Esc at the end of |chansend()| or |nvim_chan_send()| data until
+more input arrives.
+
+To enable it for PowerShell only: >lua
+    vim.api.nvim_create_autocmd('TermOpen', {
+      callback = function(ev)
+        local info = vim.api.nvim_get_chan_info(vim.bo[ev.buf].channel)
+        local cmd = table.concat(info.argv or {}, ' '):lower()
+        if cmd:find('pwsh') or cmd:find('powershell') then
+          vim.b[ev.buf].terminal_win32_input = true
+        end
+      end,
+    })
+<
 
 ==============================================================================
 Input                                                           *terminal-input*

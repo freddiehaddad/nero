@@ -902,7 +902,7 @@ mod tests {
         VTERM_PROP_CURSORSHAPE_UNDERLINE, VTermSelectionCallbacks, VTermStateFallbacks,
         vterm_obtain_state, vterm_state_get_lineinfo, vterm_state_key_encode_options,
         vterm_state_reset, vterm_state_set_callbacks, vterm_state_set_selection_callbacks,
-        vterm_state_set_unrecognised_fallbacks,
+        vterm_state_set_unrecognised_fallbacks, vterm_state_win32_input_mode,
     };
     use crate::vterm::vterm::{
         vterm_get_size, vterm_new, vterm_output_set_callback, vterm_set_size,
@@ -4038,6 +4038,37 @@ mod tests {
             vterm_free(vt);
         }
     }
+
+    // RIS resets win32-input-mode and DECSTR keeps it, as in libghostty-vt (#650).
+    #[test]
+    fn win32_input_mode_state() {
+        const CASES: &[(&[u8], bool)] = &[
+            (b"", false),
+            (b"\x1b[?9001h", true),
+            (b"\x1b[?9001h\x1b[?9001l", false),
+            (b"\x1b[?9001h\x1b[!p", true),
+            (b"\x1b[?9001h\x1bc", false),
+            (b"\x1b[?9001h\x1b[?1049h", true),
+            (b"\x1b[?9001h\x1b[>1u", true),
+        ];
+
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        for &(setup, expected) in CASES {
+            clear_test_output();
+            let vt = init();
+            let _ = wantstate(vt, StateOpts::default());
+            push(setup, vt);
+            let set = TEST_VT
+                .with_borrow(|vt| vterm_state_win32_input_mode(vt.as_ref().unwrap().state_ref()));
+            assert_eq!(
+                set,
+                expected,
+                "{}",
+                String::from_utf8_lossy(setup).escape_debug()
+            );
+            vterm_free(vt);
+        }
+    }
     #[test]
     fn spec_26state_query() {
         let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -4324,7 +4355,7 @@ mod tests {
         check(b"\x1b[?1048h", b"\x1b[?1048$p", "\x1b[?1048;1$y");
         check(b"\x1b[?1048l\x1b7", b"\x1b[?1048$p", "\x1b[?1048;2$y");
         // Upstream reports `?4;1`, `?8;1`, `?5522;1` and `?9001;1` after `h`, and `?8;2` after `l`
-        // (#647).
+        // (#647). Mode 9001 is kept for key encoding but reported as before (#650).
         for num in [4, 117, 5522, 9001] {
             let query = format!("\x1b[?{num}$p");
             let want = format!("\x1b[?{num};4$y");

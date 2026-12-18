@@ -126,6 +126,8 @@ const MODE_132_COLUMNS: u32 = 1 << 26;
 const MODE_INBAND_RESIZE: u32 = 1 << 27;
 /// Mode 2033: visibility reports (#645).
 const MODE_VISIBILITY_REPORTS: u32 = 1 << 28;
+/// Mode 9001: win32-input-mode, which only takes effect where the terminal opts in (#650).
+const MODE_WIN32_INPUT: u32 = 1 << 29;
 
 /// The width of the terminal in 132-column mode.
 const DECCOLM_COLUMNS: i32 = 132;
@@ -1470,6 +1472,7 @@ fn set_dec_mode(state: &mut VTermStateFull, num: i32, val: i32) {
                 push_visibility_report(state);
             }
         }
+        9001 => set_mode_bit(&mut state.mode, MODE_WIN32_INPUT, val != 0),
         _ => {}
     }
 }
@@ -1515,10 +1518,12 @@ fn request_dec_mode(state: &mut VTermStateFull, num: i32) {
         2048 => (state.mode & MODE_INBAND_RESIZE) != 0,
         2033 => (state.mode & MODE_VISIBILITY_REPORTS) != 0,
         // A program can't change these modes, and DECRQM says so: smooth scrolling (DECSCLM, 4),
-        // erasing with the default background (DECECM, 117), kitty paste events (5522) and
-        // win32-input-mode (9001) are permanently reset, and key auto-repeat (DECARM, 8), which the
-        // host controls, is permanently set. Upstream reports 4, 8, 5522 and 9001 set after `h`,
-        // while pastes and keys still arrive as before (#647).
+        // erasing with the default background (DECECM, 117) and kitty paste events (5522) are
+        // permanently reset, and key auto-repeat (DECARM, 8), which the host controls, is
+        // permanently set. Upstream reports 4, 8, 5522 and 9001 set after `h`, while pastes and
+        // keys still arrive as before (#647). Nero keeps win32-input-mode (9001), but it takes
+        // effect only where `b:terminal_win32_input` opts in, which the terminal state can't see,
+        // so it is still reported as permanently reset; ConPTY never asks (#650).
         4 | 117 | 5522 | 9001 => return push_dec_mode_report(state, num, 4),
         8 => return push_dec_mode_report(state, num, 3),
         // A grapheme cluster always takes one cell, as wide as Nvim draws it, so grapheme cluster
@@ -3151,6 +3156,8 @@ pub fn vterm_state_reset(state: &mut VTermStateFull, hard: i32) {
         set_mode_bit(&mut state.mode, MODE_SAVE_CURSOR, false);
         set_mode_bit(&mut state.mode, MODE_INBAND_RESIZE, false);
         set_mode_bit(&mut state.mode, MODE_VISIBILITY_REPORTS, false);
+        // RIS resets win32-input-mode and DECSTR keeps it, as in libghostty-vt.
+        set_mode_bit(&mut state.mode, MODE_WIN32_INPUT, false);
         state.key_encoding_stacks = Default::default();
 
         for col in 0..state.cols {
@@ -3386,6 +3393,12 @@ pub(crate) fn vterm_state_key_encode_options(state: &VTermStateFull) -> key_enco
 /// Whether LNM (mode 20) is set.
 pub(crate) fn vterm_state_newline_mode(state: &VTermStateFull) -> bool {
     (state.mode & MODE_NEWLINE) != 0
+}
+
+/// Whether the program set win32-input-mode (mode 9001). The terminal decides whether to send key
+/// records, as libghostty-vt's `Options.fromTerminal` leaves `win32_input` to its caller.
+pub(crate) fn vterm_state_win32_input_mode(state: &VTermStateFull) -> bool {
+    (state.mode & MODE_WIN32_INPUT) != 0
 }
 
 /// The mouse tracking mode and report format that the program selected.

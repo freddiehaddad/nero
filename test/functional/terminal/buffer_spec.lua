@@ -2462,6 +2462,132 @@ describe('terminal input', function()
     eq('\r', input('<CR>'))
   end)
 
+  -- Upstream ignores mode 9001. Nero sends win32-input-mode key records while the program sets the
+  -- mode, b:terminal_win32_input is true and no Kitty flags are set (#650).
+  it('sends win32-input-mode key records where b:terminal_win32_input is set #650', function()
+    local function input(keys)
+      feed(keys)
+      return exec_lua(function()
+        local data = _G.input_data
+        _G.input_data = ''
+        return data
+      end)
+    end
+    local function send(data)
+      api.nvim_chan_send(chan, data)
+      poke_eventloop()
+    end
+    -- The press and release records of a key.
+    local function key(vk, sc, uc, cs)
+      return ('\027[%d;%d;%d;1;%d;1_\027[%d;%d;%d;0;%d;1_'):format(vk, sc, uc, cs, vk, sc, uc, cs)
+    end
+
+    local keys = '<CR><S-CR><C-CR><Tab><S-Tab><Esc><M-C-?><C-Space>aA<F5><C-Left><S-Up><M-Right>'
+    local plain = '\r\r\r\t\027[Z\027\027\127\0aA\027[15~\027[1;5D\027[1;2A\027[1;3C'
+    local records = table.concat({
+      key(13, 28, 13, 0),
+      key(13, 28, 13, 16),
+      key(13, 28, 10, 8),
+      key(9, 15, 9, 0),
+      key(9, 15, 9, 16),
+      key(27, 1, 27, 0),
+      key(191, 53, 0, 26),
+      key(32, 57, 32, 8),
+      key(65, 30, 97, 0),
+      key(65, 30, 65, 16),
+      key(116, 63, 0, 0),
+      key(37, 75, 0, 264),
+      key(38, 72, 0, 272),
+      -- Alt drops the character from a release, as in Windows.
+      '\027[39;77;0;1;258;1_\027[39;77;0;0;258;1_',
+    })
+
+    -- Off by default, also after the program sets the mode.
+    eq(plain, input(keys))
+    send('\027[?9001h')
+    eq(plain, input(keys))
+    command('let b:terminal_win32_input = 0')
+    eq(plain, input(keys))
+    command('let b:terminal_win32_input = v:false')
+    eq(plain, input(keys))
+    command('let b:terminal_win32_input = "1"')
+    eq(plain, input(keys))
+
+    command('let b:terminal_win32_input = 1')
+    eq(records, input(keys))
+    api.nvim_buf_set_var(0, 'terminal_win32_input', true)
+    eq(records, input(keys))
+    -- A control character, as from a mapping, is Ctrl with the key that Vim names it by.
+    command('tnoremap <F2> <M-C-a>')
+    eq(key(65, 30, 1, 8) .. key(65, 30, 0, 10), input('<C-a><F2>'))
+    -- Text that no US key types is sent as it is.
+    eq('ä😀', input('ä😀'))
+
+    -- The program must keep the mode set.
+    send('\027[?9001l')
+    eq(plain, input(keys))
+    send('\027[?9001h\027[!p')
+    eq(records, input(keys))
+    send('\027c')
+    eq(plain, input(keys))
+    -- Kitty flags take precedence.
+    send('\027[?9001h\027[>1u')
+    eq('\027[13;2u\027[1;5D\027[97;5u\027\001', input('<S-CR><C-Left><C-a><F2>'))
+    send('\027[<u')
+    eq(records, input(keys))
+
+    command('unlet b:terminal_win32_input')
+    eq(plain, input(keys))
+  end)
+
+  -- Without win32-input-mode records, ConPTY reads the bytes sent for <S-CR> and <C-CR> as a
+  -- plain Enter, and the byte sent for <C-Space> as Ctrl+Shift+2.
+  it('lets a console program read the modifiers of keys #650', function()
+    skip(not is_os('win'), 'only ConPTY sets win32-input-mode')
+    clear()
+    local script = table.concat({
+      '[Console]::TreatControlCAsInput = $true',
+      "[Console]::Out.WriteLine('READY')",
+      'while ($true) {',
+      '  $k = [Console]::ReadKey($true)',
+      "  [Console]::Out.WriteLine(('KEY {0} {1}' -f $k.Key, ($k.Modifiers -replace ', ', '+')))",
+      '}',
+    }, '\n')
+    command('let b:terminal_win32_input = v:true')
+    fn.jobstart({
+      'powershell.exe',
+      '-NoLogo',
+      '-NoProfile',
+      '-NonInteractive',
+      '-EncodedCommand',
+      vim.base64.encode((script:gsub('.', '%0\0'))),
+    }, { term = true })
+    local function keys_read()
+      local res = {}
+      for _, line in ipairs(api.nvim_buf_get_lines(0, 0, -1, false)) do
+        res[#res + 1] = line:match('^KEY .*%S')
+      end
+      return res
+    end
+    retry(nil, 30000, function()
+      neq(nil, table.concat(api.nvim_buf_get_lines(0, 0, -1, false), '\n'):find('READY'))
+    end)
+    feed('i')
+    local want = {}
+    for _, case in ipairs({
+      { '<S-CR>', 'KEY Enter Shift' },
+      { '<C-CR>', 'KEY Enter Control' },
+      { '<CR>', 'KEY Enter 0' },
+      { '<C-Space>', 'KEY Spacebar Control' },
+    }) do
+      feed(case[1])
+      want[#want + 1] = case[2]
+      retry(nil, 10000, function()
+        eq(want, keys_read())
+      end)
+    end
+  end)
+
   it('sends 7-bit controls after S8C1T #544', function()
     local function take()
       return exec_lua(function()
@@ -3670,8 +3796,9 @@ describe('terminal reset', function()
   end)
 
   -- A program can't change smooth scrolling (4), key auto-repeat (8), erasing with the default
-  -- background (117), kitty paste events (5522) or win32-input-mode (9001), and DECRQM says so;
-  -- upstream reports 4, 8, 5522 and 9001 set after `h`, while nothing changes.
+  -- background (117) or kitty paste events (5522), and DECRQM says so; upstream reports 4, 8,
+  -- 5522 and 9001 set after `h`, while nothing changes. DECRQM also reports win32-input-mode (9001)
+  -- permanently reset, which the terminal acts on only where b:terminal_win32_input is set (#650).
   it('answers DECRQM for modes a program cannot change #647', function()
     for _, case in ipairs({ { 4, 4 }, { 8, 3 }, { 117, 4 }, { 5522, 4 }, { 9001, 4 } }) do
       local query = ('\027[?%d$p'):format(case[1])
