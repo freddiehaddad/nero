@@ -2,8 +2,12 @@
 
 //! VTerm terminal state machine (`src/nvim/vterm/state.c`).
 
-use crate::grid::{Schar, schar_from_ascii, schar_from_bytes};
-use crate::mbyte::{utf_char2slice, utf_cluster_cells, utf_iscomposing};
+use crate::api::ui::MAX_SCHAR_SIZE;
+use crate::grid::{Schar, schar_from_ascii, schar_from_bytes, schar_get_adv, schar_get_ascii};
+use crate::mbyte::{
+    utf_char2slice, utf_cluster_cells, utf_iscomposing, utf_iscomposing_legacy, utf_ptr2len_len,
+    utf_slice2char,
+};
 use crate::regexp::GRAPHEME_STATE_INIT;
 use crate::terminal::TermId;
 use crate::vterm::color::{
@@ -552,6 +556,7 @@ fn vterm_state_new(vt: &mut VTerm) -> Box<VTermStateFull> {
         grapheme_state: 0,
         combine_width: 0,
         combine_pos: VTermPos { row: -1, col: 0 },
+        combine_unwritten: false,
         mode: MODE_IGNORE_KEYPAD_WITH_NUMLOCK | MODE_ALT_ESC_PREFIX,
         encoding: Default::default(),
         encoding_utf8: Default::default(),
@@ -748,6 +753,159 @@ fn set_lineinfo(state: &mut VTermStateFull, row: i32, force: i32, dwl: i32, dhl:
     }
 }
 
+/// Whether `c` is a combining mark (general category Mn or Me), which takes no column of its own.
+#[inline]
+fn is_combining_mark(c: u32) -> bool {
+    c >= 0x300 && utf_iscomposing_legacy(c as i32)
+}
+
+/// The last cluster printed, which REP repeats, saved while a character extends the cluster of
+/// another cell (#583).
+struct PrintedCluster {
+    buf: [u8; MAX_SCHAR_SIZE],
+    len: usize,
+    last: u32,
+    gstate: i32,
+    width: i32,
+    pos: VTermPos,
+    unwritten: bool,
+}
+
+impl PrintedCluster {
+    fn save(state: &VTermStateFull) -> Self {
+        let len = state.grapheme_len.min(MAX_SCHAR_SIZE);
+        let mut buf = [0u8; MAX_SCHAR_SIZE];
+        buf[..len].copy_from_slice(&state.grapheme_buf[..len]);
+        Self {
+            buf,
+            len,
+            last: state.grapheme_last,
+            gstate: state.grapheme_state,
+            width: state.combine_width,
+            pos: state.combine_pos,
+            unwritten: state.combine_unwritten,
+        }
+    }
+
+    fn restore(&self, state: &mut VTermStateFull) {
+        state.grapheme_buf[..self.len].copy_from_slice(&self.buf[..self.len]);
+        state.grapheme_len = self.len;
+        state.grapheme_last = self.last;
+        state.grapheme_state = self.gstate;
+        state.combine_width = self.width;
+        state.combine_pos = self.pos;
+        state.combine_unwritten = self.unwritten;
+    }
+}
+
+/// The cluster that `c`, the first character of a text run, continues, if any: its column, its
+/// length in `grapheme_buf`, which then holds its text, and the grapheme-break state after `c`.
+///
+/// It is the cluster in the cell left of the cursor, or in the cell under the cursor while a wrap
+/// is pending or, with autowrap off, in the last column when that cell has text, as
+/// libghostty-vt's `print` finds it. The cell's text is read from the screen, not taken from the
+/// last cluster printed, which the program may have erased or moved away from since (#583).
+/// When the cell doesn't hold the last cluster printed, that cluster is saved in `printed` first:
+/// REP repeats the last character printed, as libghostty-vt's `printRepeat` does, whichever
+/// cell a combining mark joins.
+///
+/// A cluster that wasn't written, because it didn't fit with autowrap off, is the exception: a
+/// character that continues it joins it while the cursor stays there, and isn't written either
+/// (#585).
+fn cluster_to_extend(
+    state: &mut VTermStateFull,
+    c: u32,
+    printed: &mut Option<PrintedCluster>,
+) -> Option<(i32, usize, i32)> {
+    let pos = state.pos;
+    if state.combine_unwritten
+        && pos.row == state.combine_pos.row
+        && pos.col == state.combine_pos.col
+    {
+        let mut gstate = state.grapheme_state;
+        return utf_iscomposing(state.grapheme_last as i32, c as i32, &mut gstate).then_some((
+            pos.col,
+            state.grapheme_len,
+            gstate,
+        ));
+    }
+    if pos.col == 0 {
+        return None;
+    }
+    let Some(screen) = state.screen.as_deref() else {
+        return remembered_cluster_to_extend(state, c);
+    };
+    let has_text = |col: i32| {
+        screen
+            .cell_ref(pos.row, col)
+            .is_some_and(|cell| cell.schar != 0)
+    };
+    let under_cursor = state.at_phantom != 0
+        || ((state.mode & MODE_AUTOWRAP) == 0
+            && pos.col == cursor_right_limit(state) - 1
+            && has_text(pos.col));
+    let mut col = if under_cursor { pos.col } else { pos.col - 1 };
+    let mut sc = screen.cell_ref(pos.row, col)?.schar;
+    // The second cell of a wide character holds no text; the character is in the first.
+    if sc == u32::MAX && col > 0 {
+        col -= 1;
+        sc = screen.cell_ref(pos.row, col)?.schar;
+    }
+    if sc == 0 || sc == u32::MAX {
+        return None;
+    }
+    // An ASCII character continues only a cluster that ends in a prepended character, so text
+    // after a cell that holds one ASCII character needs no more than this look at the cell.
+    if c < 0x80 && schar_get_ascii(sc) != 0 {
+        return None;
+    }
+    let mut text = [0u8; MAX_SCHAR_SIZE];
+    let len = schar_get_adv(&mut text, sc);
+    let mut gstate = GRAPHEME_STATE_INIT;
+    let mut last = utf_slice2char(&text[..len]);
+    let mut off = utf_ptr2len_len(&text[..len]);
+    while off < len {
+        let next = utf_slice2char(&text[off..len]);
+        utf_iscomposing(last, next, &mut gstate);
+        last = next;
+        off += utf_ptr2len_len(&text[off..len]);
+    }
+    if !utf_iscomposing(last, c as i32, &mut gstate) {
+        return None;
+    }
+    let is_printed = pos.row == state.combine_pos.row
+        && col == state.combine_pos.col
+        && state.grapheme_buf[..state.grapheme_len] == text[..len];
+    if !is_printed {
+        *printed = Some(PrintedCluster::save(state));
+    }
+    state.grapheme_buf[..len].copy_from_slice(&text[..len]);
+    Some((col, len, gstate))
+}
+
+/// `cluster_to_extend` for a state without a screen, as in the state's own tests: the last
+/// cluster printed stands for the text of the cells it was written to.
+fn remembered_cluster_to_extend(state: &VTermStateFull, c: u32) -> Option<(i32, usize, i32)> {
+    let pos = state.pos;
+    let start = state.combine_pos.col;
+    let covers = |col: i32| {
+        pos.row == state.combine_pos.row && col >= start && col < start + state.combine_width.max(1)
+    };
+    let under_cursor = state.at_phantom != 0
+        || ((state.mode & MODE_AUTOWRAP) == 0
+            && pos.col == cursor_right_limit(state) - 1
+            && covers(pos.col));
+    if !covers(if under_cursor { pos.col } else { pos.col - 1 }) {
+        return None;
+    }
+    let mut gstate = state.grapheme_state;
+    utf_iscomposing(state.grapheme_last as i32, c as i32, &mut gstate).then_some((
+        start,
+        state.grapheme_len,
+        gstate,
+    ))
+}
+
 fn on_text(bytes: &[u8], state: Option<&mut VTermStateFull>) -> i32 {
     let state = state.unwrap();
     let oldpos = state.pos;
@@ -788,21 +946,20 @@ fn on_text(bytes: &[u8], state: Option<&mut VTermStateFull>) -> i32 {
     let mut grapheme_state: i32 = GRAPHEME_STATE_INIT;
     let mut grapheme_len: usize = 0;
     let mut recombine = false;
+    let mut printed = None;
 
-    if state.pos.row == state.combine_pos.row
-        && state.pos.col >= state.combine_pos.col
-        && state.pos.col <= state.combine_pos.col + state.combine_width
-        && utf_iscomposing(
-            state.grapheme_last as i32,
-            codepoints[i] as i32,
-            &mut state.grapheme_state,
-        )
-    {
-        grapheme_len = state.grapheme_len;
-        grapheme_state = state.grapheme_state;
-        state.pos.col = state.combine_pos.col;
+    if let Some((col, len, gstate)) = cluster_to_extend(state, codepoints[0], &mut printed) {
+        grapheme_len = len;
+        grapheme_state = gstate;
+        state.pos.col = col;
         state.at_phantom = 0;
         recombine = true;
+    } else {
+        // A combining mark with no character to extend is dropped, as libghostty-vt drops a
+        // zero-width character that has no cell to attach to (#583).
+        while i < npoints as usize && is_combining_mark(codepoints[i]) {
+            i += 1;
+        }
     }
 
     // The limit changes only when the cursor moves to another row, so it is computed again only
@@ -830,17 +987,25 @@ fn on_text(bytes: &[u8], state: Option<&mut VTermStateFull>) -> i32 {
 
         let width = utf_cluster_cells(&state.grapheme_buf[..grapheme_len]);
 
-        if make_room(state, width, recombine, &mut right_limit) {
+        let written = make_room(state, width, recombine, &mut right_limit);
+        if written {
             let sc = schar_from_bytes(&state.grapheme_buf[..grapheme_len]);
             putglyph(state, sc, width, state.pos);
         }
 
-        if i == npoints as usize {
+        if i == npoints as usize
+            && recombine
+            && let Some(printed) = &printed
+        {
+            // The run extended another cell's cluster and printed nothing after it.
+            printed.restore(state);
+        } else if i == npoints as usize {
             state.grapheme_len = grapheme_len;
             state.grapheme_last = codepoints[i - 1];
             state.grapheme_state = grapheme_state;
             state.combine_width = width;
             state.combine_pos = state.pos;
+            state.combine_unwritten = !written;
         } else {
             grapheme_len = 0;
             recombine = false;
@@ -2084,10 +2249,12 @@ fn on_csi(
                 let sc = schar_from_bytes(&state.grapheme_buf[..state.grapheme_len]);
                 let mut right_limit = cursor_right_limit(state);
                 for _ in 0..count {
-                    if make_room(state, width, false, &mut right_limit) {
+                    let written = make_room(state, width, false, &mut right_limit);
+                    if written {
                         putglyph(state, sc, width, state.pos);
                     }
                     state.combine_pos = state.pos;
+                    state.combine_unwritten = !written;
                     advance_cursor(state, width, right_limit);
                 }
                 cancel_phantom = 0;
@@ -3223,6 +3390,7 @@ pub fn vterm_state_reset(state: &mut VTermStateFull, hard: i32) {
         state.grapheme_state = 0;
         state.combine_width = 0;
         state.combine_pos = VTermPos { row: -1, col: 0 };
+        state.combine_unwritten = false;
 
         let rect = VTermRect {
             start_row: 0,

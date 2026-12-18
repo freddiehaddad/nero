@@ -3150,6 +3150,13 @@ describe('terminal saved cursor', function()
       { '\027[?7l\027[1;79Hx漢\204\129Z', { (' '):rep(78) .. 'xZ', '' } },
       { fill .. margins .. '\027[?7l\027[2;10H\027[4h漢', { row, row, row } },
     })
+    -- The same when the mark arrives in a later read (#583).
+    open_term()
+    send('\027[?7l\027[1;79Hx漢')
+    send('\204\129Z')
+    retry(nil, nil, function()
+      eq({ (' '):rep(78) .. 'xZ', '' }, api.nvim_buf_get_lines(0, 0, 2, false))
+    end)
   end)
 
   -- As in xterm and libghostty-vt, REP prints the preceding character as text, so it wraps,
@@ -3245,6 +3252,40 @@ describe('terminal saved cursor', function()
       { '\027[1;79H漢\027[DZ', { (' '):rep(78) .. 'Z' } },
       { '\027[?7l\027[1;79H漢Z', { (' '):rep(79) .. 'Z' } },
       { '\027[1;79H漢Z', { (' '):rep(78) .. '漢', 'Z' } },
+    })
+  end)
+
+  -- As in libghostty-vt, a combining mark extends the character in the cell left of the cursor,
+  -- or in the cell under it while a wrap is pending, as the screen shows it, and is dropped when
+  -- that cell is empty. It used to extend the last character printed, even after the program had
+  -- erased it or moved the cursor away.
+  it('attaches a combining mark to the character left of the cursor #583', function()
+    local acute = '\204\129'
+    expect_lines({
+      { 'e\027[m' .. acute .. 'Z', { 'e' .. acute .. 'Z' } },
+      { '漢\027[m' .. acute .. 'Z', { '漢' .. acute .. 'Z' } },
+      { '\027[1;80He\027[m' .. acute .. 'Z', { (' '):rep(79) .. 'e' .. acute, 'Z' } },
+      { '\027[1;79H漢\027[m' .. acute .. 'Z', { (' '):rep(78) .. '漢' .. acute, 'Z' } },
+      -- The character it followed was erased.
+      { 'e\027c' .. acute .. 'Z', { 'Z' } },
+      { 'e\027[2J\027[H' .. acute .. 'Z', { 'Z' } },
+      { 'e\027[1G\027[K' .. acute .. 'Z', { 'Z' } },
+      { 'e\027[D\027[X' .. acute .. 'Z', { 'Z' } },
+      { 'ab\027[D\027[X\027[C' .. acute .. 'Z', { 'a Z' } },
+      -- The cursor moved.
+      { 'ab\027[D' .. acute .. 'Z', { 'a' .. acute .. 'Z' } },
+      { 'ab\027[2D' .. acute .. 'Z', { 'Zb' } },
+      { 'ab\r' .. acute .. 'Z', { 'Zb' } },
+      -- The character moved.
+      { 'ab\027[1G\027[@\027[3G' .. acute .. 'Z', { ' a' .. acute .. 'Z' } },
+      -- REP repeats the last character printed, not the one the mark joined.
+      { 'ab\027[D' .. acute .. '\027[bZ', { 'a' .. acute .. 'bZ' } },
+      { 'ab\027[1G\027[@\027[3G' .. acute .. '\027[bZ', { ' a' .. acute .. 'bZ' } },
+      -- With autowrap off, the cell under the cursor in the last column, which has text.
+      {
+        '\027[?7l\027[1;79Hpq\027[1;1Hz\027[1;80H' .. acute,
+        { 'z' .. (' '):rep(77) .. 'pq' .. acute },
+      },
     })
   end)
 end)

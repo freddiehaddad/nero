@@ -5097,6 +5097,57 @@ mod tests {
     }
 
     #[test]
+    fn spec_61screen_combining_cell() {
+        // A combining mark extends the character in the cell left of the cursor, or in the cell
+        // under it while a wrap is pending, as the screen shows it, and is dropped when that cell
+        // is empty, as libghostty-vt does (#583).
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let screen = wantscreen(vt, ScreenOpts::default());
+        reset(None, Some(screen));
+        push(b"e\x1b[m\xcc\x81Z", vt);
+        screen_row(0, b"e\xcc\x81Z", screen, 80);
+        reset(None, Some(screen));
+        push(b"\x1b[1;79H\xef\xbc\x90\x1b[m\xcc\x81Z", vt);
+        screen_cell(
+            0,
+            78,
+            b"{ff10,301} width=2 attrs={} fg=rgb(240,240,240) bg=rgb(0,0,0)",
+            screen,
+        );
+        screen_row(1, b"Z", screen, 80);
+        // An erased character doesn't come back.
+        reset(None, Some(screen));
+        push(b"e\x1b[1G\x1b[K\xcc\x81Z", vt);
+        screen_row(0, b"Z", screen, 80);
+        reset(None, Some(screen));
+        push(b"ab\x1b[D\x1b[X\x1b[C\xcc\x81Z", vt);
+        screen_row(0, b"a Z", screen, 80);
+        // After a cursor move, the character left of the cursor.
+        reset(None, Some(screen));
+        push(b"ab\x1b[D\xcc\x81Z", vt);
+        screen_row(0, b"a\xcc\x81Z", screen, 80);
+        reset(None, Some(screen));
+        push(b"ab\r\xcc\x81Z", vt);
+        screen_row(0, b"Zb", screen, 80);
+        // After the character moved, the one now left of the cursor.
+        reset(None, Some(screen));
+        push(b"ab\x1b[G\x1b[@\x1b[3G\xcc\x81Z", vt);
+        screen_row(0, b" a\xcc\x81Z", screen, 80);
+        // REP repeats the last character printed, not the one the mark joined, in the same read
+        // and in a later one.
+        reset(None, Some(screen));
+        push(b"ab\x1b[D\xcc\x81\x1b[bZ", vt);
+        screen_row(0, b"a\xcc\x81bZ", screen, 80);
+        reset(None, Some(screen));
+        push(b"ab\x1b[G\x1b[@\x1b[3G\xcc\x81", vt);
+        push(b"\x1b[bZ", vt);
+        screen_row(0, b" a\xcc\x81bZ", screen, 80);
+        vterm_free(vt);
+    }
+
+    #[test]
     fn spec_61screen_wide_split() {
         // An operation that changes only one cell of a wide character erases both, as xterm and
         // libghostty-vt do (#580). U+FF10 is 2 columns wide.

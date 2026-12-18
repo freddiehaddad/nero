@@ -137,6 +137,9 @@ pub struct VTermStateFull {
     pub grapheme_state: i32,
     pub combine_width: i32,
     pub combine_pos: VTermPos,
+    /// Whether the last cluster printed was not written, because it didn't fit before the right
+    /// limit with autowrap off (#585).
+    pub combine_unwritten: bool,
     pub mode: u32,
     pub encoding: [VTermEncodingInstance; 4],
     pub encoding_utf8: VTermEncodingInstance,
