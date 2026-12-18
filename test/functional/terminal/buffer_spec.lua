@@ -2921,6 +2921,23 @@ describe('terminal saved cursor', function()
     })
   end)
 
+  -- VPB and HPB are the inverses of VPR and HPR, as ECMA-48 pairs them: outside origin mode they
+  -- move past the top and left margins, and HPB doesn't wrap back to the row above with reverse
+  -- wraparound. Upstream treats them as CUU and CUB, which stop at the margins and wrap back; the
+  -- maintainer kept Nero's behavior.
+  it('moves VPB and HPB past the margins, as VPR and HPR #572', function()
+    local lines = 'aaaa\r\nbbbb\r\ncccc\r\ndddd'
+    local a85 = ('a'):rep(85)
+    expect_lines({
+      { lines .. '\027[2;3r\027[3;1H\027[5kZ', { 'Zaaa', 'bbbb', 'cccc', 'dddd' } },
+      { lines .. '\027[2;3r\027[4;1H\027[5kZ', { 'Zaaa', 'bbbb', 'cccc', 'dddd' } },
+      { lines .. '\027[2;3r\027[?6h\027[2;1H\027[5kZ', { 'aaaa', 'Zbbb', 'cccc', 'dddd' } },
+      { fill .. margins .. '\027[2;8H\027[5jZ', { row, '01Z3456789ABCDEF', row } },
+      { '\027[?45h' .. a85 .. '\027[2;1H\027[jX', { ('a'):rep(80), 'Xaaaa' } },
+      { '\027[?1045h' .. a85 .. '\027[2;1H\027[jX', { ('a'):rep(80), 'Xaaaa' } },
+    })
+  end)
+
   -- With autowrap set, BS and CUB at the left margin continue at the right margin of the row above,
   -- as in xterm and libghostty-vt: with reverse wraparound (45) if that row wrapped into this one,
   -- stopping at the top margin, and with extended reverse wraparound (1045) whether or not it did,

@@ -2666,6 +2666,47 @@ mod tests {
     }
 
     #[test]
+    fn spec_13state_edit_vpb_hpb() {
+        // VPB and HPB are the inverses of VPR and HPR: outside origin mode they move past the top
+        // and left margins, and HPB doesn't wrap back to the row above with reverse wraparound.
+        // libghostty-vt treats them as CUU and CUB; the maintainer kept Nero's behavior (#572).
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let state = wantstate(
+            vt,
+            StateOpts {
+                s: true,
+                ..StateOpts::default()
+            },
+        );
+        // Top and bottom margins at rows 1-2.
+        push(b"\x1b[2;3r\x1b[3;1H\x1b[5k", vt);
+        cursor(0, 0, state);
+        push(b"\x1b[4;1H\x1b[5k", vt);
+        cursor(0, 0, state);
+        // In origin mode, they stop at the margins.
+        push(b"\x1b[?6h\x1b[2;1H\x1b[5k", vt);
+        cursor(1, 0, state);
+        push(b"\x1b[?6l\x1b[r", vt);
+        // Left and right margins at columns 4-9.
+        push(b"\x1b[?69h\x1b[5;10s\x1b[2;8H\x1b[5j", vt);
+        cursor(1, 2, state);
+        push(b"\x1b[?69l", vt);
+        // With reverse wraparound, CUB continues on the row that wrapped into this one, and HPB
+        // stops at column 0.
+        push(b"\x1b[?45h\x1b[H", vt);
+        push(&[b'a'; 85], vt);
+        push(b"\x1b[2;1H\x1b[D", vt);
+        cursor(0, 79, state);
+        push(b"\x1b[2;1H\x1b[j", vt);
+        cursor(1, 0, state);
+        push(b"\x1b[?1045h\x1b[2;1H\x1b[j", vt);
+        cursor(1, 0, state);
+        vterm_free(vt);
+    }
+
+    #[test]
     fn spec_13state_edit_tbmargins() {
         // ICH and DCH apply on rows outside the top and bottom margins, where IL and DL do
         // nothing, as in xterm and libghostty-vt (#566).

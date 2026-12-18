@@ -2349,12 +2349,16 @@ fn on_csi(
         }
         0x6a => {
             // HPB - ECMA-48 8.3.58
+            // VPB and HPB are the inverses of VPR and HPR, as ECMA-48 pairs them: outside origin
+            // mode they move past the top and left margins, and HPB doesn't wrap back to the row
+            // above with reverse wraparound. libghostty-vt treats them as CUU and CUB; the
+            // maintainer kept Nero's behavior (#572).
             let count = csi_arg_count(first_arg);
             state.pos.col -= count;
             state.at_phantom = 0;
         }
         0x6b => {
-            // VPB - ECMA-48 8.3.159
+            // VPB - ECMA-48 8.3.159, the inverse of VPR (#572)
             let count = csi_arg_count(first_arg);
             state.pos.row -= count;
             state.at_phantom = 0;
