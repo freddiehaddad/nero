@@ -2840,6 +2840,120 @@ mod tests {
     }
 
     #[test]
+    fn spec_13state_edit_wrap_reset() {
+        // ECH, DCH and DECDC end the cursor's row's wrap into the next row. IL, DL, SD, RI at the
+        // top of the region, and SU unless the rows go into history, end the wraps where rows
+        // that weren't adjacent become adjacent, without left and right margins. Rows that move
+        // together keep their wraps. As in libghostty-vt (#680).
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let state = wantstate(vt, StateOpts::default());
+        resize(5, 10, vt);
+        // A line of 25 characters from the first column of `row`, wrapping onto the next two rows.
+        let wrapped = |row: i32| {
+            push(b"\x1b[r\x1b[?69l\x1b[2J", vt);
+            push(
+                format!("\x1b[{};1H{}", row + 1, "A".repeat(25)).as_bytes(),
+                vt,
+            );
+            lineinfo(row + 1, false, false, true, state);
+            lineinfo(row + 2, false, false, true, state);
+        };
+        wrapped(0);
+        push(b"\x1b[1;3H\x1b[X", vt);
+        lineinfo(1, false, false, false, state);
+        lineinfo(2, false, false, true, state);
+        wrapped(0);
+        push(b"\x1b[1;3H\x1b[0X", vt);
+        lineinfo(1, false, false, false, state);
+        wrapped(0);
+        push(b"\x1b[2;3H\x1b[P", vt);
+        lineinfo(1, false, false, true, state);
+        lineinfo(2, false, false, false, state);
+        // DCH outside the left and right margins at columns 3-8 is ignored; inside, it ends it.
+        wrapped(0);
+        push(b"\x1b[?69h\x1b[3;8s\x1b[1;1H\x1b[P", vt);
+        lineinfo(1, false, false, true, state);
+        push(b"\x1b[1;4H\x1b[P", vt);
+        lineinfo(1, false, false, false, state);
+        // DECDC ends the wraps of every row of the region, rows 1-2 here.
+        wrapped(0);
+        push(b"\x1b[2;3r\x1b[2;3H\x1b['~", vt);
+        lineinfo(1, false, false, true, state);
+        lineinfo(2, false, false, false, state);
+        // Outside the region it is ignored.
+        wrapped(0);
+        push(b"\x1b[2;3r\x1b[1;3H\x1b['~", vt);
+        lineinfo(1, false, false, true, state);
+        // IL at row 2 moves rows 2-3 to rows 3-4: row 3 no longer continues the new blank row,
+        // and row 4 still continues row 3.
+        wrapped(1);
+        push(b"\x1b[3;1H\x1b[L", vt);
+        lineinfo(2, false, false, false, state);
+        lineinfo(3, false, false, false, state);
+        lineinfo(4, false, false, true, state);
+        // IL in rows 0-1 pushes row 1 out of the region, so row 2 no longer continues it.
+        wrapped(0);
+        push(b"\x1b[1;2r\x1b[1;1H\x1b[L", vt);
+        lineinfo(1, false, false, false, state);
+        lineinfo(2, false, false, false, state);
+        // DL at row 1 moves rows 2-3 up to rows 1-2.
+        wrapped(1);
+        push(b"\x1b[2;1H\x1b[M", vt);
+        lineinfo(1, false, false, false, state);
+        lineinfo(2, false, false, true, state);
+        // DL in rows 0-1: row 2 now follows a blank row.
+        wrapped(1);
+        push(b"\x1b[1;2r\x1b[1;1H\x1b[M", vt);
+        lineinfo(2, false, false, false, state);
+        // SD in rows 1-4.
+        wrapped(0);
+        push(b"\x1b[2;5r\x1b[T", vt);
+        lineinfo(1, false, false, false, state);
+        lineinfo(2, false, false, false, state);
+        lineinfo(3, false, false, true, state);
+        // SD on the whole screen moves the line as a whole.
+        wrapped(0);
+        push(b"\x1b[T", vt);
+        lineinfo(1, false, false, false, state);
+        lineinfo(2, false, false, true, state);
+        lineinfo(3, false, false, true, state);
+        // RI at the top of rows 1-4.
+        wrapped(0);
+        push(b"\x1b[2;5r\x1b[2;1H\x1bM", vt);
+        lineinfo(1, false, false, false, state);
+        lineinfo(2, false, false, false, state);
+        lineinfo(3, false, false, true, state);
+        // SU in rows 1-4 drops row 1, so row 2, now row 1, no longer continues row 0.
+        wrapped(0);
+        push(b"\x1b[2;5r\x1b[S", vt);
+        lineinfo(1, false, false, false, state);
+        // SU at the top of the main screen moves row 0 into history, which row 1, now row 0,
+        // still continues.
+        wrapped(0);
+        push(b"\x1b[S", vt);
+        lineinfo(0, false, false, true, state);
+        lineinfo(1, false, false, true, state);
+        // On the alternate screen the rows don't go into history, so SU in rows 0-1 is DL there.
+        push(b"\x1b[?1049h", vt);
+        wrapped(0);
+        push(b"\x1b[1;2r\x1b[S", vt);
+        lineinfo(0, false, false, false, state);
+        lineinfo(2, false, false, false, state);
+        push(b"\x1b[?1049l", vt);
+        // With left and right margins, rows don't move as a whole and keep their wraps, unless
+        // the margins span every column.
+        wrapped(1);
+        push(b"\x1b[?69h\x1b[1;9s\x1b[3;1H\x1b[L", vt);
+        lineinfo(2, false, false, true, state);
+        wrapped(1);
+        push(b"\x1b[?69h\x1b[1;10s\x1b[3;1H\x1b[L", vt);
+        lineinfo(3, false, false, false, state);
+        vterm_free(vt);
+    }
+
+    #[test]
     fn spec_13state_edit_rep_none() {
         // After RIS there is no preceding character, so REP repeats nothing, as in xterm and
         // libghostty-vt (#579). REP before any printed character looped forever, so that case is in

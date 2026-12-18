@@ -488,6 +488,34 @@ fn erase(state: &mut VTermStateFull, rect: VTermRect, selective: i32) {
     }
 }
 
+/// Ends the soft wrap into `row`, so it no longer continues the row above it. libghostty-vt does
+/// this wherever an edit changes what follows a row, so that a resize doesn't join lines that were
+/// never one line (`rowClearWrap`, #680).
+fn end_wrap_into(state: &VTermStateFull, row: i32) {
+    if (0..state.rows).contains(&row) {
+        state.with_lineinfo_mut(|lineinfo| lineinfo[row as usize].set_continuation(false));
+    }
+}
+
+/// After IL (`insert`) or DL of `count` rows in `rect`, from the cursor's row to the bottom of the
+/// region, ends the wraps where rows that weren't adjacent became adjacent, as libghostty-vt's
+/// `insertLines` and `deleteLines` do. It does so only without left and right margins (#680).
+fn end_wraps_after_line_edit(state: &VTermStateFull, rect: VTermRect, count: i32, insert: bool) {
+    if rect.start_col != 0 || rect.end_col != state.cols {
+        return;
+    }
+    let rem = rect.end_row - rect.start_row;
+    let count = count.min(rem);
+    end_wrap_into(state, rect.start_row);
+    if count < rem {
+        end_wrap_into(
+            state,
+            rect.start_row + if insert { count } else { rem - count },
+        );
+    }
+    end_wrap_into(state, rect.end_row);
+}
+
 /// Erases the whole active screen, as modes 1047 and 1049 do when they switch screens.
 fn erase_screen(state: &mut VTermStateFull) {
     let rect = VTermRect {
@@ -1185,7 +1213,8 @@ fn on_control(control: u8, state: Option<&mut VTermStateFull>) -> i32 {
             set_col_tabstop(state, state.pos.col);
         }
         0x8d => {
-            // RI - ECMA-48 8.3.104
+            // RI - ECMA-48 8.3.104. At the top of the region libghostty-vt scrolls it as SD does,
+            // which ends the wraps around the moved rows (#680).
             if state.pos.row == state.scrollregion_top {
                 let rect = VTermRect {
                     start_row: state.scrollregion_top,
@@ -1195,6 +1224,7 @@ fn on_control(control: u8, state: Option<&mut VTermStateFull>) -> i32 {
                 };
 
                 scroll(state, rect, -1, 0);
+                end_wraps_after_line_edit(state, rect, 1, true);
             } else if state.pos.row > 0 {
                 state.pos.row -= 1;
             }
@@ -2152,6 +2182,7 @@ fn on_csi(
                     end_col: scrollregion_right(state),
                 };
                 scroll(state, rect, -count, 0);
+                end_wraps_after_line_edit(state, rect, count, true);
                 state.pos.col = scrollregion_left(state);
                 state.at_phantom = 0;
             }
@@ -2168,6 +2199,7 @@ fn on_csi(
                     end_col: scrollregion_right(state),
                 };
                 scroll(state, rect, count, 0);
+                end_wraps_after_line_edit(state, rect, count, false);
                 state.pos.col = scrollregion_left(state);
                 state.at_phantom = 0;
             }
@@ -2175,7 +2207,7 @@ fn on_csi(
         0x50 => {
             // DCH - ECMA-48 8.3.26. Applies on any row; only the left and right margins limit it
             // (#566). When it takes effect it clears the pending wrap, as in DEC STD 070 and xterm
-            // (#574).
+            // (#574), and ends the row's wrap into the next one, as in libghostty-vt (#680).
             let count = csi_arg_count(first_arg);
             if is_cursor_in_lr_margins(state) {
                 let end_col = if (state.mode & MODE_LEFTRIGHTMARGIN) != 0 {
@@ -2190,11 +2222,14 @@ fn on_csi(
                     end_col,
                 };
                 scroll(state, rect, 0, count);
+                end_wrap_into(state, state.pos.row + 1);
                 state.at_phantom = 0;
             }
         }
         0x53 => {
-            // SU - ECMA-48 8.3.147
+            // SU - ECMA-48 8.3.147. Unless the region starts at the top of the main screen, where
+            // the rows go into history, libghostty-vt scrolls it as DL at its top row, which ends
+            // the wraps around the moved rows (#680).
             let count = csi_arg_count(first_arg);
             let rect = VTermRect {
                 start_row: state.scrollregion_top,
@@ -2203,9 +2238,15 @@ fn on_csi(
                 end_col: scrollregion_right(state),
             };
             scroll(state, rect, count, 0);
+            if rect.start_row > 0
+                || (state.bufidx() == BUFIDX_ALTSCREEN && rect.end_row < state.rows)
+            {
+                end_wraps_after_line_edit(state, rect, count, false);
+            }
         }
         0x54 => {
-            // SD - ECMA-48 8.3.113
+            // SD - ECMA-48 8.3.113. libghostty-vt scrolls the region as IL at its top row, which
+            // ends the wraps around the moved rows (#680).
             let count = csi_arg_count(first_arg);
             let rect = VTermRect {
                 start_row: state.scrollregion_top,
@@ -2214,9 +2255,11 @@ fn on_csi(
                 end_col: scrollregion_right(state),
             };
             scroll(state, rect, -count, 0);
+            end_wraps_after_line_edit(state, rect, count, true);
         }
         0x58 => {
-            // ECH - ECMA-48 8.3.38. Clears the pending wrap, as DEC STD 070 specifies (#574).
+            // ECH - ECMA-48 8.3.38. Clears the pending wrap, as DEC STD 070 specifies (#574), and
+            // ends the row's wrap into the next one, as in libghostty-vt (#680).
             let count = csi_arg_count(first_arg);
             let rw = thisrowwidth(state);
             let rect = VTermRect {
@@ -2226,6 +2269,7 @@ fn on_csi(
                 end_col: (state.pos.col + count).min(rw),
             };
             erase(state, rect, 0);
+            end_wrap_into(state, state.pos.row + 1);
             state.at_phantom = 0;
         }
         0x5a => {
@@ -2599,7 +2643,8 @@ fn on_csi(
         }
         CMD_DECDC => {
             // DECDC. It applies DCH to each row of the region, so it clears the pending wrap when
-            // it takes effect, as DCH does and as libghostty-vt does (#574).
+            // it takes effect, as DCH does and as libghostty-vt does (#574), and ends each of those
+            // rows' wraps into the next row (#680).
             let count = csi_arg_count(first_arg);
             if is_cursor_in_scrollregion(state) {
                 let rect = VTermRect {
@@ -2609,6 +2654,9 @@ fn on_csi(
                     end_col: scrollregion_right(state),
                 };
                 scroll(state, rect, 0, count);
+                for row in rect.start_row..rect.end_row {
+                    end_wrap_into(state, row + 1);
+                }
                 state.at_phantom = 0;
             }
         }

@@ -3403,6 +3403,41 @@ describe('terminal resize', function()
       end)
     end
   end)
+
+  -- As in libghostty-vt, ECH, DCH and DECDC end the wrap of each row they change, and IL, DL,
+  -- SD, RI and SU in a region end the wraps where rows that weren't adjacent become adjacent, so
+  -- widening the terminal doesn't join lines that the program separated.
+  it('keeps lines apart that editing separated #680', function()
+    local a80, b20 = ('a'):rep(80), ('b'):rep(20)
+    local line = a80 .. b20
+    -- A line on rows 15-16 that becomes one line once the terminal has widened.
+    local c85 = ('c'):rep(85)
+    for _, case in ipairs({
+      { line, { line, '' } },
+      { line .. '\027[1;10H\027[X', { ('a'):rep(9) .. ' ' .. ('a'):rep(70), b20 } },
+      { line .. '\027[1;10H\027[P', { ('a'):rep(79), b20 } },
+      { line .. "\027[1;10H\027['~", { ('a'):rep(79), ('b'):rep(19) } },
+      { 'first\r\n' .. line .. '\027[3;1H\027[L', { 'first', a80, '', b20 } },
+      { 'first\r\n' .. line .. '\027[2;1H\027[M', { 'first', b20, '' } },
+      { line .. '\027[2;24r\027[T', { a80, '', b20 } },
+      { line .. '\027[2;24r\027[2;1H\027M', { a80, '', b20 } },
+      { 'first\r\n' .. line .. '\027[2;24r\027[S', { 'first', b20 } },
+    }) do
+      clear()
+      local chan = api.nvim_open_term(0, {})
+      api.nvim_chan_send(chan, case[1] .. '\027[15;1H' .. c85)
+      poke_eventloop()
+      command('set columns=120')
+      retry(nil, nil, function()
+        local got = api.nvim_buf_get_lines(0, 0, -1, false)
+        for i, l in ipairs(got) do
+          got[i] = l:gsub('%s+$', '')
+        end
+        t.ok(vim.list_contains(got, c85), 'widened', vim.inspect(got))
+        eq(case[2], vim.list_slice(got, 1, #case[2]), vim.inspect(case[1]))
+      end)
+    end
+  end)
 end)
 
 describe('terminal mouse input', function()
