@@ -3295,6 +3295,24 @@ describe('terminal saved cursor', function()
     })
   end)
 
+  -- As in libghostty-vt, a wide character that doesn't fit in the last column it can use, at the
+  -- screen's edge or at a right margin, leaves that column empty when it wraps. The column used to
+  -- keep the character that was there.
+  it('clears the column that a wrapped wide character skips #570', function()
+    local rows = ('0123456789ABCDEF\r\n'):rep(2) .. '0123456789ABCDEF'
+    expect_lines({
+      { ('x'):rep(80) .. '\027[1;80H漢', { ('x'):rep(79), '漢' } },
+      {
+        rows .. '\027[?69h\027[5;10s\027[2;10H漢',
+        { '0123456789ABCDEF', '012345678 ABCDEF', '0123漢6789ABCDEF' },
+      },
+      -- A variation selector widens the character in the last column, which then wraps.
+      { '\027[1;80H❤\027[m\239\184\143Z', { '', '❤\239\184\143Z' } },
+      -- The skipped column holds the second half of a wide character, so both halves are cleared.
+      { '\027[1;79H字\027[1;80H漢', { '', '漢' } },
+    })
+  end)
+
   -- As in libghostty-vt, a combining mark extends the character in the cell left of the cursor,
   -- or in the cell under it while a wrap is pending, as the screen shows it, and is dropped when
   -- that cell is empty. It used to extend the last character printed, even after the program had

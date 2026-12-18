@@ -5270,6 +5270,44 @@ mod tests {
         vterm_free(vt);
     }
 
+    #[test]
+    fn spec_61screen_wide_wrap_skipped_cell() {
+        // A wide character that doesn't fit in the last column it can use wraps and leaves that
+        // column empty in the current pen and protection, as libghostty-vt's `print` does (#570).
+        // U+FF10 is 2 columns wide.
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let screen = wantscreen(vt, ScreenOpts::default());
+        let underlined = b"{} width=1 attrs={U1} fg=rgb(240,240,240) bg=rgb(0,0,0)";
+        let wide = b"{ff10} width=2 attrs={U1} fg=rgb(240,240,240) bg=rgb(0,0,0)";
+        // At the screen's edge, over an earlier character.
+        reset(None, Some(screen));
+        push(b"\x1b[1;80Hx\x1b[1;80H\x1b[4m\xef\xbc\x90\x1b[m", vt);
+        screen_row(0, b"", screen, 80);
+        screen_cell(0, 79, underlined, screen);
+        screen_cell(1, 0, wide, screen);
+        // At a right margin, between other text.
+        reset(None, Some(screen));
+        push(b"0123456789AB\x1b[?69h\x1b[1;10s\x1b[1;10H\xef\xbc\x90", vt);
+        screen_row(0, b"012345678 AB", screen, 80);
+        screen_row(1, b"\xef\xbc\x90", screen, 80);
+        // A variation selector widens the character in the last column.
+        reset(None, Some(screen));
+        push(b"\x1b[1;80H\xe2\x9d\xa4\x1b[m\xef\xb8\x8fZ", vt);
+        screen_row(0, b"", screen, 80);
+        screen_row(1, b"\xe2\x9d\xa4\xef\xb8\x8fZ", screen, 80);
+        // A selective erase keeps the column written while DECSCA protects text.
+        reset(None, Some(screen));
+        push(
+            b"\x1b[1;80Hx\x1b[1;80H\x1b[4m\x1b[1\"q\xef\xbc\x90\x1b[0\"q\x1b[m\x1b[?2J",
+            vt,
+        );
+        screen_cell(0, 79, underlined, screen);
+        screen_cell(1, 0, wide, screen);
+        vterm_free(vt);
+    }
+
     /// `t/62screen_damage.test` from libvterm 0.3.3, the version Neovim vendored; upstream's
     /// `vterm_spec.lua` leaves it pending. libvterm's harness also prints the damaged cells from
     /// inside the damage callback, which can't read the screen here while a write holds it, so the

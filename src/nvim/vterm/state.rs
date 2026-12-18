@@ -1055,6 +1055,12 @@ fn make_room_slow(
             // at a right margin leaves unrelated text outside the margins on both rows, so it is
             // not a continuation, as in libghostty-vt's `printWrap` (#564).
             let continues_row = *right_limit == thisrowwidth(state);
+            if state.at_phantom == 0 && width > 1 && state.pos.col == *right_limit - 1 {
+                // A wide cluster that doesn't fit in the last column it can use skips that column.
+                // The column is written empty in the current pen, so it doesn't keep an earlier
+                // character, as libghostty-vt's `print` does (#570).
+                putglyph(state, 0, 1, state.pos);
+            }
             linefeed(state);
             state.pos.col = scrollregion_left(state);
             state.at_phantom = 0;

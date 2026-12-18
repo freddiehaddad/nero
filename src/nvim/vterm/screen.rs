@@ -746,9 +746,7 @@ fn write_glyph(info: &VTermGlyphInfo, pos: VTermPos, screen: &mut VTermScreen, i
     };
 
     cell.schar = info.schar;
-    if info.schar != 0 {
-        cell.pen = pen;
-    }
+    cell.pen = pen;
     cell.pen.set_protected_cell(info.protected_cell());
     cell.pen.set_dwl(info.dwl());
     cell.pen.set_dhl(info.dhl());
