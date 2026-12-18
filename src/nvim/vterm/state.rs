@@ -11,6 +11,7 @@ use crate::vterm::color::{
 };
 use crate::vterm::encoding::{VTermEncodingType, vterm_lookup_encoding};
 use crate::vterm::key_encode;
+use crate::vterm::key_encode::ModifyOtherKeys;
 use crate::vterm::keyboard::{
     BUFIDX_ALTSCREEN, BUFIDX_PRIMARY, C1_CSI, KittyFlagsSetMode, VTermKeyEncodingStack,
     VTermStateFull, VTermStateSaved, VTermStateSelection,
@@ -573,7 +574,7 @@ fn vterm_state_new(vt: &mut VTerm) -> Box<VTermStateFull> {
             buffer: Vec::new(),
         },
         key_encoding_stacks: Default::default(),
-        modify_other_keys_2: false,
+        modify_other_keys: ModifyOtherKeys::Unset,
         visible: true,
     });
 
@@ -1649,12 +1650,14 @@ fn set_key_encoding_flags(state: &mut VTermStateFull, params: &[u16]) {
 }
 
 /// XTMODKEYS (`CSI > Pp ; Pv m`), as libghostty-vt: of the key modifier options, only
-/// modifyOtherKeys state 2 changes the key encoding, and every other accepted option selects the
-/// default encoding. An unknown resource or more than two parameters ignore the sequence.
+/// modifyOtherKeys changes the key encoding, and every other accepted option selects the default
+/// encoding. An unknown resource or more than two parameters ignore the sequence. libghostty-vt
+/// encodes state 1 as the default; Nero keeps it apart from the default (#657).
 fn set_modify_key_format(state: &mut VTermStateFull, params: &[u16]) {
-    state.modify_other_keys_2 = match params {
-        [] | [0..=2] | [0..=2, _] | [4] => false,
-        [4, value] => *value == 2,
+    state.modify_other_keys = match params {
+        [4, 1] => ModifyOtherKeys::One,
+        [4, 2] => ModifyOtherKeys::Two,
+        [] | [0..=2] | [0..=2, _] | [4] | [4, _] => ModifyOtherKeys::Unset,
         _ => return,
     };
 }
@@ -1662,7 +1665,7 @@ fn set_modify_key_format(state: &mut VTermStateFull, params: &[u16]) {
 /// The modifyOtherKeys report of XTQMODKEYS (`CSI ? 4 m`) and DECRQSS (`> 4 m`), as
 /// libghostty-vt's `modifyOtherKeysReport()`.
 fn modify_other_keys_report(state: &VTermStateFull) -> &'static [u8] {
-    if state.modify_other_keys_2 {
+    if state.modify_other_keys == ModifyOtherKeys::Two {
         b">4;2m"
     } else {
         b">4;1m"
@@ -2213,7 +2216,7 @@ fn on_csi(
         CMD_XTMODKEYS_DISABLE => {
             // libghostty-vt resets modifyOtherKeys whatever the parameters.
             if GhosttyCsiParams::new(args, command).is_some() {
-                state.modify_other_keys_2 = false;
+                state.modify_other_keys = ModifyOtherKeys::Unset;
             }
         }
         0x6e | CMD_DECDSR => {
@@ -3119,7 +3122,7 @@ pub fn vterm_state_reset(state: &mut VTermStateFull, hard: i32) {
     // Both resets turn reverse wraparound off, as in libghostty-vt's `softReset` (#642).
     set_mode_bit(&mut state.mode, MODE_REVERSE_WRAP, false);
     set_mode_bit(&mut state.mode, MODE_REVERSE_WRAP_EXTENDED, false);
-    state.modify_other_keys_2 = false;
+    state.modify_other_keys = ModifyOtherKeys::Unset;
 
     // A soft reset (DECSTR) keeps the other modes, the tab stops and these keyboard settings, as in
     // xterm and libghostty-vt; a full reset restores their defaults (#552).
@@ -3374,7 +3377,7 @@ pub(crate) fn vterm_state_key_encode_options(state: &VTermStateFull) -> key_enco
         backarrow_key_mode: (state.mode & MODE_BACKARROW) != 0,
         ignore_keypad_with_numlock: (state.mode & MODE_IGNORE_KEYPAD_WITH_NUMLOCK) != 0,
         alt_esc_prefix: (state.mode & MODE_ALT_ESC_PREFIX) != 0,
-        modify_other_keys_state_2: state.modify_other_keys_2,
+        modify_other_keys: state.modify_other_keys,
         kitty_flags: state.key_encoding_stacks[state.bufidx()].current(),
     }
 }

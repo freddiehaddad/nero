@@ -884,6 +884,7 @@ mod tests {
     use super::*;
     use crate::mbyte::{utf_slice2char, utf_slice2len};
     use crate::vterm::encoding::{VTermEncodingType, vterm_lookup_encoding};
+    use crate::vterm::key_encode::ModifyOtherKeys;
     use crate::vterm::keyboard::VTermEncodingInstance;
     use crate::vterm::parser::{
         VTermParserCallbacks, vterm_input_write, vterm_parser_set_callbacks,
@@ -3975,7 +3976,11 @@ mod tests {
                 [0, 1, 2, 3, 4].map(|i| modes[i] == 1),
                 "{name}: options"
             );
-            assert_eq!(opts.modify_other_keys_state_2, mok == 2, "{name}: options");
+            assert_eq!(
+                opts.modify_other_keys == ModifyOtherKeys::Two,
+                mok == 2,
+                "{name}: options"
+            );
             assert_eq!(opts.kitty_flags, kitty, "{name}: options");
             vterm_free(vt);
         }
@@ -3984,6 +3989,52 @@ mod tests {
             let vt = start(setup);
             check(name, vt, &[], b"");
             check(name, vt, query, reply);
+            vterm_free(vt);
+        }
+    }
+
+    /// The modifyOtherKeys state that the key encoder gets, which keeps state 1 apart from no
+    /// request (#657); the reports above cannot tell them apart. Not a libghostty-vt test.
+    #[test]
+    fn modify_other_keys_request_state() {
+        use ModifyOtherKeys::{One, Two, Unset};
+        #[rustfmt::skip]
+        const CASES: &[(&[u8], ModifyOtherKeys)] = &[
+            (b"", Unset),
+            (b"\x1b[>4;1m", One),
+            (b"\x1b[>4:1m", One),
+            (b"\x1b[>4;2m", Two),
+            (b"\x1b[>4;2m\x1b[>4;1m", One),
+            (b"\x1b[>4;1m\x1b[>4;2m", Two),
+            (b"\x1b[>4;1m\x1b[>4m", Unset),
+            (b"\x1b[>4;1m\x1b[>m", Unset),
+            (b"\x1b[>4;1m\x1b[>1m", Unset),
+            (b"\x1b[>4;1m\x1b[>0;2m", Unset),
+            (b"\x1b[>4;1m\x1b[>4;3m", Unset),
+            (b"\x1b[>4;1m\x1b[>4;0m", Unset),
+            (b"\x1b[>4;1m\x1b[>4n", Unset),
+            (b"\x1b[>4;1m\x1b[>n", Unset),
+            (b"\x1b[>4;1m\x1b[>5m", One),
+            (b"\x1b[>4;1m\x1b[>4;2;3m", One),
+            (b"\x1b[>4;1m\x1b[?1049h", One),
+            (b"\x1b[>4;1m\x1bc", Unset),
+            (b"\x1b[>4;1m\x1b[!p", Unset),
+        ];
+
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        for &(setup, expected) in CASES {
+            clear_test_output();
+            let vt = init();
+            let _ = wantstate(vt, StateOpts::default());
+            push(setup, vt);
+            let opts = TEST_VT
+                .with_borrow(|vt| vterm_state_key_encode_options(vt.as_ref().unwrap().state_ref()));
+            assert_eq!(
+                opts.modify_other_keys,
+                expected,
+                "{}",
+                String::from_utf8_lossy(setup).escape_debug()
+            );
             vterm_free(vt);
         }
     }

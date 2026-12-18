@@ -3,6 +3,7 @@
 
 use crate::terminal::TermId;
 pub use crate::vterm::encoding::VTermEncodingInstance;
+use crate::vterm::key_encode::ModifyOtherKeys;
 use crate::vterm::mouse::{VTerm, VTermOut, VTermOutput, VTermPos};
 use crate::vterm::mouse_encode;
 use crate::vterm::screen::VTermScreen;
@@ -167,9 +168,9 @@ pub struct VTermStateFull {
     pub tmp: VTermStateTmp,
     pub selection: VTermStateSelection,
     pub key_encoding_stacks: [VTermKeyEncodingStack; 2],
-    /// Whether modifyOtherKeys is in state 2 (`CSI > 4 ; 2 m`), as libghostty-vt's
-    /// `modify_other_keys_2` flag.
-    pub modify_other_keys_2: bool,
+    /// The modifyOtherKeys state (`CSI > 4 ; Pv m`). libghostty-vt keeps only its
+    /// `modify_other_keys_2` flag; Nero also keeps state 1 (#657).
+    pub modify_other_keys: ModifyOtherKeys,
     /// Whether the terminal may be visible, which the embedder sets. It belongs to the views of
     /// the terminal, so resets keep it, as libghostty-vt's `flags.visible` (#645).
     pub visible: bool,

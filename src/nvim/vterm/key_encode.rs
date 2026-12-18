@@ -115,6 +115,20 @@ const KITTY_REPORT_ALTERNATES: u8 = 1 << 2;
 const KITTY_REPORT_ALL: u8 = 1 << 3;
 const KITTY_REPORT_ASSOCIATED: u8 = 1 << 4;
 
+/// The xterm modifyOtherKeys state that the program selected with XTMODKEYS (`CSI > 4 ; Pv m`).
+/// libghostty-vt keeps only whether state 2 is set, and encodes state 1 as it does without a
+/// request. Nero also keeps state 1 (#657).
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub(crate) enum ModifyOtherKeys {
+    /// No request, or one that libghostty-vt treats as a reset.
+    #[default]
+    Unset,
+    /// State 1.
+    One,
+    /// State 2.
+    Two,
+}
+
 /// The terminal state that affects key encoding (`Options.fromTerminal`).
 #[derive(Clone, Copy, Default, Debug)]
 pub(crate) struct Options {
@@ -128,10 +142,18 @@ pub(crate) struct Options {
     pub(crate) ignore_keypad_with_numlock: bool,
     /// DEC mode 1036.
     pub(crate) alt_esc_prefix: bool,
-    /// xterm modifyOtherKeys state 2.
-    pub(crate) modify_other_keys_state_2: bool,
+    /// The xterm modifyOtherKeys state.
+    pub(crate) modify_other_keys: ModifyOtherKeys,
     /// The Kitty keyboard flags of the active screen.
     pub(crate) kitty_flags: u8,
+}
+
+impl Options {
+    /// Whether modifyOtherKeys is in state 2 (libghostty-vt's `modify_other_keys_state_2`).
+    #[inline]
+    fn modify_other_keys_2(&self) -> bool {
+        self.modify_other_keys == ModifyOtherKeys::Two
+    }
 }
 
 /// A key press (`key.KeyEvent`).
@@ -419,7 +441,7 @@ fn legacy(out: &mut Vec<u8>, event: &KeyEvent<'_>, opts: &Options) {
 
     // modifyOtherKeys state 2 encodes a modified character as `CSI 27 ; mods ; char ~`, before
     // Ctrl+<char> becomes a C0 byte.
-    if opts.modify_other_keys_state_2
+    if opts.modify_other_keys_2()
         && let Some(cp) = single_codepoint(event.utf8)
     {
         // xterm's ModifyOtherKeys.
@@ -865,8 +887,8 @@ fn pc_style_function_key(key: Key, mods: Mods, opts: &Options) -> Option<Seq> {
         }
         match entry.modify_other_keys {
             ModifyKeys::Any => {}
-            ModifyKeys::Set if opts.modify_other_keys_state_2 => continue,
-            ModifyKeys::SetOther if !opts.modify_other_keys_state_2 => continue,
+            ModifyKeys::Set if opts.modify_other_keys_2() => continue,
+            ModifyKeys::SetOther if !opts.modify_other_keys_2() => continue,
             ModifyKeys::Set | ModifyKeys::SetOther => {}
         }
         if entry.pc_style {
@@ -1315,7 +1337,7 @@ mod tests {
     fn legacy_alt_escape_with_modify_other_keys_2() {
         assert_eq!(enc(Key::Escape, ALT, "", 0, legacy_opts()), "\x1b\x1b");
         let mok2 = Options {
-            modify_other_keys_state_2: true,
+            modify_other_keys: ModifyOtherKeys::Two,
             ..legacy_opts()
         };
         assert_eq!(enc(Key::Escape, ALT, "", 0, mok2), "\x1b[27;3;27~");
@@ -1404,7 +1426,7 @@ mod tests {
             "\x1b\x08"
         );
         let mok2 = Options {
-            modify_other_keys_state_2: true,
+            modify_other_keys: ModifyOtherKeys::Two,
             ..legacy_opts()
         };
         assert_eq!(
@@ -1434,7 +1456,7 @@ mod tests {
     #[test]
     fn legacy_modify_other_keys_2() {
         let mok2 = Options {
-            modify_other_keys_state_2: true,
+            modify_other_keys: ModifyOtherKeys::Two,
             ..legacy_opts()
         };
         assert_eq!(
@@ -1501,7 +1523,7 @@ mod tests {
             ..legacy_opts()
         };
         let mok2 = Options {
-            modify_other_keys_state_2: true,
+            modify_other_keys: ModifyOtherKeys::Two,
             ..legacy_opts()
         };
         assert_eq!(enc(Key::NumpadEnter, NONE, "", 0, legacy_opts()), "\r");
@@ -1534,7 +1556,7 @@ mod tests {
     fn legacy_f13_through_f25() {
         let codes = [25, 26, 28, 29, 31, 32, 33, 34, 42, 43, 44, 45, 46];
         let mok2 = Options {
-            modify_other_keys_state_2: true,
+            modify_other_keys: ModifyOtherKeys::Two,
             ..legacy_opts()
         };
         for (n, code) in (13..=25).zip(codes) {
