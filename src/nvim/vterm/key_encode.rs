@@ -117,7 +117,8 @@ const KITTY_REPORT_ASSOCIATED: u8 = 1 << 4;
 
 /// The xterm modifyOtherKeys state that the program selected with XTMODKEYS (`CSI > 4 ; Pv m`).
 /// libghostty-vt keeps only whether state 2 is set, and encodes state 1 as it does without a
-/// request. Nero also keeps state 1 (#657).
+/// request. Nero also keeps state 1, as a request for the modified Enter, Tab and Escape
+/// sequences that it sends only on request (#657).
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub(crate) enum ModifyOtherKeys {
     /// No request, or one that libghostty-vt treats as a reset.
@@ -431,7 +432,10 @@ fn legacy(out: &mut Vec<u8>, event: &KeyEvent<'_>, opts: &Options) {
             && matches!(event.key, Key::Backspace | Key::Enter | Key::Escape)
             && !is_control_utf8(event.utf8);
         if !ime_text {
-            seq.write(out, mods);
+            match unrequested_modified_key(event.key, mods, opts) {
+                Some(plain) => out.extend_from_slice(plain),
+                None => seq.write(out, mods),
+            }
             return;
         }
         if event.key == Key::Backspace {
@@ -867,6 +871,40 @@ fn function_key_entries(key: Key) -> &'static [Entry] {
 
         Key::Unidentified | Key::NumpadComma | Key::NumpadEqual | Key::Numpad(_) | Key::F(_) => &[],
     }
+}
+
+/// The bytes of Enter, Tab or Escape with Shift, Ctrl or Super while the program has requested
+/// neither modifyOtherKeys nor Kitty flags, which `legacy()` implies. libghostty-vt sends
+/// modifyOtherKeys sequences for these keys without a request, which shells type as text and
+/// Windows consoles drop; Nero sends what Neovim 0.13.0 sent (#657). Super is dropped and Alt is
+/// an ESC prefix, except that Tab with Shift is a backtab with Alt and Ctrl as its parameter.
+/// Without Shift, Ctrl and Super, the function key table already gives these bytes.
+fn unrequested_modified_key(key: Key, mods: Mods, opts: &Options) -> Option<&'static [u8]> {
+    if opts.modify_other_keys != ModifyOtherKeys::Unset || mods.without(Mods::ALT).is_empty() {
+        return None;
+    }
+    let alt = mods.contains(Mods::ALT);
+    let seq: &'static [u8] = match key {
+        Key::Enter if alt => b"\x1b\r",
+        Key::Enter => b"\r",
+        Key::Escape if alt => b"\x1b\x1b",
+        Key::Escape => b"\x1b",
+        Key::Tab if !mods.contains(Mods::SHIFT) => {
+            if alt {
+                b"\x1b\t"
+            } else {
+                b"\t"
+            }
+        }
+        Key::Tab => match (alt, mods.contains(Mods::CTRL)) {
+            (false, false) => b"\x1b[Z",
+            (true, false) => b"\x1b[1;4Z",
+            (false, true) => b"\x1b[1;6Z",
+            (true, true) => b"\x1b[1;8Z",
+        },
+        _ => return None,
+    };
+    Some(seq)
 }
 
 /// The xterm PC-style function key sequence of a key, if any (`pcStyleFunctionKey`).
@@ -1571,6 +1609,66 @@ mod tests {
     #[test]
     fn legacy_shift_tab() {
         assert_eq!(enc(Key::Tab, SHIFT, "", 0, legacy_opts()), "\x1b[Z");
+    }
+
+    // Not a libghostty-vt test: until the program requests modifyOtherKeys or Kitty flags, Nero
+    // sends Neovim 0.13.0's bytes for these keys instead of `CSI 27` sequences (#657).
+    #[test]
+    fn legacy_unrequested_modified_enter_tab_escape() {
+        let sup = Mods::SUPER;
+        #[rustfmt::skip]
+        let cases: [(Mods, [&str; 3]); 10] = [
+            (NONE, ["\r", "\t", "\x1b"]),
+            (ALT, ["\x1b\r", "\x1b\t", "\x1b\x1b"]),
+            (SHIFT, ["\r", "\x1b[Z", "\x1b"]),
+            (CTRL, ["\r", "\t", "\x1b"]),
+            (CTRL | SHIFT, ["\r", "\x1b[1;6Z", "\x1b"]),
+            (ALT | SHIFT, ["\x1b\r", "\x1b[1;4Z", "\x1b\x1b"]),
+            (ALT | CTRL, ["\x1b\r", "\x1b\t", "\x1b\x1b"]),
+            (ALT | CTRL | SHIFT, ["\x1b\r", "\x1b[1;8Z", "\x1b\x1b"]),
+            (sup, ["\r", "\t", "\x1b"]),
+            (sup | SHIFT, ["\r", "\x1b[Z", "\x1b"]),
+        ];
+        let deckpam = Options {
+            keypad_key_application: true,
+            cursor_key_application: true,
+            ..legacy_opts()
+        };
+        for (mods, expected) in cases {
+            for opts in [legacy_opts(), deckpam] {
+                for (key, want) in [Key::Enter, Key::Tab, Key::Escape]
+                    .into_iter()
+                    .zip(expected)
+                {
+                    assert_eq!(enc(key, mods, "", 0, opts), want, "{key:?} {mods:?}");
+                }
+            }
+        }
+
+        // A request selects libghostty-vt's sequences.
+        let mok1 = Options {
+            modify_other_keys: ModifyOtherKeys::One,
+            ..legacy_opts()
+        };
+        assert_eq!(enc(Key::Enter, SHIFT, "", 0, mok1), "\x1b[27;2;13~");
+        assert_eq!(enc(Key::Tab, CTRL, "", 0, mok1), "\x1b[27;5;9~");
+        assert_eq!(enc(Key::Tab, CTRL | SHIFT, "", 0, mok1), "\x1b[27;6;9~");
+        assert_eq!(enc(Key::Escape, CTRL, "", 0, mok1), "\x1b[27;5;27~");
+        assert_eq!(enc(Key::Tab, SHIFT, "", 0, mok1), "\x1b[Z");
+        let mok2 = Options {
+            modify_other_keys: ModifyOtherKeys::Two,
+            ..legacy_opts()
+        };
+        assert_eq!(enc(Key::Enter, ALT, "", 0, mok2), "\x1b[27;3;13~");
+        assert_eq!(enc(Key::Tab, SHIFT, "", 0, mok2), "\x1b[27;2;9~");
+        assert_eq!(
+            enc(Key::Enter, SHIFT, "", 0, kitty_opts(DISAMBIGUATE)),
+            "\x1b[13;2u"
+        );
+        assert_eq!(
+            enc(Key::Escape, NONE, "", 0, kitty_opts(DISAMBIGUATE)),
+            "\x1b[27u"
+        );
     }
 
     #[test]

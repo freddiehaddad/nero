@@ -2167,8 +2167,9 @@ describe('terminal input', function()
 
   -- Compares the bytes of 421 keys in 9 keyboard modes, and the reply to `CSI ? u`, with
   -- test/functional/fixtures/terminal_keys.txt, recorded from upstream, where
-  -- terminal_keys_nero.txt replaces the rows in which Nero differs from upstream (#536). Set
-  -- NVIM_TEST_RECORD_KEYS to a file name to record the rows of the tested binary instead.
+  -- terminal_keys_nero.txt replaces the rows in which Nero differs from upstream (#536, #545,
+  -- #657). Set NVIM_TEST_RECORD_KEYS to a file name to record the rows of the tested binary
+  -- instead.
   it('encodes keys like upstream in each keyboard mode', function()
     local chars = { 'a', 'A', 'z', '1', ';', '[', '/', 'Space', 'Bslash', 'ä' }
     local char_mods =
@@ -2376,6 +2377,55 @@ describe('terminal input', function()
     eq('\027[97:65;2;65u', input('<S-a>'))
   end)
 
+  -- Upstream sends `CSI 27` sequences for these keys without a request, which shells type as text
+  -- and Windows consoles drop. Until the program requests modifyOtherKeys or Kitty flags, Nero
+  -- sends what Neovim 0.13.0 sent (#657).
+  it('sends Enter, Tab and Esc with modifiers as plain keys until asked #657', function()
+    local function input(keys)
+      feed(keys)
+      return exec_lua(function()
+        local data = _G.input_data
+        _G.input_data = ''
+        return data
+      end)
+    end
+    local function send(data)
+      api.nvim_chan_send(chan, data)
+      poke_eventloop()
+    end
+
+    local keys = table.concat({
+      '<S-CR><C-CR><C-S-CR><M-C-CR><D-CR><S-kEnter><C-kEnter>',
+      '<C-Tab><C-S-Tab><M-C-Tab><M-S-Tab><M-C-S-Tab><D-Tab><D-S-Tab>',
+      '<S-Esc><C-Esc><M-C-Esc><D-Esc>',
+    })
+    local plain = table.concat({
+      '\r\r\r\027\r\r\r\r',
+      '\t\027[1;6Z\027\t\027[1;4Z\027[1;8Z\t\027[Z',
+      '\027\027\027\027\027',
+    })
+    eq(plain, input(keys))
+    -- The plain keys are unchanged.
+    eq('\r\027\r\t\027\t\027[Z\027\027\027', input('<CR><M-CR><Tab><M-Tab><S-Tab><Esc><M-Esc>'))
+
+    send('\027[>4;1m')
+    eq('\027[27;2;13~\027[27;5;9~\027[27;5;27~\027[Z', input('<S-CR><C-Tab><C-Esc><S-Tab>'))
+    send('\027[>4m')
+    eq(plain, input(keys))
+    send('\027[>4;2m')
+    eq('\027[27;2;13~\027[27;3;13~\027[27;2;9~', input('<S-CR><M-CR><S-Tab>'))
+    send('\027[>4;0m')
+    eq(plain, input(keys))
+    send('\027[>1u')
+    eq('\027[13;2u\027[9;5u\027[27;5u', input('<S-CR><C-Tab><C-Esc>'))
+    send('\027[<u')
+    eq(plain, input(keys))
+    send('\027[>4;1m\027[!p')
+    eq(plain, input(keys))
+    send('\027[>4;1m\027c')
+    eq(plain, input(keys))
+  end)
+
   -- Upstream sends CR alone (#543). As in xterm and the Ghostty app, every CR that a key sends
   -- becomes CR LF while LNM is on; pasted text is unchanged.
   it('sends CR LF for each CR of a key while LNM is on', function()
@@ -2397,10 +2447,13 @@ describe('terminal input', function()
     eq('\027\r\n', input('<M-CR>'))
     -- Without a mapping, vgetc() turns keypad Enter into CR.
     eq('\r\n', input('<kEnter>'))
-    eq('\027[27;2;13~', input('<S-CR>'))
+    -- Until the program asks for modifyOtherKeys, Shift+Return sends CR (#657).
+    eq('\r\n', input('<S-CR>'))
     fn.setreg('a', 'x\ry', 'c')
     eq('x\ry', input('<C-\\><C-N>"api'))
-    send('\027[>1u')
+    send('\027[>4;1m')
+    eq('\027[27;2;13~', input('<S-CR>'))
+    send('\027[>4m\027[>1u')
     eq('\r\n', input('<CR>'))
     eq('\027[13;2u', input('<S-CR>'))
     send('\027[>8u')
