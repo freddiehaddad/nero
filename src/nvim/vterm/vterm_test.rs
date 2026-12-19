@@ -6667,6 +6667,124 @@ mod tests {
     }
 
     #[test]
+    fn spec_69screen_resize_keeps_erased_colors() {
+        // The cells after a line's text keep their place after it on its last row, up to the new
+        // right edge, and add no row, on both screens. A row whose cells after its text were all
+        // erased with one background color, up to the right edge, keeps that color in the
+        // columns it gains (#722). Neovim master wraps those cells with the line and gives new
+        // columns the default colors (see MAINTAIN.md).
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let blank: &[u8] = b"{} width=1 attrs={} fg=rgb(240,240,240) bg=rgb(0,0,0)";
+        let blue: &[u8] = b"{} width=1 attrs={} fg=rgb(240,240,240) bg=rgb(0,0,224)";
+        let cells = |row: i32, cols: std::ops::Range<i32>, want: &[u8], screen: TestVt| {
+            for col in cols {
+                screen_cell(row, col, want, screen);
+            }
+        };
+        for alt in [false, true] {
+            let vt = init();
+            resize(5, 10, vt);
+            let state = wantstate(vt, StateOpts::default());
+            let screen = wantscreen(
+                vt,
+                ScreenOpts {
+                    a: true,
+                    r: true,
+                    ..ScreenOpts::default()
+                },
+            );
+            let setup: &[u8] = if alt { b"\x1b[?1049h\x1b[H" } else { b"" };
+
+            // A row erased with EL after its text.
+            reset(Some(state), Some(screen));
+            resize(5, 10, vt);
+            push(setup, vt);
+            push(b"abc\r\n\x1b[44mB\x1b[K\x1b[m\r\nEND", vt);
+            resize(5, 5, vt);
+            screen_row(1, b"B", screen, vt.cols());
+            cells(1, 1..5, blue, screen);
+            screen_row(2, b"END", screen, vt.cols());
+            resize(5, 10, vt);
+            cells(1, 1..10, blue, screen);
+            resize(5, 15, vt);
+            cells(0, 3..15, blank, screen);
+            cells(1, 1..15, blue, screen);
+            screen_row(2, b"END", screen, vt.cols());
+            cursor(2, 3, state);
+
+            // Cells after the text that weren't erased to the edge keep their place, and the new
+            // columns have the default colors.
+            reset(Some(state), Some(screen));
+            resize(5, 10, vt);
+            push(setup, vt);
+            push(b"abc\x1b[44m\x1b[3X\x1b[m\r\n", vt);
+            resize(5, 15, vt);
+            cells(0, 3..6, blue, screen);
+            cells(0, 6..15, blank, screen);
+            // Nor when only the cells after the cursor were: the blanks between the text and the
+            // cursor have the default colors.
+            reset(Some(state), Some(screen));
+            resize(5, 10, vt);
+            push(setup, vt);
+            push(b"abc\x1b[7G\x1b[44m\x1b[K\x1b[m\x1b[1;6H", vt);
+            resize(5, 15, vt);
+            cells(0, 3..6, blank, screen);
+            cells(0, 6..10, blue, screen);
+            cells(0, 10..15, blank, screen);
+            cursor(0, 5, state);
+
+            if !alt {
+                // A line that re-wraps over two rows keeps its cells after its text on its last
+                // row. The padding that a wide character leaves at the end of the row above stays
+                // a blank (#593). U+FF10 is 2 columns wide.
+                reset(Some(state), Some(screen));
+                resize(5, 10, vt);
+                push(b"abcd\xef\xbc\x90\x1b[44m\x1b[K\x1b[m", vt);
+                resize(5, 5, vt);
+                screen_row(0, b"abcd", screen, vt.cols());
+                cells(0, 4..5, blank, screen);
+                screen_row(1, b"\xef\xbc\x90", screen, vt.cols());
+                cells(1, 2..5, blue, screen);
+                cursor(1, 2, state);
+                resize(5, 10, vt);
+                screen_row(0, b"abcd\xef\xbc\x90", screen, vt.cols());
+                cells(0, 6..10, blue, screen);
+                cursor(0, 6, state);
+            }
+
+            // A screen erased with a background, with text on its top row: narrowing cuts the
+            // rows, so the text and the cursor stay where they were and nothing goes into
+            // history; widening gives the color back to the edge, and a shorter screen drops the
+            // rows at the bottom, which have no text.
+            reset(Some(state), Some(screen));
+            resize(5, 10, vt);
+            push(setup, vt);
+            push(b"\x1b[44m\x1b[2J\x1b[H\x1b[mhi", vt);
+            resize(5, 5, vt);
+            screen_row(0, b"hi", screen, vt.cols());
+            cells(0, 2..5, blue, screen);
+            for row in 1..5 {
+                cells(row, 0..5, blue, screen);
+            }
+            cursor(0, 2, state);
+            resize(5, 10, vt);
+            cells(0, 2..10, blue, screen);
+            for row in 1..5 {
+                cells(row, 0..10, blue, screen);
+            }
+            cursor(0, 2, state);
+            resize(3, 10, vt);
+            screen_row(0, b"hi", screen, vt.cols());
+            for row in 1..3 {
+                cells(row, 0..10, blue, screen);
+            }
+            cursor(0, 2, state);
+            vterm_free(vt);
+        }
+    }
+
+    #[test]
     fn spec_90vttest_01_movement_3() {
         let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_test_output();

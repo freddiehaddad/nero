@@ -3716,6 +3716,112 @@ describe('terminal resize', function()
       eq(case[3], vim.list_slice(lines(), 1, #case[3]), vim.inspect(case))
     end
   end)
+
+  -- The cells after a line's text keep their place after it, up to the new right edge, and add no
+  -- row, so a resize moves no text into history because of them. A row whose cells after its text
+  -- were all erased with one background color, up to the right edge, keeps that color in the
+  -- columns it gains (#722). Neovim master wraps those cells with the line, and gives new columns
+  -- the default colors (see MAINTAIN.md).
+  it('keeps the colors of the cells after a line #722', function()
+    clear()
+    local screen = Screen.new(40, 6)
+    screen:add_extra_attr_ids({ Blue = { background = Screen.colors.Blue } })
+    command('set termguicolors')
+    local blue = '\027[48;2;0;0;255m'
+    local el = 'abc\r\n' .. blue .. 'B\027[K\027[m\r\nEND'
+
+    -- A row erased with EL after its text: narrowing cuts the color, and it comes back to the edge.
+    local chan = api.nvim_open_term(0, {})
+    api.nvim_chan_send(chan, el)
+    screen:try_resize(20, 6)
+    screen:expect([[
+      ^abc                 |
+      {Blue:B                   }|
+      END                 |
+                          |*2
+                          |
+    ]])
+    screen:try_resize(60, 6)
+    screen:expect([[
+      ^abc                                                         |
+      {Blue:B                                                           }|
+      END                                                         |
+                                                                  |*2
+                                                                  |
+    ]])
+
+    -- The same on the alternate screen, which isn't re-wrapped.
+    command('enew')
+    screen:try_resize(40, 6)
+    chan = api.nvim_open_term(0, {})
+    api.nvim_chan_send(chan, '\027[?1049h\027[H' .. el)
+    screen:try_resize(20, 6)
+    screen:expect([[
+      ^abc                 |
+      {Blue:B                   }|
+      END                 |
+                          |*2
+                          |
+    ]])
+    screen:try_resize(40, 6)
+    screen:expect([[
+      ^abc                                     |
+      {Blue:B                                       }|
+      END                                     |
+                                              |*2
+                                              |
+    ]])
+
+    -- Cells after the text that weren't erased to the edge keep their place, and the new columns
+    -- have the default colors.
+    command('enew')
+    chan = api.nvim_open_term(0, {})
+    api.nvim_chan_send(chan, 'abc' .. blue .. '\027[3X\027[m\r\nEND')
+    screen:try_resize(50, 6)
+    screen:expect([[
+      ^abc{Blue:   }                                            |
+      END                                               |
+                                                        |*3
+                                                        |
+    ]])
+
+    -- A screen erased with a background, with text on its top row. Narrowing cuts the rows, so the
+    -- text and the cursor stay where they were and nothing goes into history; widening gives the
+    -- color back to the edge; a shorter screen drops the rows at the bottom, which have no text.
+    command('enew')
+    screen:try_resize(40, 6)
+    chan = api.nvim_open_term(0, {})
+    api.nvim_chan_send(chan, blue .. '\027[2J\027[H\027[mhi')
+    screen:try_resize(20, 6)
+    screen:expect([[
+      ^hi{Blue:                  }|
+      {Blue:                    }|*4
+                          |
+    ]])
+    api.nvim_chan_send(chan, 'X')
+    screen:expect([[
+      ^hiX{Blue:                 }|
+      {Blue:                    }|*4
+                          |
+    ]])
+    eq(5, api.nvim_buf_line_count(0))
+    screen:try_resize(40, 6)
+    screen:expect([[
+      ^hiX{Blue:                                     }|
+      {Blue:                                        }|*4
+                                              |
+    ]])
+    screen:try_resize(40, 4)
+    screen:expect([[
+      ^hiX{Blue:                                     }|
+      {Blue:                                        }|*2
+                                              |
+    ]])
+    -- The window shows the same rows before the buffer drops the others.
+    retry(nil, nil, function()
+      eq(3, api.nvim_buf_line_count(0))
+    end)
+  end)
 end)
 
 describe('terminal mouse input', function()

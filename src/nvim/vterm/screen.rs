@@ -156,7 +156,7 @@ impl VTermScreenCell {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct ScreenPen {
     pub fg: VTermColor,
     pub bg: VTermColor,
@@ -1199,6 +1199,18 @@ fn line_popcount(buffer: &[ScreenCell], row: i32, _rows: i32, cols: i32) -> i32 
     col + 1
 }
 
+/// The cell that fills the columns a row gains in a resize, when the cells after its text,
+/// `cells`, are all blanks erased with the same pen and a background other than the default, as
+/// an erase to the right edge leaves them (#722).
+fn erased_fill(cells: &[ScreenCell]) -> Option<ScreenCell> {
+    let last = *cells.last()?;
+    (!last.pen.bg.is_default_bg()
+        && cells
+            .iter()
+            .all(|cell| cell.schar == 0 && cell.pen == last.pen))
+    .then_some(last)
+}
+
 /// Places `n` cells of one column each in a line being re-wrapped to rows of `cols` columns,
 /// from column `col` of its `rows`th row. As in the copy, a row is added only when a cell needs
 /// it, so `col` can end at `cols`.
@@ -1280,6 +1292,9 @@ fn resize_buffer(
             let old_row_start = old_row;
 
             let mut width: i32 = 0;
+            // Where the text of the line's last row ends, and where the cells after the line
+            // start on that row.
+            let (mut text_end, mut tail_start) = (old_cols, old_cols);
             for row in old_row_start..=old_row_end {
                 if do_reflow
                     && row < (old_rows - 1)
@@ -1288,6 +1303,9 @@ fn resize_buffer(
                     width += continued_cols(row);
                 } else {
                     let mut row_width = line_popcount(old_buffer, row, old_rows, old_cols);
+                    if row == old_row_end {
+                        text_end = row_width;
+                    }
                     // The blanks up to the cursor or the saved cursor after the text belong to
                     // the line, so both stay as far after the text as they were and the next
                     // character doesn't replace the line's last one, as in libghostty-vt's
@@ -1299,6 +1317,9 @@ fn resize_buffer(
                         && saved.row == row
                     {
                         row_width = row_width.max(saved.col + 1);
+                    }
+                    if row == old_row_end {
+                        tail_start = row_width;
                     }
                     width += row_width;
                 }
@@ -1542,6 +1563,29 @@ fn resize_buffer(
                         row: new_row,
                         col: (saved.col - old_col + new_col).min(new_cols - 1),
                     };
+                }
+
+                if new_row == new_row_end {
+                    // The cells after the line keep their place after its text, up to the new
+                    // right edge, and add no row. A row whose cells after its text were all
+                    // erased with one background color, up to the right edge, keeps that color in
+                    // the columns it gains (#722).
+                    let row_start = (old_row_end * old_cols) as usize;
+                    let next_row = row_start + old_cols as usize;
+                    let tail = &old_buffer[row_start + tail_start.min(old_cols) as usize..next_row];
+                    let n = tail.len().min((new_cols - new_col).max(0) as usize);
+                    let dst = (new_row * new_cols + new_col) as usize;
+                    new_buffer_vec[dst..dst + n].copy_from_slice(&tail[..n]);
+                    new_col += n as i32;
+                    if new_col < new_cols
+                        && let Some(fill) =
+                            erased_fill(&old_buffer[row_start + text_end as usize..next_row])
+                    {
+                        new_buffer_vec[(new_row * new_cols + new_col) as usize
+                            ..((new_row + 1) * new_cols) as usize]
+                            .fill(fill);
+                        new_col = new_cols;
+                    }
                 }
 
                 while new_col < new_cols {

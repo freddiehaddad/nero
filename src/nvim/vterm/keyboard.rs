@@ -17,7 +17,7 @@ pub(crate) const BUFIDX_ALTSCREEN: usize = 1;
 const MODE_ALT_SCREEN_BIT: u32 = 1 << 9;
 const MODE_BRACKETPASTE_BIT: u32 = 1 << 13;
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct VTermColor {
     pub bytes: [u8; 4],
 }
