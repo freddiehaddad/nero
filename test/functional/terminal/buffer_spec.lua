@@ -3948,8 +3948,105 @@ describe('terminal resize', function()
       end)
     end
   end)
-end)
 
+  -- A line that has rows on the new screen keeps them there, and its rows above the top go into
+  -- history at the new width. A line taken back from history is wrapped onto rows of the new
+  -- width; if it needs more rows than are free, its first rows stay in history and the rest come
+  -- back, as in libghostty-vt. Neovim master also re-wraps history at the new width, which Nero
+  -- doesn't (#519), so the step where that makes the two differ isn't checked.
+  it('keeps every part of a line that a resize moves at the top #595', function()
+    local a50, x60, l59 = ('a'):rep(50), ('x'):rep(60) .. 'END', 'L1' .. ('a'):rep(57)
+    local rows = { 'r2', 'r3', 'r4', 'r5', 'r6' }
+    for _, case in ipairs({
+      -- The cursor is on the last row, so the line at the top doesn't fit at 40 columns.
+      {
+        5,
+        a50 .. '\027[5;1HEND',
+        { { cmd = 'set columns=40', want = { a50:sub(1, 40), a50:sub(41), '', '', '', 'END' } } },
+      },
+      {
+        5,
+        x60 .. '\r\nr2\r\nr3\r\nr4\r\nr5',
+        {
+          {
+            cmd = 'set columns=40',
+            want = { x60:sub(1, 40), x60:sub(41), 'r2', 'r3', 'r4', 'r5' },
+          },
+        },
+      },
+      -- `L1…` goes into history at 80 columns and needs 2 rows at 40; one row is free, then two.
+      -- The cursor moves down with the rows that come back. Once the line's first row is back on
+      -- the screen, `Z` printed at the top-left replaces `L`.
+      {
+        5,
+        l59 .. '\r\n' .. table.concat(rows, '\r\n'),
+        {
+          -- Wait until the buffer has `L1…`, so the resize splits a line that the buffer shows.
+          { want = { l59, unpack(rows) } },
+          -- Neovim master has `L1…` on two lines here.
+          { cmd = 'set columns=40' },
+          {
+            cmd = 'resize 6',
+            dsr = '\027[6;3R',
+            want = { l59:sub(1, 40), l59:sub(41), unpack(rows) },
+          },
+          { cmd = 'resize 7', dsr = '\027[7;3R' },
+          { send = '\027[HZ', want = { 'Z' .. l59:sub(2, 40), l59:sub(41), unpack(rows) } },
+        },
+      },
+      -- At width 1 a wide character becomes a blank (#593).
+      {
+        4,
+        'ab\r\nEND\027[H',
+        { { cmd = 'vnew | wincmd p | vertical resize 1', want = { 'a', 'b', 'E', 'N', 'D' } } },
+      },
+      {
+        4,
+        '漢b\r\nEND\027[H',
+        { { cmd = 'vnew | wincmd p | vertical resize 1', want = { '', 'b', 'E', 'N', 'D' } } },
+      },
+    }) do
+      clear()
+      command('set laststatus=0')
+      command('resize ' .. case[1])
+      local chan = exec_lua(function()
+        _G.input = {}
+        return vim.api.nvim_open_term(0, {
+          on_input = function(_, _, _, data)
+            table.insert(_G.input, data)
+          end,
+        })
+      end)
+      api.nvim_chan_send(chan, case[2])
+      poke_eventloop()
+      for _, step in ipairs(case[3]) do
+        if step.cmd then
+          command(step.cmd)
+        elseif step.send then
+          api.nvim_chan_send(chan, step.send)
+        end
+        if step.dsr then
+          -- Ask again until the reply comes after the resize.
+          retry(nil, nil, function()
+            exec_lua('_G.input = {}')
+            api.nvim_chan_send(chan, '\027[6n')
+            poke_eventloop()
+            eq(step.dsr, table.concat(exec_lua('return _G.input')), step.cmd)
+          end)
+        end
+        if step.want then
+          retry(nil, nil, function()
+            local got = api.nvim_buf_get_lines(0, 0, -1, false)
+            for i, line in ipairs(got) do
+              got[i] = line:gsub('%s+$', '')
+            end
+            eq(step.want, got, step.cmd or step.send or case[2])
+          end)
+        end
+      end
+    end
+  end)
+end)
 describe('terminal mouse input', function()
   local screen --- @type test.functional.ui.screen
   local chan --- @type integer

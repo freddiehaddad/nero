@@ -84,6 +84,10 @@ struct VTermTestState {
     want_screen_scrollback: bool,
     want_screen_damage: bool,
     state_pen: StatePenRecord,
+    /// While set, `screen_sb_pushline` keeps each line in `sb_lines` and `screen_sb_popline` takes
+    /// the newest back, as a terminal's history does, instead of returning `ABCDE`.
+    sb_keep: bool,
+    sb_lines: Vec<Vec<VTermScreenCell>>,
 }
 
 impl VTermTestState {
@@ -116,6 +120,8 @@ impl VTermTestState {
                 background: VTermColor { bytes: [0; 4] },
                 underline_color: VTermColor { bytes: [0; 4] },
             },
+            sb_keep: false,
+            sb_lines: Vec::new(),
         }
     }
 }
@@ -586,24 +592,57 @@ pub fn screen_sb_pushline(cells: &[VTermScreenCell], _user: Option<&mut TermId>)
     }
     out.push(b'\n');
     append_test_output(&out);
+    VT_TEST_STATE.with_borrow_mut(|st| {
+        if st.sb_keep {
+            st.sb_lines.push(cells.to_vec());
+        }
+    });
     1
 }
 
-pub fn screen_sb_popline(cells: &mut [VTermScreenCell], _user: Option<&mut TermId>) -> i32 {
-    if !VT_TEST_STATE.with_borrow(|st| st.want_screen_scrollback) {
+/// Prints `sb_popline` and the width of the rows the line returns to, and the number of cells
+/// that stay in history if the line doesn't fit.
+pub fn screen_sb_popline(
+    cols: i32,
+    cells: &mut Vec<VTermScreenCell>,
+    keep: &mut dyn FnMut(&[VTermScreenCell]) -> usize,
+    _user: Option<&mut TermId>,
+) -> i32 {
+    let (want, kept_line) = VT_TEST_STATE.with_borrow_mut(|st| {
+        (
+            st.want_screen_scrollback,
+            st.sb_keep.then(|| st.sb_lines.pop()),
+        )
+    });
+    if !want {
         return 0;
     }
-    let cols = cells.len() as i32;
-    for (col, cell) in cells.iter_mut().enumerate() {
-        cell.schar = if col < 5 {
-            (b'A' + col as u8) as Schar
-        } else {
-            0
-        };
-        cell.width = 1;
-    }
+    let line = match kept_line {
+        Some(Some(line)) => line,
+        Some(None) => return 0,
+        None => (0..5u8)
+            .map(|col| {
+                let mut cell = VTermScreenCell::default();
+                cell.schar = Schar::from(b'A' + col);
+                cell.width = 1;
+                cell
+            })
+            .collect(),
+    };
+    let kept = keep(&line);
+    cells.clear();
+    cells.extend_from_slice(&line[kept..]);
     let mut out = Vec::new();
-    let _ = writeln!(out, "sb_popline {cols}");
+    if kept > 0 {
+        VT_TEST_STATE.with_borrow_mut(|st| {
+            if st.sb_keep {
+                st.sb_lines.push(line[..kept].to_vec());
+            }
+        });
+        let _ = writeln!(out, "sb_popline {cols} keep {kept}");
+    } else {
+        let _ = writeln!(out, "sb_popline {cols}");
+    }
     append_test_output(&out);
     1
 }
@@ -1106,6 +1145,8 @@ mod tests {
             st.want_state_scrollback = false;
             st.want_screen_scrollback = false;
             st.want_screen_damage = false;
+            st.sb_keep = false;
+            st.sb_lines.clear();
         });
         TEST_VT.with_borrow_mut(|slot| *slot = Some(vt));
         TestVt
@@ -6881,7 +6922,7 @@ mod tests {
         );
         clear_test_output();
         resize(8, 15, vt);
-        expect(b"sb_popline 10\nsb_popline 10\nsb_popline 10");
+        expect(b"sb_popline 15\nsb_popline 15\nsb_popline 15");
         for row in 0..3 {
             screen_row(row, b"ABCDE", screen, vt.cols());
         }
@@ -6948,6 +6989,184 @@ mod tests {
         screen_row(3, b"PQR", screen, vt.cols());
         screen_row(4, b"z", screen, vt.cols());
         cursor(4, 1, state);
+        vterm_free(vt);
+    }
+
+    #[test]
+    fn spec_69screen_resize_splits_the_top_line() {
+        // A line that has rows on the new screen keeps them there, and its rows above the top go
+        // into history at the new width, after the rows above the line at the old width. A line
+        // taken back from history is wrapped onto rows of the new width; if it needs more rows
+        // than are free, the cells of its first rows stay in history and the rest come back,
+        // as in libghostty-vt (#595). U+6F22 (漢) is 2 columns wide.
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let blank: &[u8] = b"{} width=1 attrs={} fg=rgb(240,240,240) bg=rgb(0,0,0)";
+        let blue: &[u8] = b"{} width=1 attrs={} fg=rgb(240,240,240) bg=rgb(0,0,224)";
+        let cells = |row: i32, cols: std::ops::Range<i32>, want: &[u8], screen: TestVt| {
+            for col in cols {
+                screen_cell(row, col, want, screen);
+            }
+        };
+        let vt = init();
+        resize(5, 10, vt);
+        let state = wantstate(vt, StateOpts::default());
+        let screen = wantscreen(
+            vt,
+            ScreenOpts {
+                a: true,
+                r: true,
+                ..ScreenOpts::default()
+            },
+        );
+        let history = || ScreenOpts {
+            b: true,
+            r: true,
+            ..ScreenOpts::default()
+        };
+
+        // Narrower: `top` goes into history at 10 columns, the line's first row at 5, and its
+        // other rows stay, continuing it, on the primary screen whether or not it is active.
+        for alt in [false, true] {
+            reset(Some(state), Some(screen));
+            resize(5, 10, vt);
+            push(b"top\r\nabcdefghijklmnopqrstuvwxy\r\nr2", vt);
+            if alt {
+                push(b"\x1b[?1049h", vt);
+            }
+            let screen = wantscreen(vt, history());
+            resize(5, 5, vt);
+            expect(
+                b"sb_pushline 10 = 74 6f 70\n\
+                  sb_pushline 5 = 61 62 63 64 65",
+            );
+            if alt {
+                // The alternate screen is showing.
+                screen_row(0, b"", screen, vt.cols());
+                push(b"\x1b[?1049l", vt);
+            }
+            for (row, text) in [&b"fghij"[..], b"klmno", b"pqrst", b"uvwxy", b"r2"]
+                .into_iter()
+                .enumerate()
+            {
+                screen_row(row as i32, text, screen, vt.cols());
+                lineinfo(row as i32, false, false, row < 4, state);
+            }
+            cursor(4, 2, state);
+            let _ = wantscreen(
+                vt,
+                ScreenOpts {
+                    r: true,
+                    ..ScreenOpts::default()
+                },
+            );
+        }
+
+        // A cursor on a row that goes into history goes to the top row and keeps its column, as
+        // for a line that goes into history whole; a saved cursor there goes to the top-left.
+        reset(Some(state), Some(screen));
+        resize(5, 10, vt);
+        push(b"top\r\nabcdefghijklmnopqrstuvwxy\r\nr2", vt);
+        push(b"\x1b[2;2H\x1b7\x1b[2;3H", vt);
+        resize(5, 5, vt);
+        cursor(0, 2, state);
+        push(b"\x1b8", vt);
+        cursor(0, 0, state);
+        vterm_free(vt);
+
+        // Taller: `0123456789` needs two rows at 5 columns and one is free, so `01234` stays in
+        // history and `56789` comes back, continuing it; then `01234` comes back.
+        let vt = init();
+        VT_TEST_STATE.with_borrow_mut(|st| st.sb_keep = true);
+        resize(2, 10, vt);
+        let state = wantstate(vt, StateOpts::default());
+        let screen = wantscreen(vt, history());
+        reset(Some(state), Some(screen));
+        push(b"0123456789\r\nAB\r\nCD", vt);
+        expect(b"sb_pushline 10 = 30 31 32 33 34 35 36 37 38 39");
+        resize(3, 5, vt);
+        expect(b"sb_popline 5 keep 5");
+        for (row, text) in [&b"56789"[..], b"AB", b"CD"].into_iter().enumerate() {
+            screen_row(row as i32, text, screen, vt.cols());
+        }
+        lineinfo(0, false, false, true, state);
+        cursor(2, 2, state);
+        resize(5, 5, vt);
+        expect(b"sb_popline 5");
+        for (row, text) in [&b"01234"[..], b"56789", b"AB", b"CD", b""]
+            .into_iter()
+            .enumerate()
+        {
+            screen_row(row as i32, text, screen, vt.cols());
+        }
+        lineinfo(0, false, false, false, state);
+        cursor(3, 2, state);
+        vterm_free(vt);
+
+        // A wide character that would start in the last column goes to the next row and leaves
+        // that column as padding (#593), so the rows join without it when they are re-wrapped.
+        let vt = init();
+        VT_TEST_STATE.with_borrow_mut(|st| st.sb_keep = true);
+        resize(2, 10, vt);
+        let state = wantstate(vt, StateOpts::default());
+        let screen = wantscreen(vt, history());
+        reset(Some(state), Some(screen));
+        push(b"abcd\xe6\xbc\xa2e\r\nX\r\nY", vt);
+        clear_test_output();
+        resize(4, 5, vt);
+        expect(b"sb_popline 5");
+        screen_row(0, b"abcd", screen, vt.cols());
+        screen_row(1, b"\xe6\xbc\xa2e", screen, vt.cols());
+        lineinfo(1, false, false, true, state);
+        resize(4, 10, vt);
+        screen_row(0, b"abcd\xe6\xbc\xa2e", screen, vt.cols());
+        screen_row(1, b"X", screen, vt.cols());
+        vterm_free(vt);
+
+        // At width 1 a wide character becomes a blank (#593). The cursor is on `X`, so `Y`'s line
+        // has no blank after it to wrap (#654) and three rows are free.
+        let vt = init();
+        VT_TEST_STATE.with_borrow_mut(|st| st.sb_keep = true);
+        resize(2, 10, vt);
+        let state = wantstate(vt, StateOpts::default());
+        let screen = wantscreen(vt, history());
+        reset(Some(state), Some(screen));
+        push(b"a\xe6\xbc\xa2b\r\nX\r\nY\x1b[H", vt);
+        clear_test_output();
+        resize(5, 1, vt);
+        expect(b"sb_popline 1");
+        for (row, text) in [&b"a"[..], b"", b"b", b"X", b"Y"].into_iter().enumerate() {
+            screen_row(row as i32, text, screen, vt.cols());
+        }
+        cells(1, 0..1, blank, screen);
+        lineinfo(2, false, false, true, state);
+        vterm_free(vt);
+
+        // The cells after the text keep their place up to the new right edge, and a row erased to
+        // the edge in one color gives that color to the columns it gains (#722); otherwise they
+        // are default blanks (#713).
+        let vt = init();
+        VT_TEST_STATE.with_borrow_mut(|st| st.sb_keep = true);
+        resize(2, 10, vt);
+        let state = wantstate(vt, StateOpts::default());
+        let screen = wantscreen(
+            vt,
+            ScreenOpts {
+                a: true,
+                b: true,
+                r: true,
+                ..ScreenOpts::default()
+            },
+        );
+        reset(Some(state), Some(screen));
+        push(b"\x1b[44mB\x1b[K\x1b[m\r\nab\r\nX\r\nY", vt);
+        clear_test_output();
+        resize(4, 15, vt);
+        expect(b"sb_popline 15\nsb_popline 15");
+        screen_row(0, b"B", screen, vt.cols());
+        cells(0, 1..15, blue, screen);
+        screen_row(1, b"ab", screen, vt.cols());
+        cells(1, 2..15, blank, screen);
         vterm_free(vt);
     }
 

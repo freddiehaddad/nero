@@ -414,7 +414,16 @@ pub struct VTermSavedPos {
 }
 
 pub type VTermSbPushLineFn = fn(cells: &[VTermScreenCell], user: Option<&mut TermId>) -> i32;
-pub type VTermSbPopLineFn = fn(cells: &mut [VTermScreenCell], user: Option<&mut TermId>) -> i32;
+/// Takes the newest line of history back onto the screen, whose rows are `cols` columns wide.
+/// `keep` is given the line's cells and returns how many of them, from its start, stay in history
+/// because the rows they fill don't fit; the callback puts the others in `cells`. Returns 0 when
+/// history is empty (#595).
+pub type VTermSbPopLineFn = fn(
+    cols: i32,
+    cells: &mut Vec<VTermScreenCell>,
+    keep: &mut dyn FnMut(&[VTermScreenCell]) -> usize,
+    user: Option<&mut TermId>,
+) -> i32;
 
 pub struct VTermScreenCallbacks {
     pub damage: Option<fn(rect: VTermRect, user: Option<&mut TermId>) -> i32>,
@@ -834,6 +843,79 @@ fn sb_pushline_from_row(screen: &mut VTermScreen, bufidx: usize, row: i32) {
             screen.term_opt().as_mut(),
         );
     }
+}
+
+/// Pushes `row`, a row of the screen that `resize_buffer` builds, into history.
+fn sb_pushline_from_cells(screen: &mut VTermScreen, row: &[ScreenCell]) {
+    let global_reverse = screen.global_reverse();
+    for (col, cell) in screen.sb_buffer[..row.len()].iter_mut().enumerate() {
+        let wide = row.get(col + 1).is_some_and(|next| next.schar == u32::MAX);
+        fill_cell(cell, &row[col], wide, global_reverse);
+    }
+
+    if let Some(callbacks) = screen.callbacks
+        && let Some(cb) = callbacks.sb_pushline
+    {
+        cb(&screen.sb_buffer[..row.len()], screen.term_opt().as_mut());
+    }
+}
+
+/// The screen cell for `cell`, a cell of a line in history.
+fn screen_cell_from_sb(cell: &VTermScreenCell, global_reverse: u32) -> ScreenCell {
+    let mut pen = ScreenPen::default();
+    pen.set_bold(cell.attrs.bold());
+    pen.set_underline(cell.attrs.underline());
+    pen.set_italic(cell.attrs.italic());
+    pen.set_blink(cell.attrs.blink());
+    pen.set_reverse(cell.attrs.reverse() ^ global_reverse);
+    pen.set_conceal(cell.attrs.conceal());
+    pen.set_strike(cell.attrs.strike());
+    pen.set_font(cell.attrs.font());
+    pen.set_small(cell.attrs.small());
+    pen.set_baseline(cell.attrs.baseline());
+    pen.set_dim(cell.attrs.dim());
+    pen.set_overline(cell.attrs.overline());
+    pen.fg = cell.fg;
+    pen.bg = cell.bg;
+    pen.set_ul_color(cell.ul_color());
+    pen.uri = u16::try_from(cell.uri).unwrap_or(0);
+    ScreenCell {
+        schar: cell.schar,
+        pen,
+    }
+}
+
+/// Where the text of a line in history ends: after its last cell with a character, which takes
+/// two cells if it is wide.
+fn sb_text_end(cells: &[VTermScreenCell]) -> usize {
+    cells
+        .iter()
+        .rposition(|cell| cell.schar != 0)
+        .map_or(0, |last| {
+            (last + usize::from(cells[last].width == 2) + 1).min(cells.len())
+        })
+}
+
+/// The first cell of each row that a line in history fills at `cols` columns, wrapped as
+/// `resize_buffer` re-wraps the screen's lines: a wide character that would start in the last
+/// column goes to the next row, and at width 1 it takes one column (#593). The cells after the
+/// text add no row (#722).
+fn sb_row_starts(cells: &[VTermScreenCell], cols: i32) -> Vec<usize> {
+    let cols = cols as usize;
+    let text_end = sb_text_end(cells);
+    let mut starts = vec![0];
+    let (mut i, mut col) = (0, 0);
+    while i < text_end {
+        let wide = cells[i].width == 2;
+        let width = if wide && cols > 1 { 2 } else { 1 };
+        if col + width > cols {
+            starts.push(i);
+            col = 0;
+        }
+        col += width;
+        i += if wide { 2 } else { 1 };
+    }
+    starts
 }
 
 fn moverect_internal(dest: VTermRect, src: VTermRect, screen: Option<&mut VTermScreen>) -> i32 {
@@ -1271,6 +1353,8 @@ fn resize_buffer(
             ..ScreenPen::default()
         },
     };
+    // The rows of a line that the screen keeps only part of, which go into history (#595).
+    let mut over_rows: Vec<ScreenCell> = Vec::new();
 
     {
         let old_buffer = &screen.buffers[bufidx];
@@ -1392,7 +1476,6 @@ fn resize_buffer(
             let mut new_row_end = new_row;
             let mut new_row_start = new_row - new_height + 1;
 
-            old_row = old_row_start;
             let mut old_col: i32 = 0;
 
             let spare_rows = new_rows - final_blank_row;
@@ -1428,7 +1511,7 @@ fn resize_buffer(
                 final_blank_row += downwards;
             }
 
-            if new_row_start < 0 {
+            if new_row_end < 0 {
                 if old_row_start <= old_cursor.row && old_cursor.row <= old_row_end {
                     new_cursor.row = 0;
                     new_cursor.col = old_cursor.col;
@@ -1438,10 +1521,28 @@ fn resize_buffer(
                 }
                 // A line with no row on the new screen goes into history whole, with the rows it
                 // wrapped onto: the push below covers the rows up to `old_row` (#732).
-                if new_row_end < 0 {
-                    old_row = old_row_end;
-                }
+                old_row = old_row_end;
                 break;
+            }
+
+            // A line that has rows on the new screen keeps them there, and its rows above the top
+            // go into history at the new width, as when output scrolls a wrapped line off the
+            // top (#595). Rows added above the screen hold them while the line is copied.
+            let over = (-new_row_start).max(0);
+            if over > 0 {
+                new_buffer_vec.splice(0..0, std::iter::repeat_n(blank, (over * new_cols) as usize));
+                new_lineinfo_vec.splice(
+                    0..0,
+                    std::iter::repeat_n(VTermLineInfo::default(), over as usize),
+                );
+                new_row_start += over;
+                new_row_end += over;
+                if new_cursor.row >= 0 {
+                    new_cursor.row += over;
+                }
+                if new_saved.row >= 0 {
+                    new_saved.row += over;
+                }
             }
 
             new_row = new_row_start;
@@ -1619,6 +1720,26 @@ fn resize_buffer(
 
             old_row = old_row_start - 1;
             new_row = new_row_start - 1;
+
+            if over > 0 {
+                over_rows = new_buffer_vec.drain(..(over * new_cols) as usize).collect();
+                new_lineinfo_vec.drain(..over as usize);
+                // A cursor on a row that went into history goes to the top row, as one in the
+                // rows above does. A saved cursor there goes to the top-left below.
+                if new_cursor.row >= over {
+                    new_cursor.row -= over;
+                } else if new_cursor.row >= 0 {
+                    new_cursor = VTermPos {
+                        row: 0,
+                        col: old_cursor.col.min(new_cols - 1),
+                    };
+                }
+                if new_saved.row >= 0 {
+                    new_saved.row -= over;
+                }
+                // The screen is full, and the rows above go into history at the old width.
+                break;
+            }
         }
     }
 
@@ -1647,65 +1768,114 @@ fn resize_buffer(
             statefields.pos.row -= old_row + 1;
         }
     }
+    // The rows of a line that are above the new screen follow the rows above that line into
+    // history (#595).
+    if bufidx == BUFIDX_PRIMARY
+        && screen
+            .callbacks
+            .is_some_and(|cbs| cbs.sb_pushline.is_some())
+    {
+        for row in over_rows.chunks(new_cols as usize) {
+            sb_pushline_from_cells(screen, row);
+        }
+    }
     if new_row >= 0
         && bufidx == BUFIDX_PRIMARY
         && let Some(callbacks) = screen.callbacks
         && let Some(sb_popline) = callbacks.sb_popline
     {
+        let global_reverse = screen.global_reverse();
+        // Without reflow, a line comes back as one row, cut at the new width.
+        let row_starts = |cells: &[VTermScreenCell]| {
+            if do_reflow {
+                sb_row_starts(cells, new_cols)
+            } else {
+                vec![0]
+            }
+        };
+        let mut line = Vec::new();
         while new_row >= 0 {
+            // A line that needs more rows than are free leaves the cells of its rows above them in
+            // history and comes back as its last rows, as output scrolled it (#595).
+            let free = (new_row + 1) as usize;
+            let mut split = false;
+            let mut keep = |cells: &[VTermScreenCell]| {
+                let starts = row_starts(cells);
+                let kept = starts
+                    .len()
+                    .checked_sub(free)
+                    .map_or(0, |above| starts[above]);
+                split = kept > 0;
+                kept
+            };
             let mut term_opt = screen.term_opt();
-            if sb_popline(
-                &mut screen.sb_buffer[..old_cols as usize],
-                term_opt.as_mut(),
-            ) == 0
-            {
+            if sb_popline(new_cols, &mut line, &mut keep, term_opt.as_mut()) == 0 {
                 break;
             }
 
-            let mut pos = VTermPos {
-                row: new_row,
-                col: 0,
-            };
-            while pos.col < old_cols && pos.col < new_cols {
-                let src = &screen.sb_buffer[pos.col as usize];
-                let dst_idx = (pos.row * new_cols + pos.col) as usize;
-                let dst = &mut new_buffer_vec[dst_idx];
-
-                dst.schar = src.schar;
-
-                dst.pen.set_bold(src.attrs.bold());
-                dst.pen.set_underline(src.attrs.underline());
-                dst.pen.set_italic(src.attrs.italic());
-                dst.pen.set_blink(src.attrs.blink());
-                dst.pen
-                    .set_reverse(src.attrs.reverse() ^ screen.global_reverse());
-                dst.pen.set_conceal(src.attrs.conceal());
-                dst.pen.set_strike(src.attrs.strike());
-                dst.pen.set_font(src.attrs.font());
-                dst.pen.set_small(src.attrs.small());
-                dst.pen.set_baseline(src.attrs.baseline());
-                dst.pen.set_dim(src.attrs.dim());
-                dst.pen.set_overline(src.attrs.overline());
-
-                dst.pen.fg = src.fg;
-                dst.pen.bg = src.bg;
-                dst.pen.set_ul_color(src.ul_color());
-                dst.pen.uri = u16::try_from(src.uri).unwrap_or(0);
-
-                let width = i32::from(src.width);
-                if width == 2 && pos.col < (new_cols - 1) {
-                    new_buffer_vec[dst_idx + 1].schar = u32::MAX;
+            // Wrap the line onto rows of the new width that end at `new_row`, as the screen's own
+            // lines are, and mark each row after its first as continuing the row above.
+            let text_end = sb_text_end(&line);
+            let starts = row_starts(&line);
+            let first = new_row + 1 - starts.len() as i32;
+            for (k, &start) in starts.iter().enumerate() {
+                let row = first + k as i32;
+                let end = starts.get(k + 1).copied().unwrap_or(text_end);
+                let cells =
+                    &mut new_buffer_vec[(row * new_cols) as usize..((row + 1) * new_cols) as usize];
+                let mut info = VTermLineInfo::default();
+                let (mut i, mut col) = (start, 0);
+                while i < end {
+                    let wide = line[i].width == 2;
+                    if col + usize::from(wide && new_cols > 1) >= cells.len() {
+                        break;
+                    }
+                    if wide && new_cols == 1 {
+                        cells[col] = blank;
+                    } else {
+                        cells[col] = screen_cell_from_sb(&line[i], global_reverse);
+                        if wide {
+                            col += 1;
+                            let second = line.get(i + 1).unwrap_or(&line[i]);
+                            cells[col] = ScreenCell {
+                                schar: u32::MAX,
+                                ..screen_cell_from_sb(second, global_reverse)
+                            };
+                        }
+                    }
+                    col += 1;
+                    i += if wide { 2 } else { 1 };
                 }
-                pos.col += width;
+                if k + 1 < starts.len() {
+                    // A wide character that would start in the last column goes to the next row
+                    // and leaves that column as padding (#593).
+                    info.set_spacer_head(col + 1 == cells.len() && line[end].width == 2);
+                } else {
+                    // The cells after the text keep their place after it, up to the new right
+                    // edge, and a row erased to the edge in one color gives that color to the
+                    // columns it gains (#722).
+                    let tail: Vec<ScreenCell> = line[text_end..]
+                        .iter()
+                        .map(|cell| screen_cell_from_sb(cell, global_reverse))
+                        .collect();
+                    let n = tail.len().min(cells.len() - col);
+                    cells[col..col + n].copy_from_slice(&tail[..n]);
+                    col += n;
+                    if col < cells.len()
+                        && let Some(fill) = erased_fill(&tail)
+                    {
+                        cells[col..].fill(fill);
+                        col = cells.len();
+                    }
+                }
+                cells[col..].fill(blank);
+                info.set_continuation(split || k > 0);
+                new_lineinfo_vec[row as usize] = info;
             }
-            while pos.col < new_cols {
-                new_buffer_vec[(pos.row * new_cols + pos.col) as usize] = blank;
-                pos.col += 1;
-            }
-            new_row -= 1;
+            new_row = first - 1;
 
             if active {
-                statefields.pos.row += 1;
+                statefields.pos.row += starts.len() as i32;
             }
         }
     }

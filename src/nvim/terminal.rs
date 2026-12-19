@@ -297,6 +297,9 @@ pub struct Terminal {
     sb_deleted: usize,
     old_sb_deleted: usize,
     old_height: i32,
+    /// A resize took the last rows of the newest line of history that the buffer has back onto
+    /// the screen, so the next refresh rewrites that line with the rest (#595).
+    sb_newest_cut: bool,
     /// RIS discarded every row since the last refresh, so no line shows the text that its marks
     /// were set on (#556).
     full_reset: bool,
@@ -824,6 +827,7 @@ pub fn terminal_alloc(buf: &FileBuf, mut opts: TerminalOptions) -> TermId {
         sb_deleted: 0,
         old_sb_deleted: 0,
         old_height: 1,
+        sb_newest_cut: false,
         full_reset: false,
         title: Vec::new(),
         buf_handle: buf.b_fnum.get(),
@@ -2321,6 +2325,10 @@ fn term_sb_push(cells: &[VTermScreenCell], term_id: Option<&mut TermId>) -> i32 
         let c = cells.len();
         let mut sbrow = if term.sb_buffer.len() == term.sb_size {
             term.sb_deleted += 1;
+            // The newest line that the buffer has goes if it is also the oldest left.
+            if term.sb_pending as usize + 1 == term.sb_buffer.len() {
+                term.sb_newest_cut = false;
+            }
             term.sb_buffer.pop_back().expect("full nonempty scrollback")
         } else {
             Vec::with_capacity(c)
@@ -2342,26 +2350,36 @@ fn term_sb_push(cells: &[VTermScreenCell], term_id: Option<&mut TermId>) -> i32 
     })
 }
 
-fn term_sb_pop(cells: &mut [VTermScreenCell], term_id: Option<&mut TermId>) -> i32 {
+fn term_sb_pop(
+    _cols: i32,
+    cells: &mut Vec<VTermScreenCell>,
+    keep: &mut dyn FnMut(&[VTermScreenCell]) -> usize,
+    term_id: Option<&mut TermId>,
+) -> i32 {
     let term_id = *term_id.unwrap();
     with_term_mut(term_id, |term| {
-        let Some(sbrow) = term.sb_buffer.pop_front() else {
+        let Some(sbrow) = term.sb_buffer.front_mut() else {
             return 0;
         };
 
-        if term.sb_pending > 0 {
-            term.sb_pending -= 1;
+        let kept = keep(sbrow).min(sbrow.len());
+        cells.clear();
+        cells.extend_from_slice(&sbrow[kept..]);
+        if kept > 0 {
+            // The line's first rows stay in history. The buffer has the line unless it is pending,
+            // so the next refresh rewrites it (#595).
+            sbrow.truncate(kept);
+            if term.sb_pending == 0 {
+                term.sb_newest_cut = true;
+            }
         } else {
-            term.old_height += 1;
-        }
-
-        let cols_usize = cells.len();
-        let cols_to_copy = cols_usize.min(sbrow.len());
-
-        cells[..cols_to_copy].copy_from_slice(&sbrow[..cols_to_copy]);
-        for cell in &mut cells[cols_to_copy..cols_usize] {
-            cell.schar = 0;
-            cell.width = 1;
+            term.sb_buffer.pop_front();
+            if term.sb_pending > 0 {
+                term.sb_pending -= 1;
+            } else {
+                term.old_height += 1;
+                term.sb_newest_cut = false;
+            }
         }
 
         if !term.synchronized_output {
@@ -2384,6 +2402,7 @@ fn term_sb_clear(term_id: Option<&mut TermId>) -> i32 {
 
         term.sb_deleted += deleted_len;
         term.sb_pending = 0;
+        term.sb_newest_cut = false;
         invalidate_terminal(term_id, term, -1, -1);
 
         1
@@ -2398,6 +2417,7 @@ fn term_full_reset(term_id: Option<&mut TermId>) -> i32 {
         term.sb_deleted += term.sb_buffer.len();
         term.sb_buffer.clear();
         term.sb_pending = 0;
+        term.sb_newest_cut = false;
         term.full_reset = true;
         invalidate_terminal(term_id, term, -1, -1);
 
@@ -3050,6 +3070,28 @@ fn refresh_scrollback(term_id: TermId, buf: &FileBuf) {
     let mut width: i32 = 0;
     let mut height: i32 = 0;
     with_vterm(term_id, |vt| vterm_get_size(vt, &mut height, &mut width));
+
+    // A resize took the last rows of the newest line of history in the buffer back onto the
+    // screen; rewrite that line with the rows left in history (#595). As in refresh_screen,
+    // `changed_lines` runs after the borrow, since it can run buffer-update callbacks.
+    let cut = with_term_mut(term_id, |term| {
+        if !std::mem::take(&mut term.sb_newest_cut) {
+            return None;
+        }
+        let idx = term.sb_pending as usize;
+        let lnum = buf.b_ml.ml_line_count.get() - term.old_height;
+        if lnum < 1 || idx >= term.sb_buffer.len() {
+            return None;
+        }
+        let row_cols = term.sb_buffer[idx].len() as i32;
+        fetch_row(term_id, term, -(idx as i32) - 1, row_cols);
+        let line_bytes = crate::memory::bytes_until_nul(&term.textbuf);
+        ml_replace_buf(buf, lnum, line_bytes, true, false);
+        Some(lnum)
+    });
+    if let Some(lnum) = cut {
+        changed_lines(buf, lnum, 0, lnum + 1, 0, true);
+    }
 
     with_term_mut(term_id, |term| {
         let line_count = buf.b_ml.ml_line_count.get();
