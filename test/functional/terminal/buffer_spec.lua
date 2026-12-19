@@ -3438,6 +3438,45 @@ describe('terminal resize', function()
       end)
     end
   end)
+
+  -- A line feed at the bottom of a region ends the wrap of the row below the region, and the wrap
+  -- of the region's new top row unless that row continues a line that went into history, so
+  -- widening the terminal keeps the rows as printed. libghostty-vt's `index` ends neither: the
+  -- resize then joins the row below the region to the blank row that the scroll added, dropping
+  -- that row, and the row above the region to the region's new top row, which SU in the same region
+  -- doesn't do (#683).
+  it('keeps lines apart that a line feed in a region separated #683', function()
+    local a80, b20 = ('a'):rep(80), ('b'):rep(20)
+    local line = a80 .. b20
+    local c81, c85 = ('c'):rep(81), ('c'):rep(85)
+    local third = line .. '\r\nthird\027[2;5r\027[5;1H'
+    for _, case in ipairs({
+      { 'first\r\n' .. line .. '\027[2;5r\027[5;1H\n', { 'first', b20 } },
+      { 'first\r\n' .. line .. '\027[2;5r\027[5;1H' .. c81, { 'first', b20, '', c81 } },
+      { 'r1\r\nr2\r\n' .. line .. '\027[2;3r\027[3;1H\n', { 'r1', a80, '', b20 } },
+      { 'r1\r\nr2\r\n' .. line .. '\027[1;3r\027[3;1H\n', { 'r1', 'r2', a80, '', b20 } },
+      { 'r1\r\nr2\r\n' .. line .. '\027[1;3r\027[S', { 'r1', 'r2', a80, '', b20 } },
+      { third .. '\n', { a80, 'third' } },
+      { third .. '\027D', { a80, 'third' } },
+      { third .. '\027E', { a80, 'third' } },
+      { third .. c81, { a80, 'third', '', c81 } },
+      { line .. '\r\nthird\027[2;5r\027[S', { a80, 'third' } },
+    }) do
+      clear()
+      local chan = api.nvim_open_term(0, {})
+      api.nvim_chan_send(chan, case[1] .. '\027[15;1H' .. c85)
+      poke_eventloop()
+      command('set columns=120')
+      retry(nil, nil, function()
+        local got = api.nvim_buf_get_lines(0, 0, -1, false)
+        for i, l in ipairs(got) do
+          got[i] = l:gsub('%s+$', '')
+        end
+        t.ok(vim.list_contains(got, c85), 'widened', vim.inspect(got))
+        eq(case[2], vim.list_slice(got, 1, #case[2]), vim.inspect(case[1]))
+      end)
+    end
+  end)
 end)
 
 describe('terminal mouse input', function()

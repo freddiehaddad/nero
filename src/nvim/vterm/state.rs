@@ -516,6 +516,18 @@ fn end_wraps_after_line_edit(state: &VTermStateFull, rect: VTermRect, count: i32
     end_wrap_into(state, rect.end_row);
 }
 
+/// Whether scrolling `rect` up moves whole rows off the top of the screen rather than out of a
+/// region below it: into history on the main screen, or off the alternate screen when the region
+/// is the whole screen. libghostty-vt's `index` and `scrollUp` then use `cursorScrollAbove`, which
+/// keeps the wrap of the row that becomes the top one, since it continues the line that left
+/// (#680, #683).
+fn scrolls_above(state: &VTermStateFull, rect: VTermRect) -> bool {
+    rect.start_row == 0
+        && rect.start_col == 0
+        && rect.end_col == state.cols
+        && (state.bufidx() == BUFIDX_PRIMARY || rect.end_row == state.rows)
+}
+
 /// Erases the whole active screen, as modes 1047 and 1049 do when they switch screens.
 fn erase_screen(state: &mut VTermStateFull) {
     let rect = VTermRect {
@@ -695,6 +707,14 @@ fn linefeed(state: &mut VTermStateFull) {
         };
 
         scroll(state, rect, 1, 0);
+        // The row below the region no longer continues the row above it, and unless the rows go
+        // above the region, the region's new top row no longer continues the row above the region.
+        // libghostty-vt keeps both wraps, which joins lines when the terminal is resized (#683).
+        if scrolls_above(state, rect) {
+            end_wrap_into(state, rect.end_row);
+        } else {
+            end_wraps_after_line_edit(state, rect, 1, false);
+        }
     } else if state.pos.row < state.rows - 1 {
         state.pos.row += 1;
     }
@@ -2227,9 +2247,10 @@ fn on_csi(
             }
         }
         0x53 => {
-            // SU - ECMA-48 8.3.147. Unless the region starts at the top of the main screen, where
-            // the rows go into history, libghostty-vt scrolls it as DL at its top row, which ends
-            // the wraps around the moved rows (#680).
+            // SU - ECMA-48 8.3.147. Unless the rows go above the region, libghostty-vt scrolls it
+            // as DL at its top row, which ends the wraps around the moved rows (#680). When they
+            // go above it, the row below the region no longer continues the row above it, which
+            // libghostty-vt keeps (#683).
             let count = csi_arg_count(first_arg);
             let rect = VTermRect {
                 start_row: state.scrollregion_top,
@@ -2238,9 +2259,9 @@ fn on_csi(
                 end_col: scrollregion_right(state),
             };
             scroll(state, rect, count, 0);
-            if rect.start_row > 0
-                || (state.bufidx() == BUFIDX_ALTSCREEN && rect.end_row < state.rows)
-            {
+            if scrolls_above(state, rect) {
+                end_wrap_into(state, rect.end_row);
+            } else {
                 end_wraps_after_line_edit(state, rect, count, false);
             }
         }

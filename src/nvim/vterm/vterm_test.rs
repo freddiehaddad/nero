@@ -2954,6 +2954,80 @@ mod tests {
     }
 
     #[test]
+    fn spec_13state_linefeed_wrap_reset() {
+        // A line feed at the bottom of a region without left and right margins ends the wrap of
+        // the row below the region, and the wrap of the region's new top row unless the rows go
+        // above the region (#683).
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let state = wantstate(vt, StateOpts::default());
+        resize(5, 10, vt);
+        // A line of 25 characters from the first column of `row`, wrapping onto the next two rows.
+        let wrapped = |row: i32| {
+            push(b"\x1b[r\x1b[?69l\x1b[2J", vt);
+            push(
+                format!("\x1b[{};1H{}", row + 1, "A".repeat(25)).as_bytes(),
+                vt,
+            );
+            lineinfo(row + 1, false, false, true, state);
+            lineinfo(row + 2, false, false, true, state);
+        };
+        // LF, IND, NEL and text wrapping at the bottom of rows 1-3 drop row 1, so row 2, now row 1,
+        // no longer continues it.
+        for (scroll, wraps) in [
+            (&b"\n"[..], false),
+            (&b"\x1bD"[..], false),
+            (&b"\x1bE"[..], false),
+            (&b"BBBBBBBBBBBB"[..], true),
+        ] {
+            wrapped(0);
+            push(b"\x1b[2;4r\x1b[4;1H", vt);
+            push(scroll, vt);
+            lineinfo(1, false, false, false, state);
+            lineinfo(2, false, false, false, state);
+            lineinfo(3, false, false, wraps, state);
+        }
+        // At the bottom of rows 0-2 on the main screen, row 0 goes into history. Row 1, now row 0,
+        // still continues it, and row 2 moves with row 1, but row 3 doesn't continue the new blank
+        // row 2.
+        wrapped(0);
+        push(b"\x1b[1;3r\x1b[3;1H\n", vt);
+        lineinfo(0, false, false, true, state);
+        lineinfo(1, false, false, true, state);
+        wrapped(1);
+        push(b"\x1b[1;3r\x1b[3;1H\n", vt);
+        lineinfo(1, false, false, true, state);
+        lineinfo(2, false, false, false, state);
+        lineinfo(3, false, false, false, state);
+        // SU does the same there.
+        wrapped(1);
+        push(b"\x1b[1;3r\x1b[S", vt);
+        lineinfo(1, false, false, true, state);
+        lineinfo(3, false, false, false, state);
+        // On the whole screen the line moves as a whole.
+        wrapped(2);
+        push(b"\x1b[5;1H\n", vt);
+        lineinfo(1, false, false, false, state);
+        lineinfo(2, false, false, true, state);
+        lineinfo(3, false, false, true, state);
+        // On the alternate screen the rows of rows 0-1 don't go anywhere, so row 1, now row 0,
+        // no longer continues row 0, nor row 2 the new blank row.
+        push(b"\x1b[?1049h", vt);
+        wrapped(0);
+        push(b"\x1b[1;2r\x1b[2;1H\n", vt);
+        lineinfo(0, false, false, false, state);
+        lineinfo(2, false, false, false, state);
+        push(b"\x1b[?1049l", vt);
+        // With left and right margins, rows don't move as a whole and keep their wraps.
+        wrapped(1);
+        push(b"\x1b[?69h\x1b[1;9s\x1b[2;4r\x1b[4;1H\n", vt);
+        lineinfo(2, false, false, true, state);
+        lineinfo(3, false, false, true, state);
+        vterm_free(vt);
+    }
+
+    #[test]
     fn spec_13state_edit_rep_none() {
         // After RIS there is no preceding character, so REP repeats nothing, as in xterm and
         // libghostty-vt (#579). REP before any printed character looped forever, so that case is in
