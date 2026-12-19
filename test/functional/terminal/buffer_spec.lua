@@ -3684,6 +3684,38 @@ describe('terminal resize', function()
       end)
     end
   end)
+
+  -- The alternate screen isn't re-wrapped, so narrowing it cuts its rows. As in libghostty-vt, a
+  -- cut through a wide character clears the character, so no row is wider than the terminal
+  -- (#711).
+  it('clears a wide character that narrowing the alternate screen cuts #711', function()
+    local a39, a38 = ('a'):rep(39), ('a'):rep(38)
+    for _, case in ipairs({
+      { a39 .. '漢b', 40, { a39, 'END' } },
+      { a38 .. '漢漢b', 39, { a38, 'END' } },
+      -- The wide character fits.
+      { a39 .. '漢b', 41, { a39 .. '漢', 'END' } },
+    }) do
+      clear()
+      local chan = api.nvim_open_term(0, {})
+      -- A line on row 15 that the resize cuts shows that the resize happened.
+      local marker = ('c'):rep(80)
+      api.nvim_chan_send(chan, '\027[?1049h\027[H' .. case[1] .. '\r\nEND\027[15;1H' .. marker)
+      poke_eventloop()
+      command('set columns=' .. case[2])
+      local function lines()
+        local got = api.nvim_buf_get_lines(0, 0, -1, false)
+        for i, line in ipairs(got) do
+          got[i] = line:gsub('%s+$', '')
+        end
+        return got
+      end
+      retry(nil, nil, function()
+        t.ok(vim.list_contains(lines(), marker:sub(1, case[2])), 'resized', vim.inspect(lines()))
+      end)
+      eq(case[3], vim.list_slice(lines(), 1, #case[3]), vim.inspect(case))
+    end
+  end)
 end)
 
 describe('terminal mouse input', function()

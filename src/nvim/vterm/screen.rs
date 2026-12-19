@@ -1462,6 +1462,11 @@ fn resize_buffer(
                         // colors.
                         clearcell(&*screen, dst);
                         left.min(2)
+                    } else if !do_reflow && new_col == new_cols - 1 && wide_at(old_row, old_col) {
+                        // Cutting a row through a wide character clears the character, as
+                        // libghostty-vt's `resizeWithoutReflow` does (#711).
+                        clearcell(&*screen, dst);
+                        1
                     } else {
                         *dst = old_buffer[(old_row * old_cols + old_col) as usize];
                         1

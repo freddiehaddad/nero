@@ -6632,6 +6632,41 @@ mod tests {
     }
 
     #[test]
+    fn spec_69screen_resize_cut_wide() {
+        // A screen that isn't re-wrapped cuts its rows when it narrows. A cut through a wide
+        // character clears the character, as libghostty-vt's `resizeWithoutReflow` does, so no
+        // row is wider than the screen, and widening doesn't bring it back (#711). U+FF10 is 2
+        // columns wide.
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        for (alt, reflow) in [(true, true), (false, false)] {
+            let vt = init();
+            resize(5, 12, vt);
+            let state = wantstate(vt, StateOpts::default());
+            let screen = wantscreen(
+                vt,
+                ScreenOpts {
+                    a: true,
+                    r: reflow,
+                    ..ScreenOpts::default()
+                },
+            );
+            let setup: &[u8] = if alt { b"\x1b[?1049h\x1b[H" } else { b"" };
+            for (width, want) in [(10, &b"AAAAAAAAA"[..]), (11, b"AAAAAAAAA\xef\xbc\x90")] {
+                reset(Some(state), Some(screen));
+                resize(5, 12, vt);
+                push(setup, vt);
+                push(b"AAAAAAAAA\xef\xbc\x90B", vt);
+                resize(5, width, vt);
+                screen_row(0, want, screen, vt.cols());
+                resize(5, 12, vt);
+                screen_row(0, want, screen, vt.cols());
+            }
+            vterm_free(vt);
+        }
+    }
+
+    #[test]
     fn spec_90vttest_01_movement_3() {
         let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_test_output();
