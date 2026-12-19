@@ -3822,6 +3822,91 @@ describe('terminal resize', function()
       eq(3, api.nvim_buf_line_count(0))
     end)
   end)
+
+  -- The blanks a resize creates have the default colors, no attributes and no hyperlink, whatever
+  -- pen the program last selected, as in libghostty-vt (#713): new columns and rows, the padding a
+  -- wide character leaves at the new right edge (#593), the column where narrowing the alternate
+  -- screen cuts a wide character (#711), and the columns past the old width of the lines that a
+  -- taller screen takes back from history.
+  it('gives the blanks a resize creates the default colors #713', function()
+    clear()
+    local screen = Screen.new(40, 6)
+    command('set termguicolors')
+    local pen = '\027[4;7;31;44m'
+
+    local chan = api.nvim_open_term(0, {})
+    api.nvim_chan_send(chan, 'abc\r\nEND' .. pen)
+    screen:try_resize(60, 6)
+    screen:expect([[
+      ^abc                                                         |
+      END                                                         |
+                                                                  |*4
+    ]])
+    screen:try_resize(40, 8)
+    screen:expect([[
+      ^abc                                     |
+      END                                     |
+                                              |*6
+    ]])
+
+    -- A hyperlink the program left open (OSC 8).
+    command('enew')
+    screen:try_resize(40, 6)
+    chan = api.nvim_open_term(0, {})
+    api.nvim_chan_send(chan, 'abc\r\nEND\027]8;;http://example.test\027\\')
+    screen:try_resize(60, 6)
+    screen:expect([[
+      ^abc                                                         |
+      END                                                         |
+                                                                  |*4
+    ]])
+
+    command('enew')
+    screen:try_resize(80, 6)
+    chan = api.nvim_open_term(0, {})
+    api.nvim_chan_send(chan, ('a'):rep(39) .. '漢b\r\nEND\027[H' .. pen)
+    screen:try_resize(40, 6)
+    screen:expect([[
+      ^aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa |
+      漢b                                     |
+      END                                     |
+                                              |*3
+    ]])
+
+    command('enew')
+    screen:try_resize(80, 6)
+    chan = api.nvim_open_term(0, {})
+    api.nvim_chan_send(chan, '\027[?1049h' .. ('a'):rep(39) .. '漢b\r\nEND' .. pen)
+    screen:try_resize(40, 6)
+    screen:expect([[
+      ^aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa |
+      END                                     |
+                                              |*4
+    ]])
+
+    command('enew')
+    screen:try_resize(40, 6)
+    chan = api.nvim_open_term(0, {})
+    local lines = {}
+    for i = 1, 10 do
+      lines[i] = 'L' .. i
+    end
+    api.nvim_chan_send(chan, table.concat(lines, '\r\n') .. pen)
+    screen:try_resize(60, 12)
+    screen:expect([[
+      ^L1                                                          |
+      L2                                                          |
+      L3                                                          |
+      L4                                                          |
+      L5                                                          |
+      L6                                                          |
+      L7                                                          |
+      L8                                                          |
+      L9                                                          |
+      L10                                                         |
+                                                                  |*2
+    ]])
+  end)
 end)
 
 describe('terminal mouse input', function()

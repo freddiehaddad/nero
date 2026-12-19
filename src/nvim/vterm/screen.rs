@@ -400,6 +400,10 @@ pub struct VTermStateFields {
     pub inactive_pos: VTermPos,
     /// Each screen's saved cursor, which a resize moves with its text (#653).
     pub saved: [Option<VTermSavedPos>; 2],
+    /// The default colors, which the blanks a resize creates get instead of the program's pen
+    /// (#713).
+    pub default_fg: VTermColor,
+    pub default_bg: VTermColor,
 }
 
 /// Where a saved cursor is, and whether it waits to wrap.
@@ -1257,6 +1261,17 @@ fn resize_buffer(
     let mut final_blank_row = new_rows;
     let do_reflow = screen.reflow() && (bufidx == BUFIDX_PRIMARY);
 
+    // The blanks a resize creates have the default colors and no attributes, as libghostty-vt's
+    // new cells do, not the program's pen (#713).
+    let blank = ScreenCell {
+        schar: 0,
+        pen: ScreenPen {
+            fg: statefields.default_fg,
+            bg: statefields.default_bg,
+            ..ScreenPen::default()
+        },
+    };
+
     {
         let old_buffer = &screen.buffers[bufidx];
         let old_lineinfo = &statefields.lineinfos[bufidx];
@@ -1479,14 +1494,14 @@ fn resize_buffer(
                     }
                     let dst = &mut new_buffer_vec[(new_row * new_cols + new_col) as usize];
                     let cells = if wide && new_cols == 1 {
-                        // Filled like the other blanks a resize leaves, not with the character's
+                        // A blank like the others a resize leaves, not with the character's
                         // colors.
-                        clearcell(&*screen, dst);
+                        *dst = blank;
                         left.min(2)
                     } else if !do_reflow && new_col == new_cols - 1 && wide_at(old_row, old_col) {
                         // Cutting a row through a wide character clears the character, as
                         // libghostty-vt's `resizeWithoutReflow` does (#711).
-                        clearcell(&*screen, dst);
+                        *dst = blank;
                         1
                     } else {
                         *dst = old_buffer[(old_row * old_cols + old_col) as usize];
@@ -1589,10 +1604,7 @@ fn resize_buffer(
                 }
 
                 while new_col < new_cols {
-                    clearcell(
-                        &*screen,
-                        &mut new_buffer_vec[(new_row * new_cols + new_col) as usize],
-                    );
+                    new_buffer_vec[(new_row * new_cols + new_col) as usize] = blank;
                     new_col += 1;
                 }
 
@@ -1682,10 +1694,7 @@ fn resize_buffer(
                 pos.col += width;
             }
             while pos.col < new_cols {
-                clearcell(
-                    &*screen,
-                    &mut new_buffer_vec[(pos.row * new_cols + pos.col) as usize],
-                );
+                new_buffer_vec[(pos.row * new_cols + pos.col) as usize] = blank;
                 pos.col += 1;
             }
             new_row -= 1;
@@ -1709,9 +1718,7 @@ fn resize_buffer(
         }
 
         for r in moverows..new_rows {
-            for col in 0..new_cols {
-                clearcell(&*screen, &mut new_buffer_vec[(r * new_cols + col) as usize]);
-            }
+            new_buffer_vec[(r * new_cols) as usize..((r + 1) * new_cols) as usize].fill(blank);
             new_lineinfo_vec[r as usize] = VTermLineInfo { flags: 0 };
         }
     }

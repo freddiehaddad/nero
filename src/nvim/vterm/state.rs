@@ -3394,6 +3394,8 @@ fn resize_grid(state: &mut VTermStateFull, rows: i32, cols: i32) {
                     at_phantom: saved.at_phantom != 0,
                 })
             }),
+            default_fg: state_ref.default_fg,
+            default_bg: state_ref.default_bg,
         };
         let _ = resize_cb(rows, cols, &mut fields, state_ref.screen_opt());
         state_ref.pos = fields.pos;

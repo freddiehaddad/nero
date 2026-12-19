@@ -6785,6 +6785,113 @@ mod tests {
     }
 
     #[test]
+    fn spec_69screen_resize_blanks_default_pen() {
+        // The blanks a resize creates have the default colors and no attributes, as libghostty-vt's
+        // new cells do, not the pen the program last selected (#713): the new columns of a row
+        // that gets wider, the rows a taller screen adds, the padding a wide character leaves at
+        // the new right edge (#593), the blank that replaces one at width 1, the column where
+        // narrowing a screen that isn't re-wrapped cuts one (#711), and the columns past the width
+        // of a line taken back from history. U+FF10 is 2 columns wide.
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let blank: &[u8] = b"{} width=1 attrs={} fg=rgb(240,240,240) bg=rgb(0,0,0)";
+        let pen: &[u8] = b"\x1b[4;7;31;44m";
+        let cells = |rows: std::ops::Range<i32>, cols: std::ops::Range<i32>, screen: TestVt| {
+            for row in rows {
+                for col in cols.clone() {
+                    screen_cell(row, col, blank, screen);
+                }
+            }
+        };
+        let vt = init();
+        resize(5, 10, vt);
+        let state = wantstate(vt, StateOpts::default());
+        let screen = wantscreen(
+            vt,
+            ScreenOpts {
+                a: true,
+                r: true,
+                ..ScreenOpts::default()
+            },
+        );
+
+        // Wider, then taller, on both screens.
+        for setup in [&b""[..], b"\x1b[?1049h\x1b[H"] {
+            reset(Some(state), Some(screen));
+            resize(5, 10, vt);
+            push(setup, vt);
+            push(b"abc\r\nEND", vt);
+            push(pen, vt);
+            resize(5, 15, vt);
+            cells(0..1, 3..15, screen);
+            cells(1..2, 3..15, screen);
+            cells(2..5, 0..15, screen);
+            resize(8, 15, vt);
+            cells(5..8, 0..15, screen);
+        }
+
+        // The padding at the new right edge, and the blank at width 1.
+        reset(Some(state), Some(screen));
+        resize(5, 10, vt);
+        push(b"abcd\xef\xbc\x90\r\n", vt);
+        push(pen, vt);
+        resize(5, 5, vt);
+        screen_row(0, b"abcd", screen, vt.cols());
+        cells(0..1, 4..5, screen);
+        reset(Some(state), Some(screen));
+        resize(5, 10, vt);
+        push(b"\xef\xbc\x90\r\n", vt);
+        push(pen, vt);
+        resize(5, 1, vt);
+        screen_row(0, b"", screen, vt.cols());
+        cells(0..1, 0..1, screen);
+
+        // The column where narrowing the alternate screen cuts a wide character.
+        reset(Some(state), Some(screen));
+        resize(5, 12, vt);
+        push(b"\x1b[?1049h\x1b[HAAAAAAAAA\xef\xbc\x90B\r\n", vt);
+        push(pen, vt);
+        resize(5, 10, vt);
+        screen_row(0, b"AAAAAAAAA", screen, vt.cols());
+        cells(0..1, 9..10, screen);
+        vterm_free(vt);
+
+        // The columns past the old width of the lines that a taller and wider screen takes back
+        // from history, which the test's callback returns as `ABCDE`.
+        let vt = init();
+        resize(5, 10, vt);
+        let state = wantstate(vt, StateOpts::default());
+        let screen = wantscreen(
+            vt,
+            ScreenOpts {
+                r: true,
+                ..ScreenOpts::default()
+            },
+        );
+        reset(Some(state), Some(screen));
+        push(b"abc", vt);
+        push(pen, vt);
+        let screen = wantscreen(
+            vt,
+            ScreenOpts {
+                b: true,
+                r: true,
+                ..ScreenOpts::default()
+            },
+        );
+        clear_test_output();
+        resize(8, 15, vt);
+        expect(b"sb_popline 10\nsb_popline 10\nsb_popline 10");
+        for row in 0..3 {
+            screen_row(row, b"ABCDE", screen, vt.cols());
+        }
+        cells(0..3, 10..15, screen);
+        screen_row(3, b"abc", screen, vt.cols());
+        cells(3..8, 10..15, screen);
+        vterm_free(vt);
+    }
+
+    #[test]
     fn spec_90vttest_01_movement_3() {
         let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_test_output();
