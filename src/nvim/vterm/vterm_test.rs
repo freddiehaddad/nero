@@ -6892,6 +6892,66 @@ mod tests {
     }
 
     #[test]
+    fn spec_69screen_resize_pushes_every_row_of_a_line() {
+        // A line that has no row on the new screen goes into history with every row it wrapped
+        // onto, at the old width, whether the screen gets shorter or narrower (#732).
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        resize(5, 10, vt);
+        let state = wantstate(vt, StateOpts::default());
+        let screen = wantscreen(
+            vt,
+            ScreenOpts {
+                r: true,
+                ..ScreenOpts::default()
+            },
+        );
+        let pushes = || ScreenOpts {
+            b: true,
+            r: true,
+            ..ScreenOpts::default()
+        };
+
+        // Shorter: 25 characters on three rows, above the two rows left.
+        reset(Some(state), Some(screen));
+        push(b"abcdefghijklmnopqrstuvwxy\r\nr2\r\nr3", vt);
+        let screen = wantscreen(vt, pushes());
+        resize(2, 10, vt);
+        expect(
+            b"sb_pushline 10 = 61 62 63 64 65 66 67 68 69 6a\n\
+              sb_pushline 10 = 6b 6c 6d 6e 6f 70 71 72 73 74\n\
+              sb_pushline 10 = 75 76 77 78 79",
+        );
+        screen_row(0, b"r2", screen, vt.cols());
+        screen_row(1, b"r3", screen, vt.cols());
+        cursor(1, 2, state);
+
+        // Narrower: the lines below the first need all five rows at 5 columns.
+        let screen = wantscreen(
+            vt,
+            ScreenOpts {
+                r: true,
+                ..ScreenOpts::default()
+            },
+        );
+        reset(Some(state), Some(screen));
+        resize(5, 10, vt);
+        push(b"abcdefghijklmno\r\nABCDEFGHIJ\r\nKLMNOPQR\r\nz", vt);
+        let screen = wantscreen(vt, pushes());
+        resize(5, 5, vt);
+        expect(
+            b"sb_pushline 10 = 61 62 63 64 65 66 67 68 69 6a\n\
+              sb_pushline 10 = 6b 6c 6d 6e 6f",
+        );
+        screen_row(0, b"ABCDE", screen, vt.cols());
+        screen_row(3, b"PQR", screen, vt.cols());
+        screen_row(4, b"z", screen, vt.cols());
+        cursor(4, 1, state);
+        vterm_free(vt);
+    }
+
+    #[test]
     fn spec_90vttest_01_movement_3() {
         let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_test_output();

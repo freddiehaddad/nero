@@ -1436,6 +1436,11 @@ fn resize_buffer(
                         new_cursor.col = new_cols - 1;
                     }
                 }
+                // A line with no row on the new screen goes into history whole, with the rows it
+                // wrapped onto: the push below covers the rows up to `old_row` (#732).
+                if new_row_end < 0 {
+                    old_row = old_row_end;
+                }
                 break;
             }
 

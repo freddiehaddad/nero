@@ -3907,6 +3907,47 @@ describe('terminal resize', function()
                                                                   |*2
     ]])
   end)
+
+  -- A line that a resize pushes into history whole, because none of its rows fit, goes there with
+  -- every row it wrapped onto, as in libghostty-vt, whether the terminal gets shorter or narrower.
+  it('keeps every row of a line that goes into history whole #732', function()
+    local x150, y60, w60 = ('x'):rep(150), ('y'):rep(60), ('w'):rep(60)
+    for _, case in ipairs({
+      {
+        x150 .. '\r\nr2\r\nr3\r\nr4',
+        'resize 3',
+        { x150:sub(1, 80), x150:sub(81), 'r2', 'r3', 'r4' },
+      },
+      -- At 40 columns the last three lines need all 5 rows.
+      {
+        x150 .. '\r\n' .. y60 .. '\r\n' .. w60 .. '\r\nz',
+        'set columns=40',
+        {
+          x150:sub(1, 80),
+          x150:sub(81),
+          y60:sub(1, 40),
+          y60:sub(41),
+          w60:sub(1, 40),
+          w60:sub(41),
+          'z',
+        },
+      },
+    }) do
+      clear()
+      command('resize 5')
+      local chan = api.nvim_open_term(0, {})
+      api.nvim_chan_send(chan, case[1])
+      poke_eventloop()
+      command(case[2])
+      retry(nil, nil, function()
+        local got = api.nvim_buf_get_lines(0, 0, -1, false)
+        for i, line in ipairs(got) do
+          got[i] = line:gsub('%s+$', '')
+        end
+        eq(case[3], got, case[2])
+      end)
+    end
+  end)
 end)
 
 describe('terminal mouse input', function()
