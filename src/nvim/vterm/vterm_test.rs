@@ -6496,6 +6496,142 @@ mod tests {
     }
 
     #[test]
+    fn spec_69screen_reflow_wide_at_edge() {
+        // Re-wrapping keeps a wide character whole: one that would start in the new last column
+        // goes to the next row and leaves that column as padding, which a later resize drops, as
+        // in libghostty-vt's `writeCell`; at width 1 it becomes a blank (#593). U+FF10 is 2
+        // columns wide.
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        resize(5, 25, vt);
+        let state = wantstate(vt, StateOpts::default());
+        let screen = wantscreen(
+            vt,
+            ScreenOpts {
+                a: false,
+                b: false,
+                c: false,
+                m: false,
+                p: false,
+                r: true,
+            },
+        );
+        reset(Some(state), Some(screen));
+        // The padding takes a row more than the line's width needs, which the next line moves
+        // down to leave.
+        push(b"AAAAAAAAA\xef\xbc\x90BBBBBBBBB\r\nC", vt);
+        resize(5, 10, vt);
+        screen_row(0, b"AAAAAAAAA", screen, vt.cols());
+        screen_row(1, b"\xef\xbc\x90BBBBBBBB", screen, vt.cols());
+        screen_row(2, b"B", screen, vt.cols());
+        screen_row(3, b"C", screen, vt.cols());
+        lineinfo(1, false, false, true, state);
+        lineinfo(2, false, false, true, state);
+        lineinfo(3, false, false, false, state);
+        cursor(3, 1, state);
+        resize(5, 25, vt);
+        screen_row(0, b"AAAAAAAAA\xef\xbc\x90BBBBBBBBB", screen, vt.cols());
+        screen_row(1, b"C", screen, vt.cols());
+        // A cursor or saved cursor on either half of the wide character moves with it. On the
+        // left half, libghostty-vt leaves it on the padding instead (see MAINTAIN.md).
+        for (col, want) in [(10, 0), (11, 1)] {
+            reset(Some(state), Some(screen));
+            resize(5, 25, vt);
+            push(b"AAAAAAAAA\xef\xbc\x90B", vt);
+            push(format!("\x1b[1;{col}H\x1b7").as_bytes(), vt);
+            resize(5, 10, vt);
+            screen_row(1, b"\xef\xbc\x90B", screen, vt.cols());
+            cursor(1, want, state);
+            push(b"\x1b[5;5H\x1b8", vt);
+            cursor(1, want, state);
+        }
+        // At width 1, the wide character becomes one blank cell, which takes a cursor on either
+        // half. The blank is filled like the other blanks a resize leaves, not with the
+        // character's colors.
+        reset(Some(state), Some(screen));
+        resize(5, 10, vt);
+        push(b"\x1b[41m\xef\xbc\x90\x1b[mB\x1b[1;2H", vt);
+        resize(5, 1, vt);
+        screen_row(0, b"", screen, vt.cols());
+        screen_cell(
+            0,
+            0,
+            b"{} width=1 attrs={} fg=rgb(240,240,240) bg=rgb(0,0,0)",
+            screen,
+        );
+        screen_row(1, b"B", screen, vt.cols());
+        lineinfo(1, false, false, true, state);
+        cursor(0, 0, state);
+        resize(5, 10, vt);
+        screen_row(0, b" B", screen, vt.cols());
+        vterm_free(vt);
+    }
+
+    #[test]
+    fn spec_69screen_reflow_wide_as_printed() {
+        // Re-wrapping a line, also one that already wrapped, gives the rows that printing it at
+        // the new width gives, wherever its wide characters fall (#593). U+FF10 and U+FF11 are 2
+        // columns wide.
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let state = wantstate(vt, StateOpts::default());
+        let screen = wantscreen(
+            vt,
+            ScreenOpts {
+                a: false,
+                b: false,
+                c: false,
+                m: false,
+                p: false,
+                r: true,
+            },
+        );
+        let rows = || {
+            (0..30)
+                .map(|row| {
+                    let rect = VTermRect {
+                        start_row: row,
+                        start_col: 0,
+                        end_row: row + 1,
+                        end_col: vt.cols(),
+                    };
+                    TEST_VT.with_borrow(|vt| {
+                        let screen = vt.as_ref().unwrap().screen_ref();
+                        let mut buf = vec![0u8; vterm_screen_get_text(screen, None, rect)];
+                        vterm_screen_get_text(screen, Some(&mut buf), rect);
+                        buf
+                    })
+                })
+                .collect::<Vec<_>>()
+        };
+        let (w0, w1) = ("\u{ff10}", "\u{ff11}");
+        let lines = [
+            format!("A{w0}BB{w1}CCC{w0}DDDD{w1}E"),
+            w0.repeat(12),
+            format!("A{}", w1.repeat(12)),
+            format!("AB{w0}{w1}CDE{w0}F{w1}{w0}G"),
+        ];
+        for line in &lines {
+            for from in [26, 13, 7] {
+                for to in 2..=26 {
+                    reset(Some(state), Some(screen));
+                    resize(30, to, vt);
+                    push(line.as_bytes(), vt);
+                    let printed = rows();
+                    reset(Some(state), Some(screen));
+                    resize(30, from, vt);
+                    push(line.as_bytes(), vt);
+                    resize(30, to, vt);
+                    assert_eq!(rows(), printed, "{line} from {from} to {to} columns");
+                }
+            }
+        }
+        vterm_free(vt);
+    }
+
+    #[test]
     fn spec_90vttest_01_movement_3() {
         let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_test_output();

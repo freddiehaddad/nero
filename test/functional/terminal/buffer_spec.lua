@@ -3628,6 +3628,62 @@ describe('terminal resize', function()
       end)
     end
   end)
+
+  -- As in libghostty-vt, re-wrapping keeps a wide character whole: one that would start in the new
+  -- last column goes to the next row and leaves that column as padding, which widening the
+  -- terminal again drops (#593). A cursor or saved cursor on either half of the character moves
+  -- with it; on the left half, libghostty-vt leaves it on the padding instead (see MAINTAIN.md).
+  it('keeps a wide character whole at the new right edge #593', function()
+    local a39, a38 = ('a'):rep(39), ('a'):rep(38)
+    for _, case in ipairs({
+      { a39 .. '漢b', { 40 }, { a39, '漢b', 'END' } },
+      { a38 .. '漢漢b', { 39 }, { a38, '漢漢b', 'END' } },
+      -- The padding takes a row more than the line's width needs.
+      { a39 .. '漢' .. ('b'):rep(39), { 40 }, { a39, '漢' .. ('b'):rep(38), 'b', 'END' } },
+      -- The wide character fits.
+      { a39 .. '漢b', { 41 }, { a39 .. '漢', 'b', 'END' } },
+      -- Widening again drops the padding.
+      { a39 .. '漢b', { 40, 80 }, { a39 .. '漢b', 'END' } },
+      -- The cursor on the left half.
+      { a39 .. '漢b', { 40 }, { a39, 'Z b', 'END' }, cursor = '\027[1;40H', after = 'Z' },
+      -- The saved cursor on the left half.
+      {
+        a39 .. '漢b',
+        { 40 },
+        { a39, 'Z b', 'END' },
+        cursor = '\027[1;40H\0277\027[3;1H',
+        after = '\0278Z',
+      },
+      -- The cursor on the right half.
+      { a39 .. '漢b', { 40 }, { a39, ' Zb', 'END' }, cursor = '\027[1;41H', after = 'Z' },
+    }) do
+      clear()
+      local chan = api.nvim_open_term(0, {})
+      -- A line on row 15 that rewraps at each width shows that the resize happened.
+      local marker = ('c'):rep(85)
+      api.nvim_chan_send(chan, case[1] .. '\r\nEND\027[15;1H' .. marker .. (case.cursor or ''))
+      poke_eventloop()
+      local function lines()
+        local got = api.nvim_buf_get_lines(0, 0, -1, false)
+        for i, line in ipairs(got) do
+          got[i] = line:gsub('%s+$', '')
+        end
+        return got
+      end
+      for _, width in ipairs(case[2]) do
+        command('set columns=' .. width)
+        retry(nil, nil, function()
+          t.ok(vim.list_contains(lines(), marker:sub(1, width)), 'resized', vim.inspect(lines()))
+        end)
+      end
+      if case.after then
+        api.nvim_chan_send(chan, case.after)
+      end
+      retry(nil, nil, function()
+        eq(case[3], vim.list_slice(lines(), 1, #case[3]), vim.inspect(case))
+      end)
+    end
+  end)
 end)
 
 describe('terminal mouse input', function()

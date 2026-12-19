@@ -1199,6 +1199,20 @@ fn line_popcount(buffer: &[ScreenCell], row: i32, _rows: i32, cols: i32) -> i32 
     col + 1
 }
 
+/// Places `n` cells of one column each in a line being re-wrapped to rows of `cols` columns,
+/// from column `col` of its `rows`th row. As in the copy, a row is added only when a cell needs
+/// it, so `col` can end at `cols`.
+fn advance_cols(n: i32, cols: i32, rows: &mut i32, col: &mut i32) {
+    let room = cols - *col;
+    if n <= room {
+        *col += n;
+    } else {
+        let rest = n - room;
+        *rows += (rest + cols - 1) / cols;
+        *col = (rest - 1) % cols + 1;
+    }
+}
+
 fn resize_buffer(
     screen: &mut VTermScreen,
     bufidx: usize,
@@ -1246,6 +1260,13 @@ fn resize_buffer(
                         .is_some_and(|info| info.spacer_head()),
                 )
         };
+        // Whether the cell is the first half of a wide character. Re-wrapping keeps a wide
+        // character whole, as libghostty-vt's `writeCell` does (#593): one that would start in
+        // the new last column goes to the next row and leaves that column as padding, the
+        // spacer head, and at width 1 it becomes a single blank cell.
+        let wide_at = |row: i32, col: i32| {
+            col + 1 < old_cols && old_buffer[(row * old_cols + col + 1) as usize].schar == u32::MAX
+        };
 
         while old_row >= 0 {
             let old_row_end = old_row;
@@ -1287,12 +1308,47 @@ fn resize_buffer(
                 final_blank_row = new_row;
             }
 
-            let new_height = if do_reflow {
-                if width != 0 {
-                    (width + new_cols - 1) / new_cols
+            // The cells of `row` that the line continues with on the next row.
+            let row_end = |row: i32| {
+                if do_reflow && row < old_row_end {
+                    continued_cols(row)
                 } else {
-                    1
+                    old_cols
                 }
+            };
+
+            let new_height = if do_reflow && width > new_cols {
+                // Count the rows as the copy below fills them, since a wide character that moves
+                // to the next row leaves a column of padding (#593). The other cells fill the rows
+                // in turn, so only wide characters are visited one at a time.
+                let (mut row, mut rows, mut new_col, mut left) = (old_row_start, 1, 0, width);
+                while left > 0 {
+                    let end = row_end(row).min(left);
+                    let cells =
+                        &old_buffer[(row * old_cols) as usize..((row + 1) * old_cols) as usize];
+                    let mut col = 0;
+                    // A cell whose schar is u32::MAX is the second half of a wide character.
+                    while let Some(head) = (col + 1..(end + 1).min(old_cols))
+                        .find(|&next| cells[next as usize].schar == u32::MAX)
+                        .map(|next| next - 1)
+                    {
+                        advance_cols(head - col, new_cols, &mut rows, &mut new_col);
+                        if new_col == new_cols || (new_cols > 1 && new_col == new_cols - 1) {
+                            rows += 1;
+                            new_col = 0;
+                        }
+                        new_col += 1;
+                        col = if new_cols == 1 {
+                            (head + 2).min(end)
+                        } else {
+                            head + 1
+                        };
+                    }
+                    advance_cols(end - col, new_cols, &mut rows, &mut new_col);
+                    left -= end;
+                    row += 1;
+                }
+                rows
             } else {
                 1
             };
@@ -1349,70 +1405,119 @@ fn resize_buffer(
 
             new_row = new_row_start;
             old_row = old_row_start;
-            let row_end = |row: i32| {
-                if do_reflow && row < old_row_end {
-                    continued_cols(row)
-                } else {
-                    old_cols
-                }
-            };
+            let mut left = width;
             while new_row <= new_row_end {
-                let mut count = if width >= new_cols { new_cols } else { width };
-                width -= count;
-
                 let mut new_col: i32 = 0;
 
-                while count != 0 {
-                    new_buffer_vec[(new_row * new_cols + new_col) as usize] =
-                        old_buffer[(old_row * old_cols + old_col) as usize];
-
-                    if old_cursor.row == old_row && old_cursor.col == old_col {
-                        new_cursor.row = new_row;
-                        new_cursor.col = new_col;
+                'copy: while left > 0 && new_col < new_cols {
+                    // Copy the cells before the old row's last one in runs. That cell, a wide
+                    // character that would start in the new last column and every cell re-wrapped
+                    // to one column take the steps below one at a time.
+                    let mut run = left
+                        .min(new_cols - new_col)
+                        .min(row_end(old_row) - old_col - 1);
+                    if do_reflow && new_cols == 1 {
+                        run = 0;
+                    } else if run > 0
+                        && new_col + run == new_cols
+                        && wide_at(old_row, old_col + run - 1)
+                    {
+                        run -= 1;
                     }
-                    if old_saved.is_some_and(|saved| saved.row == old_row && saved.col == old_col) {
-                        new_saved = VTermPos {
-                            row: new_row,
-                            col: new_col,
-                        };
-                    }
-
-                    old_col += 1;
-                    if old_col == row_end(old_row) {
-                        if old_col < old_cols {
-                            // A cursor on the skipped column, which isn't copied, goes where the
-                            // line's next cell does (#592).
-                            let next = if new_col + 1 < new_cols {
-                                VTermPos {
-                                    row: new_row,
-                                    col: new_col + 1,
-                                }
-                            } else {
-                                VTermPos {
-                                    row: new_row + 1,
-                                    col: 0,
-                                }
+                    if run > 0 {
+                        let src = (old_row * old_cols + old_col) as usize;
+                        let dst = (new_row * new_cols + new_col) as usize;
+                        new_buffer_vec[dst..dst + run as usize]
+                            .copy_from_slice(&old_buffer[src..src + run as usize]);
+                        let cols = old_col..old_col + run;
+                        if old_cursor.row == old_row && cols.contains(&old_cursor.col) {
+                            new_cursor = VTermPos {
+                                row: new_row,
+                                col: new_col + old_cursor.col - old_col,
                             };
-                            if old_cursor.row == old_row && old_cursor.col == old_col {
-                                new_cursor = next;
-                            }
-                            if old_saved
-                                .is_some_and(|saved| saved.row == old_row && saved.col == old_col)
-                            {
-                                new_saved = next;
-                            }
                         }
-                        old_row += 1;
+                        if let Some(saved) = old_saved
+                            && saved.row == old_row
+                            && cols.contains(&saved.col)
+                        {
+                            new_saved = VTermPos {
+                                row: new_row,
+                                col: new_col + saved.col - old_col,
+                            };
+                        }
+                        old_col += run;
+                        new_col += run;
+                        left -= run;
+                        continue;
+                    }
 
-                        if !do_reflow {
-                            new_col += 1;
-                            break;
+                    let wide = do_reflow && wide_at(old_row, old_col);
+                    if wide && new_cols > 1 && new_col == new_cols - 1 {
+                        new_lineinfo_vec[new_row as usize].set_spacer_head(true);
+                        break;
+                    }
+                    let dst = &mut new_buffer_vec[(new_row * new_cols + new_col) as usize];
+                    let cells = if wide && new_cols == 1 {
+                        // Filled like the other blanks a resize leaves, not with the character's
+                        // colors.
+                        clearcell(&*screen, dst);
+                        left.min(2)
+                    } else {
+                        *dst = old_buffer[(old_row * old_cols + old_col) as usize];
+                        1
+                    };
+
+                    for _ in 0..cells {
+                        if old_cursor.row == old_row && old_cursor.col == old_col {
+                            new_cursor.row = new_row;
+                            new_cursor.col = new_col;
                         }
-                        old_col = 0;
+                        if old_saved
+                            .is_some_and(|saved| saved.row == old_row && saved.col == old_col)
+                        {
+                            new_saved = VTermPos {
+                                row: new_row,
+                                col: new_col,
+                            };
+                        }
+
+                        old_col += 1;
+                        left -= 1;
+                        if old_col == row_end(old_row) {
+                            if old_col < old_cols {
+                                // A cursor on the skipped column, which isn't copied, goes where
+                                // the line's next cell does (#592).
+                                let next = if new_col + 1 < new_cols {
+                                    VTermPos {
+                                        row: new_row,
+                                        col: new_col + 1,
+                                    }
+                                } else {
+                                    VTermPos {
+                                        row: new_row + 1,
+                                        col: 0,
+                                    }
+                                };
+                                if old_cursor.row == old_row && old_cursor.col == old_col {
+                                    new_cursor = next;
+                                }
+                                if old_saved.is_some_and(|saved| {
+                                    saved.row == old_row && saved.col == old_col
+                                }) {
+                                    new_saved = next;
+                                }
+                            }
+                            old_row += 1;
+
+                            if !do_reflow {
+                                new_col += 1;
+                                break 'copy;
+                            }
+                            old_col = 0;
+                        }
                     }
 
                     new_col += 1;
-                    count -= 1;
                 }
 
                 if old_row <= old_row_end && old_cursor.row == old_row && old_cursor.col >= old_col
