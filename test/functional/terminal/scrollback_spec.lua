@@ -1028,7 +1028,21 @@ describe("'scrollback' option", function()
     screen:expect { any = '%$' }
 
     feed_data(('%s REP 31 line%s'):format(testprg('shell-test'), is_os('win') and '\r' or '\n'))
-    screen:expect { any = '30: line                      ' }
+    if is_os('win') then
+      -- Wait for the prompt. The empty line before it scrolls one more line
+      -- into the scrollback, which deletes line 1 if 'scrollback' is 10.
+      screen:expect([[
+        27: line                      |
+        28: line                      |
+        29: line                      |
+        30: line                      |
+                                      |
+        $^                             |
+        {5:-- TERMINAL --}                |
+      ]])
+    else
+      screen:expect { any = '30: line                      ' }
+    end
 
     retry(nil, nil, function()
       neq(0, fn.search([[^0: line]], 'nw'))
