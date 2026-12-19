@@ -168,7 +168,8 @@ pub struct TUIData {
     pub modes_grapheme_clusters: bool,
     pub modes_theme_updates: bool,
     pub modes_resize_events: bool,
-    pub screenshot: Option<crate::os::fs::CFile>,
+    /// Captures output instead of writing it to the terminal.
+    pub screenshot: Option<Vec<u8>>,
     pub cursor_shapes: [Cursorentry; SHAPE_IDX_COUNT],
     pub clear_attrs: HlAttrs,
     pub attrs: Vec<HlAttrs>,
@@ -2129,18 +2130,14 @@ pub fn tui_set_title(tui: &mut TUIData, title: NvimString) {
 
 pub fn tui_set_icon(_tui: &mut TUIData, _icon: NvimString) {}
 
-pub fn tui_screenshot(tui: &mut TUIData, path: NvimString) {
-    let Some(f) = crate::os::fs::CFile::open_libc(path.as_cstr(), c"w") else {
-        return;
-    };
-
+/// Captures the output to redraw the whole screen and returns it.
+pub fn tui_screenshot(tui: &mut TUIData) -> Vec<u8> {
     flush_buf(tui, FlushBufFinish::FlushBufFinal);
     tui.grid.row = 0;
     tui.grid.col = 0;
 
     let header = format!("{},{}\n", tui.grid.height, tui.grid.width);
-    let _ = f.write_all(header.as_bytes());
-    tui.screenshot = Some(f);
+    tui.screenshot = Some(header.into_bytes());
     terminfo_out(tui, K_TERM_CLEAR_SCREEN);
     for i in 0..tui.grid.height {
         cursor_goto(tui, i, 0);
@@ -2155,7 +2152,7 @@ pub fn tui_screenshot(tui: &mut TUIData, path: NvimString) {
         }
     }
     flush_buf(tui, FlushBufFinish::FlushBufFinal);
-    tui.screenshot = None;
+    tui.screenshot.take().unwrap_or_default()
 }
 
 pub fn tui_option_set(tui: &mut TUIData, name: NvimString, value: Object) {
@@ -2859,11 +2856,11 @@ fn flush_buf_raw(tui: &mut TUIData, finish: FlushBufFinish, buf_to_flush: Option
         }
     }
 
-    if let Some(ref screenshot) = tui.screenshot {
+    if let Some(screenshot) = tui.screenshot.as_mut() {
         let mid_slice = buf_to_flush.unwrap_or_else(|| &tui.buf[..tui.bufpos]);
-        let _ = screenshot.write_all(&pre[..pre_len]);
-        let _ = screenshot.write_all(mid_slice);
-        let _ = screenshot.write_all(&post[..post_len]);
+        screenshot.extend_from_slice(&pre[..pre_len]);
+        screenshot.extend_from_slice(mid_slice);
+        screenshot.extend_from_slice(&post[..post_len]);
     } else {
         let mid_slice: &[u8] = buf_to_flush.unwrap_or_else(|| &tui.buf[..tui.bufpos]);
         let bufs = [

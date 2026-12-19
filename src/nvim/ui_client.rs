@@ -1,13 +1,16 @@
 #![forbid(unsafe_code)]
 
-//! Nvim's own UI client, which attaches to a child or remote Nvim server (`src/nvim/ui_client.c`).
+//! Nvim's own UI client (the "builtin TUI"), which attaches to a child or remote Nvim server
+//! (`src/nvim/ui_client.c`).
 
 use crate::api::private::dispatch::key_dict_highlight_get_field as highlight_get_field_cb;
 use crate::api::private::helpers::{
     api_dict_to_keydict, api_error, api_free_array, api_metadata, boolean_obj, copy_array,
     cstr_as_obj, cstr_as_string, integer_obj,
 };
-use crate::api::private::validate::{Array, Dict, Error, ErrorType, KeyValuePair, Object};
+use crate::api::private::validate::{
+    Array, Dict, Error, ErrorType, KeyValuePair, NvimString, Object,
+};
 use crate::api::ui::{ARRAY_INIT, K_LINE_FLAG_WRAP};
 use crate::channel::{
     CallbackReader, K_CHANNEL_STDIN_PIPE_CONST, channel_connect, channel_job_start,
@@ -797,12 +800,39 @@ pub fn ui_client_event_set_icon(args: Array) {
     with_tui_mut(|tui| tui_set_icon(tui, icon.clone()));
 }
 
+/// Handles the "screenshot" ui-event. The UI sends the screen to the server, which writes it to
+/// `path`, so the server can't make the UI write local files (`dev-ui-security`).
 pub fn ui_client_event_screenshot(args: Array) {
     let [Object::String(path), ..] = args.as_slice() else {
-        log_ui_event_err(c"ui_client_event_screenshot", c"screenshot");
+        logmsg!(
+            LOGLVL_ERR,
+            None,
+            Some(c"ui_client_event_screenshot"),
+            0,
+            true,
+            c"Error handling UI event 'screenshot'",
+        );
         return;
     };
-    with_tui_mut(|tui| tui_screenshot(tui, path.clone()));
+    let mut data = with_tui_mut(tui_screenshot);
+    data.push(0);
+    let mut lua_args_items: [Object; 2] = [
+        Object::String(path.clone()),
+        Object::String(NvimString::from_vec_with_nul(data)),
+    ];
+    let lua_args = Array::from_slice(&mut lua_args_items[..2]);
+    let mut exec_args_items: [Object; 2] = [
+        cstr_as_obj(Some(
+            c"local path, data = ... local f = assert(io.open(path, 'wb')) f:write(data) f:close()",
+        )),
+        Object::Array(lua_args),
+    ];
+    let exec_args = Array::from_slice(&mut exec_args_items[..2]);
+    rpc_send_event(
+        screen_state().ui_client_channel_id.get(),
+        c"nvim__exec_lua_fast",
+        exec_args,
+    );
 }
 
 pub fn ui_client_event_option_set(args: Array) {

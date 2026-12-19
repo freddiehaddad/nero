@@ -16,7 +16,7 @@ use crate::api::ui::{
     remote_ui_flush, remote_ui_grid_clear, remote_ui_grid_cursor_goto, remote_ui_grid_resize,
     remote_ui_grid_scroll, remote_ui_hl_attr_define, remote_ui_hl_group_set, remote_ui_mode_change,
     remote_ui_mode_info_set, remote_ui_mouse_off, remote_ui_mouse_on, remote_ui_msg_set_pos,
-    remote_ui_option_set, remote_ui_raw_line, remote_ui_screenshot, remote_ui_set_icon,
+    remote_ui_option_set, remote_ui_raw_line, remote_ui_set_icon,
     remote_ui_set_restart_on_crash_exit, remote_ui_set_title, remote_ui_suspend, remote_ui_ui_send,
     remote_ui_update_menu, remote_ui_visual_bell, remote_ui_win_viewport,
     remote_ui_win_viewport_margins,
@@ -1171,12 +1171,6 @@ pub unsafe extern "C" fn ui_call_set_title_ffi(title: CAbiString) {
 
 pub fn ui_call_set_icon(icon: NvimString) {
     ui_call_loop!(true, c"set_icon", |ui| remote_ui_set_icon(ui, icon.clone()));
-}
-
-pub fn ui_call_screenshot(path: NvimString) {
-    ui_call_loop!(true, c"screenshot", |ui| {
-        remote_ui_screenshot(ui, path.clone())
-    });
 }
 
 pub fn ui_call_option_set(name: NvimString, value: Object) {

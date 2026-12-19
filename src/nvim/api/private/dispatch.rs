@@ -61,8 +61,9 @@ use crate::api::tabpage::{
     nvim_tabpage_list_wins, nvim_tabpage_set_var, nvim_tabpage_set_win,
 };
 use crate::api::ui::{
-    nvim_ui_attach, nvim_ui_detach, nvim_ui_pum_set_bounds, nvim_ui_pum_set_height, nvim_ui_send,
-    nvim_ui_set_focus, nvim_ui_set_option, nvim_ui_try_resize, nvim_ui_try_resize_grid, ui_attach,
+    nvim_screenshot, nvim_ui_attach, nvim_ui_detach, nvim_ui_pum_set_bounds,
+    nvim_ui_pum_set_height, nvim_ui_send, nvim_ui_set_focus, nvim_ui_set_option,
+    nvim_ui_try_resize, nvim_ui_try_resize_grid, ui_attach,
 };
 use crate::api::vim::{
     KeyDictChanSet, KeyDictCompleteSet, KeyDictContext, KeyDictEchoOpts, KeyDictEvalStatusline,
@@ -78,10 +79,10 @@ use crate::api::vim::{
     nvim_input_mouse, nvim_inspect_cell, nvim_invalidate_glyph_cache, nvim_list_bufs,
     nvim_list_chans, nvim_list_runtime_paths, nvim_list_tabpages, nvim_list_uis, nvim_list_wins,
     nvim_load_context, nvim_open_term, nvim_paste, nvim_put, nvim_redraw, nvim_replace_termcodes,
-    nvim_runtime_inspect, nvim_screenshot, nvim_select_popupmenu_item, nvim_set_client_info,
-    nvim_set_current_buf, nvim_set_current_dir, nvim_set_current_line, nvim_set_current_tabpage,
-    nvim_set_current_win, nvim_set_hl, nvim_set_hl_ns, nvim_set_hl_ns_fast, nvim_set_keymap,
-    nvim_set_restart_on_crash, nvim_set_var, nvim_set_vvar, nvim_stats, nvim_strwidth, nvim_unpack,
+    nvim_runtime_inspect, nvim_select_popupmenu_item, nvim_set_client_info, nvim_set_current_buf,
+    nvim_set_current_dir, nvim_set_current_line, nvim_set_current_tabpage, nvim_set_current_win,
+    nvim_set_hl, nvim_set_hl_ns, nvim_set_hl_ns_fast, nvim_set_keymap, nvim_set_restart_on_crash,
+    nvim_set_var, nvim_set_vvar, nvim_stats, nvim_strwidth, nvim_unpack,
 };
 use crate::api::vimscript::{
     KeyDictExecOpts, nvim_call_dict_function, nvim_call_function, nvim_command, nvim_eval,
@@ -9265,18 +9266,22 @@ pub fn handle_nvim_screenshot(channel_id: u64, args: Array) -> Result<Object, Er
         c"handle_nvim__screenshot",
         c"API: vim -> nvim__screenshot",
     );
-    if args.size != 1 {
+    if args.size != 2 {
         return Err(api_error!(
             ErrorType::ErrorTypeException,
-            c"Wrong number of arguments: expecting 1 but got %zu",
+            c"Wrong number of arguments: expecting 2 but got %zu",
             args.size
         ));
     }
-    let arg_1: NvimString = extract_string(
+    let arg_1: Integer = extract_integer(
         args[0].clone(),
-        c"Wrong type for argument 1 when calling nvim__screenshot, expecting String",
+        c"Wrong type for argument 1 when calling nvim__screenshot, expecting Integer",
     )?;
-    nvim_screenshot(arg_1);
+    let arg_2: NvimString = extract_string(
+        args[1].clone(),
+        c"Wrong type for argument 2 when calling nvim__screenshot, expecting String",
+    )?;
+    nvim_screenshot(arg_1, arg_2)?;
     Ok(OBJECT_NIL)
 }
 
@@ -18790,24 +18795,37 @@ extern "C-unwind" fn nlua_api_nvim_inspect_cell(lstate: *mut lua_State) -> i32 {
 extern "C-unwind" fn nlua_api_nvim_screenshot(lstate: *mut lua_State) -> i32 {
     let mut err = Error::new();
     let mut err_param: Option<&'static std::ffi::CStr> = None;
-    let arg1: NvimString;
+    let arg2: NvimString;
+    let arg1: Integer;
     'exit_0: {
-        if nlua_gettop(lstate) != 1 {
-            err = api_error_str(ErrorType::ErrorTypeValidation, c"Expected 1 argument");
-            break 'exit_0;
-        }
-        arg1 = match nlua_pop_string(lstate) {
-            Ok(v) => v,
-            Err(e) => {
-                err = e;
-                err_param = Some(c"path");
+        'exit_1: {
+            if nlua_gettop(lstate) != 2 {
+                err = api_error_str(ErrorType::ErrorTypeValidation, c"Expected 2 arguments");
                 break 'exit_0;
             }
-        };
-        let save_active_lstate = active_lstate();
-        set_active_lstate(lstate);
-        nvim_screenshot(arg1);
-        set_active_lstate(save_active_lstate);
+            arg2 = match nlua_pop_string(lstate) {
+                Ok(v) => v,
+                Err(e) => {
+                    err = e;
+                    err_param = Some(c"path");
+                    break 'exit_0;
+                }
+            };
+            arg1 = match nlua_pop_integer(lstate) {
+                Ok(v) => v,
+                Err(e) => {
+                    err = e;
+                    err_param = Some(c"chan");
+                    break 'exit_1;
+                }
+            };
+            let save_active_lstate = active_lstate();
+            set_active_lstate(lstate);
+            if let Err(e) = nvim_screenshot(arg1, arg2) {
+                err = e;
+            }
+            set_active_lstate(save_active_lstate);
+        }
     }
     nlua_finish_api_call(lstate, err, err_param, 0)
 }

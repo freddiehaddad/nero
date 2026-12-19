@@ -1376,6 +1376,20 @@ pub fn nvim_ui_send(_channel_id: u64, content: NvimString) -> Result<(), Error> 
     Ok(())
 }
 
+/// Writes the current screen (e.g. TUI escape seqs) of the `chan` UI to `path`, asynchronously.
+///
+/// @nodoc
+// DLLEXPORT void nvim__screenshot(Integer chan, String path, Error *err) FUNC_API_FAST;
+pub fn nvim_screenshot(chan: Integer, path: NvimString) -> Result<(), Error> {
+    let ui_rc = get_ui_or_err(chan as u64)?;
+    let mut ui = ui_rc.borrow_mut();
+    let mut args_items: [Object; 1] = [string_obj(path)];
+    let args = Array::from_slice(&mut args_items[..1]);
+    push_call(&mut ui, c"screenshot", args);
+    ui_flush_buf(&mut ui, false);
+    Ok(())
+}
+
 pub fn remote_ui_mode_info_set(ui: &mut RemoteUI, enabled: Boolean, cursor_styles: Array) {
     let mut items = [boolean_obj(enabled), array_obj(cursor_styles)];
     let args = Array::from_slice(&mut items[..2]);
@@ -1430,12 +1444,6 @@ pub fn remote_ui_set_icon(ui: &mut RemoteUI, icon: NvimString) {
     let mut items = [string_obj(icon)];
     let args = Array::from_slice(&mut items[..1]);
     push_call(ui, c"set_icon", args);
-}
-
-pub fn remote_ui_screenshot(ui: &mut RemoteUI, path: NvimString) {
-    let mut items = [string_obj(path)];
-    let args = Array::from_slice(&mut items[..1]);
-    push_call(ui, c"screenshot", args);
 }
 
 pub fn remote_ui_option_set(ui: &mut RemoteUI, name: NvimString, value: Object) {

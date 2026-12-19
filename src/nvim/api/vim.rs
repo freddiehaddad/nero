@@ -113,7 +113,7 @@ use crate::terminal::{
     terminal_alloc, terminal_check_size, terminal_open, terminal_running,
     terminal_set_streamed_paste,
 };
-use crate::ui::{ui_array, ui_call_screenshot, ui_call_set_restart_on_crash_exit, ui_flush};
+use crate::ui::{ui_array, ui_call_set_restart_on_crash_exit, ui_flush};
 use crate::window::{
     WinInfoInfo, global_stl_height, goto_tabpage_tp, goto_tabpage_win, win_find_tabpage,
 };
@@ -2393,12 +2393,6 @@ pub fn nvim_inspect_cell(grid: Integer, row: Integer, col: Integer) -> Result<Ar
         add_c(&mut ret, array_obj(hl_inspect(attr)));
     }
     Ok(ret)
-}
-
-/// @nodoc
-// DLLEXPORT void nvim__screenshot(String path) FUNC_API_FAST;
-pub fn nvim_screenshot(path: NvimString) {
-    ui_call_screenshot(path);
 }
 
 /// For testing. The condition in schar_cache_clear_if_full is hard to

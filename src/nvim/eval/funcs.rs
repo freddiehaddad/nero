@@ -13074,8 +13074,8 @@ static FUNCTIONS: [EvalFuncDef; 644] = [
     },
     EvalFuncDef {
         name: Some(c"nvim__screenshot"),
-        min_argc: 1,
-        max_argc: 1,
+        min_argc: 2,
+        max_argc: 2,
         base_arg: BASE_NONE,
         fast: false,
         func: viml_fn!(api_wrapper),
