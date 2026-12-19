@@ -3477,6 +3477,46 @@ describe('terminal resize', function()
       end)
     end
   end)
+
+  -- Text that wraps on the screen's last row below a scroll region can't move down, so it goes on
+  -- over the same row. Widening the terminal keeps that row apart from the row above it, which the
+  -- text never reached. libghostty-vt marks the row as wrapping into the row below, so it joins
+  -- the row with the next line printed there (#695).
+  it('keeps a row apart that text wrapped on without leaving it #695', function()
+    local wrapped = ('b'):rep(5) .. ('a'):rep(75)
+    local c85 = ('c'):rep(85)
+    for _, case in ipairs({
+      { '', { 'above', wrapped } },
+      { '\027[r\027[%d;1H\nnext', { 'above', wrapped, 'next' } },
+    }) do
+      clear()
+      local chan = api.nvim_open_term(0, {})
+      local h = api.nvim_win_get_height(0)
+      local seq = ('\027[1;10r\027[%d;1Habove\027[%d;1H'):format(h - 1, h)
+        .. ('a'):rep(80)
+        .. ('b'):rep(5)
+        .. case[1]:format(h)
+      api.nvim_chan_send(chan, seq .. '\027[5;1H' .. c85)
+      poke_eventloop()
+      command('set columns=120')
+      retry(nil, nil, function()
+        local got = api.nvim_buf_get_lines(0, 0, -1, false)
+        for i, l in ipairs(got) do
+          got[i] = l:gsub('%s+$', '')
+        end
+        t.ok(vim.list_contains(got, c85), 'widened', vim.inspect(got))
+        local i --- @type integer?
+        for k, l in ipairs(got) do
+          if vim.startswith(l, 'above') then
+            i = k
+            break
+          end
+        end
+        assert(i, vim.inspect(got))
+        eq(case[2], vim.list_slice(got, i, i + #case[2] - 1), vim.inspect(case[1]))
+      end)
+    end
+  end)
 end)
 
 describe('terminal mouse input', function()
