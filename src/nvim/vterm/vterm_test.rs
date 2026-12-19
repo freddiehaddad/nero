@@ -6448,6 +6448,54 @@ mod tests {
     }
 
     #[test]
+    fn spec_69screen_reflow_skipped_column() {
+        // A resize drops the column that a wide character skipped when it wrapped, as
+        // libghostty-vt drops a spacer head when it reflows, and a cursor on that column goes where
+        // the wide character goes (#592). U+FF10 is 2 columns wide.
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        resize(5, 10, vt);
+        let state = wantstate(vt, StateOpts::default());
+        let screen = wantscreen(
+            vt,
+            ScreenOpts {
+                a: false,
+                b: false,
+                c: false,
+                m: false,
+                p: false,
+                r: true,
+            },
+        );
+        reset(Some(state), Some(screen));
+        push(b"AAAAAAAAA\xef\xbc\x90B", vt);
+        screen_row(0, b"AAAAAAAAA", screen, vt.cols());
+        screen_row(1, b"\xef\xbc\x90B", screen, vt.cols());
+        lineinfo(1, false, false, true, state);
+        cursor(1, 3, state);
+        resize(5, 15, vt);
+        screen_row(0, b"AAAAAAAAA\xef\xbc\x90B", screen, vt.cols());
+        cursor(0, 12, state);
+        // A narrow character over the wide one keeps the column.
+        reset(Some(state), Some(screen));
+        resize(5, 10, vt);
+        push(b"AAAAAAAAA\xef\xbc\x90B\x1b[2;1HY", vt);
+        resize(5, 15, vt);
+        screen_row(0, b"AAAAAAAAA Y B", screen, vt.cols());
+        // The cursor on the skipped column, when the row before the wide character is full.
+        reset(Some(state), Some(screen));
+        resize(5, 10, vt);
+        push(b"AAAAAAAAA\xef\xbc\x90B\x1b[1;10H", vt);
+        resize(5, 9, vt);
+        screen_row(0, b"AAAAAAAAA", screen, vt.cols());
+        screen_row(1, b"\xef\xbc\x90B", screen, vt.cols());
+        cursor(1, 0, state);
+        resize(5, 10, vt);
+        vterm_free(vt);
+    }
+
+    #[test]
     fn spec_90vttest_01_movement_3() {
         let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_test_output();

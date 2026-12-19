@@ -380,6 +380,17 @@ impl VTermLineInfo {
     pub fn set_continuation(&mut self, val: bool) {
         self.flags = (self.flags & !(0x01 << 3)) | (u32::from(val) << 3);
     }
+    /// Whether the row's last column is the one that a wide character skipped when it wrapped to
+    /// the next row, libghostty-vt's spacer head. It counts only while the next row continues this
+    /// one; a resize that joins the rows drops the column (#592).
+    #[inline]
+    pub const fn spacer_head(&self) -> bool {
+        ((self.flags >> 4) & 0x01) != 0
+    }
+    #[inline]
+    pub fn set_spacer_head(&mut self, val: bool) {
+        self.flags = (self.flags & !(0x01 << 4)) | (u32::from(val) << 4);
+    }
 }
 
 pub struct VTermStateFields {
@@ -730,6 +741,28 @@ fn putglyph_split(
     screen: &mut VTermScreen,
     idx: usize,
 ) -> i32 {
+    if pos.col <= 1 && pos.row > 0 {
+        // Replacing a wide character in the row's first two columns with a character of another
+        // width, or replacing the second half of one there, makes the column that a wide character
+        // wrapping from the row above skipped an ordinary blank, as libghostty-vt's `writeCell`
+        // does. Every such write splits a wide character, so it comes here (#592).
+        let row_start = idx - pos.col as usize;
+        let cells = &screen.buffers[screen.bufidx];
+        let second_half = |col: i32| {
+            col < screen.cols
+                && cells
+                    .get(row_start + col as usize)
+                    .is_some_and(|cell| cell.schar == u32::MAX)
+        };
+        let replaced =
+            (pos.col == 1 && second_half(1)) || (second_half(pos.col + 1) && info.width != 2);
+        if replaced
+            && let Some(above) =
+                screen.lineinfos.borrow_mut()[screen.bufidx].get_mut((pos.row - 1) as usize)
+        {
+            above.set_spacer_head(false);
+        }
+    }
     split_wide_at(screen, pos.row, pos.col);
     split_wide_at(screen, pos.row, pos.col + info.width);
     write_glyph(info, pos, screen, idx)
@@ -1202,6 +1235,17 @@ fn resize_buffer(
         let old_buffer = &screen.buffers[bufidx];
         let old_lineinfo = &statefields.lineinfos[bufidx];
         let has_old_lineinfo = !old_lineinfo.is_empty();
+        // The cells of `row` that belong to its line when the next row continues it: all but the
+        // last one when a wide character skipped it to wrap, as libghostty-vt drops a spacer head
+        // when it reflows (#592).
+        let continued_cols = |row: i32| {
+            old_cols
+                - i32::from(
+                    old_lineinfo
+                        .get(row as usize)
+                        .is_some_and(|info| info.spacer_head()),
+                )
+        };
 
         while old_row >= 0 {
             let old_row_end = old_row;
@@ -1220,7 +1264,7 @@ fn resize_buffer(
                     && row < (old_rows - 1)
                     && old_lineinfo[(row + 1) as usize].continuation()
                 {
-                    width += old_cols;
+                    width += continued_cols(row);
                 } else {
                     let mut row_width = line_popcount(old_buffer, row, old_rows, old_cols);
                     // The blanks up to the cursor or the saved cursor after the text belong to
@@ -1305,6 +1349,13 @@ fn resize_buffer(
 
             new_row = new_row_start;
             old_row = old_row_start;
+            let row_end = |row: i32| {
+                if do_reflow && row < old_row_end {
+                    continued_cols(row)
+                } else {
+                    old_cols
+                }
+            };
             while new_row <= new_row_end {
                 let mut count = if width >= new_cols { new_cols } else { width };
                 width -= count;
@@ -1327,7 +1378,30 @@ fn resize_buffer(
                     }
 
                     old_col += 1;
-                    if old_col == old_cols {
+                    if old_col == row_end(old_row) {
+                        if old_col < old_cols {
+                            // A cursor on the skipped column, which isn't copied, goes where the
+                            // line's next cell does (#592).
+                            let next = if new_col + 1 < new_cols {
+                                VTermPos {
+                                    row: new_row,
+                                    col: new_col + 1,
+                                }
+                            } else {
+                                VTermPos {
+                                    row: new_row + 1,
+                                    col: 0,
+                                }
+                            };
+                            if old_cursor.row == old_row && old_cursor.col == old_col {
+                                new_cursor = next;
+                            }
+                            if old_saved
+                                .is_some_and(|saved| saved.row == old_row && saved.col == old_col)
+                            {
+                                new_saved = next;
+                            }
+                        }
                         old_row += 1;
 
                         if !do_reflow {
