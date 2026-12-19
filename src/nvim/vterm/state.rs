@@ -434,8 +434,22 @@ fn set_tmp_selection_recvpartial(state: &mut VTermStateFull, val: u32) {
     state.tmp.words[1] = val;
 }
 
+/// A write over the column that a wrapped wide character skipped makes it part of the line, as
+/// libghostty-vt's `writeCell` replaces the spacer head (#592). Kept out of line, so that the
+/// copies of `putglyph` in the print loops stay small.
+#[cold]
+#[inline(never)]
+fn clear_spacer_head(state: &VTermStateFull, row: i32) {
+    state.with_lineinfo_mut(|lineinfo| lineinfo[row as usize].set_spacer_head(false));
+}
+
+// Inlined into the print loops, as it was before #592 made it larger.
+#[inline(always)]
 fn putglyph(state: &mut VTermStateFull, schar: Schar, width: i32, pos: VTermPos) {
     let li = state.lineinfo_at(pos.row as usize);
+    if li.spacer_head() && pos.col + width >= state.cols {
+        clear_spacer_head(state, pos.row);
+    }
     let flags = (state.protected_cell & 0x01)
         | ((li.doublewidth() & 0x01) << 1)
         | ((li.doubleheight() & 0x03) << 2);
@@ -471,12 +485,15 @@ fn updatecursor(state: &mut VTermStateFull, oldpos: &VTermPos, cancel_phantom: i
 
 fn erase(state: &mut VTermStateFull, rect: VTermRect, selective: i32) {
     if rect.end_col == state.cols {
+        // Each row erased to its end no longer wraps into the next row, and the column that a
+        // wrapped wide character skipped there is erased (#592).
         let rows = state.rows;
         state.with_lineinfo_mut(|lineinfo| {
-            let mut row = rect.start_row + 1;
-            while row < rect.end_row + 1 && row < rows {
-                lineinfo[row as usize].set_continuation(false);
-                row += 1;
+            for row in rect.start_row.max(0)..rect.end_row.min(rows) {
+                lineinfo[row as usize].set_spacer_head(false);
+                if row + 1 < rows {
+                    lineinfo[(row + 1) as usize].set_continuation(false);
+                }
             }
         });
     }
@@ -490,10 +507,41 @@ fn erase(state: &mut VTermStateFull, rect: VTermRect, selective: i32) {
 
 /// Ends the soft wrap into `row`, so it no longer continues the row above it. libghostty-vt does
 /// this wherever an edit changes what follows a row, so that a resize doesn't join lines that were
-/// never one line (`rowClearWrap`, #680).
+/// never one line (`rowClearWrap`, #680). The column that a wrapped wide character skipped at the
+/// end of the row above becomes an ordinary blank (#592).
 fn end_wrap_into(state: &VTermStateFull, row: i32) {
-    if (0..state.rows).contains(&row) {
-        state.with_lineinfo_mut(|lineinfo| lineinfo[row as usize].set_continuation(false));
+    if (0..=state.rows).contains(&row) {
+        state.with_lineinfo_mut(|lineinfo| {
+            if let Some(info) = lineinfo.get_mut(row as usize) {
+                info.set_continuation(false);
+            }
+            if row > 0 {
+                lineinfo[(row - 1) as usize].set_spacer_head(false);
+            }
+        });
+    }
+}
+
+/// Before ECH, DCH or DECDC at `col` of `row`: an edit that starts at either side of a wide
+/// character that wrapped from the row above into the row's first column makes the column that the
+/// character skipped an ordinary blank, as libghostty-vt's `splitCellBoundary` does. The resize
+/// then keeps that column (#592).
+fn split_wrapped_wide(state: &VTermStateFull, row: i32, col: i32) {
+    if col > 1
+        || row < 1
+        || row >= state.rows
+        || !state.lineinfo_at(row as usize).continuation()
+        || !state.lineinfo_at((row - 1) as usize).spacer_head()
+    {
+        return;
+    }
+    let wide_first = state
+        .screen
+        .as_deref()
+        .and_then(|screen| screen.cell_ref(row, 1))
+        .is_some_and(|cell| cell.schar == u32::MAX);
+    if wide_first {
+        state.with_lineinfo_mut(|lineinfo| lineinfo[(row - 1) as usize].set_spacer_head(false));
     }
 }
 
@@ -675,6 +723,17 @@ fn scroll(state: &mut VTermStateFull, rect: VTermRect, mut downward: i32, mut ri
                 }
             }
         });
+    } else if rect.end_col == state.cols || (rightward == 0 && rect.start_col < 2) {
+        // A partial move separates a column that a wrapped wide character skipped from the end of
+        // its row, or from the character at the start of the next row, so the column becomes an
+        // ordinary blank, as libghostty-vt's `rowWillBeShifted` makes it for each row it moves
+        // between margins. Its `insertBlanks` and `deleteChars` replace the column too when they
+        // shift the row's last column (#592).
+        state.with_lineinfo_mut(|lineinfo| {
+            for row in rect.start_row..rect.end_row {
+                lineinfo[row as usize].set_spacer_head(false);
+            }
+        });
     }
 
     let callbacks = state.callbacks;
@@ -797,6 +856,12 @@ fn set_lineinfo(state: &mut VTermStateFull, row: i32, force: i32, dwl: i32, dhl:
         info.set_doubleheight(DHL_TOP as u32);
     } else if dhl == DHL_BOTTOM {
         info.set_doubleheight(DHL_BOTTOM as u32);
+    }
+
+    if info.doublewidth() != oldinfo.doublewidth() {
+        // The row's last column is no longer where its text ends, so it is no longer a column that
+        // a wrapped wide character skipped (#592).
+        info.set_spacer_head(false);
     }
 
     let cb_ok = state.callbacks.is_some_and(|cbs| {
@@ -1111,18 +1176,32 @@ fn make_room_slow(
             // can't move the cursor, the text goes on over the same row, which then continues no
             // other row; libghostty-vt marks it as wrapping into the row below (#695).
             let continues_row = *right_limit == thisrowwidth(state);
-            if state.at_phantom == 0 && width > 1 && state.pos.col == *right_limit - 1 {
+            let skips_col = state.at_phantom == 0 && width > 1 && state.pos.col == *right_limit - 1;
+            if skips_col {
                 // A wide cluster that doesn't fit in the last column it can use skips that column.
                 // The column is written empty in the current pen, so it doesn't keep an earlier
                 // character, as libghostty-vt's `print` does (#570).
                 putglyph(state, 0, 1, state.pos);
             }
+            // At the screen's edge the skipped column is not part of the line, so a resize that
+            // joins the rows drops it, as libghostty-vt drops its spacer head. A line feed that
+            // scrolls the region only between margins moves the column away from the character,
+            // which leaves it an ordinary blank (#592).
+            let spacer_head = skips_col
+                && *right_limit == state.cols
+                && !(state.pos.row == scrollregion_bottom(state) - 1
+                    && (scrollregion_left(state) > 0 || scrollregion_right(state) < state.cols));
             let advanced = linefeed(state);
             state.pos.col = scrollregion_left(state);
             state.at_phantom = 0;
             if continues_row && advanced {
                 let row = state.pos.row as usize;
-                state.with_lineinfo_mut(|li| li[row].set_continuation(true));
+                state.with_lineinfo_mut(|li| {
+                    li[row].set_continuation(true);
+                    if row > 0 {
+                        li[row - 1].set_spacer_head(spacer_head);
+                    }
+                });
             }
             *right_limit = cursor_right_limit(state);
         } else {
@@ -2249,6 +2328,7 @@ fn on_csi(
                     start_col: state.pos.col,
                     end_col,
                 };
+                split_wrapped_wide(state, state.pos.row, state.pos.col);
                 scroll(state, rect, 0, count);
                 end_wrap_into(state, state.pos.row + 1);
                 state.at_phantom = 0;
@@ -2297,6 +2377,7 @@ fn on_csi(
                 start_col: state.pos.col,
                 end_col: (state.pos.col + count).min(rw),
             };
+            split_wrapped_wide(state, state.pos.row, state.pos.col);
             erase(state, rect, 0);
             end_wrap_into(state, state.pos.row + 1);
             state.at_phantom = 0;
@@ -2682,6 +2763,9 @@ fn on_csi(
                     start_col: state.pos.col,
                     end_col: scrollregion_right(state),
                 };
+                for row in rect.start_row..rect.end_row {
+                    split_wrapped_wide(state, row, state.pos.col);
+                }
                 scroll(state, rect, 0, count);
                 for row in rect.start_row..rect.end_row {
                     end_wrap_into(state, row + 1);

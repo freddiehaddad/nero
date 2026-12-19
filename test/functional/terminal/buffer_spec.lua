@@ -3517,6 +3517,117 @@ describe('terminal resize', function()
       end)
     end
   end)
+
+  -- As in libghostty-vt, the column that a wide character skipped when it wrapped isn't part of
+  -- the line, so widening the terminal joins the rows without a blank there. The column becomes
+  -- part of the line when it or the wide character is replaced by something else, the end of its
+  -- row is erased or shifted, its row moves beside rows that a scroll within left and right
+  -- margins shifted, or ECH, DCH or DECDC splits the wide character. libghostty-vt also keeps it
+  -- when the wide character's second half lands on the first half of an older wide character,
+  -- which depends on what the row held before the wrap; Nero drops it there too (#592).
+  it('drops the column that a wrapped wide character skipped #592', function()
+    local a79 = ('a'):rep(79)
+    local base = a79 .. '漢b'
+    local x7, x8, a69 = ('x'):rep(7), ('x'):rep(8), ('a'):rep(69)
+    local function margins(left)
+      return ('%sxxxxxxxxxxxxxxx\r\nccc\027[?69h\027[%d;10s\027[1;3r\027[3;%dH\n\027[r\027[?69l'):format(
+        base,
+        left,
+        left
+      )
+    end
+    local c85 = ('c'):rep(85)
+    for _, case in ipairs({
+      { base, { a79 .. '漢b' } },
+      {
+        a79 .. '漢' .. ('c'):rep(77) .. '字d',
+        { a79 .. '漢' .. ('c'):rep(39), ('c'):rep(38) .. '字d' },
+      },
+      -- Something replaced the column or the wide character.
+      { base .. '\027[1;80HZ', { a79 .. 'Z漢b' } },
+      { base .. '\027[2;1HY', { a79 .. ' Y b' } },
+      { base .. '\027[2;2HY', { a79 .. '  Yb' } },
+      { base .. '\027[2;1H字', { a79 .. '字b' } },
+      -- An intentional difference: libghostty-vt keeps a blank here.
+      { '\027[2;1HQ字xyz\027[1;1H' .. base, { a79 .. '漢bxyz' } },
+      -- The end of the row was erased or shifted.
+      { base .. '\027[1;80H\027[K', { a79, '漢b' } },
+      { base .. '\027[1;80H\027[@', { a79 .. ' 漢b' } },
+      -- The next row changed after the wide character.
+      { base .. '\027[2;2H\027[1K', { a79 .. '  b' } },
+      { base .. '\027[2;1H\027[@', { a79 .. ' 漢b' } },
+      { base .. 'xyz\027[2;3H\027[X', { a79 .. '漢 xyz' } },
+      { base .. 'xyz\027[2;3H\027[P', { a79 .. '漢xyz' } },
+      -- ECH, DCH and DECDC split the wide character, even when DECDC's region starts below the
+      -- row that the wide character wrapped from. DECIC there shifts the wide character without
+      -- splitting it.
+      { base .. 'xyz\027[2;1H\027[X', { a79 .. '   bxyz' } },
+      { base .. 'xyz\027[2;1H\027[P', { a79 .. '  bxyz' } },
+      { base .. "xyz\027[2;5r\027[2;1H\027['~\027[r", { a79 .. '  bxyz' } },
+      { base .. "xyz\027[2;5r\027[2;1H\027['}\027[r", { a79 .. ' 漢bxyz' } },
+      -- The rows moved.
+      { base .. 'xyz\027[1;1H\027[L', { '', a79 .. '漢bxyz' } },
+      { base .. 'xyz\027[T', { '', a79 .. '漢bxyz' } },
+      { '\027[1;3r\027[3;1H' .. base .. '\nEND\027[r', { '', '', a79 .. '漢b', 'END' } },
+      -- A scroll within left and right margins at columns 3-10 leaves the wide character, and one
+      -- at columns 2-10 shifts it.
+      { margins(3), { 'aab' .. x7 .. a69 .. '漢c' .. (' '):rep(7) .. x8, 'cc' } },
+      { margins(2), { 'a b' .. x7 .. a69 .. '  cc' .. (' '):rep(7) .. x8, 'c' } },
+    }) do
+      clear()
+      local chan = api.nvim_open_term(0, {})
+      api.nvim_chan_send(chan, case[1] .. '\027[15;1H' .. c85)
+      poke_eventloop()
+      command('set columns=120')
+      retry(nil, nil, function()
+        local got = api.nvim_buf_get_lines(0, 0, -1, false)
+        for i, l in ipairs(got) do
+          got[i] = l:gsub('%s+$', '')
+        end
+        t.ok(vim.list_contains(got, c85), 'widened', vim.inspect(got))
+        eq(case[2], vim.list_slice(got, 1, #case[2]), vim.inspect(case[1]))
+      end)
+    end
+  end)
+
+  -- As in libghostty-vt, a cursor on the column that a wrapped wide character skipped goes where
+  -- the wide character goes when lines rewrap (#592).
+  it('moves a cursor on the skipped column with the wide character #592', function()
+    local a79 = ('a'):rep(79)
+    local base = a79 .. '漢b'
+    for _, case in ipairs({
+      { base .. '\027[1;80H', 120, { a79 .. 'Z b' } },
+      { base .. '\027[1;80H', 81, { a79 .. 'Z', 'b' } },
+      { base .. '\027[1;80H', 79, { a79, 'Z b' } },
+      -- The cursor after the wide character.
+      { base, 120, { a79 .. '漢bZ' } },
+      { base, 81, { a79 .. '漢', 'bZ' } },
+      { base, 79, { a79, '漢bZ' } },
+    }) do
+      clear()
+      local chan = api.nvim_open_term(0, {})
+      local width = case[2]
+      -- A line on row 15 that rewraps at the new width shows that the resize happened.
+      local marker = ('c'):rep(math.max(width, 80))
+      api.nvim_chan_send(chan, '\027[15;1H' .. marker .. '\027[H' .. case[1])
+      poke_eventloop()
+      command('set columns=' .. width)
+      local function lines()
+        local got = api.nvim_buf_get_lines(0, 0, -1, false)
+        for i, line in ipairs(got) do
+          got[i] = line:gsub('%s+$', '')
+        end
+        return got
+      end
+      retry(nil, nil, function()
+        t.ok(vim.list_contains(lines(), marker:sub(1, width)), 'resized', vim.inspect(lines()))
+      end)
+      api.nvim_chan_send(chan, 'Z')
+      retry(nil, nil, function()
+        eq(case[3], vim.list_slice(lines(), 1, #case[3]), vim.inspect(case))
+      end)
+    end
+  end)
 end)
 
 describe('terminal mouse input', function()
