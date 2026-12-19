@@ -7062,15 +7062,15 @@ mod tests {
             );
         }
 
-        // A cursor on a row that goes into history goes to the top row and keeps its column, as
-        // for a line that goes into history whole; a saved cursor there goes to the top-left.
+        // A cursor on a row that goes into history goes to the top-left (#733), and so does a
+        // saved cursor there.
         reset(Some(state), Some(screen));
         resize(5, 10, vt);
         push(b"top\r\nabcdefghijklmnopqrstuvwxy\r\nr2", vt);
         push(b"\x1b[2;2H\x1b7\x1b[2;3H", vt);
         resize(5, 5, vt);
-        cursor(0, 2, state);
-        push(b"\x1b8", vt);
+        cursor(0, 0, state);
+        push(b"\x1b[3;3H\x1b8", vt);
         cursor(0, 0, state);
         vterm_free(vt);
 
@@ -7167,6 +7167,96 @@ mod tests {
         cells(0, 1..15, blue, screen);
         screen_row(1, b"ab", screen, vt.cols());
         cells(1, 2..15, blank, screen);
+        vterm_free(vt);
+    }
+
+    #[test]
+    fn spec_69screen_resize_moves_a_cursor_in_history_to_the_top_left() {
+        // A cursor whose row goes into history, or off the top of the alternate screen, goes to
+        // the top-left, as in libghostty-vt. A pending wrap there becomes a move one column right
+        // (#733).
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let state = wantstate(vt, StateOpts::default());
+        for (output, rows, cols, pushes, top, at) in [
+            // `abc` has no row left at 5 columns.
+            (
+                &b"abc\r\nABCDEFGHIJ\r\nKLMNOPQR\r\nz\x1b[1;3H"[..],
+                5,
+                5,
+                &b"sb_pushline 10 = 61 62 63"[..],
+                &b"ZBCDE"[..],
+                (0, 0),
+            ),
+            // `top` is above a line whose first row goes into history.
+            (
+                b"top\r\nabcdefghijklmnopqrstuvwxy\r\nr2\x1b[1;3H",
+                5,
+                5,
+                b"sb_pushline 10 = 74 6f 70\nsb_pushline 5 = 61 62 63 64 65",
+                b"Zghij",
+                (0, 0),
+            ),
+            // The pending wrap after `xyz` becomes a move to the second column.
+            (
+                b"top\r\nabcdefghijklmnopqrstuvwxy\r\nr2\x1b[1;8Hxyz",
+                5,
+                5,
+                b"sb_pushline 10 = 74 6f 70     78 79 7a\n\
+                  sb_pushline 5 = 61 62 63 64 65",
+                b"fZhij",
+                (0, 1),
+            ),
+            // Shorter.
+            (
+                b"a1\r\nb2\r\nc3\r\nd4\r\ne5\x1b[1;3H",
+                3,
+                10,
+                b"sb_pushline 10 = 61 31\nsb_pushline 10 = 62 32",
+                b"Z3",
+                (0, 0),
+            ),
+            // The alternate screen has no history.
+            (
+                b"\x1b[?1049h\x1b[Ha1\r\nb2\r\nc3\r\nd4\r\ne5\x1b[1;3H",
+                3,
+                10,
+                b"",
+                b"Z3",
+                (0, 0),
+            ),
+        ] {
+            let screen = wantscreen(
+                vt,
+                ScreenOpts {
+                    a: true,
+                    r: true,
+                    ..ScreenOpts::default()
+                },
+            );
+            reset(Some(state), Some(screen));
+            resize(5, 10, vt);
+            push(output, vt);
+            clear_test_output();
+            let screen = wantscreen(
+                vt,
+                ScreenOpts {
+                    b: true,
+                    r: true,
+                    ..ScreenOpts::default()
+                },
+            );
+            resize(rows, cols, vt);
+            if pushes.is_empty() {
+                expect_nothing();
+            } else {
+                expect(pushes);
+            }
+            cursor(at.0, at.1, state);
+            push(b"Z", vt);
+            screen_row(0, top, screen, vt.cols());
+        }
         vterm_free(vt);
     }
 

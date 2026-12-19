@@ -4046,6 +4046,53 @@ describe('terminal resize', function()
       end
     end
   end)
+
+  -- A cursor whose row a resize moves into history, or off the top of the alternate screen, goes
+  -- to the top-left, as in libghostty-vt. A pending wrap there becomes a move one column right.
+  it('moves a cursor whose row goes into history to the top-left #733', function()
+    local x60, x150 = ('x'):rep(60), ('x'):rep(150)
+    local four = table.concat({ x60, x60, x60, x60 }, '\r\n')
+    for _, case in ipairs({
+      -- `abc` goes into history whole.
+      { 'abc\r\n' .. four .. '\027[1;3H', '\027[1;3R', 'set columns=40', '\027[1;1R' },
+      -- The first three rows of the `x` line go into history.
+      { x150 .. '\r\nr2\r\nr3\r\nr4\027[1;5H', '\027[1;5R', 'set columns=30', '\027[1;1R' },
+      -- `xyz` leaves a pending wrap at the right edge.
+      { x150 .. '\r\nr2\r\nr3\r\nr4\027[1;78Hxyz', '\027[1;80R', 'set columns=30', '\027[1;2R' },
+      -- The alternate screen gets shorter.
+      {
+        '\027[?1049h\027[Ha1\r\nb2\r\nc3\r\nd4\r\ne5\027[1;3H',
+        '\027[1;3R',
+        'resize 3',
+        '\027[1;1R',
+      },
+    }) do
+      clear()
+      command('set laststatus=0')
+      command('resize 5')
+      local chan = exec_lua(function()
+        _G.input = {}
+        return vim.api.nvim_open_term(0, {
+          on_input = function(_, _, _, data)
+            table.insert(_G.input, data)
+          end,
+        })
+      end)
+      api.nvim_chan_send(chan, case[1])
+      for i, want in ipairs({ case[2], case[4] }) do
+        if i == 2 then
+          command(case[3])
+        end
+        -- Ask again until the reply comes after the output, then after the resize.
+        retry(nil, nil, function()
+          exec_lua('_G.input = {}')
+          api.nvim_chan_send(chan, '\027[6n')
+          poke_eventloop()
+          eq(want, table.concat(exec_lua('return _G.input')), case[3])
+        end)
+      end
+    end
+  end)
 end)
 describe('terminal mouse input', function()
   local screen --- @type test.functional.ui.screen

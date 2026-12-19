@@ -1512,15 +1512,9 @@ fn resize_buffer(
             }
 
             if new_row_end < 0 {
-                if old_row_start <= old_cursor.row && old_cursor.row <= old_row_end {
-                    new_cursor.row = 0;
-                    new_cursor.col = old_cursor.col;
-                    if new_cursor.col >= new_cols {
-                        new_cursor.col = new_cols - 1;
-                    }
-                }
                 // A line with no row on the new screen goes into history whole, with the rows it
-                // wrapped onto: the push below covers the rows up to `old_row` (#732).
+                // wrapped onto: the push below covers the rows up to `old_row` (#732), and a
+                // cursor on them goes to the top-left there (#733).
                 old_row = old_row_end;
                 break;
             }
@@ -1724,15 +1718,12 @@ fn resize_buffer(
             if over > 0 {
                 over_rows = new_buffer_vec.drain(..(over * new_cols) as usize).collect();
                 new_lineinfo_vec.drain(..over as usize);
-                // A cursor on a row that went into history goes to the top row, as one in the
-                // rows above does. A saved cursor there goes to the top-left below.
+                // A cursor on a row that went into history goes to the top-left, as one in the
+                // rows above does (#733). A saved cursor there goes to the top-left below.
                 if new_cursor.row >= over {
                     new_cursor.row -= over;
                 } else if new_cursor.row >= 0 {
-                    new_cursor = VTermPos {
-                        row: 0,
-                        col: old_cursor.col.min(new_cols - 1),
-                    };
+                    new_cursor = VTermPos::default();
                 }
                 if new_saved.row >= 0 {
                     new_saved.row -= over;
@@ -1743,12 +1734,12 @@ fn resize_buffer(
         }
     }
 
+    // A cursor whose row went into history, or off the top of the alternate screen, goes to the
+    // top-left, as libghostty-vt's `Screen.cursorReload` puts one that is no longer on the screen.
+    // `Screen.resize` then turns a pending wrap away from the right edge into a move one column
+    // right, as `resize_grid` in state.rs does (#733).
     if old_cursor.row <= old_row {
-        new_cursor.row = 0;
-        new_cursor.col = old_cursor.col;
-        if new_cursor.col >= new_cols {
-            new_cursor.col = new_cols - 1;
-        }
+        new_cursor = VTermPos::default();
     }
 
     if active && (new_cursor.row == -1 || new_cursor.col == -1) {
