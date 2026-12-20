@@ -7314,6 +7314,72 @@ mod tests {
     }
 
     #[test]
+    fn spec_69screen_scroll_of_every_row_at_top_pushes_rows() {
+        // A scroll that moves every row of a region at the top of the screen, at full width,
+        // pushes the rows into history, as a scroll of fewer rows does and as libghostty-vt's
+        // `index` and `scrollUp` do (#745).
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let state = wantstate(vt, StateOpts::default());
+        let quiet = || ScreenOpts {
+            a: true,
+            ..ScreenOpts::default()
+        };
+        let pushes = || ScreenOpts {
+            a: true,
+            b: true,
+            ..ScreenOpts::default()
+        };
+        for merge in [VTERM_DAMAGE_CELL, VTERM_DAMAGE_SCROLL] {
+            let run = |rows: i32, input: &[u8], pushed: &[u8]| {
+                let screen = wantscreen(vt, quiet());
+                resize(rows, 10, vt);
+                reset(Some(state), Some(screen));
+                damagemerge(merge, screen);
+                let screen = wantscreen(vt, pushes());
+                push(input, vt);
+                if pushed.is_empty() {
+                    expect_nothing();
+                } else {
+                    expect(pushed);
+                }
+                screen
+            };
+            // A line feed on a screen one row high.
+            let screen = run(
+                1,
+                b"a\r\nb\r\nc",
+                b"sb_pushline 10 = 61\nsb_pushline 10 = 62",
+            );
+            screen_row(0, b"c", screen, 10);
+            // SU by the region's height or more pushes as many rows as the region has.
+            let pushed3 = b"sb_pushline 10 = 61\nsb_pushline 10 = 62\nsb_pushline 10 = 63";
+            let screen = run(3, b"a\r\nb\r\nc\x1b[3S", pushed3);
+            screen_row(0, b"", screen, 10);
+            run(3, b"a\r\nb\r\nc\x1b[9S", pushed3);
+            let screen = run(
+                3,
+                b"a\r\nb\r\nc\x1b[1;2r\x1b[2S",
+                b"sb_pushline 10 = 61\nsb_pushline 10 = 62",
+            );
+            screen_row(0, b"", screen, 10);
+            screen_row(2, b"c", screen, 10);
+            // No rows go into history from a region below the top, between left and right
+            // margins, or on the alternate screen, or for SD.
+            let screen = run(3, b"a\r\nb\r\nc\x1b[2;3r\x1b[2S", b"");
+            screen_row(0, b"a", screen, 10);
+            screen_row(1, b"", screen, 10);
+            run(2, b"a\r\nb\x1b[?69h\x1b[1;5s\x1b[2S", b"");
+            let screen = run(2, b"a\r\nb\x1b[?69h\x1b[3;10s\x1b[2S", b"");
+            screen_row(0, b"a", screen, 10);
+            run(3, b"a\r\nb\r\nc\x1b[3T", b"");
+            run(1, b"\x1b[?1049ha\r\nb", b"");
+        }
+        vterm_free(vt);
+    }
+
+    #[test]
     fn spec_69screen_resize_splits_the_top_line() {
         // A line that has rows on the new screen keeps them there, and its rows above the top go
         // into history at the new width, after the rows above the line at the old width. A line

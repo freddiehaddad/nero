@@ -986,6 +986,38 @@ describe(':terminal prints more lines than the screen height and exits', functio
   end)
 end)
 
+-- A scroll that moves every row of a region at the top of the screen, at full width, moves the
+-- rows into history, as a scroll of fewer rows does and as libghostty-vt's `index` and `scrollUp`
+-- do (#745).
+describe(':terminal scroll of every row of a region at the top', function()
+  it('moves the rows into history #745', function()
+    for _, case in ipairs({
+      -- A line feed on a terminal one row high.
+      { 1, 'a\r\nb\r\nc', { 'a', 'b', 'Z' } },
+      -- SU by the region's height or more moves as many rows as the region has.
+      { 2, 'a\r\nb\027[2S', { 'a', 'b', 'Z', '' } },
+      { 3, 'a\r\nb\r\nc\027[9S', { 'a', 'b', 'c', 'Z', '', '' } },
+      { 3, 'a\r\nb\r\nc\027[1;2r\027[2S', { 'a', 'b', 'Z', '', 'c' } },
+      -- No rows go into history from a region below the top, between left and right margins, or
+      -- on the alternate screen, or for SD.
+      { 3, 'a\r\nb\r\nc\027[2;3r\027[2S', { 'Z', '', '' } },
+      { 2, 'a\r\nb\027[?69h\027[1;40s\027[2S', { 'Z', '' } },
+      { 2, 'a\r\nb\027[?69h\027[3;80s\027[2S', { 'Z', 'b' } },
+      { 3, 'a\r\nb\r\nc\027[3T', { 'Z', '', '' } },
+      { 1, '\027[?1049ha\r\nb\027[?1049l', { 'Z' } },
+    }) do
+      clear()
+      command('resize ' .. case[1])
+      local term = api.nvim_open_term(0, {})
+      -- The last character shows that the terminal has processed the input.
+      api.nvim_chan_send(term, case[2] .. '\027[HZ')
+      retry(nil, nil, function()
+        eq(case[3], api.nvim_buf_get_lines(0, 0, -1, false), vim.inspect(case[2]))
+      end)
+    end
+  end)
+end)
+
 describe("'scrollback' option", function()
   before_each(function()
     clear()

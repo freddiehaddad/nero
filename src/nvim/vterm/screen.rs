@@ -1043,6 +1043,35 @@ fn erase(rect: VTermRect, selective: i32, screen: Option<&mut VTermScreen>) -> i
     erase_user(rect, 0, Some(screen))
 }
 
+/// Scrolls the screen's cells. A scroll that moves every row of `rect` only erases it, so
+/// `moverect_internal`, which pushes the rows that a scroll at the top of the screen moves off it
+/// into history, isn't called; the rows are pushed here instead, as libghostty-vt's `index` and
+/// `scrollUp` push them for a region of any height (#745).
+fn scroll_internal(rect: VTermRect, downward: i32, rightward: i32, screen: &mut VTermScreen) {
+    if downward >= rect.end_row - rect.start_row
+        && rect.start_row == 0
+        && rect.start_col == 0
+        && rect.end_col == screen.cols
+        && screen.bufidx == BUFIDX_PRIMARY
+        && screen
+            .callbacks
+            .is_some_and(|cbs| cbs.sb_pushline.is_some())
+    {
+        for row in 0..rect.end_row {
+            sb_pushline_from_row(screen, BUFIDX_PRIMARY, row);
+        }
+    }
+
+    vterm_scroll_rect(
+        rect,
+        downward,
+        rightward,
+        Some(moverect_internal),
+        Some(erase_internal),
+        Some(screen),
+    );
+}
+
 fn scrollrect(
     mut rect: VTermRect,
     downward: i32,
@@ -1055,14 +1084,7 @@ fn scrollrect(
         vterm_screen_flush_damage(screen);
     }
     if screen.damage_merge != VTERM_DAMAGE_SCROLL {
-        vterm_scroll_rect(
-            rect,
-            downward,
-            rightward,
-            Some(moverect_internal),
-            Some(erase_internal),
-            Some(&mut *screen),
-        );
+        scroll_internal(rect, downward, rightward, screen);
 
         vterm_screen_flush_damage(screen);
 
@@ -1100,14 +1122,7 @@ fn scrollrect(
         screen.pending_scroll_rightward = rightward;
     }
 
-    vterm_scroll_rect(
-        rect,
-        downward,
-        rightward,
-        Some(moverect_internal),
-        Some(erase_internal),
-        Some(&mut *screen),
-    );
+    scroll_internal(rect, downward, rightward, screen);
 
     if screen.damaged.start_row == -1 {
         return 1;
