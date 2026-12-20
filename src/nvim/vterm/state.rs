@@ -757,9 +757,14 @@ fn scroll(state: &mut VTermStateFull, rect: VTermRect, mut downward: i32, mut ri
 }
 
 /// Moves the cursor down a row, scrolling the region at its bottom margin. Returns whether it moved
-/// the cursor or scrolled: on the screen's last row below the region it does neither (#695).
+/// the cursor or scrolled. It does neither on the screen's last row below the region (#695), or on
+/// the bottom margin with the cursor outside the left and right margins, where it doesn't scroll,
+/// as in xterm's `xtermIndex` and libghostty-vt's `index` (#687).
 fn linefeed(state: &mut VTermStateFull) -> bool {
     if state.pos.row == scrollregion_bottom(state) - 1 {
+        if !is_cursor_in_lr_margins(state) {
+            return false;
+        }
         let rect = VTermRect {
             start_row: state.scrollregion_top,
             end_row: scrollregion_bottom(state),
@@ -1327,18 +1332,22 @@ fn on_control(control: u8, state: Option<&mut VTermStateFull>) -> i32 {
             // RI - ECMA-48 8.3.104. It ends a pending wrap whether or not the cursor moves, as
             // DEC STD 070 and xterm do; libghostty-vt keeps it when RI scrolls the region, which
             // is an intentional difference (#698). At the top of the region libghostty-vt scrolls
-            // it as SD does, which ends the wraps around the moved rows (#680).
+            // it as SD does, which ends the wraps around the moved rows (#680). Outside the left and
+            // right margins it doesn't scroll, and the cursor stays on the top margin, as in
+            // xterm's `RevIndex` and libghostty-vt's `reverseIndex` (#687).
             state.at_phantom = 0;
             if state.pos.row == state.scrollregion_top {
-                let rect = VTermRect {
-                    start_row: state.scrollregion_top,
-                    end_row: scrollregion_bottom(state),
-                    start_col: scrollregion_left(state),
-                    end_col: scrollregion_right(state),
-                };
+                if is_cursor_in_lr_margins(state) {
+                    let rect = VTermRect {
+                        start_row: state.scrollregion_top,
+                        end_row: scrollregion_bottom(state),
+                        start_col: scrollregion_left(state),
+                        end_col: scrollregion_right(state),
+                    };
 
-                scroll(state, rect, -1, 0);
-                end_wraps_after_line_edit(state, rect, 1, true);
+                    scroll(state, rect, -1, 0);
+                    end_wraps_after_line_edit(state, rect, 1, true);
+                }
             } else if state.pos.row > 0 {
                 state.pos.row -= 1;
             }

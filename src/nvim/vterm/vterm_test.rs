@@ -2355,6 +2355,75 @@ mod tests {
     }
 
     #[test]
+    fn spec_12state_scroll_outside_lrmargins() {
+        // With left and right margins, LF, VT, FF, IND and NEL at the bottom margin, and RI at the
+        // top margin, scroll only with the cursor between the margins. Outside them nothing
+        // scrolls and the cursor stays on the margin, as in xterm and libghostty-vt; on other rows
+        // it moves a row as before (#687).
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let state = wantstate(
+            vt,
+            StateOpts {
+                s: true,
+                ..StateOpts::default()
+            },
+        );
+        // Rows 3-10, columns 10-40.
+        push(b"\x1b[?69h\x1b[3;10r\x1b[10;40s", vt);
+        for col in [9, 41, 80] {
+            for control in [&b"\n"[..], b"\x0b", b"\x0c", b"\x1bD"] {
+                push(format!("\x1b[10;{col}H").as_bytes(), vt);
+                push(control, vt);
+                expect_nothing();
+                cursor(9, col - 1, state);
+            }
+            // NEL's carriage return goes to the first column from either side (#564).
+            push(format!("\x1b[10;{col}H\x1bE").as_bytes(), vt);
+            expect_nothing();
+            cursor(9, 0, state);
+            push(format!("\x1b[3;{col}H\x1bM").as_bytes(), vt);
+            expect_nothing();
+            cursor(2, col - 1, state);
+        }
+        for col in [10, 40] {
+            push(format!("\x1b[10;{col}H\x1bD").as_bytes(), vt);
+            expect(b"scrollrect 2..10,9..40 => +1,+0");
+            cursor(9, col - 1, state);
+            push(format!("\x1b[3;{col}H\x1bM").as_bytes(), vt);
+            expect(b"scrollrect 2..10,9..40 => -1,+0");
+            cursor(2, col - 1, state);
+        }
+        // Away from the margin rows, outside the margins, the cursor moves a row.
+        push(b"\x1b[5;1H\x1bD", vt);
+        cursor(5, 0, state);
+        push(b"\x1b[5;1H\x1bM", vt);
+        cursor(3, 0, state);
+        push(b"\x1b[2;1H\x1bM", vt);
+        cursor(0, 0, state);
+        push(b"\x1b[20;1H\x1bD", vt);
+        cursor(20, 0, state);
+        expect_nothing();
+        // A pending wrap right of the margins ends without a scroll, so `Z` goes to the last column.
+        push(b"\x1b[10;75Hxxxxxx\x1bDZ", vt);
+        expect_nothing();
+        cursor(9, 79, state);
+        // Text that wraps there goes on at the left margin of the same row, which continues no
+        // other row (#695).
+        push(b"\x1b[10;75Hxxxxxxy", vt);
+        expect_nothing();
+        cursor(9, 10, state);
+        lineinfo(9, false, false, false, state);
+        // Without DECLRMM the margins are the whole row.
+        push(b"\x1b[?69l\x1b[10;1H\x1bD", vt);
+        expect(b"scrollrect 2..10,0..80 => +1,+0");
+        push(b"\x1b[3;1H\x1bM", vt);
+        expect(b"scrollrect 2..10,0..80 => -1,+0");
+        vterm_free(vt);
+    }
+
+    #[test]
     fn spec_13state_edit() {
         let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_test_output();

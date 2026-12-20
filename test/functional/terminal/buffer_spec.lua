@@ -3003,6 +3003,47 @@ describe('terminal saved cursor', function()
     })
   end)
 
+  -- As in xterm and libghostty-vt, with left and right margins, LF, VT, FF, IND and NEL at the
+  -- bottom margin, and RI at the top margin, scroll only with the cursor between the margins.
+  -- Outside them nothing scrolls and the cursor stays on the margin row.
+  it('scrolls only with the cursor between the left and right margins #687', function()
+    local abc, digits = 'abcdefghijklmnopqrstuvwxyz', '0123456789ABCDEFGHIJKLMNOP'
+    local x2 = '0X23456789ABCDEFGHIJKLMNOP'
+    local bottom = abc .. '\r\n' .. digits .. '\027[?69h\027[5;20s\027[1;2r'
+    local top = abc .. '\r\n' .. digits .. '\r\nthird\027[?69h\027[5;20s'
+    local blanks = (' '):rep(14)
+    for _, case in ipairs({
+      -- Left and right of the margins at the bottom margin, rows 1-2.
+      { bottom .. '\027[2;2H\nX', { abc, x2, '' } },
+      { bottom .. '\027[2;2H\vX', { abc, x2, '' } },
+      { bottom .. '\027[2;2H\fX', { abc, x2, '' } },
+      { bottom .. '\027[2;2H\027DX', { abc, x2, '' } },
+      { bottom .. '\027[2;2H\027EX', { abc, 'X123456789ABCDEFGHIJKLMNOP', '' } },
+      { bottom .. '\027[20h\027[2;2H\nX', { abc, 'X123456789ABCDEFGHIJKLMNOP', '' } },
+      { bottom .. '\027[2;22H\027DX', { abc, '0123456789ABCDEFGHIJKXMNOP', '' } },
+      -- Left and right of the margins at the top margin, rows 1-3 and 2-3.
+      { top .. '\027[1;2H\027MX', { 'aXcdefghijklmnopqrstuvwxyz', digits, 'third' } },
+      { top .. '\027[1;22H\027MX', { 'abcdefghijklmnopqrstuXwxyz', digits, 'third' } },
+      { top .. '\027[2;3r\027[2;2H\027MX', { abc, x2, 'third' } },
+      -- Between the margins they scroll.
+      {
+        bottom .. '\027[2;6H\027DX',
+        { 'abcd456789ABCDEFGHIJuvwxyz', '0123 X' .. blanks .. 'KLMNOP' },
+      },
+      {
+        top .. '\027[2;3r\027[2;6H\027MX',
+        { abc, '0123 X' .. blanks .. 'KLMNOP', 'thir456789ABCDEFGHIJ' },
+      },
+    }) do
+      clear()
+      local chan = api.nvim_open_term(0, { force_crlf = false })
+      api.nvim_chan_send(chan, case[1])
+      retry(nil, nil, function()
+        eq(case[2], api.nvim_buf_get_lines(0, 0, #case[2], false), vim.inspect(case[1]))
+      end)
+    end
+  end)
+
   -- As in xterm and libghostty-vt, ICH and DCH apply on rows outside the top and bottom margins;
   -- only the left and right margins limit them. IL still does nothing there.
   it('inserts and deletes characters outside the top and bottom margins #566', function()
@@ -3560,6 +3601,29 @@ describe('terminal resize', function()
         eq(case[2], vim.list_slice(got, i, i + #case[2] - 1), vim.inspect(case[1]))
       end)
     end
+    -- With left and right margins, text that wraps right of the right margin on the region's bottom
+    -- row can't move down either, as a line feed there doesn't scroll (#687), and goes on at the
+    -- left margin of the same row.
+    clear()
+    local chan = api.nvim_open_term(0, {})
+    local y51 = ('y'):rep(51)
+    api.nvim_chan_send(
+      chan,
+      'x1\r\nx2\r\nabove\r\nbelow\027[?69h\027[5;20s\027[1;3r\027[3;30H'
+        .. y51
+        .. 'ccc\027[?69l\027[r\027[10;1H'
+        .. c85
+    )
+    poke_eventloop()
+    command('set columns=120')
+    retry(nil, nil, function()
+      local got = api.nvim_buf_get_lines(0, 0, -1, false)
+      for i, l in ipairs(got) do
+        got[i] = l:gsub('%s+$', '')
+      end
+      t.ok(vim.list_contains(got, c85), 'widened', vim.inspect(got))
+      eq({ 'x1', 'x2', 'abovccc' .. (' '):rep(22) .. y51, 'below' }, vim.list_slice(got, 1, 4))
+    end)
   end)
 
   -- As in libghostty-vt, the column that a wide character skipped when it wrapped isn't part of
