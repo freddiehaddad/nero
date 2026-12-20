@@ -3035,6 +3035,70 @@ describe('terminal saved cursor', function()
     end
   end)
 
+  -- As libghostty-vt's `decaln` does, DECALN resets the scroll region, the left and right margins
+  -- and origin mode, moves the cursor home, which ends a pending wrap, and ends each row's soft
+  -- wrap. It writes the `E`s unprotected, without a hyperlink, and with only the colors of the
+  -- pen, whose other attributes it turns off. As DEC STD 070 specifies, every row becomes single
+  -- width; libghostty-vt has no double-width rows.
+  it('resets the cursor, margins, origin mode and soft wraps for DECALN #755', function()
+    local E = ('E'):rep(80)
+    --- A row of `E`s with `text` from column `col`.
+    local function E_with(col, text)
+      return E:sub(1, col - 1) .. text .. E:sub(col + #text)
+    end
+    expect_lines({
+      { 'abc\027[3;5H\027#8Z', { E_with(1, 'Z'), E, E } },
+      { ('x'):rep(80) .. '\027#8Z', { E_with(1, 'Z'), E } },
+      { '\027[2;4r\027#8\027[4;1H\nZ', { E, E, E, E, E_with(1, 'Z') } },
+      { '\027[2;4r\027#8\027[2;1H\027MZ', { E_with(1, 'Z'), E } },
+      { '\027[2;4r\027[?6h\027#8\027[1;1HZ', { E_with(1, 'Z'), E } },
+      { '\027[?6h\027#8\027[2;4r\027[1;1HZ', { E_with(1, 'Z'), E } },
+      { '\027[?69h\027[5;10s\027#8\027[1;9Habcd', { E_with(9, 'abcd') } },
+      { '\027[?69h\027[5;10s\027#8\027[1;9H\rZ', { E_with(1, 'Z') } },
+      -- DECLRMM stays set: CSI 3;6 s sets the left and right margins.
+      { '\027[?69h\027#8\027[3;6s\027[2;5H123', { E, E_with(5, '12'), E_with(3, '3') } },
+      { '\027[1"q\027#8\027[0"q\027[?2J\027[HZ', { 'Z', '', '' } },
+      -- DECSCA stays for the text after the `E`s.
+      { '\027[1"q\027#8\027[HZ\027[?2J', { 'Z', '', '' } },
+      { '\027#6\027#8\027[1;15HZ', { E_with(15, 'Z') } },
+      { '\027[2;1H\027#3\027[3;1H\027#4\027#8\027[3;15HZ', { E, E, E_with(15, 'Z') } },
+    })
+
+    -- Rows that a line wrapped onto before DECALN don't join when the screen gets wider.
+    open_term()
+    send(('x'):rep(100) .. '\027#8')
+    command('set columns=120')
+    retry(nil, nil, function()
+      eq({ E, E, E }, api.nvim_buf_get_lines(0, 0, 3, false))
+    end)
+  end)
+
+  it('keeps only the colors and no hyperlink for the E of DECALN #755', function()
+    clear()
+    local screen = Screen.new(20, 4)
+    screen:add_extra_attr_ids({
+      [100] = { foreground = tonumber('0x010203') },
+      [101] = { url = 'http://a.test' },
+    })
+    local term = api.nvim_open_term(0, {})
+    -- Bold, faint, italic, underline, blink, reverse, conceal, strikethrough, overline and an
+    -- underline color; the color stays for the `E`s and the `Z` after them.
+    api.nvim_chan_send(term, '\027[1;2;3;4;5;7;8;9;53;58:5:2;38;2;1;2;3m\027#8\027[2;1HZ')
+    screen:expect([[
+      {100:^EEEEEEEEEEEEEEEEEEEE}|
+      {100:ZEEEEEEEEEEEEEEEEEEE}|
+      {100:EEEEEEEEEEEEEEEEEEEE}|
+                          |
+    ]])
+    api.nvim_chan_send(term, '\027[m\027]8;;http://a.test\027\\\027#8\027[2;1HZ')
+    screen:expect([[
+      ^EEEEEEEEEEEEEEEEEEEE|
+      {101:Z}EEEEEEEEEEEEEEEEEEE|
+      EEEEEEEEEEEEEEEEEEEE|
+                          |
+    ]])
+  end)
+
   --- An OSC 133 sequence with `text` after `133;`, terminated by ST or by `term`.
   local function osc133(text, term)
     return '\027]133;' .. text .. (term or '\027\\')

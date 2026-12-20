@@ -27,9 +27,10 @@ use crate::vterm::parser::{
     vterm_parser_set_callbacks,
 };
 use crate::vterm::pen::{
-    CSI_ARG_FLAG_MORE_U32, CSI_ARG_MASK_U32, VTERM_ATTR_URI, VTERM_VALUETYPE_INT, VTermProp,
-    VTermRect, VTermStateCallbacks, VTermValue, vterm_state_getpen, vterm_state_newpen,
-    vterm_state_resetpen, vterm_state_restorepen, vterm_state_set_penattr, vterm_state_setpen,
+    CSI_ARG_FLAG_MORE_U32, CSI_ARG_MASK_U32, VTERM_ATTR_BACKGROUND, VTERM_ATTR_FOREGROUND,
+    VTERM_ATTR_URI, VTERM_VALUETYPE_COLOR, VTERM_VALUETYPE_INT, VTermProp, VTermRect,
+    VTermStateCallbacks, VTermValue, vterm_state_getpen, vterm_state_newpen, vterm_state_resetpen,
+    vterm_state_restorepen, vterm_state_set_penattr, vterm_state_setpen,
 };
 use crate::vterm::screen::{
     PromptMark, ScreenPen, VTERM_PROP_ALTSCREEN, VTERM_PROP_REVERSE, VTermGlyphInfo, VTermLineInfo,
@@ -1728,6 +1729,58 @@ fn savecursor(state: &mut VTermStateFull, save: i32) {
     }
 }
 
+/// DECALN (`ESC # 8`), as libghostty-vt's `decaln` does: turns off the attributes other than the
+/// colors, resets the scroll region and the left and right margins, turns origin mode off, ends each
+/// row's soft wrap and prompt mark (#690), fills the screen with `E`s and moves the cursor home,
+/// which ends a pending wrap. The `E`s are unprotected and have no hyperlink; DECSCA protection and
+/// the hyperlink stay for the text after them. As DEC STD 070 specifies, every row also becomes
+/// single width; libghostty-vt has no double-width rows (#755).
+fn decaln(state: &mut VTermStateFull) {
+    let oldpos = state.pos;
+    let (fg, bg, uri) = (state.pen.fg, state.pen.bg, state.pen.uri);
+    vterm_state_resetpen(state);
+    let mut fg = VTermValue::Color(fg);
+    vterm_state_set_penattr(state, VTERM_ATTR_FOREGROUND, VTERM_VALUETYPE_COLOR, &mut fg);
+    let mut bg = VTermValue::Color(bg);
+    vterm_state_set_penattr(state, VTERM_ATTR_BACKGROUND, VTERM_VALUETYPE_COLOR, &mut bg);
+
+    state.scrollregion_top = 0;
+    state.scrollregion_bottom = -1;
+    state.scrollregion_left = 0;
+    state.scrollregion_right = -1;
+    set_mode_bit(&mut state.mode, MODE_ORIGIN, false);
+
+    for row in 0..state.rows {
+        set_lineinfo(state, row, FORCE, DWL_OFF, DHL_OFF);
+    }
+    let rows = state.rows as usize;
+    state.with_lineinfo_mut(|lineinfo| {
+        for info in lineinfo.iter_mut().take(rows) {
+            info.set_continuation(false);
+            info.set_prompt_mark(PromptMark::None);
+        }
+    });
+
+    // Writing each row's last column also ends its wide-character padding (`putglyph`).
+    let protected = std::mem::take(&mut state.protected_cell);
+    let e = schar_from_ascii(b'E');
+    for row in 0..state.rows {
+        for col in 0..state.cols {
+            putglyph(state, e, 1, VTermPos { row, col });
+        }
+    }
+    state.protected_cell = protected;
+    if uri != 0 {
+        let mut uri = VTermValue::Number(uri);
+        vterm_state_set_penattr(state, VTERM_ATTR_URI, VTERM_VALUETYPE_INT, &mut uri);
+    }
+
+    state.pos = VTermPos { row: 0, col: 0 };
+    // `updatecursor` keeps a pending wrap when the cursor was already home, on a 1-column screen.
+    state.at_phantom = 0;
+    updatecursor(state, &oldpos, 1);
+}
+
 /// Designates the default character set into G0 to G3, with G0 in GL and G1 in GR.
 fn reset_charsets(state: &mut VTermStateFull) {
     let default_enc = if (state.vt_mode() & VT_MODE_UTF8) != 0 {
@@ -1791,18 +1844,7 @@ fn on_escape(bytes: &[u8], state: Option<&mut VTermStateFull>) -> i32 {
                         set_lineinfo(state, state.pos.row, NO_FORCE, DWL_ON, DHL_OFF);
                     }
                 }
-                b'8' => {
-                    // DECALN. It removes the rows' prompt marks, as libghostty-vt's `decaln` does
-                    // (#690).
-                    clear_prompt_marks(state, 0, state.rows);
-                    let e = schar_from_ascii(b'E');
-                    for row in 0..state.rows {
-                        let rw = rowwidth(state, row);
-                        for col in 0..rw {
-                            putglyph(state, e, 1, VTermPos { row, col });
-                        }
-                    }
-                }
+                b'8' => decaln(state),
                 _ => return 0,
             }
             2

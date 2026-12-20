@@ -960,7 +960,7 @@ mod tests {
     use crate::vterm::parser::{
         VTermParserCallbacks, vterm_input_write, vterm_parser_set_callbacks,
     };
-    use crate::vterm::pen::VTermStateCallbacks;
+    use crate::vterm::pen::{VTermStateCallbacks, vterm_state_set_penattr};
     use crate::vterm::screen::{
         PromptMark, VTERM_DAMAGE_CELL, VTERM_DAMAGE_ROW, VTERM_DAMAGE_SCREEN, VTERM_DAMAGE_SCROLL,
         VTermDamageSize, VTermScreenCallbacks, vterm_obtain_screen,
@@ -7310,6 +7310,163 @@ mod tests {
         reset(None, Some(screen));
         push(b"A\x1b[1\"qB\x1b[\"qC", vt);
         screen_row(0, b"ABC", screen, 80);
+        vterm_free(vt);
+    }
+
+    /// DECALN resets the cursor, the margins, origin mode, soft wraps, prompt marks, line widths, the
+    /// attributes other than the colors and the protection of the `E`s, as libghostty-vt's `decaln`
+    /// and DEC STD 070 do (#755).
+    #[test]
+    fn spec_65screen_decaln() {
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let state = wantstate(vt, StateOpts::default());
+        let screen = wantscreen(vt, ScreenOpts::default());
+        let row_with = |col: usize, text: &[u8]| {
+            let mut row = vec![b'E'; 80];
+            row[col..col + text.len()].copy_from_slice(text);
+            row
+        };
+        let cell = |row: i32, col: i32| {
+            let mut cell = VTermScreenCell::default();
+            TEST_VT.with_borrow(|vt| {
+                let screen = vt.as_ref().unwrap().screen_ref();
+                vterm_screen_get_cell(screen, VTermPos { row, col }, &mut cell);
+            });
+            cell
+        };
+
+        // The cursor goes home, and a pending wrap ends.
+        reset(Some(state), Some(screen));
+        push(&[b'x'; 80], vt);
+        push(b"\x1b#8", vt);
+        cursor(0, 0, state);
+        push(b"Z", vt);
+        screen_row(0, &row_with(0, b"Z"), screen, 80);
+        screen_row(1, &row_with(0, b""), screen, 80);
+        cursor(0, 1, state);
+
+        // The scroll region becomes the whole screen: a line feed on row 4 moves the cursor down,
+        // and a reverse index on row 2 moves it up.
+        reset(Some(state), Some(screen));
+        push(b"\x1b[2;4r\x1b#8\x1b[4;1H\nZ", vt);
+        screen_row(3, &row_with(0, b""), screen, 80);
+        screen_row(4, &row_with(0, b"Z"), screen, 80);
+        reset(Some(state), Some(screen));
+        push(b"\x1b[2;4r\x1b#8\x1b[2;1H\x1bMZ", vt);
+        screen_row(0, &row_with(0, b"Z"), screen, 80);
+        screen_row(1, &row_with(0, b""), screen, 80);
+
+        // Origin mode is off, also for a scroll region set after DECALN.
+        reset(Some(state), Some(screen));
+        push(b"\x1b[2;4r\x1b[?6h\x1b#8\x1b[1;1HZ", vt);
+        screen_row(0, &row_with(0, b"Z"), screen, 80);
+        reset(Some(state), Some(screen));
+        push(b"\x1b[?6h\x1b#8\x1b[2;4r\x1b[1;1HZ", vt);
+        screen_row(0, &row_with(0, b"Z"), screen, 80);
+
+        // The left and right margins become the whole width; DECLRMM stays set.
+        reset(Some(state), Some(screen));
+        push(b"\x1b[?69h\x1b[5;10s\x1b#8\x1b[1;9Habcd", vt);
+        screen_row(0, &row_with(8, b"abcd"), screen, 80);
+        push(b"\rZ", vt);
+        screen_row(0, &row_with(0, b"ZEEEEEEEabcd"), screen, 80);
+        push(b"\x1b[3;6s\x1b[2;5H123", vt);
+        screen_row(1, &row_with(4, b"12"), screen, 80);
+        screen_row(2, &row_with(2, b"3"), screen, 80);
+
+        // The `E`s are unprotected, so DECSED erases them; DECSCA stays for the text after them.
+        reset(Some(state), Some(screen));
+        push(b"\x1b[1\"q\x1b#8\x1b[HZ\x1b[?2J", vt);
+        screen_row(0, b"Z", screen, 80);
+        screen_row(1, b"", screen, 80);
+
+        // Only the colors stay, for the `E`s and the text after them. The foreground is a direct
+        // color, which `wantstate`'s bold-is-bright option doesn't change.
+        reset(Some(state), Some(screen));
+        push(
+            b"\x1b[1;2;3;4;5;7;8;9;11;53;73;58:5:2;38;2;10;20;30;42m\x1b#8",
+            vt,
+        );
+        let plain = b"width=1 attrs={} fg=rgb(10,20,30) bg=rgb(0,224,0)";
+        screen_cell(0, 0, &[b"{45} ".as_slice(), plain].concat(), screen);
+        push(b"Z", vt);
+        screen_cell(0, 0, &[b"{5a} ".as_slice(), plain].concat(), screen);
+        for col in 0..2 {
+            let attrs = cell(0, col).attrs;
+            assert_eq!((attrs.conceal(), attrs.strike()), (0, 0));
+        }
+
+        // The `E`s have no hyperlink; the text after them has it.
+        reset(Some(state), Some(screen));
+        TEST_VT.with_borrow_mut(|vt| {
+            let state = vt.as_mut().unwrap().state_mut();
+            let mut uri = VTermValue::Number(7);
+            vterm_state_set_penattr(state, VTERM_ATTR_URI, VTERM_VALUETYPE_INT, &mut uri);
+        });
+        push(b"\x1b#8\x1b[2;1HZ", vt);
+        assert_eq!((cell(0, 0).uri, cell(1, 1).uri, cell(1, 0).uri), (0, 0, 7));
+
+        // Double-width and double-height rows become single width.
+        let info = |row| {
+            TEST_VT
+                .with_borrow(|vt| vterm_state_get_lineinfo(vt.as_ref().unwrap().state_ref(), row))
+        };
+        reset(Some(state), Some(screen));
+        push(b"\x1b#6\x1b[2;1H\x1b#3\x1b[3;1H\x1b#4", vt);
+        let sizes = |row| (info(row).doublewidth(), info(row).doubleheight());
+        assert_eq!((sizes(0), sizes(1), sizes(2)), ((1, 0), (1, 1), (1, 2)));
+        push(b"\x1b#8", vt);
+        for row in 0..3 {
+            assert_eq!(sizes(row), (0, 0));
+            screen_row(row, &row_with(0, b""), screen, 80);
+        }
+
+        // Soft wraps end, including a wide character's skipped column.
+        reset(Some(state), Some(screen));
+        push(&[b'x'; 100], vt);
+        push(&[[b'y'; 59].as_slice(), "\u{3042}".as_bytes()].concat(), vt);
+        let wraps = |row| (info(row).continuation(), info(row).spacer_head());
+        assert_eq!(
+            (wraps(0), wraps(1), wraps(2)),
+            ((false, false), (true, true), (true, false))
+        );
+        push(b"\x1b#8", vt);
+        for row in 0..3 {
+            assert_eq!(wraps(row), (false, false));
+        }
+
+        // Prompt marks end (#690).
+        reset(Some(state), Some(screen));
+        push(b"\x1b[2;1H\x1b]133;A\x1b\\", vt);
+        prompt_marks(
+            &[PromptMark::None, PromptMark::Prompt, PromptMark::None],
+            state,
+        );
+        push(b"\x1b#8", vt);
+        prompt_marks(&[PromptMark::None; 3], state);
+
+        // The screen learns the cursor's new position.
+        let _screen = wantscreen(
+            vt,
+            ScreenOpts {
+                c: true,
+                ..ScreenOpts::default()
+            },
+        );
+        push(b"\x1b[3;5H", vt);
+        clear_test_output();
+        push(b"\x1b#8", vt);
+        expect(b"movecursor 0,0");
+
+        // On a 1-column screen, the cursor is already home: its pending wrap ends too.
+        resize(3, 1, vt);
+        reset(Some(state), Some(screen));
+        push(b"x\x1b#8Z", vt);
+        screen_row(0, b"Z", screen, 1);
+        screen_row(1, b"E", screen, 1);
+        cursor(0, 0, state);
         vterm_free(vt);
     }
 
