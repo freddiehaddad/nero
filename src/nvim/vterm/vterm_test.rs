@@ -946,18 +946,19 @@ mod tests {
     };
     use crate::vterm::pen::VTermStateCallbacks;
     use crate::vterm::screen::{
-        VTERM_DAMAGE_CELL, VTERM_DAMAGE_ROW, VTERM_DAMAGE_SCREEN, VTERM_DAMAGE_SCROLL,
+        PromptMark, VTERM_DAMAGE_CELL, VTERM_DAMAGE_ROW, VTERM_DAMAGE_SCREEN, VTERM_DAMAGE_SCROLL,
         VTermDamageSize, VTermScreenCallbacks, vterm_obtain_screen,
         vterm_screen_convert_color_to_rgb, vterm_screen_enable_altscreen,
         vterm_screen_enable_reflow, vterm_screen_flush_damage, vterm_screen_get_cell,
         vterm_screen_reset, vterm_screen_set_callbacks, vterm_screen_set_damage_merge,
     };
     use crate::vterm::state::{
-        VTERM_PROP_CURSORSHAPE_BAR_LEFT, VTERM_PROP_CURSORSHAPE_BLOCK,
-        VTERM_PROP_CURSORSHAPE_UNDERLINE, VTermSelectionCallbacks, VTermStateFallbacks,
-        vterm_obtain_state, vterm_state_get_lineinfo, vterm_state_key_encode_options,
-        vterm_state_reset, vterm_state_set_callbacks, vterm_state_set_selection_callbacks,
-        vterm_state_set_unrecognised_fallbacks, vterm_state_win32_input_mode,
+        SemanticContent, SemanticCursor, VTERM_PROP_CURSORSHAPE_BAR_LEFT,
+        VTERM_PROP_CURSORSHAPE_BLOCK, VTERM_PROP_CURSORSHAPE_UNDERLINE, VTermSelectionCallbacks,
+        VTermStateFallbacks, vterm_obtain_state, vterm_state_get_lineinfo,
+        vterm_state_key_encode_options, vterm_state_reset, vterm_state_set_callbacks,
+        vterm_state_set_selection_callbacks, vterm_state_set_unrecognised_fallbacks,
+        vterm_state_win32_input_mode,
     };
     use crate::vterm::vterm::{
         vterm_get_size, vterm_new, vterm_output_set_callback, vterm_set_size,
@@ -1292,6 +1293,23 @@ mod tests {
         assert_eq!(info.doublewidth() == 1, exp_dwl);
         assert_eq!(info.doubleheight() == 1, exp_dhl);
         assert_eq!(info.continuation(), exp_cont);
+    }
+
+    /// Asserts the OSC 133 prompt marks of the active screen's first rows (#690).
+    fn prompt_marks(expected: &[PromptMark], _state: TestVt) {
+        let got: Vec<PromptMark> = TEST_VT.with_borrow(|vt| {
+            let state = vt.as_ref().unwrap().state_ref();
+            (0..expected.len() as i32)
+                .map(|row| vterm_state_get_lineinfo(state, row).prompt_mark())
+                .collect()
+        });
+        assert_eq!(got, expected);
+    }
+
+    /// Asserts what OSC 133 says the active screen's cursor writes (#690).
+    fn semantic(content: SemanticContent, clear_eol: bool, _state: TestVt) {
+        let got = TEST_VT.with_borrow(|vt| vt.as_ref().unwrap().state_ref().semantic_cursor);
+        assert_eq!(got, SemanticCursor { content, clear_eol });
     }
 
     fn pen(attribute: &str, expected: i32, _state: TestVt) {
@@ -3516,6 +3534,446 @@ mod tests {
         cursor(0, 0, state);
         lineinfo(0, false, false, false, state);
         lineinfo(1, false, false, true, state);
+        vterm_free(vt);
+    }
+
+    #[test]
+    fn spec_13state_osc133_semantic_content() {
+        // OSC 133;A, N and P make the cursor write a prompt and mark its row: a continuation when
+        // the first option whose key is `k` has the value `c` or `s`, else a prompt, as
+        // libghostty-vt reads the option. B and I make the cursor write input, which with I ends at
+        // the end of the line, and C and D make it write output; C in the first column also removes
+        // the row's mark. Strings that libghostty-vt's parser rejects change nothing (#690).
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let state = wantstate(vt, StateOpts::default());
+        resize(5, 10, vt);
+        use SemanticContent::{Input, Output, Prompt};
+        let (no, pr, co) = (
+            PromptMark::None,
+            PromptMark::Prompt,
+            PromptMark::Continuation,
+        );
+        let osc = |text: &str| format!("\x1b]133;{text}\x1b\\");
+        // Sends `text` in the first column of row 1, after a reset.
+        let send = |text: &str| {
+            push(b"\x1bc\x1b[2;1H", vt);
+            push(osc(text).as_bytes(), vt);
+        };
+        for (text, mark) in [
+            ("A", pr),
+            ("N", pr),
+            ("P", pr),
+            ("A;k=i", pr),
+            ("N;k=r", pr),
+            ("A;k=c", co),
+            ("N;k=s", co),
+            ("P;k=c", co),
+            ("P;k=s", co),
+            ("P;k=x", pr),
+            ("P;k=C", pr),
+            ("P;K=c", pr),
+            ("P;k=cc", pr),
+            ("P;k=", pr),
+            ("P;k=c=d", pr),
+            ("P;k", pr),
+            ("P;kk=c", pr),
+            ("P;=k=c", pr),
+            ("P; k=c", pr),
+            ("P;aid=1;k=c", co),
+            ("P;k;k=c", co),
+            ("P;;;k=c", co),
+            ("P;k=c;", co),
+            ("P;k=c;k=i", co),
+            ("P;k=cc;k=c", pr),
+            ("P;k=x;k=c", pr),
+        ] {
+            send(text);
+            cursor(1, 0, state);
+            prompt_marks(&[no, mark, no], state);
+            semantic(Prompt, false, state);
+        }
+        send(&format!("P;{};k=c", "x".repeat(2040)));
+        prompt_marks(&[no, co, no], state);
+        // A string can arrive in parts, even the command's digits or an option.
+        let fragmented: [&[&[u8]]; 4] = [
+            &[b"\x1b]13", b"3;P;k", b"=c\x1b\\"],
+            &[b"\x1b]133;", b"P", b";k=", b"c", b"\x1b\\"],
+            &[b"\x1b]133;P", b";k=c\x1b\\"],
+            &[b"\x1b]133;P;", b"aid=1;", b"k=c\x1b\\"],
+        ];
+        for parts in fragmented {
+            push(b"\x1bc\x1b[2;1H", vt);
+            for part in parts {
+                push(part, vt);
+            }
+            prompt_marks(&[no, co, no], state);
+            semantic(Prompt, false, state);
+        }
+        for (text, content, clear_eol, mark) in [
+            ("B", Input, false, pr),
+            ("B;x=1", Input, false, pr),
+            ("I", Input, true, pr),
+            ("C", Output, false, no),
+            ("C;x=1", Output, false, no),
+            ("D", Output, false, pr),
+            ("D;0", Output, false, pr),
+            ("P;k=c", Prompt, false, co),
+        ] {
+            send("P");
+            push(osc(text).as_bytes(), vt);
+            semantic(content, clear_eol, state);
+            prompt_marks(&[no, mark, no], state);
+        }
+        send("I");
+        push(osc("B").as_bytes(), vt);
+        semantic(Input, false, state);
+        send("B");
+        push(osc("I").as_bytes(), vt);
+        semantic(Input, true, state);
+        // C in another column keeps the mark.
+        send("P");
+        push(b"ab", vt);
+        push(osc("C").as_bytes(), vt);
+        semantic(Output, false, state);
+        prompt_marks(&[no, pr, no], state);
+        // Invalid strings, and L in the first column.
+        for input in [
+            osc("Ax"),
+            osc("Bx"),
+            osc("Ix"),
+            osc("Cx"),
+            osc("Dx"),
+            osc("Px"),
+            osc("L;"),
+            osc("L"),
+            osc("Z"),
+            osc("b"),
+            osc(""),
+            "\x1b]133\x1b\\".to_string(),
+            "\x1b]0133;C\x1b\\".to_string(),
+            osc(&format!("C;{}", "x".repeat(2047))),
+            osc(&format!("P;k=c;{}", "x".repeat(2043))),
+        ] {
+            send("I");
+            push(input.as_bytes(), vt);
+            semantic(Input, true, state);
+            prompt_marks(&[no, no, no], state);
+            cursor(1, 0, state);
+        }
+        send("B");
+        push(osc("Ix").as_bytes(), vt);
+        semantic(Input, false, state);
+        vterm_free(vt);
+    }
+
+    #[test]
+    fn spec_13state_osc133_linefeed() {
+        // While the cursor writes a prompt or input, a line feed marks the row it reaches, or the
+        // row it stays on, as a continuation, replacing its mark: LF, VT, FF, IND, NEL and the line
+        // feeds of a wrap and of a fresh line do; RI doesn't. The line feed ends input that OSC
+        // 133;I said ends at the end of the line, and then doesn't mark the row, but a wrap keeps
+        // that input, as libghostty-vt's `printWrap` does. Output marks nothing (#690).
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let state = wantstate(vt, StateOpts::default());
+        resize(5, 10, vt);
+        use SemanticContent::{Input, Output, Prompt};
+        let (no, pr, co) = (
+            PromptMark::None,
+            PromptMark::Prompt,
+            PromptMark::Continuation,
+        );
+        let osc = |text: &str| format!("\x1b]133;{text}\x1b\\");
+        for input in [&b"\n"[..], b"\x0b", b"\x0c", b"\x1bD", b"\x1bE", b"\r\n"] {
+            for (text, first) in [("B", no), ("P", pr), ("P;k=c", co)] {
+                push(b"\x1bc", vt);
+                push(osc(text).as_bytes(), vt);
+                push(input, vt);
+                cursor(1, 0, state);
+                prompt_marks(&[first, co, no], state);
+            }
+        }
+        push(b"\x1bc\x1b[2;1H", vt);
+        push(osc("B").as_bytes(), vt);
+        push(b"\x1bM", vt);
+        cursor(0, 0, state);
+        prompt_marks(&[no, no, no], state);
+        semantic(Input, false, state);
+        push(b"\x1bc", vt);
+        push(osc("I").as_bytes(), vt);
+        push(b"\n", vt);
+        prompt_marks(&[no, no, no], state);
+        semantic(Output, false, state);
+        push(b"\n", vt);
+        prompt_marks(&[no, no, no], state);
+        // After C or D nothing is marked.
+        for text in ["C", "D"] {
+            push(b"\x1bc", vt);
+            push(osc("B").as_bytes(), vt);
+            push(osc(text).as_bytes(), vt);
+            push(b"\n\n", vt);
+            prompt_marks(&[no, no, no], state);
+        }
+        // On the last row, below the region, the line feed can't move the cursor, so it marks the
+        // cursor's row.
+        push(b"\x1bc\x1b[1;3r\x1b[5;1H", vt);
+        push(osc("P").as_bytes(), vt);
+        push(b"\n", vt);
+        cursor(4, 0, state);
+        prompt_marks(&[no, no, no, no, co], state);
+        // At the bottom of the screen the scroll moves the marks up with their rows.
+        push(b"\x1bc\x1b[4;1H", vt);
+        push(osc("P").as_bytes(), vt);
+        push(b"\n\n", vt);
+        prompt_marks(&[no, no, pr, co, co], state);
+        // A wrap.
+        for (text, content, clear_eol, first, second) in [
+            ("B", Input, false, no, co),
+            ("I", Input, true, no, no),
+            ("P", Prompt, false, pr, co),
+            ("C", Output, false, no, no),
+        ] {
+            push(b"\x1bc\x1b[1;3H", vt);
+            push(osc(text).as_bytes(), vt);
+            push(b"xxxxxxxxxx", vt);
+            cursor(1, 2, state);
+            semantic(content, clear_eol, state);
+            prompt_marks(&[first, second, no], state);
+        }
+        push(b"\x1bc\x1b[5;3H", vt);
+        push(osc("I").as_bytes(), vt);
+        push(b"xxxxxxxxxx", vt);
+        semantic(Input, true, state);
+        // The line feed of a fresh line, which A and N then mark as a prompt.
+        for (text, content, clear_eol, second) in [
+            ("L", Input, false, co),
+            ("A", Prompt, false, pr),
+            ("N;k=c", Prompt, false, co),
+        ] {
+            push(b"\x1bc\x1b[1;4H", vt);
+            push(osc("B").as_bytes(), vt);
+            push(osc(text).as_bytes(), vt);
+            cursor(1, 0, state);
+            semantic(content, clear_eol, state);
+            prompt_marks(&[no, second, no], state);
+        }
+        push(b"\x1bc\x1b[1;4H", vt);
+        push(osc("I").as_bytes(), vt);
+        push(osc("L").as_bytes(), vt);
+        semantic(Output, false, state);
+        prompt_marks(&[no, no, no], state);
+        vterm_free(vt);
+    }
+
+    #[test]
+    fn spec_13state_osc133_marks_edit() {
+        // Edits move a prompt mark with its row's cells, as in libghostty-vt. ED 0 and ED 1 remove
+        // the marks of the rows they erase, except the cursor's, and ED 2, DECALN and RIS remove
+        // all; DECSED, EL, ECH, DECSTR and column edits keep them. Rows that scroll across the
+        // whole width move their marks, and rows they empty have none. Between left and right
+        // margins, a row that receives another's cells keeps either one's mark, a prompt rather
+        // than a continuation, and a row the scroll empties keeps its own. DECSTR and DECRC keep
+        // what the cursor writes; RIS makes it output (#690).
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let state = wantstate(vt, StateOpts::default());
+        resize(5, 10, vt);
+        use SemanticContent::{Input, Output, Prompt};
+        let (no, pr, co) = (
+            PromptMark::None,
+            PromptMark::Prompt,
+            PromptMark::Continuation,
+        );
+        let osc = |text: &str| format!("\x1b]133;{text}\x1b\\");
+        // After a reset, marks rows with OSC 133;P from the second column, then makes the cursor
+        // write output without moving it.
+        let marked = |rows: &[(i32, &str)]| {
+            push(b"\x1bc", vt);
+            for &(row, text) in rows {
+                push(format!("\x1b[{};2H", row + 1).as_bytes(), vt);
+                push(osc(text).as_bytes(), vt);
+            }
+            push(osc("C").as_bytes(), vt);
+        };
+        let all = [(0, "P"), (1, "P;k=c"), (2, "P"), (3, "P;k=c"), (4, "P")];
+        let all_marks = [pr, co, pr, co, pr];
+        for (input, expected) in [
+            (&b"\x1b[3;2H\x1b[J"[..], [pr, co, pr, no, no]),
+            (b"\x1b[3;2H\x1b[0J", [pr, co, pr, no, no]),
+            (b"\x1b[3;2H\x1b[1J", [no, no, pr, co, pr]),
+            (b"\x1b[2J", [no; 5]),
+            (b"\x1b#8", [no; 5]),
+            (b"\x1bc", [no; 5]),
+            (b"\x1b[3;2H\x1b[?J", all_marks),
+            (b"\x1b[3;2H\x1b[?1J", all_marks),
+            (b"\x1b[?2J", all_marks),
+            (b"\x1b[3J", all_marks),
+            (b"\x1b[K\x1b[1K\x1b[2K\x1b[5X", all_marks),
+            (b"\x1b[!p", all_marks),
+            (b"\x1b[@\x1b[P\x1b['}\x1b['~", all_marks),
+        ] {
+            marked(&all);
+            push(input, vt);
+            prompt_marks(&expected, state);
+        }
+        let some: &[(i32, &str)] = &[(0, "P"), (2, "P;k=c")];
+        let one: &[(i32, &str)] = &[(2, "P")];
+        for (base, margins, input, expected) in [
+            (some, false, &b"\x1b[1;1H\x1b[L"[..], [no, pr, no, co, no]),
+            (some, false, b"\x1b[1;1H\x1b[M", [no, co, no, no, no]),
+            (some, false, b"\x1b[S", [no, co, no, no, no]),
+            (some, false, b"\x1b[T", [no, pr, no, co, no]),
+            (
+                some,
+                false,
+                b"\x1b[2;4r\x1b[2;1H\x1b[L",
+                [pr, no, no, co, no],
+            ),
+            (
+                some,
+                false,
+                b"\x1b[2;4r\x1b[2;1H\x1b[M",
+                [pr, co, no, no, no],
+            ),
+            (some, true, b"\x1b[1;2H\x1b[L", [pr, pr, co, co, no]),
+            (some, true, b"\x1b[1;2H\x1b[M", [pr, co, co, no, no]),
+            (some, true, b"\x1b[S", [pr, co, co, no, no]),
+            (some, true, b"\x1b[T", [pr, pr, co, co, no]),
+            (some, true, b"\x1b[1;2H\x1b[2L", [pr, no, pr, no, co]),
+            (one, true, b"\x1b[1;2H\x1b[2M", [pr, no, pr, no, no]),
+            (some, true, b"\x1b[1;2H\x1b[5L", [pr, no, co, no, no]),
+            (some, true, b"\x1b[1;2H\x1b[5M", [pr, no, co, no, no]),
+            (
+                some,
+                true,
+                b"\x1b[1;2H\x1b[@\x1b[P\x1b['}\x1b['~",
+                [pr, no, co, no, no],
+            ),
+        ] {
+            marked(base);
+            if margins {
+                push(b"\x1b[?69h\x1b[2;9s", vt);
+            }
+            push(input, vt);
+            prompt_marks(&expected, state);
+        }
+        // A line feed at the bottom of a region scrolls it, then marks the cursor's row.
+        marked(some);
+        push(b"\x1b[2;4r\x1b[4;1H", vt);
+        push(osc("P").as_bytes(), vt);
+        push(b"\n", vt);
+        prompt_marks(&[pr, co, pr, co, no], state);
+        marked(some);
+        push(b"\x1b[?69h\x1b[2;9s\x1b[5;2H", vt);
+        push(osc("P").as_bytes(), vt);
+        push(b"\n", vt);
+        prompt_marks(&[pr, co, co, pr, co], state);
+        // DECSTR and DECRC keep what the cursor writes; RIS makes it output.
+        marked(some);
+        push(osc("B").as_bytes(), vt);
+        push(b"\x1b[!p", vt);
+        semantic(Input, false, state);
+        push(b"\x1b7", vt);
+        push(osc("C").as_bytes(), vt);
+        push(b"\x1b8", vt);
+        semantic(Output, false, state);
+        push(osc("I").as_bytes(), vt);
+        push(b"\x1b8", vt);
+        semantic(Input, true, state);
+        push(b"\x1bc", vt);
+        semantic(Output, false, state);
+        push(b"\n", vt);
+        prompt_marks(&[no, no, no], state);
+        // Without a screen, every row counts as having text, so ED 2 is at a prompt only when the
+        // last row is marked, and then moves every row into history.
+        let state = wantstate(
+            vt,
+            StateOpts {
+                s: true,
+                ..StateOpts::default()
+            },
+        );
+        push(b"\x1b[4;3H", vt);
+        push(osc("P").as_bytes(), vt);
+        push(b"\x1b[2J", vt);
+        expect_nothing();
+        cursor(3, 2, state);
+        push(b"\x1b[5;3H", vt);
+        push(osc("P").as_bytes(), vt);
+        push(b"\x1b[2J", vt);
+        expect(b"scrollrect 0..5,0..10 => +5,+0");
+        cursor(0, 0, state);
+        semantic(Prompt, false, state);
+        prompt_marks(&[no; 5], state);
+        vterm_free(vt);
+    }
+
+    #[test]
+    fn spec_13state_osc133_screens() {
+        // Each screen has its own OSC 133 state and prompt marks, as in libghostty-vt. Modes 47 and
+        // 1047 copy what the cursor writes to the screen they switch to, and 1049 copies it when it
+        // enters the alternate screen; when 1049 leaves it, the primary screen gets back its own.
+        // A mode that doesn't switch screens copies nothing. 1047 and 1049 erase the alternate
+        // screen's marks with its text. RIS returns to the primary screen, where the cursor then
+        // writes output (#690).
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let state = wantstate(vt, StateOpts::default());
+        resize(5, 10, vt);
+        use SemanticContent::{Input, Output};
+        let (no, pr) = (PromptMark::None, PromptMark::Prompt);
+        let osc = |text: &str| format!("\x1b]133;{text}\x1b\\");
+        let send = |text: &str, mode: &[u8]| {
+            push(osc(text).as_bytes(), vt);
+            push(mode, vt);
+        };
+        send("B", b"\x1b[?47h");
+        semantic(Input, false, state);
+        send("C", b"\x1b[?47l");
+        semantic(Output, false, state);
+        send("I", b"\x1b[?1047h");
+        semantic(Input, true, state);
+        send("B", b"\x1b[?1047l");
+        semantic(Input, false, state);
+        send("I", b"\x1b[?1049h");
+        semantic(Input, true, state);
+        send("C", b"\x1b[?1049l");
+        semantic(Input, true, state);
+        send("B", b"\x1b[?47h");
+        for mode in [&b"\x1b[?47h"[..], b"\x1b[?1047h", b"\x1b[?1049h"] {
+            send("C", mode);
+            semantic(Output, false, state);
+        }
+        send("I", b"\x1b[?1049l");
+        semantic(Input, false, state);
+        send("I", b"\x1b[?47l\x1b[?1047l");
+        semantic(Input, true, state);
+        // Prompt marks.
+        push(b"\x1bc", vt);
+        send("P", b"\x1b[?47h");
+        prompt_marks(&[no, no], state);
+        push(b"\x1b[2;1H", vt);
+        send("P", b"\x1b[?47l");
+        prompt_marks(&[pr, no], state);
+        push(b"\x1b[?47h", vt);
+        prompt_marks(&[no, pr], state);
+        push(b"\x1b[?1047l\x1b[?47h", vt);
+        prompt_marks(&[no, no], state);
+        send("P", b"\x1b[?47l");
+        prompt_marks(&[pr, no], state);
+        push(b"\x1b[?1049h", vt);
+        prompt_marks(&[no, no], state);
+        // RIS on the alternate screen.
+        send("B", b"\x1bc");
+        semantic(Output, false, state);
+        prompt_marks(&[no, no], state);
+        push(b"\x1b[?47h", vt);
+        semantic(Output, false, state);
         vterm_free(vt);
     }
 
@@ -7766,6 +8224,84 @@ mod tests {
         expect(b"sb_pushline 1 = 61");
         screen_row(0, b"Z", screen, 1);
         screen_row(1, b"", screen, 1);
+        vterm_free(vt);
+    }
+
+    #[test]
+    fn spec_69screen_osc133_clear() {
+        // ED 2 and DECSED 2 on the primary screen first move the screen into history at a shell
+        // prompt, as libghostty-vt's `eraseDisplay` does: while the cursor writes a prompt or input,
+        // when the last row with text, or a row below it, is marked as a prompt. A row without
+        // text, even with a background color, doesn't count, and a space is text. The scroll is
+        // `CSI 22 J`'s: the cursor goes up with its row, or to the top-left corner, even in origin
+        // mode. DECCOLM, which erases the screen, does the same. The alternate screen only erases
+        // (#690).
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let state = wantstate(vt, StateOpts::default());
+        let quiet = || ScreenOpts {
+            a: true,
+            ..ScreenOpts::default()
+        };
+        let pushes = || ScreenOpts {
+            a: true,
+            b: true,
+            ..ScreenOpts::default()
+        };
+        let osc = |text: &str| format!("\x1b]133;{text}\x1b\\");
+        let (a, b, c) = (osc("A"), osc("B"), osc("C"));
+        let run = |input: &str, pushed: &[u8], pos: (i32, i32)| {
+            let screen = wantscreen(vt, quiet());
+            resize(5, 10, vt);
+            reset(Some(state), Some(screen));
+            let screen = wantscreen(vt, pushes());
+            push(input.as_bytes(), vt);
+            if pushed.is_empty() {
+                expect_nothing();
+            } else {
+                expect(pushed);
+            }
+            cursor(pos.0, pos.1, state);
+            screen
+        };
+        let ab_prompt = b"sb_pushline 10 = 61\nsb_pushline 10 = 62\nsb_pushline 10 = 70 24";
+        let screen = run(&format!("a\r\nb\r\n{a}p${b}\x1b[2J"), ab_prompt, (0, 0));
+        screen_row(0, b"", screen, 10);
+        prompt_marks(&[PromptMark::None; 5], state);
+        run(
+            &format!("a\r\nb\r\n{a}p${b}\x1b[5;3H\x1b[2J"),
+            ab_prompt,
+            (1, 2),
+        );
+        run(&format!("a\r\nb\r\n{a}p${b}\x1b[?2J"), ab_prompt, (0, 0));
+        run(&format!("a\r\nb\r\np${b}\r\n\x1b[2J"), ab_prompt, (0, 0));
+        run(
+            &format!("{a}p${b}\x1b[3;1H\x1b[44m\x1b[K\x1b[m\x1b[2J"),
+            b"sb_pushline 10 = 70 24\nsb_pushline 10 =\nsb_pushline 10 =",
+            (0, 0),
+        );
+        run(&format!("{b}\n\x1b[2J"), b"", (1, 0));
+        run(
+            &format!("\x1b[3;5r\x1b[?6ha{a}p${b}\x1b[2J"),
+            b"sb_pushline 10 =\nsb_pushline 10 =\nsb_pushline 10 = 61\nsb_pushline 10 = 70 24",
+            (0, 0),
+        );
+        // Not at a prompt.
+        run(&format!("a\r\n{a}p${c}\x1b[2J"), b"", (1, 2));
+        run(&format!("a\r\n{a}p${b}cmd{c}\r\nres\x1b[2J"), b"", (2, 3));
+        run(&format!("{a}p${b}\x1b[3;1Hx\x1b[2J"), b"", (2, 1));
+        run(&format!("{a}p${b}\x1b[3;5Hx\x1b[2J"), b"", (2, 5));
+        run(&format!("{a}p${b}\x1b[3;1H \x1b[2J"), b"", (2, 1));
+        run(&format!("p${b}\x1b[2J"), b"", (0, 2));
+        run(&format!("\x1b[?1049h{a}p${b}\x1b[2J"), b"", (0, 2));
+        // DECCOLM.
+        run(
+            &format!("\x1b[?40ha\r\n{a}p${b}\x1b[?3h"),
+            b"sb_pushline 10 = 61\nsb_pushline 10 = 70 24",
+            (0, 0),
+        );
+        run(&format!("\x1b[?40ha\r\n{a}p${c}\x1b[?3h"), b"", (0, 0));
         vterm_free(vt);
     }
 

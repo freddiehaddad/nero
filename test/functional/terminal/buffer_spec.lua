@@ -3201,6 +3201,206 @@ describe('terminal saved cursor', function()
     end
   end)
 
+  --- Sends each case's output to a new terminal `rows` rows high (6 by default), then the case's
+  --- ending, by default `CSI H CSI 2 J Z` (what a shell sends for Ctrl-L, then a character), and
+  --- waits until the buffer's lines, without trailing blanks, are as expected.
+  local function expect_clear(cases)
+    for _, case in ipairs(cases) do
+      clear()
+      command('resize ' .. (case.rows or 6))
+      local term = api.nvim_open_term(0, {})
+      api.nvim_chan_send(term, case[1] .. (case.fin or '\027[H\027[2JZ'))
+      retry(nil, nil, function()
+        local lines = api.nvim_buf_get_lines(0, 0, -1, false)
+        for i, line in ipairs(lines) do
+          lines[i] = line:gsub('%s+$', '')
+        end
+        while lines[#lines] == '' do
+          table.remove(lines)
+        end
+        eq(case[2], lines, vim.inspect(case[1]))
+      end)
+    end
+  end
+
+  local pre = 'out1\r\nout2\r\n'
+  local A, B, C, D = osc133('A'), osc133('B'), osc133('C'), osc133('D;0')
+  local x77, x23 = ('x'):rep(77), ('x'):rep(23)
+
+  -- As in libghostty-vt, ED 2 on the primary screen first moves the screen into history when the
+  -- cursor writes a prompt or input (after OSC 133;A, N, P, B or I, until C or D) and the last row
+  -- with text, or a row below it, is marked as a prompt: OSC 133;A, N and P mark the cursor's row,
+  -- a line feed while the cursor writes a prompt or input other than OSC 133;I's marks the row it
+  -- reaches, and C in the first column removes the row's mark. So Ctrl-L at a prompt keeps the
+  -- output above it. Otherwise ED 2 only erases.
+  it('moves the screen into history for ED 2 at a shell prompt #690', function()
+    local all = { 'out1', 'out2', 'p$', 'Z' }
+    expect_clear({
+      { pre .. A .. 'p$ ' .. B, all },
+      { pre .. A .. 'p$ ' .. B, all, fin = '\027[2JZ' },
+      { pre .. A .. 'p$ ' .. B .. 'cmd', { 'out1', 'out2', 'p$ cmd', 'Z' } },
+      { pre .. A .. 'p$ ' .. B .. '\r\nnoise', { 'out1', 'out2', 'p$', 'noise', 'Z' } },
+      { pre .. A .. 'p$ ', all },
+      { pre .. osc133('N') .. 'p$ ' .. B, all },
+      { pre .. osc133('P') .. 'p$ ', all },
+      { pre .. 'out3' .. osc133('P') .. 'p$' .. B, { 'out1', 'out2', 'out3p$', 'Z' } },
+      { pre .. osc133('A;k=c') .. 'p$ ' .. B, all },
+      {
+        pre .. 'out3' .. C .. '\r\n' .. osc133('P;k=c') .. '> ' .. B,
+        { 'out1', 'out2', 'out3', '>', 'Z' },
+      },
+      {
+        pre .. A .. 'p$ ' .. B .. 'cmd' .. C .. '\r\nres\r\n' .. D .. A .. 'q$ ' .. B,
+        { 'out1', 'out2', 'p$ cmd', 'res', 'q$', 'Z' },
+      },
+      { pre .. A .. 'p$ ' .. osc133('I') .. 'cmd', { 'out1', 'out2', 'p$ cmd', 'Z' } },
+      {
+        pre .. A .. 'p$ ' .. B .. 'cmd\r\nab' .. C .. 'res' .. B,
+        { 'out1', 'out2', 'p$ cmd', 'abres', 'Z' },
+      },
+      { pre .. 'p$ ' .. B .. 'cmd\r\nmore', { 'out1', 'out2', 'p$ cmd', 'more', 'Z' } },
+      { pre .. A .. 'p$ ' .. B .. ('x'):rep(100), { 'out1', 'out2', 'p$ ' .. x77, x23, 'Z' } },
+      {
+        pre .. A .. ('x'):rep(100),
+        { 'out1', 'out2', ('x'):rep(80), ('x'):rep(20), 'Z' },
+      },
+      { pre .. A .. 'p$ ' .. C .. '\0277' .. B .. '\0278', all },
+      { pre .. A .. 'p$ ' .. B .. '\027[!p', all },
+      { pre .. A .. 'p$ ' .. B, all, fin = '\027[3J\027[H\027[2JZ' },
+      {
+        pre .. A .. 'p$ ' .. B,
+        { 'out1', 'out2', 'p$', 'Y' },
+        fin = '\027[H\027[2JZ\027[H\027[2JY',
+      },
+      { pre .. A .. 'p$ ' .. B, all, fin = '\027[H\027[?2JZ' },
+      -- The cursor stays where the scroll moved it, also above the region in origin mode.
+      {
+        '\027[3;5r\027[?6ha' .. A .. 'p$' .. B,
+        { '', '', 'a', 'p$', 'Z' },
+        fin = '\027[2JZ',
+      },
+      -- Only blank rows below the prompt, even with a background color.
+      {
+        pre .. A .. 'p$ ' .. B .. '\027[5;1H\027[41m\027[K\027[m',
+        { 'out1', 'out2', 'p$', '', '', 'Z' },
+      },
+      -- Not at a prompt: only erases.
+      { pre .. A .. 'p$ ' .. B .. 'cmd' .. C .. '\r\nres\r\n' .. D, { 'Z' } },
+      { pre .. A .. 'p$ ' .. osc133('I') .. 'cmd\r\nnoise', { 'Z' } },
+      { pre .. A .. 'p$ ' .. B .. 'cmd\r\n' .. C .. 'res' .. B, { 'Z' } },
+      { pre .. A .. 'p$ ' .. osc133('I') .. ('x'):rep(100), { 'Z' } },
+      { pre .. A .. 'p$ ' .. B .. '\027[5;1Hjunk', { 'Z' } },
+      { pre .. A .. 'p$ ' .. B .. '\027[5;1H\027[41m \027[0m', { 'Z' } },
+      { pre .. 'p$ ' .. B .. 'cmd', { 'Z' } },
+      { pre .. 'x' .. osc133('L') .. B .. 'cmd', { 'Z' } },
+      { pre .. A .. 'p$ ' .. B .. '\027cx', { 'Z' } },
+      { pre .. A .. 'p$ ' .. B .. '\027cx' .. B, { 'Z' } },
+      { pre .. A .. 'p$ ' .. B .. '\0277' .. C .. '\0278', { 'Z' } },
+    })
+  end)
+
+  -- As in libghostty-vt, edits move a prompt mark with its row's cells. ED 0, ED 1, DL, DECALN
+  -- and RIS remove the marks of the rows they erase, except the cursor's row for ED 0 and ED 1;
+  -- DECSED, EL and ECH keep them. Between left and right margins, a row that receives another's
+  -- cells keeps either one's mark, and a row that loses them keeps its own.
+  it('moves and removes prompt marks with edits #690', function()
+    local margins = '\027[?69h\027[1;10s'
+    expect_clear({
+      { pre .. A .. 'p$ ' .. B .. '\027[H\027[JX', { 'Z' } },
+      { pre .. A .. 'p$ ' .. B .. '\027[4;1H\027[1JX', { 'Z' } },
+      { pre .. A .. 'p$ ' .. B .. '\027[4;1H\027[1J\027[HX', { 'Z' } },
+      { pre .. A .. 'p$ ' .. B .. '\027[H\027[?JX', { 'X', 'Z' } },
+      { pre .. A .. 'p$ ' .. B .. '\027[4;1H\027[?1J\027[HX', { 'X', 'Z' } },
+      { pre .. A .. 'p$ ' .. B .. '\027[2K', { 'out1', 'out2', 'Z' } },
+      { pre .. A .. 'p$ ' .. B .. '\027[1G\027[5X', { 'out1', 'out2', 'Z' } },
+      { pre .. A .. 'p$ ' .. B .. '\027#8\027[4;1H\027[J', { 'Z' } },
+      { 'o1\r\no2\r\n' .. A .. 'p$' .. C .. '\r\nr1' .. B, { 'o1', 'Z' }, rows = 3 },
+      {
+        pre .. A .. 'p$' .. C .. '\027[3;1H\027[L\027[3;1Hnew' .. B,
+        { 'out1', 'out2', 'new', 'p$', 'Z' },
+      },
+      { pre .. 'r3\r\n' .. A .. 'p$' .. C .. '\027[3;1H\027[M\027[4;1Hnew' .. B, { 'Z' } },
+      { pre .. A .. 'p$' .. C .. '\027[3;1H\027[M' .. B, { 'Z' } },
+      { pre .. A .. 'p$' .. C .. '\027[S\027[5;1Hnew' .. B, { 'out1', 'Z' } },
+      {
+        pre .. A .. 'p$' .. C .. '\027[2;4r\027[4;1H\n\027[r\027[3;1H' .. C .. B,
+        { 'out1', 'p$', 'Z' },
+      },
+      -- Between left and right margins.
+      {
+        pre .. A .. 'p$' .. C .. margins .. '\027[3;1H\027[L\027[?69l\027[3;20Hnew' .. B,
+        { 'out1', 'out2', (' '):rep(19) .. 'new', 'p$', 'Z' },
+      },
+      {
+        pre
+          .. A
+          .. 'p$'
+          .. C
+          .. margins
+          .. '\027[1;1H\027[L\027[?69l\027[4;1H'
+          .. C
+          .. '\027[2K'
+          .. B,
+        { '', 'out1', 'out2', 'Z' },
+      },
+      {
+        pre .. A .. 'p$' .. C .. margins .. '\027[3;1H\027[M\027[?69l' .. B,
+        { 'out1', 'out2', 'Z' },
+      },
+      {
+        'o1\r\no2\r\n'
+          .. A
+          .. 'p$'
+          .. C
+          .. margins
+          .. '\027[3;1H\n\027[?69l\027[3;1H'
+          .. C
+          .. '\027[2K'
+          .. B,
+        { 'o2', 'p$', 'Z' },
+        rows = 3,
+      },
+      -- A line feed with input from OSC 133;B marks the row it reaches; one from OSC 133;I ends
+      -- the input.
+      {
+        'o1\r\no2\r\n' .. A .. 'p$ ' .. B .. 'cmd\r\n\027[2;1H' .. C .. '\027[2K' .. B,
+        { 'o1', 'o2', 'Z' },
+        rows = 3,
+      },
+      { 'o1\r\no2\r\n' .. A .. 'p$ ' .. osc133('I') .. 'cmd\r\n\027[2K', { 'o1', 'Z' }, rows = 3 },
+    })
+  end)
+
+  -- As in libghostty-vt, each screen's cursor has its own OSC 133 state, and modes 47 and 1047,
+  -- and 1049 when it enters the alternate screen, copy it to the screen they switch to. ED 2 on
+  -- the alternate screen only erases. DECCOLM, which erases the screen, also moves it into history
+  -- at a prompt. It erases before it resizes (#644), so wrapped rows keep the width they were
+  -- written at; libghostty-vt resizes first and moves the rows reflowed.
+  it("keeps each screen's OSC 133 state #690", function()
+    local all = { 'out1', 'out2', 'p$', 'Z' }
+    expect_clear({
+      { '\027[?1049h' .. A .. 'p$ ' .. B, { 'W' }, fin = '\027[H\027[2JZ\027[?1049lW' },
+      { pre .. A .. 'p$ ' .. B .. '\027[?1049halt\027[?1049l', all },
+      { pre .. A .. 'p$ ' .. B .. '\027[?1049h' .. C .. 'alt\027[?1049l', all },
+      { pre .. A .. 'p$ ' .. C .. '\027[?1049h' .. B .. '\027[?1049l', { 'Z' } },
+      { pre .. A .. 'p$ ' .. B .. '\027[?47h' .. C .. 'alt\027[?47l', { 'Z' } },
+      { pre .. A .. 'p$ ' .. B .. '\027[?1047h' .. C .. 'alt\027[?1047l', { 'Z' } },
+      { pre .. A .. 'p$ ' .. C .. '\027[?47h' .. B .. '\027[?47l', all },
+      {
+        pre .. '\027[?47h' .. A .. 'p$ ' .. B .. '\027[?47l\r\nmore',
+        { 'out1', 'out2', '', 'more', 'Z' },
+      },
+      { pre .. A .. 'p$ ' .. B .. '\027[?40h\027[?3h', all, fin = 'Z' },
+      {
+        pre .. A .. 'p$ ' .. B .. x77 .. x23 .. '\027[?40h\027[?3h',
+        { 'out1', 'out2', 'p$ ' .. x77, x23, 'Z' },
+        fin = 'Z',
+      },
+      { '\027[?40h\027[?3h' .. pre .. A .. 'p$ ' .. B .. '\027[?3l', all, fin = 'Z' },
+      { pre .. A .. 'p$ ' .. C .. '\027[?40h\027[?3h', { 'Z' }, fin = 'Z' },
+    })
+  end)
+
   -- As in libghostty-vt, DECBI and DECFI move the cursor a column, stopping only at the screen's
   -- edges. On the left or right margin inside the region, they shift the region's columns instead,
   -- as DECIC and DECDC at the left margin do. Both end a pending wrap without wrapping; DECBI

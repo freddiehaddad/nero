@@ -172,6 +172,11 @@ pub struct VTermStateFull {
     pub selection: VTermStateSelection,
     /// The OSC 133 string being received (#689).
     pub semantic_prompt: crate::vterm::state::SemanticPromptString,
+    /// What OSC 133 says the active screen's cursor writes: output, a prompt or input (#690).
+    pub semantic_cursor: crate::vterm::state::SemanticCursor,
+    /// The same for the screen that isn't active. Each screen keeps its own, as each
+    /// libghostty-vt screen has a cursor; modes 47, 1047 and 1049 copy it when they switch (#690).
+    pub inactive_semantic_cursor: crate::vterm::state::SemanticCursor,
     pub key_encoding_stacks: [VTermKeyEncodingStack; 2],
     /// The modifyOtherKeys state (`CSI > 4 ; Pv m`). libghostty-vt keeps only its
     /// `modify_other_keys_2` flag; Nero also keeps state 1 (#657).

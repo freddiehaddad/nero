@@ -32,7 +32,7 @@ use crate::vterm::pen::{
     vterm_state_resetpen, vterm_state_restorepen, vterm_state_set_penattr, vterm_state_setpen,
 };
 use crate::vterm::screen::{
-    ScreenPen, VTERM_PROP_ALTSCREEN, VTERM_PROP_REVERSE, VTermGlyphInfo, VTermLineInfo,
+    PromptMark, ScreenPen, VTERM_PROP_ALTSCREEN, VTERM_PROP_REVERSE, VTermGlyphInfo, VTermLineInfo,
     VTermSavedPos, VTermStateFields, vterm_screen_clear_altscreen,
 };
 use crate::vterm::vterm::{
@@ -576,8 +576,13 @@ fn scrolls_above(state: &VTermStateFull, rect: VTermRect) -> bool {
         && (state.bufidx() == BUFIDX_PRIMARY || rect.end_row == state.rows)
 }
 
-/// Erases the whole active screen, as modes 1047 and 1049 do when they switch screens.
+/// Erases the whole active screen, as modes 1047 and 1049 do when they switch screens, and DECCOLM.
+/// As ED 2 does, it first moves the screen into history at a shell prompt, which only DECCOLM can
+/// be at, and removes the rows' prompt marks, as libghostty-vt's `eraseDisplay` does (#690).
 fn erase_screen(state: &mut VTermStateFull) {
+    if at_prompt(state) {
+        scroll_clear(state);
+    }
     let rect = VTermRect {
         start_row: 0,
         end_row: state.rows,
@@ -585,13 +590,15 @@ fn erase_screen(state: &mut VTermStateFull) {
         end_col: state.cols,
     };
     erase(state, rect, 0);
+    clear_prompt_marks(state, 0, state.rows);
 }
 
 /// DECCOLM while mode 40 allows it: makes the terminal 132 columns wide, or returns it to the
 /// embedder's width, and erases the screen, makes every line single width, resets the margins and
 /// moves the cursor home, as xterm's `srm_DECCOLM` and `set_column_mode()` do (#644). The screen
 /// is erased before the resize, so that the resize neither pushes the erased rows into history nor
-/// brings history rows back onto the screen.
+/// brings history rows back onto the screen. At a shell prompt the erase first moves the screen
+/// into history, as libghostty-vt's `deccolm` does with the erase after its resize (#690).
 fn set_column_mode(state: &mut VTermStateFull, wide: bool) {
     set_mode_bit(&mut state.mode, MODE_132_COLUMNS, wide);
     for row in 0..state.rows {
@@ -671,6 +678,8 @@ fn vterm_state_new(vt: &mut VTerm) -> Box<VTermStateFull> {
             buffer: Vec::new(),
         },
         semantic_prompt: SemanticPromptString::default(),
+        semantic_cursor: SemanticCursor::default(),
+        inactive_semantic_cursor: SemanticCursor::default(),
         key_encoding_stacks: Default::default(),
         modify_other_keys: ModifyOtherKeys::Unset,
         visible: true,
@@ -724,17 +733,22 @@ fn scroll(state: &mut VTermStateFull, rect: VTermRect, mut downward: i32, mut ri
                 }
             }
         });
-    } else if rect.end_col == state.cols || (rightward == 0 && rect.start_col < 2) {
-        // A partial move separates a column that a wrapped wide character skipped from the end of
-        // its row, or from the character at the start of the next row, so the column becomes an
-        // ordinary blank, as libghostty-vt's `rowWillBeShifted` makes it for each row it moves
-        // between margins. Its `insertBlanks` and `deleteChars` replace the column too when they
-        // shift the row's last column (#592).
-        state.with_lineinfo_mut(|lineinfo| {
-            for row in rect.start_row..rect.end_row {
-                lineinfo[row as usize].set_spacer_head(false);
-            }
-        });
+    } else {
+        if rect.end_col == state.cols || (rightward == 0 && rect.start_col < 2) {
+            // A partial move separates a column that a wrapped wide character skipped from the end
+            // of its row, or from the character at the start of the next row, so the column
+            // becomes an ordinary blank, as libghostty-vt's `rowWillBeShifted` makes it for each
+            // row it moves between margins. Its `insertBlanks` and `deleteChars` replace the
+            // column too when they shift the row's last column (#592).
+            state.with_lineinfo_mut(|lineinfo| {
+                for row in rect.start_row..rect.end_row {
+                    lineinfo[row as usize].set_spacer_head(false);
+                }
+            });
+        }
+        if downward != 0 {
+            combine_prompt_marks(state, rect, downward);
+        }
     }
 
     let callbacks = state.callbacks;
@@ -757,6 +771,76 @@ fn scroll(state: &mut VTermStateFull, rect: VTermRect, mut downward: i32, mut ri
     }
 }
 
+/// After a scroll of `rect` between left and right margins, by `downward` rows: a row that
+/// receives the cells of another keeps a prompt mark that either had, and a row the scroll
+/// empties keeps its mark, since each keeps its cells outside the margins, as libghostty-vt's
+/// `moveCells` and `clonePartialRowFrom` do (#690). It stays out of `scroll()`, which every
+/// scrolling line feed and ICH, DCH, IL and DL run: inlined there on Windows, this rare case
+/// doubled that function's code and stack frame and slowed those sequences by up to 13%.
+#[cold]
+#[inline(never)]
+fn combine_prompt_marks(state: &VTermStateFull, rect: VTermRect, downward: i32) {
+    let shift = downward.abs();
+    if shift >= rect.end_row - rect.start_row {
+        return;
+    }
+    state.with_lineinfo_mut(|lineinfo| {
+        let mut combine = |dst: i32, src: i32| {
+            let mark = lineinfo[dst as usize].prompt_mark();
+            let src_mark = lineinfo[src as usize].prompt_mark();
+            lineinfo[dst as usize].set_prompt_mark(mark.combine(src_mark));
+        };
+        // Each source is read before it receives cells itself.
+        if downward > 0 {
+            for row in rect.start_row..rect.end_row - shift {
+                combine(row, row + shift);
+            }
+        } else {
+            for row in (rect.start_row + shift..rect.end_row).rev() {
+                combine(row, row - shift);
+            }
+        }
+    });
+}
+
+/// Removes the prompt marks of rows `start..end`, as libghostty-vt's `clearRows` resets the rows
+/// it erases unless it keeps protected cells (#690).
+fn clear_prompt_marks(state: &VTermStateFull, start: i32, end: i32) {
+    let end = end.min(state.rows);
+    if start >= end {
+        return;
+    }
+    state.with_lineinfo_mut(|lineinfo| {
+        for info in &mut lineinfo[start.max(0) as usize..end as usize] {
+            info.set_prompt_mark(PromptMark::None);
+        }
+    });
+}
+
+/// Whether an erase of the whole screen is at a shell prompt, so that it first moves the screen
+/// into history, as libghostty-vt's `eraseDisplay` does for Ctrl-L at a prompt: on the primary
+/// screen, with the cursor writing a prompt or input (OSC 133;A, N, P, B or I, until C or D),
+/// when the last row with text, or a row below it, is marked as a prompt. Without a screen, every
+/// row counts as having text, as in `scroll_clear_rows` (#690).
+fn at_prompt(state: &VTermStateFull) -> bool {
+    if state.semantic_cursor.content == SemanticContent::Output || state.bufidx() != BUFIDX_PRIMARY
+    {
+        return false;
+    }
+    let screen = state.screen.as_deref();
+    for row in (0..state.rows).rev() {
+        if state.lineinfo_at(row as usize).prompt_mark() != PromptMark::None {
+            return true;
+        }
+        let has_text =
+            screen.is_none_or(|screen| screen.row_cells(row).iter().any(|cell| cell.schar != 0));
+        if has_text {
+            return false;
+        }
+    }
+    false
+}
+
 /// How many rows `CSI 22 J` moves into history: every row down to the last one that libghostty-vt's
 /// `PageList.scrollClear` doesn't count as empty, which has text, a background color other than
 /// the default, or the column that a wrapped wide character skipped. Ending a wrap makes that
@@ -769,11 +853,10 @@ fn scroll_clear_rows(state: &VTermStateFull) -> i32 {
         .rev()
         .find(|&row| {
             state.lineinfo_at(row as usize).spacer_head()
-                || (0..state.cols).any(|col| {
-                    screen
-                        .cell_ref(row, col)
-                        .is_some_and(|cell| cell.schar != 0 || !cell.pen.bg.is_default_bg())
-                })
+                || screen
+                    .row_cells(row)
+                    .iter()
+                    .any(|cell| cell.schar != 0 || !cell.pen.bg.is_default_bg())
         })
         .map_or(0, |row| row + 1)
 }
@@ -814,34 +897,56 @@ fn scroll_clear(state: &mut VTermStateFull) {
 /// Moves the cursor down a row, scrolling the region at its bottom margin. Returns whether it moved
 /// the cursor or scrolled. It does neither on the screen's last row below the region (#695), or on
 /// the bottom margin with the cursor outside the left and right margins, where it doesn't scroll,
-/// as in xterm's `xtermIndex` and libghostty-vt's `index` (#687).
+/// as in xterm's `xtermIndex` and libghostty-vt's `index` (#687). Then, while the cursor writes a
+/// prompt or input, it marks the cursor's row (#690).
 fn linefeed(state: &mut VTermStateFull) -> bool {
-    if state.pos.row == scrollregion_bottom(state) - 1 {
-        if !is_cursor_in_lr_margins(state) {
-            return false;
-        }
-        let rect = VTermRect {
-            start_row: state.scrollregion_top,
-            end_row: scrollregion_bottom(state),
-            start_col: scrollregion_left(state),
-            end_col: scrollregion_right(state),
-        };
+    let moved = if state.pos.row == scrollregion_bottom(state) - 1 {
+        if is_cursor_in_lr_margins(state) {
+            let rect = VTermRect {
+                start_row: state.scrollregion_top,
+                end_row: scrollregion_bottom(state),
+                start_col: scrollregion_left(state),
+                end_col: scrollregion_right(state),
+            };
 
-        scroll(state, rect, 1, 0);
-        // The row below the region no longer continues the row above it, and unless the rows go
-        // above the region, the region's new top row no longer continues the row above the region.
-        // libghostty-vt keeps both wraps, which joins lines when the terminal is resized (#683).
-        if scrolls_above(state, rect) {
-            end_wrap_into(state, rect.end_row);
+            scroll(state, rect, 1, 0);
+            // The row below the region no longer continues the row above it, and unless the rows
+            // go above the region, the region's new top row no longer continues the row above the
+            // region. libghostty-vt keeps both wraps, which joins lines when the terminal is
+            // resized (#683).
+            if scrolls_above(state, rect) {
+                end_wrap_into(state, rect.end_row);
+            } else {
+                end_wraps_after_line_edit(state, rect, 1, false);
+            }
+            true
         } else {
-            end_wraps_after_line_edit(state, rect, 1, false);
+            false
         }
-        true
     } else if state.pos.row < state.rows - 1 {
         state.pos.row += 1;
         true
     } else {
         false
+    };
+    if state.semantic_cursor.content != SemanticContent::Output {
+        semantic_linefeed(state);
+    }
+    moved
+}
+
+/// The end of a line feed while the cursor writes a prompt or input, as in libghostty-vt's
+/// `index`: input that OSC 133;I said ends at the end of the line becomes output; otherwise the
+/// cursor's row, where the line feed moved it or left it, continues the prompt, for shells that
+/// don't mark their continuation prompts (#690).
+#[cold]
+#[inline(never)]
+fn semantic_linefeed(state: &mut VTermStateFull) {
+    if state.semantic_cursor.clear_eol {
+        state.semantic_cursor = SemanticCursor::default();
+    } else {
+        let row = state.pos.row as usize;
+        state.with_lineinfo_mut(|lineinfo| lineinfo[row].set_prompt_mark(PromptMark::Continuation));
     }
 }
 
@@ -1317,7 +1422,13 @@ fn make_room_slow(
                 && *right_limit == state.cols
                 && !(state.pos.row == scrollregion_bottom(state) - 1
                     && (scrollregion_left(state) > 0 || scrollregion_right(state) < state.cols));
+            // A wrap doesn't end input that ends at the end of the line (OSC 133;I): the line feed
+            // marks the new row as a prompt continuation unless the cursor writes output or such
+            // input, and the cursor keeps writing what it wrote, as in libghostty-vt's
+            // `printWrap` (#690).
+            let semantic = state.semantic_cursor;
             let advanced = linefeed(state);
+            state.semantic_cursor = semantic;
             state.pos.col = scrollregion_left(state);
             state.at_phantom = 0;
             if continues_row && advanced {
@@ -1665,7 +1776,9 @@ fn on_escape(bytes: &[u8], state: Option<&mut VTermStateFull>) -> i32 {
                     }
                 }
                 b'8' => {
-                    // DECALN
+                    // DECALN. It removes the rows' prompt marks, as libghostty-vt's `decaln` does
+                    // (#690).
+                    clear_prompt_marks(state, 0, state.rows);
                     let e = schar_from_ascii(b'E');
                     for row in 0..state.rows {
                         let rw = rowwidth(state, row);
@@ -1889,9 +2002,12 @@ fn set_dec_mode(state: &mut VTermStateFull, num: i32, val: i32) {
             set_mode_bit(&mut state.mode, MODE_REVERSE_WRAP_EXTENDED, val != 0);
         }
         // Switch screens without saving the cursor or clearing either screen, as xterm and
-        // libghostty-vt do (#641).
+        // libghostty-vt do (#641). The screen switched to takes what the cursor writes, as
+        // libghostty-vt copies the cursor (#690).
         47 => {
+            let from = state.bufidx();
             let _ = settermprop_bool(state, VTERM_PROP_ALTSCREEN, val);
+            copy_semantic_cursor(state, from);
         }
         1047 => {
             // Clear the alternate screen when leaving it, not when entering it, as xterm and
@@ -1899,7 +2015,9 @@ fn set_dec_mode(state: &mut VTermStateFull, num: i32, val: i32) {
             if val == 0 && (state.mode & MODE_ALT_SCREEN) != 0 {
                 erase_screen(state);
             }
+            let from = state.bufidx();
             let _ = settermprop_bool(state, VTERM_PROP_ALTSCREEN, val);
+            copy_semantic_cursor(state, from);
         }
         1048 => {
             set_mode_bit(&mut state.mode, MODE_SAVE_CURSOR, val != 0);
@@ -1907,13 +2025,16 @@ fn set_dec_mode(state: &mut VTermStateFull, num: i32, val: i32) {
         }
         1049 => {
             // Save on the screen that is active before switching, and restore after switching back
-            // to the primary screen (#557).
+            // to the primary screen (#557). Only entering the alternate screen copies what the
+            // cursor writes; the primary screen gets back its own (#690).
             if val != 0 {
                 savecursor(state, 1);
+                let from = state.bufidx();
                 let _ = settermprop_bool(state, VTERM_PROP_ALTSCREEN, 1);
                 if (state.mode & MODE_ALT_SCREEN) != 0 {
                     erase_screen(state);
                 }
+                copy_semantic_cursor(state, from);
             } else {
                 let _ = settermprop_bool(state, VTERM_PROP_ALTSCREEN, 0);
                 savecursor(state, 0);
@@ -2349,6 +2470,11 @@ fn on_csi(
                     if rect.end_row > rect.start_row {
                         erase(state, rect, selective);
                     }
+                    // The rows below the cursor's lose their prompt marks; DECSED keeps them, and
+                    // so does the cursor's row, as in libghostty-vt (#690).
+                    if selective == 0 {
+                        clear_prompt_marks(state, state.pos.row + 1, state.rows);
+                    }
                     state.at_phantom = 0;
                 }
                 1 => {
@@ -2364,6 +2490,9 @@ fn on_csi(
                     if rect.end_col > rect.start_col {
                         erase(state, rect, selective);
                     }
+                    if selective == 0 {
+                        clear_prompt_marks(state, 0, state.pos.row);
+                    }
 
                     rect.start_row = state.pos.row;
                     rect.end_row = state.pos.row + 1;
@@ -2374,6 +2503,12 @@ fn on_csi(
                     state.at_phantom = 0;
                 }
                 2 => {
+                    // At a shell prompt, the screen first goes into history, as libghostty-vt
+                    // does so that Ctrl-L keeps the output above the prompt (#690).
+                    let scrolled = at_prompt(state);
+                    if scrolled {
+                        scroll_clear(state);
+                    }
                     let rect = VTermRect {
                         start_row: 0,
                         end_row: state.rows,
@@ -2384,7 +2519,15 @@ fn on_csi(
                         set_lineinfo(state, row_, FORCE, DWL_OFF, DHL_OFF);
                     }
                     erase(state, rect, selective);
+                    if selective == 0 {
+                        clear_prompt_marks(state, 0, state.rows);
+                    }
                     state.at_phantom = 0;
+                    if scrolled {
+                        // The cursor stays where the scroll moved it, as after `CSI 22 J`.
+                        updatecursor(state, &oldpos, cancel_phantom);
+                        return 1;
+                    }
                 }
                 3 => {
                     if let Some(callbacks) = state.callbacks
@@ -3276,60 +3419,138 @@ const SEMANTIC_PROMPT_MAX_LEN: usize = 2048;
 
 /// What an OSC 133 string has delivered so far: whether its command was exactly `133;`, its
 /// first two bytes and its length. libghostty-vt's parser decides the command from these
-/// (`osc/parsers/semantic_prompt.zig`, #689).
-#[derive(Clone, Copy, Default)]
+/// (`osc/parsers/semantic_prompt.zig`, #689). For A, N and P, the commands that read the `k`
+/// option, it also keeps the options after the command and `;` (#690).
+#[derive(Default)]
 pub struct SemanticPromptString {
     command_ok: bool,
     head: [u8; 2],
     len: usize,
+    options: Vec<u8>,
 }
 
-/// OSC 133 (semantic prompts). `A` (prompt start) and `N` (new command), alone or followed by `;`
-/// and options, and `L` alone start a fresh line, as libghostty-vt's `semanticPrompt` does. `A`
-/// and `N` then end the wrap into the cursor's row when the cursor is in the first column. Other
-/// commands don't move the cursor, and neither does a string that is invalid for libghostty-vt
-/// (#689).
+/// What OSC 133 says the cursor writes, libghostty-vt's `Cell.SemanticContent` (#690).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SemanticContent {
+    #[default]
+    Output,
+    Input,
+    Prompt,
+}
+
+/// The OSC 133 state of a screen's cursor, libghostty-vt's `semantic_content` and
+/// `semantic_content_clear_eol` (#690).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SemanticCursor {
+    pub content: SemanticContent,
+    /// Whether the input ends at the end of the line (OSC 133;I), at the next line feed.
+    pub clear_eol: bool,
+}
+
+/// The mark that the `k` option of OSC 133;A, N or P gives the cursor's row, as libghostty-vt's
+/// `Option.read(.prompt_kind)` reads it: the first option whose key is `k` decides. `c`
+/// (continuation) and `s` (secondary) mark a continuation; `i` (initial), `r` (right), another
+/// value or no such option mark a prompt (#690).
+fn prompt_kind_mark(options: &[u8]) -> PromptMark {
+    let kind = options.split(|&b| b == b';').find_map(|option| {
+        let eq = option.iter().position(|&b| b == b'=')?;
+        (&option[..eq] == b"k").then(|| &option[eq + 1..])
+    });
+    match kind {
+        Some([b'c' | b's']) => PromptMark::Continuation,
+        _ => PromptMark::Prompt,
+    }
+}
+
+/// OSC 133 (semantic prompts), as libghostty-vt's `semanticPrompt`. `A` (prompt start) and `N`
+/// (new command), alone or followed by `;` and options, and `L` alone start a fresh line; `A` and
+/// `N` then end the wrap into the cursor's row when the cursor is in the first column (#689).
+/// `A`, `N` and `P` make the cursor write a prompt and mark its row, `B` and `I` make it write
+/// input, which with `I` ends at the end of the line, and `C` and `D` make it write output; `C` in
+/// the first column also removes the row's mark. Nothing happens for a string that is invalid for
+/// libghostty-vt (#690).
 fn osc_semantic_prompt(state: &mut VTermStateFull, frag: VTermStringFragment) {
     let string = &mut state.semantic_prompt;
     if frag.initial() {
-        *string = SemanticPromptString {
-            command_ok: frag.prefix() == b"133;",
-            ..SemanticPromptString::default()
-        };
+        string.command_ok = frag.prefix() == b"133;";
+        string.head = [0; 2];
+        string.len = 0;
+        string.options.clear();
     }
     let bytes = frag.as_bytes();
     for (slot, &b) in string.head.iter_mut().skip(string.len).zip(bytes) {
         *slot = b;
     }
+    let options_start = 2usize.saturating_sub(string.len).min(bytes.len());
     string.len = string.len.saturating_add(bytes.len());
+    if matches!(string.head[0], b'A' | b'N' | b'P') && string.len <= SEMANTIC_PROMPT_MAX_LEN {
+        string.options.extend_from_slice(&bytes[options_start..]);
+    }
     if !frag.final_() {
         return;
     }
 
-    let SemanticPromptString {
-        command_ok,
-        head,
-        len,
-    } = *string;
+    let (command_ok, head, len) = (string.command_ok, string.head, string.len);
     if !command_ok || len > SEMANTIC_PROMPT_MAX_LEN {
         return;
     }
     // An empty string leaves `head` zeroed, which no command matches.
-    let new_prompt = match head[0] {
-        b'A' | b'N' if len == 1 || head[1] == b';' => true,
-        b'L' if len == 1 => false,
+    let command = match head[0] {
+        b'A' | b'N' | b'P' | b'B' | b'I' | b'C' | b'D' if len == 1 || head[1] == b';' => head[0],
+        b'L' if len == 1 => b'L',
         _ => return,
     };
 
     let oldpos = state.pos;
-    fresh_line(state);
-    // A new prompt starts its own line, so it ends the wrap into its row, as libghostty-vt does
-    // only in the first column.
-    if new_prompt && state.pos.col == 0 && state.lineinfo_at(state.pos.row as usize).continuation()
-    {
-        end_wrap_into(state, state.pos.row);
+    match command {
+        b'L' => fresh_line(state),
+        b'A' | b'N' => {
+            fresh_line(state);
+            // A new prompt starts its own line, so it ends the wrap into its row, as
+            // libghostty-vt does only in the first column.
+            if state.pos.col == 0 && state.lineinfo_at(state.pos.row as usize).continuation() {
+                end_wrap_into(state, state.pos.row);
+            }
+            start_prompt(state);
+        }
+        b'P' => start_prompt(state),
+        b'B' | b'I' => {
+            state.semantic_cursor = SemanticCursor {
+                content: SemanticContent::Input,
+                clear_eol: command == b'I',
+            };
+        }
+        b'C' => {
+            state.semantic_cursor = SemanticCursor::default();
+            // Output in the first column replaces the prompt that a line feed assumed the row
+            // continues, for shells such as fish, which don't mark their continuation prompts.
+            if state.pos.col == 0 {
+                let row = state.pos.row as usize;
+                state.with_lineinfo_mut(|lineinfo| lineinfo[row].set_prompt_mark(PromptMark::None));
+            }
+        }
+        _ => state.semantic_cursor = SemanticCursor::default(),
     }
     updatecursor(state, &oldpos, 1);
+}
+
+/// OSC 133;A, N or P: the cursor writes a prompt, and its row is marked as the `k` option says.
+fn start_prompt(state: &mut VTermStateFull) {
+    let mark = prompt_kind_mark(&state.semantic_prompt.options);
+    state.semantic_cursor = SemanticCursor {
+        content: SemanticContent::Prompt,
+        clear_eol: false,
+    };
+    let row = state.pos.row as usize;
+    state.with_lineinfo_mut(|lineinfo| lineinfo[row].set_prompt_mark(mark));
+}
+
+/// After modes 47, 1047 or 1049 switched from screen `from`, the screen switched to takes what the
+/// cursor writes there, as libghostty-vt's `cursorCopy` copies the cursor (#690).
+fn copy_semantic_cursor(state: &mut VTermStateFull, from: usize) {
+    if state.bufidx() != from {
+        state.semantic_cursor = state.inactive_semantic_cursor;
+    }
 }
 
 /// Moves the cursor to the start of a new line unless it is in the initial column: the left
@@ -3798,6 +4019,11 @@ pub fn vterm_state_reset(state: &mut VTermStateFull, hard: i32) {
             end_col: state.cols,
         };
         erase(state, rect, 0);
+        // RIS forgets what OSC 133 said the cursor writes and the rows' prompt marks, as
+        // libghostty-vt's `fullReset` resets the primary screen and removes the alternate one. The
+        // alternate screen's state needs no reset: every switch to it copies this one (#690).
+        state.semantic_cursor = SemanticCursor::default();
+        clear_prompt_marks(state, 0, state.rows);
 
         // RIS empties the alternate screen and makes its lines single width, as libghostty-vt's
         // `fullReset` removes that screen, so 1047 and 47 don't show it again (#652).
@@ -3890,6 +4116,10 @@ pub fn vterm_state_set_termprop(
         VTERM_PROP_ALTSCREEN => {
             if val.boolean() != ((state.mode & MODE_ALT_SCREEN) != 0) {
                 state.inactive_pos = state.pos;
+                std::mem::swap(
+                    &mut state.semantic_cursor,
+                    &mut state.inactive_semantic_cursor,
+                );
             }
             set_mode_bit(&mut state.mode, MODE_ALT_SCREEN, val.boolean());
             1

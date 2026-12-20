@@ -400,6 +400,45 @@ impl VTermLineInfo {
     pub fn set_spacer_head(&mut self, val: bool) {
         self.flags = (self.flags & !(0x01 << 4)) | (u32::from(val) << 4);
     }
+    /// The row's OSC 133 prompt mark (#690).
+    #[inline]
+    pub const fn prompt_mark(&self) -> PromptMark {
+        match (self.flags >> 5) & 0x03 {
+            1 => PromptMark::Prompt,
+            2 => PromptMark::Continuation,
+            _ => PromptMark::None,
+        }
+    }
+    #[inline]
+    pub fn set_prompt_mark(&mut self, mark: PromptMark) {
+        self.flags = (self.flags & !(0x03 << 5)) | ((mark as u32) << 5);
+    }
+}
+
+/// Whether a row shows a shell prompt, which OSC 133 marks, as libghostty-vt's
+/// `Row.semantic_prompt` (#690).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum PromptMark {
+    #[default]
+    None = 0,
+    /// The first row of a prompt.
+    Prompt = 1,
+    /// A row that continues a prompt or its input.
+    Continuation = 2,
+}
+
+impl PromptMark {
+    /// The mark of a row that keeps its cells and receives cells of another row: a prompt if
+    /// either is one, else a continuation if either is one, as libghostty-vt's `combine`.
+    #[inline]
+    pub const fn combine(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Prompt, _) | (_, Self::Prompt) => Self::Prompt,
+            (Self::Continuation, _) | (_, Self::Continuation) => Self::Continuation,
+            _ => Self::None,
+        }
+    }
 }
 
 pub struct VTermStateFields {
@@ -487,6 +526,18 @@ impl VTermScreen {
         }
         let idx = (self.cols * row + col) as usize;
         self.buffers[self.bufidx].get(idx)
+    }
+
+    /// The cells of row `row` of the active buffer, or none outside the screen (#690).
+    #[inline]
+    pub fn row_cells(&self, row: i32) -> &[ScreenCell] {
+        if row < 0 || row >= self.rows {
+            return &[];
+        }
+        let start = (self.cols * row) as usize;
+        self.buffers[self.bufidx]
+            .get(start..start + self.cols as usize)
+            .unwrap_or(&[])
     }
 
     #[inline]
