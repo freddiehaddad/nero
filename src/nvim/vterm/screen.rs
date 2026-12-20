@@ -172,6 +172,15 @@ pub struct ScreenPen {
 const _: () = assert!(crate::highlight::MAX_TYPENR <= 1 << 16);
 
 impl ScreenPen {
+    /// A pen with the colors `fg` and `bg` and no attributes.
+    #[inline]
+    pub fn plain(fg: VTermColor, bg: VTermColor) -> Self {
+        Self {
+            fg,
+            bg,
+            ..Self::default()
+        }
+    }
     /// The underline color's value, as `VTermScreenCell` keeps it.
     #[inline]
     const fn ul_value(&self) -> [u8; 3] {

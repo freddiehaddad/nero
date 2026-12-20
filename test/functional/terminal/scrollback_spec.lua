@@ -1018,6 +1018,146 @@ describe(':terminal scroll of every row of a region at the top', function()
   end)
 end)
 
+-- CSI 22 J, a kitty extension, moves the rows down to the last one that isn't empty into history,
+-- as libghostty-vt's `Screen.scrollClear` does, whatever the scroll region and margins are (#688).
+describe(':terminal CSI 22 J', function()
+  local function lines()
+    local ls = api.nvim_buf_get_lines(0, 0, -1, false)
+    for i, l in ipairs(ls) do
+      ls[i] = l:gsub('%s+$', '')
+    end
+    return ls
+  end
+
+  it('moves the screen into history #688', function()
+    local base = 'out1\r\nout2\r\np$'
+    local moved = { 'out1', 'out2', 'p$', 'Z', '', '', '', '', '' }
+    local x80, a80, a20 = ('x'):rep(80), ('a'):rep(80), ('a'):rep(20)
+    local wide = '\239\188\144' -- U+FF10, 2 columns wide
+    for _, case in ipairs({
+      { base .. '\027[22JZ', moved },
+      { base .. '\027[H\027[22JZ', moved },
+      { base .. '\027[?22JZ', moved },
+      -- An empty last parameter is dropped.
+      { base .. '\027[22;JZ', moved },
+      -- The cursor goes up with its row, or to the top-left corner when its row went into
+      -- history, even in origin mode. Margins don't limit the scroll.
+      { base .. '\027[2;4r\027[?6h\027[22JZ', moved },
+      {
+        base .. '\027[2;4r\027[?6h\027[3;2H\027[22JZ',
+        { 'out1', 'out2', 'p$', ' Z', '', '', '', '', '' },
+      },
+      {
+        base .. '\027[2;4r\027[6;3H\027[22JZ',
+        { 'out1', 'out2', 'p$', '', '', '  Z', '', '', '' },
+      },
+      {
+        base .. '\027[?69h\027[5;20s\027[6;3H\027[22JZ',
+        { 'out1', 'out2', 'p$', '', '', '  Z', '', '', '' },
+      },
+      { 'out1\r\nout2\r\n\027[5;4H\027[22JZ', { 'out1', 'out2', '', '', '   Z', '', '', '' } },
+      { '\027[4;5H\027[22JZ', { '', '', '', '    Z', '', '' } },
+      { '\027[22JZ', { 'Z', '', '', '', '', '' } },
+      -- It ends a pending wrap.
+      { x80 .. '\027[22JZ', { x80, 'Z', '', '', '', '', '' } },
+      { ('a'):rep(100) .. '\027[22JZ', { a80, a20, 'Z', '', '', '', '', '' } },
+      { ('a'):rep(100) .. '\r\n\r\n\027[22JZ', { a80, a20, '', 'Z', '', '', '', '' } },
+      { '\027#6abc\r\n\027[22JZ', { 'abc', 'Z', '', '', '', '', '' } },
+      -- A row of spaces or with a background color isn't empty; one erased with only an underline
+      -- or a text color is.
+      { 'out1\r\n   \r\n\027[22JZ', { 'out1', '', 'Z', '', '', '', '', '' } },
+      { 'out1\r\n\027[41m\027[K\027[m\r\n\027[22JZ', { 'out1', '', 'Z', '', '', '', '', '' } },
+      { 'out1\r\n\027[41m\027[3X\027[m\r\n\027[22JZ', { 'out1', '', 'Z', '', '', '', '', '' } },
+      { 'out1\r\n\027[4;31m\027[K\027[m\r\n\027[22JZ', { 'out1', '', 'Z', '', '', '', '' } },
+      -- Nor is a row with the column that a wide character skipped when it wrapped, until the wrap
+      -- ends.
+      { '\027[2;80H' .. wide .. '\027[2K\027[22JZ', { '', '', '  Z', '', '', '', '', '' } },
+      { '\027[2;80H' .. wide .. '\027[22JZ', { '', '', wide, 'Z', '', '', '', '', '' } },
+      { '\027[2;80H' .. wide .. '\027[3;6r\027[S\027[r\027[22JZ', { 'Z', '', '', '', '', '' } },
+      -- Another parameter or a colon makes it ignored.
+      { base .. '\027[22;1JZ', { 'out1', 'out2', 'p$Z', '', '', '' } },
+      { base .. '\027[22;;JZ', { 'out1', 'out2', 'p$Z', '', '', '' } },
+      { base .. '\027[22:JZ', { 'out1', 'out2', 'p$Z', '', '', '' } },
+    }) do
+      clear()
+      command('resize 6')
+      local term = api.nvim_open_term(0, {})
+      api.nvim_chan_send(term, case[1])
+      retry(nil, nil, function()
+        eq(case[2], lines(), vim.inspect(case[1]))
+      end)
+    end
+  end)
+
+  it('discards the rows of the alternate screen #688', function()
+    for _, case in ipairs({
+      { '', { '', '', '', '', '', '' } },
+      { 'pri\r\n', { 'pri', '', '', '', '', '' } },
+    }) do
+      clear()
+      command('resize 6')
+      local term = api.nvim_open_term(0, {})
+      api.nvim_chan_send(term, case[1] .. '\027[?1049halt1\r\nalt2\r\n\027[22JZ')
+      retry(nil, nil, function()
+        eq({ 'Z', '', '', '', '', '' }, lines())
+      end)
+      api.nvim_chan_send(term, '\027[?1049l')
+      retry(nil, nil, function()
+        eq(case[2], lines())
+      end)
+    end
+  end)
+
+  it('gives the rows it adds the default colors #688', function()
+    clear()
+    local screen = Screen.new(20, 6)
+    local term = api.nvim_open_term(0, {})
+    api.nvim_chan_send(term, '\027[41mab\r\ncd\027[22J\027[mZ')
+    retry(nil, nil, function()
+      eq({ 'ab', 'cd', 'Z', '', '', '', '' }, lines())
+    end)
+    command('normal! G')
+    screen:expect([[
+      Z                   |
+                          |*3
+      ^                    |
+                          |
+    ]])
+  end)
+
+  it('ends a pending wrap on a terminal one column wide #688', function()
+    clear()
+    command('vnew')
+    command('vertical resize 1')
+    command('resize 6')
+    local term = api.nvim_open_term(0, {})
+    api.nvim_chan_send(term, 'a\027[22JZ')
+    retry(nil, nil, function()
+      eq({ 'a', 'Z', '', '', '', '', '' }, lines())
+    end)
+  end)
+
+  -- A line feed at the bottom of a region ends the wraps between rows that it separates, so the
+  -- column that a wide character skipped at the end of such a row is an ordinary blank, and a row
+  -- holding only it is empty: the row above the region, and the region's bottom row, which moves
+  -- up. libghostty-vt keeps both wraps and moves the row into history (#683).
+  it('keeps a row that holds only a skipped column after its wrap ended #683', function()
+    local wide = '\239\188\144' -- U+FF10, 2 columns wide
+    for _, seq in ipairs({
+      '\027[2;80H' .. wide .. '\027[3;6r\027[6H\n\027[r\027[22JZ',
+      '\027[3;80H' .. wide .. '\027[2K\027[2;3r\027[3H\n\027[r\027[22JZ',
+    }) do
+      clear()
+      command('resize 6')
+      local term = api.nvim_open_term(0, {})
+      api.nvim_chan_send(term, seq)
+      retry(nil, nil, function()
+        eq({ 'Z', '', '', '', '', '' }, lines(), vim.inspect(seq))
+      end)
+    end
+  end)
+end)
+
 describe("'scrollback' option", function()
   before_each(function()
     clear()

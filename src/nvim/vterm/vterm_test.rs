@@ -2617,6 +2617,15 @@ mod tests {
         cursor(1, 1, state);
         push(b"\x1b[3J", vt);
         expect(b"sb_clear");
+        // Without a screen to find the last row that isn't empty, CSI 22 J moves every row into
+        // history. As in libghostty-vt, an empty last parameter is dropped, and another parameter
+        // or a colon makes it ignored (#688).
+        push(b"\x1b[22;1J\x1b[22;;J\x1b[22:J\x1b[22:1J", vt);
+        expect_nothing();
+        cursor(1, 1, state);
+        push(b"\x1b[22;J", vt);
+        expect(b"scrollrect 0..25,0..80 => +25,+0");
+        cursor(0, 0, state);
         // RIS discards the history and every row, after erasing the screen, and DECSTR keeps
         // them (#556).
         push(b"\x1bc", vt);
@@ -7376,6 +7385,145 @@ mod tests {
             run(3, b"a\r\nb\r\nc\x1b[3T", b"");
             run(1, b"\x1b[?1049ha\r\nb", b"");
         }
+        vterm_free(vt);
+    }
+
+    #[test]
+    fn spec_69screen_scroll_clear() {
+        // CSI 22 J moves the rows down to the last one that isn't empty into history, as
+        // libghostty-vt's `Screen.scrollClear` does, whatever the scroll region and margins are,
+        // and ends a pending wrap, even when the cursor stays. A row with text, even a space, with
+        // a background color, or with the column that a wide character skipped when it wrapped
+        // isn't empty; a row erased with only an underline or a text color is. The cursor goes up
+        // with its row, or to the top-left corner when its row went into history, even in origin
+        // mode. The rows the scroll adds have the default colors, and the pen stays. The alternate
+        // screen discards the rows (#688). U+FF10 is 2 columns wide.
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let state = wantstate(vt, StateOpts::default());
+        let quiet = || ScreenOpts {
+            a: true,
+            ..ScreenOpts::default()
+        };
+        let pushes = || ScreenOpts {
+            a: true,
+            b: true,
+            ..ScreenOpts::default()
+        };
+        for merge in [VTERM_DAMAGE_CELL, VTERM_DAMAGE_SCROLL] {
+            let run = |input: &[u8], pushed: &[u8], pos: (i32, i32)| {
+                let screen = wantscreen(vt, quiet());
+                resize(5, 10, vt);
+                reset(Some(state), Some(screen));
+                damagemerge(merge, screen);
+                let screen = wantscreen(vt, pushes());
+                push(input, vt);
+                if pushed.is_empty() {
+                    expect_nothing();
+                } else {
+                    expect(pushed);
+                }
+                cursor(pos.0, pos.1, state);
+                screen
+            };
+            let abc = b"sb_pushline 10 = 61\nsb_pushline 10 = 62\nsb_pushline 10 = 63";
+            let screen = run(b"a\r\nb\r\nc\x1b[22J", abc, (0, 0));
+            screen_row(0, b"", screen, 10);
+            run(b"a\r\nb\r\nc\x1b[?22J", abc, (0, 0));
+            run(b"a\r\nb\r\nc\x1b[2;4r\x1b[?6h\x1b[22J", abc, (0, 0));
+            run(
+                b"a\r\nb\r\nc\x1b[2;4r\x1b[?69h\x1b[2;5s\x1b[5;4H\x1b[22J",
+                abc,
+                (1, 3),
+            );
+            let screen = run(
+                b"a\r\nb\x1b[5;4H\x1b[22JZ",
+                b"sb_pushline 10 = 61\nsb_pushline 10 = 62",
+                (2, 4),
+            );
+            screen_row(2, b"   Z", screen, 10);
+            let screen = run(
+                b"0123456789\x1b[22JZ",
+                b"sb_pushline 10 = 30 31 32 33 34 35 36 37 38 39",
+                (0, 1),
+            );
+            screen_row(0, b"Z", screen, 10);
+            screen_row(1, b"", screen, 10);
+            run(
+                b"a\r\nb\r\nc\r\nd\r\ne\x1b[22J",
+                b"sb_pushline 10 = 61\nsb_pushline 10 = 62\nsb_pushline 10 = 63\n\
+                  sb_pushline 10 = 64\nsb_pushline 10 = 65",
+                (0, 0),
+            );
+            // Which rows are empty.
+            run(
+                b"a\r\n   \r\n\x1b[22J",
+                b"sb_pushline 10 = 61\nsb_pushline 10 = 20 20 20",
+                (0, 0),
+            );
+            let a_blank = b"sb_pushline 10 = 61\nsb_pushline 10 =";
+            run(b"a\r\n\x1b[44m\x1b[K\x1b[m\r\n\x1b[22J", a_blank, (0, 0));
+            run(b"a\r\n\x1b[44m\x1b[3X\x1b[m\r\n\x1b[22J", a_blank, (0, 0));
+            run(
+                b"a\r\n\x1b[4;31m\x1b[K\x1b[m\r\n\x1b[22J",
+                b"sb_pushline 10 = 61",
+                (1, 0),
+            );
+            run(
+                b"\x1b[2;10H\xef\xbc\x90\x1b[2K\x1b[22J",
+                b"sb_pushline 10 =\nsb_pushline 10 =",
+                (0, 2),
+            );
+            // A line feed in a region below ends the wrap, so the column is an ordinary blank.
+            // libghostty-vt keeps the wrap and counts its spacer head (#683).
+            run(
+                b"\x1b[2;10H\xef\xbc\x90\x1b[3;5r\x1b[5H\n\x1b[r\x1b[22J",
+                b"",
+                (0, 0),
+            );
+            // So does a line feed that moves the row up from the bottom of a region, away from the
+            // row it wrapped into.
+            run(
+                b"\x1b[3;10H\xef\xbc\x90\x1b[2K\x1b[2;3r\x1b[3H\n\x1b[r\x1b[22J",
+                b"",
+                (0, 0),
+            );
+            run(b"\x1b[4;5H\x1b[22J", b"", (3, 4));
+            // Ignored with another parameter, and discarded on the alternate screen.
+            run(b"a\x1b[22;1J", b"", (0, 1));
+            let screen = run(b"\x1b[?1049ha\r\nb\x1b[4;3H\x1b[22J", b"", (1, 2));
+            screen_row(0, b"", screen, 10);
+        }
+
+        let blank: &[u8] = b"{} width=1 attrs={} fg=rgb(240,240,240) bg=rgb(0,0,0)";
+        let blue: &[u8] = b"{} width=1 attrs={} fg=rgb(240,240,240) bg=rgb(0,0,224)";
+        let screen = wantscreen(vt, quiet());
+        resize(5, 10, vt);
+        reset(Some(state), Some(screen));
+        push(b"\x1b[44mab\r\ncd\x1b[22J", vt);
+        for row in 3..5 {
+            screen_cell(row, 0, blank, screen);
+            screen_cell(row, 9, blank, screen);
+        }
+        push(b"Z\x1b[K", vt);
+        screen_cell(
+            0,
+            0,
+            b"{5a} width=1 attrs={} fg=rgb(240,240,240) bg=rgb(0,0,224)",
+            screen,
+        );
+        screen_cell(0, 9, blue, screen);
+
+        // The pending wrap ends even when the cursor stays, on a screen one column wide.
+        let screen = wantscreen(vt, quiet());
+        resize(5, 1, vt);
+        reset(Some(state), Some(screen));
+        let screen = wantscreen(vt, pushes());
+        push(b"a\x1b[22JZ", vt);
+        expect(b"sb_pushline 1 = 61");
+        screen_row(0, b"Z", screen, 1);
+        screen_row(1, b"", screen, 1);
         vterm_free(vt);
     }
 

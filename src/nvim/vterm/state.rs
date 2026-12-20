@@ -32,8 +32,8 @@ use crate::vterm::pen::{
     vterm_state_resetpen, vterm_state_restorepen, vterm_state_set_penattr, vterm_state_setpen,
 };
 use crate::vterm::screen::{
-    VTERM_PROP_ALTSCREEN, VTERM_PROP_REVERSE, VTermGlyphInfo, VTermLineInfo, VTermSavedPos,
-    VTermStateFields, vterm_screen_clear_altscreen,
+    ScreenPen, VTERM_PROP_ALTSCREEN, VTERM_PROP_REVERSE, VTermGlyphInfo, VTermLineInfo,
+    VTermSavedPos, VTermStateFields, vterm_screen_clear_altscreen,
 };
 use crate::vterm::vterm::{
     vterm_push_output_bytes_slice, vterm_push_output_ctrl_bytes, vterm_push_output_str_bytes,
@@ -754,6 +754,60 @@ fn scroll(state: &mut VTermStateFull, rect: VTermRect, mut downward: i32, mut ri
             state.screen_opt(),
         );
     }
+}
+
+/// How many rows `CSI 22 J` moves into history: every row down to the last one that libghostty-vt's
+/// `PageList.scrollClear` doesn't count as empty, which has text, a background color other than
+/// the default, or the column that a wrapped wide character skipped. Ending a wrap makes that
+/// column an ordinary blank. Without a screen, every row counts.
+fn scroll_clear_rows(state: &VTermStateFull) -> i32 {
+    let Some(screen) = state.screen.as_deref() else {
+        return state.rows;
+    };
+    (0..state.rows)
+        .rev()
+        .find(|&row| {
+            state.lineinfo_at(row as usize).spacer_head()
+                || (0..state.cols).any(|col| {
+                    screen
+                        .cell_ref(row, col)
+                        .is_some_and(|cell| cell.schar != 0 || !cell.pen.bg.is_default_bg())
+                })
+        })
+        .map_or(0, |row| row + 1)
+}
+
+/// `CSI 22 J`, a Kitty extension that libghostty-vt implements in `Screen.scrollClear`: moves the
+/// rows down to the last one that isn't empty into history, as line feeds at the bottom of the
+/// screen would, whatever the scroll region and margins are, and ends a pending wrap. The rows the
+/// scroll adds are blank in the default colors, as the rows libghostty-vt's page list grows by,
+/// not erased with the pen as a line feed's are. The cursor moves up with its row, or to the
+/// top-left corner when its row went into history (#688).
+fn scroll_clear(state: &mut VTermStateFull) {
+    let count = scroll_clear_rows(state);
+    if count > 0 {
+        let rect = VTermRect {
+            start_row: 0,
+            end_row: state.rows,
+            start_col: 0,
+            end_col: state.cols,
+        };
+        let blank = ScreenPen::plain(state.default_fg, state.default_bg);
+        let pen = state
+            .screen
+            .as_deref_mut()
+            .map(|screen| std::mem::replace(&mut screen.pen, blank));
+        scroll(state, rect, count, 0);
+        if let (Some(screen), Some(pen)) = (state.screen.as_deref_mut(), pen) {
+            screen.pen = pen;
+        }
+        if state.pos.row >= count {
+            state.pos.row -= count;
+        } else {
+            state.pos = VTermPos { row: 0, col: 0 };
+        }
+    }
+    state.at_phantom = 0;
 }
 
 /// Moves the cursor down a row, scrolling the region at its bottom margin. Returns whether it moved
@@ -2269,7 +2323,9 @@ fn on_csi(
         0x4a | CMD_DECSED => {
             // ED / DECSED. Modes 0-2 clear the pending wrap, as DEC STD 070 specifies, even when
             // every cell is protected from DECSED; mode 3 (history) keeps it, as in xterm and
-            // libghostty-vt (#574).
+            // libghostty-vt (#574). Mode 22 moves the screen into history (#688), only as the
+            // sole parameter: libghostty-vt's parser drops an empty last parameter, its ED ignores
+            // more than one, and it ignores a sequence other than SGR with a colon.
             let selective = i32::from(leader_byte == b'?' as i32);
             match csi_arg(first_arg) {
                 CSI_ARG_MISSING | 0 => {
@@ -2336,6 +2392,15 @@ fn on_csi(
                     {
                         return 1;
                     }
+                }
+                22 if (argcount == 1 || (argcount == 2 && csi_arg_is_missing(args[1])))
+                    && !csi_arg_has_more(first_arg) =>
+                {
+                    // libghostty-vt's `cursorReload` can leave the cursor above the scroll region
+                    // in origin mode, so the clamp below doesn't run.
+                    scroll_clear(state);
+                    updatecursor(state, &oldpos, cancel_phantom);
+                    return 1;
                 }
                 _ => {}
             }
