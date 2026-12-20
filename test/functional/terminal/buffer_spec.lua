@@ -3003,6 +3003,93 @@ describe('terminal saved cursor', function()
     })
   end)
 
+  -- As in libghostty-vt, DECBI and DECFI move the cursor a column, stopping only at the screen's
+  -- edges. On the left or right margin inside the region, they shift the region's columns instead,
+  -- as DECIC and DECDC at the left margin do. Both end a pending wrap without wrapping; DECBI
+  -- doesn't wrap back with reverse wraparound, unlike xterm's.
+  it('moves the cursor or shifts the columns with DECBI and DECFI #686', function()
+    local abc, digits = 'abcdefghijklmnopqrstuvwxyz', '0123456789ABCDEFGHIJKLMNOP'
+    local two = abc .. '\r\n' .. digits
+    local three = two .. '\r\nthird'
+    local margins = '\027[?69h\027[5;20s'
+    expect_lines({
+      { 'abc\0279X', { 'abc X' } },
+      { 'abc\0276X', { 'abX' } },
+      { two .. '\027[1;80H\0279X', { abc:sub(2) .. (' '):rep(54) .. 'X', digits:sub(2) } },
+      { two .. '\027[1;1H\0276X', { 'X' .. abc, ' ' .. digits } },
+      { 'abc\027[1;80H\0279\0279X', { 'c' .. (' '):rep(78) .. 'X' } },
+      { 'abc\027[1;80Hz\0279X', { 'bc' .. (' '):rep(76) .. 'zX' } },
+      { 'abc\027[1;80Hz\0276X', { 'abc' .. (' '):rep(75) .. 'Xz' } },
+      -- Left and right margins at columns 5-20.
+      {
+        two .. margins .. '\027[1;20H\0279X',
+        { 'abcdfghijklmnopqrstXuvwxyz', '012356789ABCDEFGHIJ KLMNOP' },
+      },
+      {
+        two .. margins .. '\027[1;5H\0276X',
+        { 'abcdXefghijklmnopqrsuvwxyz', '0123 456789ABCDEFGHIKLMNOP' },
+      },
+      { two .. margins .. '\027[1;10H\0279X', { 'abcdefghijXlmnopqrstuvwxyz', digits } },
+      { 'abc' .. margins .. '\027[1;2H\0276X', { 'Xbc' } },
+      { 'abc' .. margins .. '\027[1;1H\0276X', { 'Xbc' } },
+      { two .. margins .. '\027[1;22H\0279X', { 'abcdefghijklmnopqrstuvXxyz', digits } },
+      { two .. margins .. '\027[1;80H\0279X', { abc .. (' '):rep(53) .. 'X', digits } },
+      -- Rows 2-3 as the region.
+      { three .. '\027[2;3r\027[1;80H\0279X', { abc .. (' '):rep(53) .. 'X', digits, 'third' } },
+      { three .. '\027[2;3r\027[1;1H\0276X', { 'X' .. abc:sub(2), digits, 'third' } },
+      {
+        three .. '\027[2;3r\027[2;80H\0279X',
+        { abc, digits:sub(2) .. (' '):rep(54) .. 'X', 'hird' },
+      },
+      { three .. '\027[2;3r\027[2;1H\0276X', { abc, 'X' .. digits, ' third' } },
+      {
+        three .. margins .. '\027[2;3r\027[1;20H\0279X',
+        { 'abcdefghijklmnopqrsXuvwxyz', digits, 'third' },
+      },
+      -- Reverse wraparound.
+      { '\027[?45habc\027[1;80Hz\0276X', { 'abc' .. (' '):rep(75) .. 'Xz' } },
+      { two .. margins .. '\027[?1045h\027[2;1H\0276X', { abc, 'X' .. digits:sub(2) } },
+    })
+    -- DECFI ends the wraps of the region's rows into the next rows and splits a wide character
+    -- that wrapped into the left margin's column, as DECDC does, even when the region starts below
+    -- the row that the wide character wrapped from; DECBI keeps the wraps, as DECIC does (#680,
+    -- #592). Widening the terminal shows which rows still continue a line.
+    local a79, c85 = ('a'):rep(79), ('c'):rep(85)
+    for _, case in ipairs({
+      { ('a'):rep(85) .. '\027[1;80H\0279', { a79, ('a'):rep(4) } },
+      { ('a'):rep(85) .. '\027[1;1H\0276', { ' ' .. a79 .. ' ' .. ('a'):rep(5) } },
+      { a79 .. '漢b\027[1;80H\0279', { ('a'):rep(78), ' b' } },
+      { a79 .. '漢b\027[1;1H\0276', { ' ' .. a79 .. ' 漢b' } },
+      { a79 .. '漢bxyz\027[2;5r\027[2;80H\0279\027[r', { a79 .. '  bxyz' } },
+      { a79 .. '漢bxyz\027[2;5r\027[2;1H\0276\027[r', { a79 .. ' 漢bxyz' } },
+    }) do
+      clear()
+      local term = api.nvim_open_term(0, {})
+      api.nvim_chan_send(term, case[1] .. '\027[15;1H' .. c85)
+      poke_eventloop()
+      command('set columns=120')
+      retry(nil, nil, function()
+        local got = api.nvim_buf_get_lines(0, 0, -1, false)
+        for i, l in ipairs(got) do
+          got[i] = l:gsub('%s+$', '')
+        end
+        t.ok(vim.list_contains(got, c85), 'widened', vim.inspect(got))
+        eq(case[2], vim.list_slice(got, 1, #case[2]), vim.inspect(case[1]))
+      end)
+    end
+    -- In a terminal one column wide, the cursor is on both margins, so each shifts the column; both
+    -- still end the pending wrap, so `Y` doesn't wrap.
+    for _, control in ipairs({ '\0276', '\0279' }) do
+      clear()
+      command('vnew | vertical resize 1')
+      local term = api.nvim_open_term(0, {})
+      api.nvim_chan_send(term, 'x' .. control .. 'Y')
+      retry(nil, nil, function()
+        eq({ 'Y', '' }, api.nvim_buf_get_lines(0, 0, 2, false), vim.inspect(control))
+      end)
+    end
+  end)
+
   -- As in xterm and libghostty-vt, with left and right margins, LF, VT, FF, IND and NEL at the
   -- bottom margin, and RI at the top margin, scroll only with the cursor between the margins.
   -- Outside them nothing scrolls and the cursor stays on the margin row.

@@ -824,6 +824,72 @@ fn is_cursor_in_lr_margins(state: &VTermStateFull) -> bool {
     state.pos.col >= scrollregion_left(state) && state.pos.col < scrollregion_right(state)
 }
 
+/// Inserts `count` blank columns at `col` in each row of the scrolling region, shifting the columns
+/// from there to the right margin right, as DECIC does.
+fn insert_columns(state: &mut VTermStateFull, col: i32, count: i32) {
+    let rect = VTermRect {
+        start_row: state.scrollregion_top,
+        end_row: scrollregion_bottom(state),
+        start_col: col,
+        end_col: scrollregion_right(state),
+    };
+    scroll(state, rect, 0, -count);
+}
+
+/// Deletes `count` columns at `col` in each row of the scrolling region, shifting the columns from
+/// there to the right margin left, as DECDC does, and ends each of those rows' wraps into the next
+/// row (#680).
+fn delete_columns(state: &mut VTermStateFull, col: i32, count: i32) {
+    let rect = VTermRect {
+        start_row: state.scrollregion_top,
+        end_row: scrollregion_bottom(state),
+        start_col: col,
+        end_col: scrollregion_right(state),
+    };
+    for row in rect.start_row..rect.end_row {
+        split_wrapped_wide(state, row, col);
+    }
+    scroll(state, rect, 0, count);
+    for row in rect.start_row..rect.end_row {
+        end_wrap_into(state, row + 1);
+    }
+}
+
+/// DECBI (back index): on the left margin inside the scrolling region, inserts a blank column there,
+/// as DECIC does; elsewhere moves the cursor a column left, unless it is in the first column. It
+/// ends a pending wrap without wrapping, and doesn't reverse-wrap, as libghostty-vt's `backIndex`
+/// does (#686).
+fn back_index(state: &mut VTermStateFull) {
+    state.at_phantom = 0;
+    if state.pos.col == scrollregion_left(state) {
+        if is_cursor_in_scrollregion(state) {
+            insert_columns(state, state.pos.col, 1);
+        }
+    } else if state.pos.col > 0 {
+        let oldpos = state.pos;
+        state.pos.col -= 1;
+        updatecursor(state, &oldpos, 1);
+    }
+}
+
+/// DECFI (forward index): on the right margin inside the scrolling region, deletes the column at
+/// the left margin, as DECDC there does; elsewhere moves the cursor a column right, unless it is in
+/// the row's last column. It ends a pending wrap without wrapping, as libghostty-vt's
+/// `forwardIndex` does (#686). A double-width row ends in its middle, as for CUF and in xterm, so
+/// the cursor stops there and never reaches the right margin (#562).
+fn forward_index(state: &mut VTermStateFull) {
+    state.at_phantom = 0;
+    if state.pos.col == scrollregion_right(state) - 1 {
+        if is_cursor_in_scrollregion(state) {
+            delete_columns(state, scrollregion_left(state), 1);
+        }
+    } else if state.pos.col < cursor_right_limit(state) - 1 {
+        let oldpos = state.pos;
+        state.pos.col += 1;
+        updatecursor(state, &oldpos, 1);
+    }
+}
+
 fn tab(state: &mut VTermStateFull, mut count: i32, direction: i32) {
     let right_limit = cursor_right_limit(state);
     while count > 0 {
@@ -1562,6 +1628,10 @@ fn on_escape(bytes: &[u8], state: Option<&mut VTermStateFull>) -> i32 {
             }
             2
         }
+        b'6' => {
+            back_index(state);
+            1
+        }
         b'7' => {
             // DECSC
             savecursor(state, 1);
@@ -1570,6 +1640,10 @@ fn on_escape(bytes: &[u8], state: Option<&mut VTermStateFull>) -> i32 {
         b'8' => {
             // DECRC
             savecursor(state, 0);
+            1
+        }
+        b'9' => {
+            forward_index(state);
             1
         }
         b'<' => 1,
@@ -2757,35 +2831,16 @@ fn on_csi(
             // it takes effect, as ICH does and as libghostty-vt does (#574).
             let count = csi_arg_count(first_arg);
             if is_cursor_in_scrollregion(state) {
-                let rect = VTermRect {
-                    start_row: state.scrollregion_top,
-                    end_row: scrollregion_bottom(state),
-                    start_col: state.pos.col,
-                    end_col: scrollregion_right(state),
-                };
-                scroll(state, rect, 0, -count);
+                insert_columns(state, state.pos.col, count);
                 state.at_phantom = 0;
             }
         }
         CMD_DECDC => {
             // DECDC. It applies DCH to each row of the region, so it clears the pending wrap when
-            // it takes effect, as DCH does and as libghostty-vt does (#574), and ends each of those
-            // rows' wraps into the next row (#680).
+            // it takes effect, as DCH does and as libghostty-vt does (#574).
             let count = csi_arg_count(first_arg);
             if is_cursor_in_scrollregion(state) {
-                let rect = VTermRect {
-                    start_row: state.scrollregion_top,
-                    end_row: scrollregion_bottom(state),
-                    start_col: state.pos.col,
-                    end_col: scrollregion_right(state),
-                };
-                for row in rect.start_row..rect.end_row {
-                    split_wrapped_wide(state, row, state.pos.col);
-                }
-                scroll(state, rect, 0, count);
-                for row in rect.start_row..rect.end_row {
-                    end_wrap_into(state, row + 1);
-                }
+                delete_columns(state, state.pos.col, count);
                 state.at_phantom = 0;
             }
         }

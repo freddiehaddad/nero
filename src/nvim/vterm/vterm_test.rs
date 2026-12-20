@@ -3240,6 +3240,150 @@ mod tests {
     }
 
     #[test]
+    fn spec_13state_back_forward_index() {
+        // DECBI and DECFI move the cursor a column. On the left or right margin inside the region,
+        // they shift the region's columns instead, as DECIC and DECDC at the left margin do. Both
+        // end a pending wrap without wrapping, as libghostty-vt's `backIndex` and `forwardIndex` do
+        // (#686).
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let state = wantstate(
+            vt,
+            StateOpts {
+                s: true,
+                ..StateOpts::default()
+            },
+        );
+        // Without left and right margins, the first and last columns are the margins.
+        push(b"\x1b[1;10H\x1b9", vt);
+        expect_nothing();
+        cursor(0, 10, state);
+        push(b"\x1b6\x1b6", vt);
+        expect_nothing();
+        cursor(0, 8, state);
+        push(b"\x1b[1;80H\x1b9", vt);
+        expect(b"scrollrect 0..25,0..80 => +0,+1");
+        cursor(0, 79, state);
+        push(b"\x1b[1;1H\x1b6", vt);
+        expect(b"scrollrect 0..25,0..80 => +0,-1");
+        cursor(0, 0, state);
+        // With rows 3-10 as the region, nothing happens on the margin columns outside it.
+        push(b"\x1b[3;10r\x1b[5;80H\x1b9", vt);
+        expect(b"scrollrect 2..10,0..80 => +0,+1");
+        cursor(4, 79, state);
+        push(b"\x1b[5;1H\x1b6", vt);
+        expect(b"scrollrect 2..10,0..80 => +0,-1");
+        cursor(4, 0, state);
+        push(b"\x1b[1;80H\x1b9", vt);
+        expect_nothing();
+        cursor(0, 79, state);
+        push(b"\x1b[20;1H\x1b6", vt);
+        expect_nothing();
+        cursor(19, 0, state);
+        // With left and right margins at columns 10-40.
+        push(b"\x1b[?69h\x1b[10;40s\x1b[5;40H\x1b9", vt);
+        expect(b"scrollrect 2..10,9..40 => +0,+1");
+        cursor(4, 39, state);
+        push(b"\x1b[5;10H\x1b6", vt);
+        expect(b"scrollrect 2..10,9..40 => +0,-1");
+        cursor(4, 9, state);
+        // Elsewhere the cursor moves, between the margins or outside them, and stops only at the
+        // screen's edges.
+        for (col, control, to) in [
+            (20, b'9', 20),
+            (20, b'6', 18),
+            (5, b'6', 3),
+            (1, b'6', 0),
+            (41, b'9', 41),
+            (80, b'9', 79),
+        ] {
+            push(
+                format!("\x1b[5;{col}H\x1b{}", control as char).as_bytes(),
+                vt,
+            );
+            expect_nothing();
+            cursor(4, to, state);
+        }
+        push(b"\x1b[1;40H\x1b9", vt);
+        expect_nothing();
+        cursor(0, 39, state);
+        push(b"\x1b[1;10H\x1b6", vt);
+        expect_nothing();
+        cursor(0, 9, state);
+        // DECBI doesn't wrap back with reverse wraparound, unlike BS and xterm's DECBI.
+        push(b"\x1b[?1045h\x1b[2;1H\x1b6", vt);
+        expect_nothing();
+        cursor(1, 0, state);
+        push(b"\x1b[?69l\x1b[r\x1b[?45h\x1b[2;79Hxx\x1b6", vt);
+        expect_nothing();
+        cursor(1, 78, state);
+        // It ends the pending wrap, so `Y` doesn't wrap.
+        push(b"Y", vt);
+        expect_nothing();
+        cursor(1, 79, state);
+        push(b"\x1b[?45l\x1b[?1045l", vt);
+        // A pending wrap ends, also where nothing else happens, so `Z` doesn't wrap.
+        for (setup, scrolls) in [(&b"\x1b[r"[..], true), (b"\x1b[r\x1b[5;10r", false)] {
+            push(setup, vt);
+            push(b"\x1b[2;79Hxx\x1b9Z", vt);
+            if scrolls {
+                expect(b"scrollrect 0..25,0..80 => +0,+1");
+            } else {
+                expect_nothing();
+            }
+            cursor(1, 79, state);
+        }
+        push(b"\x1b[r", vt);
+        // DECFI ends the wrap of each row of the region into the next row, as DECDC does; DECBI
+        // keeps them, as DECIC does (#680).
+        push(format!("\x1b[1;1H{}", "A".repeat(85)).as_bytes(), vt);
+        lineinfo(1, false, false, true, state);
+        push(b"\x1b[1;1H\x1b6", vt);
+        expect(b"scrollrect 0..25,0..80 => +0,-1");
+        lineinfo(1, false, false, true, state);
+        push(b"\x1b[1;80H\x1b9", vt);
+        expect(b"scrollrect 0..25,0..80 => +0,+1");
+        lineinfo(1, false, false, false, state);
+        // A double-width row ends in its middle, so DECFI stops there, as CUF does (#562).
+        push(b"\x1b[3;1H\x1b#6\x1b[3;39H", vt);
+        clear_test_output();
+        push(b"\x1b9", vt);
+        cursor(2, 39, state);
+        push(b"\x1b9", vt);
+        expect_nothing();
+        cursor(2, 39, state);
+        // On a screen one column wide, the cursor is on both margins, so each shifts the column
+        // without moving the cursor, and still ends the pending wrap, so `Y` doesn't wrap.
+        for (control, dir) in [(b'6', '-'), (b'9', '+')] {
+            resize(25, 1, vt);
+            push(b"\x1b[r\x1b[Hx", vt);
+            clear_test_output();
+            push(&[0x1b, control], vt);
+            expect(format!("scrollrect 0..25,0..1 => +0,{dir}1").as_bytes());
+            push(b"Y", vt);
+            expect_nothing();
+            cursor(0, 0, state);
+        }
+        resize(25, 80, vt);
+        // The moves reach the screen's cursor.
+        let _screen = wantscreen(
+            vt,
+            ScreenOpts {
+                c: true,
+                ..ScreenOpts::default()
+            },
+        );
+        push(b"\x1b[1;10H", vt);
+        clear_test_output();
+        push(b"\x1b9", vt);
+        expect(b"movecursor 0,10");
+        push(b"\x1b6", vt);
+        expect(b"movecursor 0,9");
+        vterm_free(vt);
+    }
+
+    #[test]
     fn spec_14state_encoding() {
         let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_test_output();
