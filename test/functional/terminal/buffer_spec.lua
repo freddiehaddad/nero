@@ -3201,15 +3201,24 @@ describe('terminal saved cursor', function()
     end
   end)
 
-  --- Sends each case's output to a new terminal `rows` rows high (6 by default), then the case's
-  --- ending, by default `CSI H CSI 2 J Z` (what a shell sends for Ctrl-L, then a character), and
-  --- waits until the buffer's lines, without trailing blanks, are as expected.
+  --- Sends each case's output to a new terminal `rows` rows high (6 by default), runs the case's
+  --- `cmd` if it has one, then sends the case's ending, by default `CSI H CSI 2 J Z` (what a shell
+  --- sends for Ctrl-L, then a character), and waits until the buffer's lines, without trailing
+  --- blanks, are as expected.
   local function expect_clear(cases)
     for _, case in ipairs(cases) do
       clear()
       command('resize ' .. (case.rows or 6))
       local term = api.nvim_open_term(0, {})
-      api.nvim_chan_send(term, case[1] .. (case.fin or '\027[H\027[2JZ'))
+      local fin = case.fin or '\027[H\027[2JZ'
+      if case.cmd then
+        api.nvim_chan_send(term, case[1])
+        poke_eventloop()
+        command(case.cmd)
+        api.nvim_chan_send(term, fin)
+      else
+        api.nvim_chan_send(term, case[1] .. fin)
+      end
       retry(nil, nil, function()
         local lines = api.nvim_buf_get_lines(0, 0, -1, false)
         for i, line in ipairs(lines) do
@@ -3399,6 +3408,150 @@ describe('terminal saved cursor', function()
       { '\027[?40h\027[?3h' .. pre .. A .. 'p$ ' .. B .. '\027[?3l', all, fin = 'Z' },
       { pre .. A .. 'p$ ' .. C .. '\027[?40h\027[?3h', { 'Z' }, fin = 'Z' },
     })
+  end)
+
+  -- As in libghostty-vt, a resize keeps the rows' prompt marks, also through history, so Ctrl-L at
+  -- a prompt keeps the output above it after a resize. A row takes the mark of the row whose cells
+  -- start it, a row that a line wraps onto continues a prompt, and a blank row with a mark stays
+  -- when the terminal gets narrower; a smaller height removes blank rows from the bottom, marked or
+  -- not. With the cursor above the bottom row, a taller terminal adds blank rows in libghostty-vt
+  -- instead of taking rows back from history (#760), so the cases that take rows back keep the
+  -- cursor on the bottom row.
+  it('keeps prompt marks through a resize and history #756', function()
+    local function xs(count)
+      return ('x'):rep(count)
+    end
+    local all = { 'out1', 'out2', 'p$', 'Z' }
+    local o12 = 'o1\r\no2\r\n'
+    local P = osc133('P')
+    local blank_prompt = xs(100) .. '\027[6;1H' .. P .. '\027[3;1H'
+    expect_clear({
+      { pre .. A .. 'p$ ' .. B, all, cmd = 'set columns=40' },
+      { pre .. A .. B, { 'out1', 'out2', 'Z' }, cmd = 'set columns=40' },
+      { pre .. A .. 'p$ ' .. B .. '\r\n', all, cmd = 'set columns=40' },
+      { pre .. A .. 'p$ ' .. B, all, cmd = 'resize 3' },
+      { pre .. A .. 'p$ ' .. B, all, cmd = 'resize 9' },
+      {
+        pre .. A .. 'p$ ' .. C .. xs(60) .. B,
+        { 'out1', 'out2', 'p$ ' .. xs(37), xs(23), 'Z' },
+        cmd = 'set columns=40',
+      },
+      {
+        pre .. A .. 'p$ ' .. B .. xs(60),
+        { 'out1', 'out2', 'p$ ' .. xs(37), xs(23), 'Z' },
+        cmd = 'set columns=40',
+      },
+      {
+        pre .. A .. 'p$ ' .. C .. xs(100) .. B,
+        { 'out1', 'out2', 'p$ ' .. xs(100), 'Z' },
+        cmd = 'set columns=120',
+      },
+      -- A prompt that starts partway through a row.
+      { xs(90) .. P .. 'p$ ' .. B, { xs(90) .. 'p$', 'Z' }, cmd = 'set columns=120' },
+      { xs(90) .. P .. 'p$ ' .. B, { xs(50), xs(40) .. 'p$', 'Z' }, cmd = 'set columns=50' },
+      {
+        xs(100) .. P .. 'p$ ' .. B,
+        { xs(40), xs(40), xs(20) .. 'p$', 'Z' },
+        cmd = 'set columns=40',
+      },
+      -- A blank row with a mark below the cursor.
+      { blank_prompt, { xs(40), xs(40), xs(20), 'Z' }, cmd = 'set columns=40' },
+      { blank_prompt, { xs(100), 'Z' }, cmd = 'set columns=120' },
+      { blank_prompt, { 'Z' }, cmd = 'resize 4' },
+      { xs(81) .. '\r\027[K' .. P .. '\027[4;1H', { xs(40), xs(40), 'Z' }, cmd = 'set columns=40' },
+      -- The last row with text has no mark.
+      { pre .. A .. 'p$ ' .. B .. '\027[5;1Hzzz', { 'Z' }, cmd = 'set columns=40' },
+      -- Rows that line feeds or SU move into history, taken back by a taller terminal.
+      {
+        o12 .. A .. 'p$' .. C .. '\r\n\r\n\r\n' .. B,
+        { 'o1', 'o2', 'p$', 'Z' },
+        rows = 3,
+        cmd = 'resize 6',
+      },
+      {
+        'o1\r\n' .. A .. 'p$ ' .. B .. '\r\n\r\n\r\n',
+        { 'o1', 'p$', 'Z' },
+        rows = 3,
+        cmd = 'resize 6',
+      },
+      {
+        o12 .. A .. 'p$ ' .. B .. '\027[3S',
+        { 'o1', 'o2', 'p$', 'Z' },
+        rows = 3,
+        cmd = 'resize 6',
+      },
+      {
+        o12 .. A .. 'p$ ' .. B .. '\027[1S',
+        { 'o1', 'o2', 'p$', 'Z' },
+        rows = 3,
+        cmd = 'resize 6',
+      },
+      {
+        'o1\r\n' .. A .. 'p$ ' .. B .. xs(100) .. '\027[3S',
+        { 'o1', 'p$ ' .. xs(77), xs(23), 'Z' },
+        rows = 3,
+        cmd = 'resize 6',
+      },
+      {
+        pre .. A .. 'p$ ' .. B .. '\r\nzzz\027[3S',
+        { 'out1', 'out2', 'p$', 'zzz', 'Z' },
+        rows = 3,
+        cmd = 'resize 6',
+      },
+      -- The primary screen resized while the alternate screen shows.
+      {
+        pre .. A .. 'p$ ' .. B .. '\027[?1049h',
+        all,
+        cmd = 'set columns=40',
+        fin = '\027[?1049l\027[H\027[2JZ',
+      },
+    })
+  end)
+
+  -- As in libghostty-vt, when one resize makes the terminal both shorter and narrower, blank rows
+  -- at the bottom go first, marked as prompts or not, and the rest is re-wrapped, where a marked
+  -- blank row counts as a column. A wider terminal removes them too. A floating window changes
+  -- both sizes in one resize.
+  it('removes blank prompt rows from the bottom in a resize of both sizes #756', function()
+    local x12 = ('x'):rep(12)
+    local continued = x12 .. '\r\027[K' .. osc133('P;k=c')
+    for _, case in ipairs({
+      { '\027[4;1H' .. continued .. '\027[4;1H', 3, 5, { '', '', 'T', 'Zxxxx', 'xxxxx' } },
+      { 'o1\r\no2\r\n' .. continued .. '\027[1;1H', 4, 5, { 'o1', 'T2', 'xxxxx', 'xxxxx' } },
+      {
+        'o1\r\no2\r\n' .. continued .. '\027[5;1Hz',
+        3,
+        5,
+        { 'o1', 'o2', 'xxxxx', 'Txxxx', '', 'zZ' },
+      },
+      { 'o1\027[5;1H' .. osc133('P') .. '\027[1;3H', 3, 20, { 'T1Z' } },
+    }) do
+      clear()
+      local buf = api.nvim_create_buf(true, false)
+      local config = { relative = 'editor', row = 0, col = 0, width = 10, height = 5 }
+      local win = api.nvim_open_win(buf, true, config)
+      local term = api.nvim_open_term(buf, {})
+      api.nvim_chan_send(term, case[1])
+      poke_eventloop()
+      api.nvim_win_set_config(
+        win,
+        vim.tbl_extend('force', config, {
+          height = case[2],
+          width = case[3],
+        })
+      )
+      api.nvim_chan_send(term, 'Z\027[1;1HT')
+      retry(nil, nil, function()
+        local lines = api.nvim_buf_get_lines(buf, 0, -1, false)
+        for i, line in ipairs(lines) do
+          lines[i] = line:gsub('%s+$', '')
+        end
+        while lines[#lines] == '' do
+          table.remove(lines)
+        end
+        eq(case[4], lines, vim.inspect(case[1]))
+      end)
+    end
   end)
 
   -- As in libghostty-vt, DECBI and DECFI move the cursor a column, stopping only at the screen's

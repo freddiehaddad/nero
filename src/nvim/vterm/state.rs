@@ -645,6 +645,7 @@ fn vterm_state_new(vt: &mut VTerm) -> Box<VTermStateFull> {
             vec![VTermLineInfo::default(); rows as usize],
             vec![VTermLineInfo::default(); rows as usize],
         ])),
+        scrolled_marks: Default::default(),
         mouse_tracking: MouseTracking::None,
         mouse_format: MouseFormat::X10,
         grapheme_buf: [0; 32],
@@ -716,8 +717,23 @@ fn scroll(state: &mut VTermStateFull, rect: VTermRect, mut downward: i32, mut ri
     // Update lineinfo if full line
     if rect.start_col == 0 && rect.end_col == state.cols && rightward == 0 {
         let height = (rect.end_row - rect.start_row - downward.abs()) as usize;
+        // Rows that a scroll at the top of the main screen moves off it go into history with their
+        // prompt marks, as libghostty-vt's history rows keep theirs. The screen pushes them after
+        // the line info below has moved (#756).
+        let scrolled_marks =
+            (downward > 0 && rect.start_row == 0 && state.bufidx() == BUFIDX_PRIMARY)
+                .then_some(&state.scrolled_marks);
         state.with_lineinfo_mut(|lineinfo| {
             if downward > 0 {
+                if let Some(scrolled_marks) = scrolled_marks {
+                    let mut marks = scrolled_marks.borrow_mut();
+                    marks.clear();
+                    marks.extend(
+                        lineinfo[..downward as usize]
+                            .iter()
+                            .map(|info| info.prompt_mark()),
+                    );
+                }
                 let src_start = (rect.start_row + downward) as usize;
                 let dst_start = rect.start_row as usize;
                 lineinfo.copy_within(src_start..src_start + height, dst_start);

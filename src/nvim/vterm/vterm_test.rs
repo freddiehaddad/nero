@@ -20,8 +20,8 @@ use crate::vterm::pen::{
     VTermRect, VTermValue, VTermValueType,
 };
 use crate::vterm::screen::{
-    ScreenCell, VTERM_PROP_ALTSCREEN, VTERM_PROP_REVERSE, VTermGlyphInfo, VTermLineInfo,
-    VTermScreen, VTermScreenCell,
+    PromptMark, ScreenCell, VTERM_PROP_ALTSCREEN, VTERM_PROP_REVERSE, VTermGlyphInfo,
+    VTermLineInfo, VTermScreen, VTermScreenCell,
 };
 use crate::vterm::state::{
     VTERM_PROP_CURSORBLINK, VTERM_PROP_CURSORSHAPE, VTERM_PROP_CURSORVISIBLE,
@@ -84,10 +84,11 @@ struct VTermTestState {
     want_screen_scrollback: bool,
     want_screen_damage: bool,
     state_pen: StatePenRecord,
-    /// While set, `screen_sb_pushline` keeps each line in `sb_lines` and `screen_sb_popline` takes
-    /// the newest back, as a terminal's history does, instead of returning `ABCDE`.
+    /// While set, `screen_sb_pushline` keeps each line and its prompt mark in `sb_lines` and
+    /// `screen_sb_popline` takes the newest back, as a terminal's history does, instead of
+    /// returning `ABCDE`.
     sb_keep: bool,
-    sb_lines: Vec<Vec<VTermScreenCell>>,
+    sb_lines: Vec<(Vec<VTermScreenCell>, PromptMark)>,
 }
 
 impl VTermTestState {
@@ -575,7 +576,12 @@ pub fn screen_damage(rect: VTermRect, _user: Option<&mut TermId>) -> i32 {
     1
 }
 
-pub fn screen_sb_pushline(cells: &[VTermScreenCell], _user: Option<&mut TermId>) -> i32 {
+/// Prints `sb_pushline`, the line's width, its prompt mark if it has one, and its characters.
+pub fn screen_sb_pushline(
+    cells: &[VTermScreenCell],
+    mark: PromptMark,
+    _user: Option<&mut TermId>,
+) -> i32 {
     if !VT_TEST_STATE.with_borrow(|st| st.want_screen_scrollback) {
         return 1;
     }
@@ -585,7 +591,12 @@ pub fn screen_sb_pushline(cells: &[VTermScreenCell], _user: Option<&mut TermId>)
         eol -= 1;
     }
     let mut out = Vec::new();
-    let _ = write!(out, "sb_pushline {cols} =");
+    let mark_name = match mark {
+        PromptMark::None => "",
+        PromptMark::Prompt => " prompt",
+        PromptMark::Continuation => " continuation",
+    };
+    let _ = write!(out, "sb_pushline {cols}{mark_name} =");
     for cell in &cells[..eol] {
         out.push(b' ');
         format_schar(&mut out, cell.schar);
@@ -594,7 +605,7 @@ pub fn screen_sb_pushline(cells: &[VTermScreenCell], _user: Option<&mut TermId>)
     append_test_output(&out);
     VT_TEST_STATE.with_borrow_mut(|st| {
         if st.sb_keep {
-            st.sb_lines.push(cells.to_vec());
+            st.sb_lines.push((cells.to_vec(), mark));
         }
     });
     1
@@ -605,6 +616,7 @@ pub fn screen_sb_pushline(cells: &[VTermScreenCell], _user: Option<&mut TermId>)
 pub fn screen_sb_popline(
     cols: i32,
     cells: &mut Vec<VTermScreenCell>,
+    mark: &mut PromptMark,
     keep: &mut dyn FnMut(&[VTermScreenCell]) -> usize,
     _user: Option<&mut TermId>,
 ) -> i32 {
@@ -617,26 +629,30 @@ pub fn screen_sb_popline(
     if !want {
         return 0;
     }
-    let line = match kept_line {
+    let (line, line_mark) = match kept_line {
         Some(Some(line)) => line,
         Some(None) => return 0,
-        None => (0..5u8)
-            .map(|col| {
-                let mut cell = VTermScreenCell::default();
-                cell.schar = Schar::from(b'A' + col);
-                cell.width = 1;
-                cell
-            })
-            .collect(),
+        None => (
+            (0..5u8)
+                .map(|col| {
+                    let mut cell = VTermScreenCell::default();
+                    cell.schar = Schar::from(b'A' + col);
+                    cell.width = 1;
+                    cell
+                })
+                .collect(),
+            PromptMark::None,
+        ),
     };
     let kept = keep(&line);
     cells.clear();
     cells.extend_from_slice(&line[kept..]);
+    *mark = line_mark;
     let mut out = Vec::new();
     if kept > 0 {
         VT_TEST_STATE.with_borrow_mut(|st| {
             if st.sb_keep {
-                st.sb_lines.push(line[..kept].to_vec());
+                st.sb_lines.push((line[..kept].to_vec(), line_mark));
             }
         });
         let _ = writeln!(out, "sb_popline {cols} keep {kept}");
@@ -8265,7 +8281,7 @@ mod tests {
             cursor(pos.0, pos.1, state);
             screen
         };
-        let ab_prompt = b"sb_pushline 10 = 61\nsb_pushline 10 = 62\nsb_pushline 10 = 70 24";
+        let ab_prompt = b"sb_pushline 10 = 61\nsb_pushline 10 = 62\nsb_pushline 10 prompt = 70 24";
         let screen = run(&format!("a\r\nb\r\n{a}p${b}\x1b[2J"), ab_prompt, (0, 0));
         screen_row(0, b"", screen, 10);
         prompt_marks(&[PromptMark::None; 5], state);
@@ -8275,16 +8291,20 @@ mod tests {
             (1, 2),
         );
         run(&format!("a\r\nb\r\n{a}p${b}\x1b[?2J"), ab_prompt, (0, 0));
-        run(&format!("a\r\nb\r\np${b}\r\n\x1b[2J"), ab_prompt, (0, 0));
+        run(
+            &format!("a\r\nb\r\np${b}\r\n\x1b[2J"),
+            b"sb_pushline 10 = 61\nsb_pushline 10 = 62\nsb_pushline 10 = 70 24",
+            (0, 0),
+        );
         run(
             &format!("{a}p${b}\x1b[3;1H\x1b[44m\x1b[K\x1b[m\x1b[2J"),
-            b"sb_pushline 10 = 70 24\nsb_pushline 10 =\nsb_pushline 10 =",
+            b"sb_pushline 10 prompt = 70 24\nsb_pushline 10 =\nsb_pushline 10 =",
             (0, 0),
         );
         run(&format!("{b}\n\x1b[2J"), b"", (1, 0));
         run(
             &format!("\x1b[3;5r\x1b[?6ha{a}p${b}\x1b[2J"),
-            b"sb_pushline 10 =\nsb_pushline 10 =\nsb_pushline 10 = 61\nsb_pushline 10 = 70 24",
+            b"sb_pushline 10 =\nsb_pushline 10 =\nsb_pushline 10 = 61\nsb_pushline 10 prompt = 70 24",
             (0, 0),
         );
         // Not at a prompt.
@@ -8298,10 +8318,311 @@ mod tests {
         // DECCOLM.
         run(
             &format!("\x1b[?40ha\r\n{a}p${b}\x1b[?3h"),
-            b"sb_pushline 10 = 61\nsb_pushline 10 = 70 24",
+            b"sb_pushline 10 = 61\nsb_pushline 10 prompt = 70 24",
             (0, 0),
         );
         run(&format!("\x1b[?40ha\r\n{a}p${c}\x1b[?3h"), b"", (0, 0));
+        vterm_free(vt);
+    }
+
+    #[test]
+    fn spec_69screen_resize_keeps_prompt_marks() {
+        // A resize keeps the rows' OSC 133 prompt marks, as libghostty-vt's `PageList.resize` does
+        // (#756). When only the height changes, each row keeps its mark. When lines re-wrap, a row
+        // takes the mark of the row whose cells start it, a row that a line wraps onto continues a
+        // prompt rather than starting one, and a row of the line that joins it partway through
+        // gives it its mark only if it has none. A blank row with a mark counts as one column, so
+        // a narrower screen keeps it, but a smaller height first removes it from the bottom like
+        // other blank rows. The alternate screen doesn't re-wrap, so its rows keep their marks.
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        VT_TEST_STATE.with_borrow_mut(|st| st.sb_keep = true);
+        let state = wantstate(vt, StateOpts::default());
+        let (no, pr, co) = (
+            PromptMark::None,
+            PromptMark::Prompt,
+            PromptMark::Continuation,
+        );
+        let osc = |text: &str| format!("\x1b]133;{text}\x1b\\");
+        let (a, b, c, p, pc) = (osc("A"), osc("B"), osc("C"), osc("P"), osc("P;k=c"));
+        // Writes the input on a reset screen 10 columns wide with empty history and checks the
+        // marks it gives, then reports the rows that go into history.
+        let run = |rows: i32, input: &str, marks: &[PromptMark]| {
+            let screen = wantscreen(
+                vt,
+                ScreenOpts {
+                    a: true,
+                    r: true,
+                    ..ScreenOpts::default()
+                },
+            );
+            resize(rows, 10, vt);
+            reset(Some(state), Some(screen));
+            VT_TEST_STATE.with_borrow_mut(|st| st.sb_lines.clear());
+            push(input.as_bytes(), vt);
+            prompt_marks(marks, state);
+            clear_test_output();
+            wantscreen(
+                vt,
+                ScreenOpts {
+                    a: true,
+                    b: true,
+                    r: true,
+                    ..ScreenOpts::default()
+                },
+            )
+        };
+        let prompt = format!("o1\r\n{a}p$ {b}abcdefghijkl{c}\r\nout");
+
+        // Only the height: rows keep their marks into history and back.
+        run(5, &prompt, &[no, pr, co, no, no]);
+        resize(7, 10, vt);
+        expect_nothing();
+        prompt_marks(&[no, pr, co, no, no, no, no], state);
+        resize(3, 10, vt);
+        expect(b"sb_pushline 10 = 6f 31");
+        prompt_marks(&[pr, co, no], state);
+        resize(2, 10, vt);
+        expect(b"sb_pushline 10 prompt = 70 24 20 61 62 63 64 65 66 67");
+        prompt_marks(&[co, no], state);
+        resize(4, 10, vt);
+        expect(b"sb_popline 10\nsb_popline 10");
+        prompt_marks(&[no, pr, co, no], state);
+        // A prompt line that no row of the screen keeps goes into history with its mark.
+        run(3, &format!("{a}p${c}\r\na\r\nb"), &[pr, no, no]);
+        resize(2, 10, vt);
+        expect(b"sb_pushline 10 prompt = 70 24");
+        prompt_marks(&[no, no], state);
+        run(3, &format!("{a}p${c}\r\n0123456789ab"), &[pr, no, no]);
+        resize(3, 5, vt);
+        expect(b"sb_pushline 10 prompt = 70 24");
+        prompt_marks(&[no, no, no], state);
+        // A prompt that starts partway through a row that continues a line stays a prompt.
+        let joined = format!("abcdefghijklm{p}p$");
+        run(5, &joined, &[no, pr]);
+        resize(7, 10, vt);
+        prompt_marks(&[no, pr], state);
+
+        // Narrower: the rows that a line wraps onto continue it, even where a row started a prompt.
+        let screen = run(
+            5,
+            &format!("o1\r\n{a}p$ {b}abcdefghijkl{c}\x1b[3;3H{p}{c}\x1b[4;1Hout"),
+            &[no, pr, pr, no],
+        );
+        resize(5, 5, vt);
+        expect_nothing();
+        for (row, text) in [&b"o1"[..], b"p$ ab", b"cdefg", b"hijkl", b"out"]
+            .into_iter()
+            .enumerate()
+        {
+            screen_row(row as i32, text, screen, vt.cols());
+        }
+        prompt_marks(&[no, pr, co, co, no], state);
+        // Wider again: the line's rows join its prompt row.
+        resize(5, 20, vt);
+        screen_row(1, b"p$ abcdefghijkl", screen, vt.cols());
+        prompt_marks(&[no, pr, no], state);
+        // A row that a line wraps onto from a row without a mark has none.
+        run(5, &format!("{a}p$ {c}abcdefghijkl"), &[pr, no]);
+        resize(5, 5, vt);
+        prompt_marks(&[pr, co, no], state);
+        resize(5, 20, vt);
+        prompt_marks(&[pr, no], state);
+        // A row that joins partway through marks the row only if it has no mark.
+        run(5, &joined, &[no, pr]);
+        resize(5, 20, vt);
+        prompt_marks(&[pr, no], state);
+        run(5, &joined, &[no, pr]);
+        resize(5, 8, vt);
+        prompt_marks(&[no, pr, no], state);
+        let continued = format!("{pc}abcdefghijklm{p}p$");
+        run(5, &continued, &[co, pr]);
+        resize(5, 20, vt);
+        prompt_marks(&[co, no], state);
+        run(5, &continued, &[co, pr]);
+        resize(5, 8, vt);
+        prompt_marks(&[co, co, no], state);
+        // The rows of a line that go into history keep their marks there.
+        run(
+            5,
+            &format!("top\r\n{a}p$ {b}abcdefghijklmnopqrstuv{c}\r\nr2"),
+            &[no, pr, co, co, no],
+        );
+        resize(5, 5, vt);
+        expect(
+            b"sb_pushline 10 = 74 6f 70\n\
+              sb_pushline 5 prompt = 70 24 20 61 62",
+        );
+        prompt_marks(&[co, co, co, co, no], state);
+
+        // A blank prompt row stays when it is narrower, so the line above it needs a row from the
+        // top.
+        let screen = run(
+            3,
+            &format!("o1\r\n0123456\r\n{a}{b}\x1b[2;1H"),
+            &[no, no, pr],
+        );
+        resize(3, 5, vt);
+        expect(b"sb_pushline 10 = 6f 31");
+        for (row, text) in [&b"01234"[..], b"56", b""].into_iter().enumerate() {
+            screen_row(row as i32, text, screen, vt.cols());
+        }
+        prompt_marks(&[no, no, pr], state);
+        cursor(0, 0, state);
+        // A smaller height removes it from the bottom first.
+        let screen = run(3, &format!("o1\x1b[3;1H{a}{b}\x1b[1;3H"), &[no, no, pr]);
+        resize(2, 5, vt);
+        expect_nothing();
+        screen_row(0, b"o1", screen, vt.cols());
+        prompt_marks(&[no, no], state);
+        cursor(0, 2, state);
+        // So does a marked row that ends a line with text, which then needs a row fewer. One above
+        // the new height, or with text below it, stays, since removing rows stops at the text.
+        let screen = run(
+            5,
+            &format!("\x1b[4;1H{}\r\x1b[K{pc}\x1b[4;1H", "x".repeat(12)),
+            &[no, no, no, no, co],
+        );
+        resize(3, 5, vt);
+        expect(b"sb_pushline 10 =\nsb_pushline 10 =");
+        for (row, text) in [&b""[..], b"xxxxx", b"xxxxx"].into_iter().enumerate() {
+            screen_row(row as i32, text, screen, vt.cols());
+        }
+        prompt_marks(&[no, no, no], state);
+        cursor(1, 0, state);
+        let screen = run(
+            5,
+            &format!("o1\r\no2\r\n{}\r\x1b[K{pc}\x1b[H", "x".repeat(12)),
+            &[no, no, no, co, no],
+        );
+        resize(4, 5, vt);
+        expect(b"sb_pushline 10 = 6f 31");
+        for (row, text) in [&b"o2"[..], b"xxxxx", b"xxxxx", b""]
+            .into_iter()
+            .enumerate()
+        {
+            screen_row(row as i32, text, screen, vt.cols());
+        }
+        prompt_marks(&[no, no, no, co], state);
+        let screen = run(
+            5,
+            &format!("o1\r\no2\r\n{}\r\x1b[K{pc}\x1b[5;1Hz", "x".repeat(12)),
+            &[no, no, no, co, no],
+        );
+        resize(3, 5, vt);
+        expect(
+            b"sb_pushline 10 = 6f 31\n\
+              sb_pushline 10 = 6f 32\n\
+              sb_pushline 5 = 78 78 78 78 78",
+        );
+        for (row, text) in [&b"xxxxx"[..], b"", b"z"].into_iter().enumerate() {
+            screen_row(row as i32, text, screen, vt.cols());
+        }
+        prompt_marks(&[no, co, no], state);
+
+        // The alternate screen cuts its rows and keeps their marks.
+        run(5, &format!("\x1b[?1049h{joined}"), &[no, pr]);
+        resize(5, 5, vt);
+        expect_nothing();
+        prompt_marks(&[no, pr], state);
+        vterm_free(vt);
+    }
+
+    #[test]
+    fn spec_69screen_history_keeps_prompt_marks() {
+        // Rows that scroll into history keep their OSC 133 prompt marks, and a resize that takes a
+        // line back gives it its mark. The rows it wraps onto, and the rest of a line whose first
+        // cells stay in history, continue it, as in libghostty-vt, whose history is rows of the
+        // same page list (#756).
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        VT_TEST_STATE.with_borrow_mut(|st| st.sb_keep = true);
+        let state = wantstate(vt, StateOpts::default());
+        let (no, pr, co) = (
+            PromptMark::None,
+            PromptMark::Prompt,
+            PromptMark::Continuation,
+        );
+        let osc = |text: &str| format!("\x1b]133;{text}\x1b\\");
+        let (a, b, c) = (osc("A"), osc("B"), osc("C"));
+        let quiet = || ScreenOpts {
+            a: true,
+            r: true,
+            ..ScreenOpts::default()
+        };
+        let pushes = || ScreenOpts {
+            a: true,
+            b: true,
+            r: true,
+            ..ScreenOpts::default()
+        };
+        for merge in [VTERM_DAMAGE_CELL, VTERM_DAMAGE_SCROLL] {
+            let run = |rows: i32, input: &str, pushed: &[u8]| {
+                let screen = wantscreen(vt, quiet());
+                resize(rows, 10, vt);
+                reset(Some(state), Some(screen));
+                VT_TEST_STATE.with_borrow_mut(|st| st.sb_lines.clear());
+                damagemerge(merge, screen);
+                let screen = wantscreen(vt, pushes());
+                push(input.as_bytes(), vt);
+                expect(pushed);
+                screen
+            };
+            // A line feed at the bottom, and SU by the screen's height or more.
+            run(
+                2,
+                &format!("{a}p${c}\r\na\r\nb"),
+                b"sb_pushline 10 prompt = 70 24",
+            );
+            run(
+                3,
+                &format!("{a}p${c}\r\na\r\nb\x1b[3S"),
+                b"sb_pushline 10 prompt = 70 24\nsb_pushline 10 = 61\nsb_pushline 10 = 62",
+            );
+            // SU in a region at the top; the rows left keep their marks.
+            run(
+                3,
+                &format!("{a}p$ {b}abcdefghijkl{c}\r\nz\x1b[1;2r\x1b[S"),
+                b"sb_pushline 10 prompt = 70 24 20 61 62 63 64 65 66 67",
+            );
+            prompt_marks(&[co, no, no], state);
+
+            // Taller: the line comes back with its mark. Narrower: its rows after the first
+            // continue it.
+            let wrapped = format!("{a}p$ {b}abcdefghijkl{c}\r\nz");
+            let pushed = b"sb_pushline 10 prompt = 70 24 20 61 62 63 64 65 66 67";
+            run(2, &wrapped, pushed);
+            prompt_marks(&[co, no], state);
+            resize(3, 10, vt);
+            expect(b"sb_popline 10");
+            prompt_marks(&[pr, co, no], state);
+            let screen = run(2, &wrapped, pushed);
+            resize(5, 5, vt);
+            expect(b"sb_popline 5");
+            for (row, text) in [&b"p$ ab"[..], b"cdefg", b"hijkl", b"z"]
+                .into_iter()
+                .enumerate()
+            {
+                screen_row(row as i32, text, screen, vt.cols());
+            }
+            prompt_marks(&[pr, co, co, no, no], state);
+
+            // `0123456789` needs two rows at 5 columns and one is free, so `01234` stays in
+            // history with the prompt mark, and `56789` comes back continuing it.
+            run(
+                2,
+                &format!("{a}0123456789{c}\r\nAB\r\nCD"),
+                b"sb_pushline 10 prompt = 30 31 32 33 34 35 36 37 38 39",
+            );
+            resize(3, 5, vt);
+            expect(b"sb_popline 5 keep 5");
+            prompt_marks(&[co, no, no], state);
+            resize(5, 5, vt);
+            expect(b"sb_popline 5");
+            prompt_marks(&[pr, co, no, no, no], state);
+        }
         vterm_free(vt);
     }
 

@@ -128,6 +128,10 @@ pub struct VTermStateFull {
     pub scrollregion_right: i32,
     pub tabstops: Vec<u8>,
     pub lineinfos: std::rc::Rc<std::cell::RefCell<[Vec<crate::vterm::screen::VTermLineInfo>; 2]>>,
+    /// The prompt marks of the rows that the latest scroll at the top of the main screen moved off
+    /// it. `scroll()` moves the line info before the screen pushes those rows into history, so it
+    /// records their marks here for the pushes (#756).
+    pub scrolled_marks: std::rc::Rc<std::cell::RefCell<Vec<crate::vterm::screen::PromptMark>>>,
     /// The mouse tracking mode and report format that the program selected.
     pub(crate) mouse_tracking: mouse_encode::Tracking,
     pub(crate) mouse_format: mouse_encode::Format,

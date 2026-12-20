@@ -109,11 +109,11 @@ use crate::vterm::pen::{
     vterm_state_set_palette_color,
 };
 use crate::vterm::screen::{
-    VTERM_DAMAGE_SCROLL, VTERM_PROP_ALTSCREEN, VTERM_PROP_REVERSE, VTermScreenCallbacks,
-    VTermScreenCell, VTermScreenCellAttrs, vterm_obtain_screen, vterm_screen_enable_altscreen,
-    vterm_screen_enable_reflow, vterm_screen_flush_damage, vterm_screen_get_cell,
-    vterm_screen_reset, vterm_screen_set_callbacks, vterm_screen_set_damage_merge,
-    vterm_screen_set_unrecognised_fallbacks,
+    PromptMark, VTERM_DAMAGE_SCROLL, VTERM_PROP_ALTSCREEN, VTERM_PROP_REVERSE,
+    VTermScreenCallbacks, VTermScreenCell, VTermScreenCellAttrs, vterm_obtain_screen,
+    vterm_screen_enable_altscreen, vterm_screen_enable_reflow, vterm_screen_flush_damage,
+    vterm_screen_get_cell, vterm_screen_reset, vterm_screen_set_callbacks,
+    vterm_screen_set_damage_merge, vterm_screen_set_unrecognised_fallbacks,
 };
 use crate::vterm::state::{
     VTERM_PROP_CURSORBLINK, VTERM_PROP_CURSORSHAPE, VTERM_PROP_CURSORSHAPE_BAR_LEFT,
@@ -287,10 +287,16 @@ impl Default for TermPending {
     }
 }
 
+/// A row of history, with the OSC 133 prompt mark that it takes back onto the screen (#756).
+struct SbRow {
+    cells: Vec<VTermScreenCell>,
+    mark: PromptMark,
+}
+
 pub struct Terminal {
     opts: TerminalOptions,
     textbuf: [u8; TEXTBUF_SIZE],
-    sb_buffer: VecDeque<Vec<VTermScreenCell>>,
+    sb_buffer: VecDeque<SbRow>,
     sb_allocated: bool,
     sb_size: usize,
     sb_pending: i32,
@@ -2314,7 +2320,7 @@ fn term_theme(dark: &mut bool, _data: Option<&mut TermId>) -> i32 {
     1
 }
 
-fn term_sb_push(cells: &[VTermScreenCell], term_id: Option<&mut TermId>) -> i32 {
+fn term_sb_push(cells: &[VTermScreenCell], mark: PromptMark, term_id: Option<&mut TermId>) -> i32 {
     let term_id = *term_id.unwrap();
     with_term_mut(term_id, |term| {
         if !term_may_alloc_scrollback(term, None) {
@@ -2329,14 +2335,17 @@ fn term_sb_push(cells: &[VTermScreenCell], term_id: Option<&mut TermId>) -> i32 
             if term.sb_pending as usize + 1 == term.sb_buffer.len() {
                 term.sb_newest_cut = false;
             }
-            term.sb_buffer.pop_back().expect("full nonempty scrollback")
+            term.sb_buffer
+                .pop_back()
+                .expect("full nonempty scrollback")
+                .cells
         } else {
             Vec::with_capacity(c)
         };
 
         sbrow.clear();
         sbrow.extend_from_slice(cells);
-        term.sb_buffer.push_front(sbrow);
+        term.sb_buffer.push_front(SbRow { cells: sbrow, mark });
 
         if term.sb_pending < term.sb_size as i32 {
             term.sb_pending += 1;
@@ -2353,6 +2362,7 @@ fn term_sb_push(cells: &[VTermScreenCell], term_id: Option<&mut TermId>) -> i32 
 fn term_sb_pop(
     _cols: i32,
     cells: &mut Vec<VTermScreenCell>,
+    mark: &mut PromptMark,
     keep: &mut dyn FnMut(&[VTermScreenCell]) -> usize,
     term_id: Option<&mut TermId>,
 ) -> i32 {
@@ -2362,13 +2372,14 @@ fn term_sb_pop(
             return 0;
         };
 
-        let kept = keep(sbrow).min(sbrow.len());
+        let kept = keep(&sbrow.cells).min(sbrow.cells.len());
         cells.clear();
-        cells.extend_from_slice(&sbrow[kept..]);
+        cells.extend_from_slice(&sbrow.cells[kept..]);
+        *mark = sbrow.mark;
         if kept > 0 {
             // The line's first rows stay in history. The buffer has the line unless it is pending,
             // so the next refresh rewrites it (#595).
-            sbrow.truncate(kept);
+            sbrow.cells.truncate(kept);
             if term.sb_pending == 0 {
                 term.sb_newest_cut = true;
             }
@@ -2822,7 +2833,7 @@ fn fetch_cell(
     cell: &mut VTermScreenCell,
 ) -> bool {
     if row < 0 {
-        let sbrow = &term.sb_buffer[(-row - 1) as usize];
+        let sbrow = &term.sb_buffer[(-row - 1) as usize].cells;
         if (col as usize) < sbrow.len() {
             *cell = sbrow[col as usize];
         } else {
@@ -3083,7 +3094,7 @@ fn refresh_scrollback(term_id: TermId, buf: &FileBuf) {
         if lnum < 1 || idx >= term.sb_buffer.len() {
             return None;
         }
-        let row_cols = term.sb_buffer[idx].len() as i32;
+        let row_cols = term.sb_buffer[idx].cells.len() as i32;
         fetch_row(term_id, term, -(idx as i32) - 1, row_cols);
         let line_bytes = crate::memory::bytes_until_nul(&term.textbuf);
         ml_replace_buf(buf, lnum, line_bytes, true, false);
@@ -3129,7 +3140,7 @@ fn refresh_scrollback(term_id: TermId, buf: &FileBuf) {
         while term.sb_pending > 0 {
             // A pending row keeps every cell it was pushed with; a resize since
             // then may have made the terminal narrower.
-            let row_cols = term.sb_buffer[(term.sb_pending - 1) as usize].len() as i32;
+            let row_cols = term.sb_buffer[(term.sb_pending - 1) as usize].cells.len() as i32;
             fetch_row(term_id, term, -term.sb_pending, row_cols);
             let buf_index = buf.b_ml.ml_line_count.get() - old_height;
             let line_bytes = crate::memory::bytes_until_nul(&term.textbuf);
