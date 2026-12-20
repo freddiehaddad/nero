@@ -170,6 +170,8 @@ pub struct VTermStateFull {
     pub inactive_pos: VTermPos,
     pub tmp: VTermStateTmp,
     pub selection: VTermStateSelection,
+    /// The OSC 133 string being received (#689).
+    pub semantic_prompt: crate::vterm::state::SemanticPromptString,
     pub key_encoding_stacks: [VTermKeyEncodingStack; 2],
     /// The modifyOtherKeys state (`CSI > 4 ; Pv m`). libghostty-vt keeps only its
     /// `modify_other_keys_2` flag; Nero also keeps state 1 (#657).

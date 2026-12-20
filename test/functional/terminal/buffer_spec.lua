@@ -3035,6 +3035,172 @@ describe('terminal saved cursor', function()
     end
   end)
 
+  --- An OSC 133 sequence with `text` after `133;`, terminated by ST or by `term`.
+  local function osc133(text, term)
+    return '\027]133;' .. text .. (term or '\027\\')
+  end
+
+  -- As libghostty-vt does, OSC 133;A and N, alone or followed by `;` and options, and L alone start
+  -- a fresh line: unless the cursor is in the initial column, the left margin or the first column
+  -- left of it, a carriage return and a line feed, which scrolls as LF does. Other commands don't,
+  -- and neither do strings that libghostty-vt rejects, such as one over 2048 bytes after `133;`.
+  it('starts a fresh line for OSC 133;A, N and L #689', function()
+    local x79, margins = ('x'):rep(79), '\027[?69h\027[5;20s'
+    local cases = {}
+    for _, text in ipairs({ 'A', 'N', 'L', 'A;', 'A;aid=1', 'N;aid=1', 'A;' .. ('x'):rep(2046) }) do
+      table.insert(cases, { 'abc' .. osc133(text) .. 'X', { 'abc', 'X' } })
+    end
+    for _, text in ipairs({
+      'P',
+      'B',
+      'I',
+      'C',
+      'D;0',
+      'P;k=s',
+      'Z',
+      '',
+      'Ax',
+      'a',
+      'L;',
+      'L;x',
+      'A;' .. ('x'):rep(2047),
+      'N;' .. ('x'):rep(2047),
+    }) do
+      table.insert(cases, { 'abc' .. osc133(text) .. 'X', { 'abcX' } })
+    end
+    vim.list_extend(cases, {
+      { 'abc' .. osc133('A', '\007') .. 'X', { 'abc', 'X' } },
+      { 'abc\027]133\027\\X', { 'abcX' } },
+      { 'abc\027]0133;A\027\\X', { 'abcX' } },
+      -- In the initial column nothing happens.
+      { 'abc\r' .. osc133('A') .. 'X', { 'Xbc', '' } },
+      { x79 .. osc133('A') .. 'X', { x79, 'X' } },
+      { margins .. '\027[1;10Habc' .. osc133('A') .. 'X', { '         abc', '    X' } },
+      { margins .. '\027[1;3Habc' .. osc133('A') .. 'X', { '  abc', '    X' } },
+      { margins .. '\027[1;2Ha' .. osc133('A') .. 'X', { ' a', 'X' } },
+      { margins .. '\027[1;5H' .. osc133('A') .. 'X', { '    X', '' } },
+      { margins .. '\027[1;1H' .. osc133('A') .. 'X', { 'X', '' } },
+    })
+    expect_lines(cases)
+    -- A string can arrive in parts, even the command's digits.
+    for _, case in ipairs({
+      { 'abc\027]133;', 'A\027\\X', { 'abc', 'X' } },
+      { 'abc\027]13', '3;A\027\\X', { 'abc', 'X' } },
+      { 'abc\027]133;A', ';aid=1\027\\X', { 'abc', 'X' } },
+      { 'abc\027]133;L', 'x\027\\X', { 'abcX' } },
+    }) do
+      open_term()
+      send(case[1])
+      send(case[2])
+      retry(nil, nil, function()
+        eq(case[3], api.nvim_buf_get_lines(0, 0, #case[3], false), vim.inspect(case))
+      end)
+    end
+    -- At the bottom of the screen or of a region the line feed scrolls. Below the region on the
+    -- last row it can't move the cursor. In origin mode the cursor goes to the next row.
+    local fill = 'r1\r\nr2\r\nr3\r\nr4\r\nr5'
+    for _, case in ipairs({
+      { 3, 'r1\r\nr2\r\nr3' .. osc133('A') .. 'X', { 'r1', 'r2', 'r3', 'X' } },
+      {
+        6,
+        fill .. '\027[2;4r\027[4;3H' .. osc133('A') .. 'X',
+        { 'r1', 'r3', 'r4', 'X', 'r5', '' },
+      },
+      {
+        6,
+        fill .. '\r\nr6\027[2;4r\027[6;3H' .. osc133('A') .. 'X',
+        { 'r1', 'r2', 'r3', 'r4', 'r5', 'X6' },
+      },
+      { 6, '\027[?6h\027[2;4r\027[1;3H' .. osc133('A') .. 'X', { '', '', 'X', '', '', '' } },
+    }) do
+      clear()
+      command('resize ' .. case[1])
+      local term = api.nvim_open_term(0, {})
+      api.nvim_chan_send(term, case[2])
+      retry(nil, nil, function()
+        eq(case[3], api.nvim_buf_get_lines(0, 0, -1, false), vim.inspect(case[2]))
+      end)
+    end
+  end)
+
+  -- As libghostty-vt does, after the fresh line, OSC 133;A and N with the cursor in the first
+  -- column end the wrap into the cursor's row, since a new prompt starts its own line. L, P and B
+  -- keep it, and so does A in another column. Widening the terminal shows which rows still continue
+  -- a line.
+  it('ends the wrap into the row of a new prompt #689', function()
+    local a, b, c85 = ('a'):rep(80), ('b'):rep(20), ('c'):rep(85)
+    local b80c20 = ('b'):rep(80) .. ('c'):rep(20)
+    local margins = '\027[?69h\027[5;20s'
+    for _, case in ipairs({
+      { a .. b .. '\027[2;1H' .. osc133('A'), { a, b } },
+      { a .. b .. '\027[2;1H' .. osc133('N'), { a, b } },
+      { a .. b .. '\027[2;1H' .. osc133('A;aid=1'), { a, b } },
+      { a .. b .. '\027[2;1H' .. osc133('A') .. 'X', { a, 'X' .. b:sub(2) } },
+      { a .. b .. '\027[2;1H' .. osc133('L'), { a .. b } },
+      { a .. b .. '\027[2;1H' .. osc133('P'), { a .. b } },
+      { a .. b .. '\027[2;1H' .. osc133('B'), { a .. b } },
+      -- From another column the fresh line goes to the first column of the next row.
+      { a .. b .. '\027[2;5H' .. osc133('A'), { a .. b } },
+      { a .. b80c20 .. '\027[1;5H' .. osc133('A'), { a, b80c20 } },
+      -- At the left margin nothing happens; left of it the first column is the initial column.
+      { a .. b .. margins .. '\027[2;5H' .. osc133('A') .. '\027[?69l', { a .. b } },
+      { a .. b .. margins .. '\027[2;1H' .. osc133('A') .. '\027[?69l', { a, b } },
+      -- The fresh line replaces a pending wrap, so the next row doesn't continue the line.
+      { a .. osc133('A') .. 'X', { a, 'X' } },
+      { a .. osc133('P') .. 'X', { a .. 'X' } },
+    }) do
+      clear()
+      local term = api.nvim_open_term(0, {})
+      api.nvim_chan_send(term, case[1] .. '\027[15;1H' .. c85)
+      poke_eventloop()
+      command('set columns=120')
+      retry(nil, nil, function()
+        local got = api.nvim_buf_get_lines(0, 0, -1, false)
+        for i, l in ipairs(got) do
+          got[i] = l:gsub('%s+$', '')
+        end
+        t.ok(vim.list_contains(got, c85), 'widened', vim.inspect(got))
+        eq(case[2], vim.list_slice(got, 1, #case[2]), vim.inspect(case[1]))
+      end)
+    end
+  end)
+
+  -- The fresh line comes before TermRequest, which reports the cursor after it, so the mark of the
+  -- prompt that OSC 133;A starts is on the prompt's row.
+  it('reports the cursor after the fresh line of OSC 133 #689', function()
+    local x80 = ('x'):rep(80)
+    for _, case in ipairs({
+      { 6, 'out\r\nabc' .. osc133('A') .. '$', { 'out', 'abc', '$' }, { 3, 0 }, { 3 } },
+      { 6, 'out\r\n' .. osc133('A') .. '$', { 'out', '$' }, { 2, 0 }, { 2 } },
+      { 6, x80 .. osc133('A') .. '$', { x80, '$' }, { 2, 0 }, { 2 } },
+      { 6, 'out\r\nabc' .. osc133('N') .. '$', { 'out', 'abc', '$' }, { 3, 0 }, {} },
+      { 6, 'out\r\nabc' .. osc133('L') .. '$', { 'out', 'abc', '$' }, { 3, 0 }, {} },
+      { 3, 'r1\r\nr2\r\nr3' .. osc133('A') .. '$', { 'r1', 'r2', 'r3', '$' }, { 4, 0 }, { 4 } },
+    }) do
+      clear()
+      command('resize ' .. case[1])
+      exec_lua(function()
+        _G.cursor = nil
+        vim.api.nvim_create_autocmd('TermRequest', {
+          callback = function(ev)
+            _G.cursor = ev.data.cursor
+          end,
+        })
+      end)
+      local term = api.nvim_open_term(0, {})
+      api.nvim_chan_send(term, case[2])
+      retry(nil, nil, function()
+        eq(case[3], api.nvim_buf_get_lines(0, 0, #case[3], false), vim.inspect(case[2]))
+        eq(case[4], exec_lua('return _G.cursor'), vim.inspect(case[2]))
+        local ns = api.nvim_get_namespaces()['nvim.terminal.prompt']
+        local rows = vim.tbl_map(function(mark)
+          return mark[2] + 1
+        end, api.nvim_buf_get_extmarks(0, ns, 0, -1, {}))
+        eq(case[5], rows, vim.inspect(case[2]))
+      end)
+    end
+  end)
+
   -- As in libghostty-vt, DECBI and DECFI move the cursor a column, stopping only at the screen's
   -- edges. On the left or right margin inside the region, they shift the region's columns instead,
   -- as DECIC and DECDC at the left margin do. Both end a pending wrap without wrapping; DECBI

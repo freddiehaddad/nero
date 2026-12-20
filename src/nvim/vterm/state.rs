@@ -670,6 +670,7 @@ fn vterm_state_new(vt: &mut VTerm) -> Box<VTermStateFull> {
             callbacks: None,
             buffer: Vec::new(),
         },
+        semantic_prompt: SemanticPromptString::default(),
         key_encoding_stacks: Default::default(),
         modify_other_keys: ModifyOtherKeys::Unset,
         visible: true,
@@ -3269,6 +3270,82 @@ fn osc_palette(state: &mut VTermStateFull, command: i32, frag: VTermStringFragme
     }
 }
 
+/// The most bytes of an OSC 133 string after `133;` that libghostty-vt's OSC parser keeps
+/// (`Parser.MAX_BUF`). It ignores a longer string (#689).
+const SEMANTIC_PROMPT_MAX_LEN: usize = 2048;
+
+/// What an OSC 133 string has delivered so far: whether its command was exactly `133;`, its
+/// first two bytes and its length. libghostty-vt's parser decides the command from these
+/// (`osc/parsers/semantic_prompt.zig`, #689).
+#[derive(Clone, Copy, Default)]
+pub struct SemanticPromptString {
+    command_ok: bool,
+    head: [u8; 2],
+    len: usize,
+}
+
+/// OSC 133 (semantic prompts). `A` (prompt start) and `N` (new command), alone or followed by `;`
+/// and options, and `L` alone start a fresh line, as libghostty-vt's `semanticPrompt` does. `A`
+/// and `N` then end the wrap into the cursor's row when the cursor is in the first column. Other
+/// commands don't move the cursor, and neither does a string that is invalid for libghostty-vt
+/// (#689).
+fn osc_semantic_prompt(state: &mut VTermStateFull, frag: VTermStringFragment) {
+    let string = &mut state.semantic_prompt;
+    if frag.initial() {
+        *string = SemanticPromptString {
+            command_ok: frag.prefix() == b"133;",
+            ..SemanticPromptString::default()
+        };
+    }
+    let bytes = frag.as_bytes();
+    for (slot, &b) in string.head.iter_mut().skip(string.len).zip(bytes) {
+        *slot = b;
+    }
+    string.len = string.len.saturating_add(bytes.len());
+    if !frag.final_() {
+        return;
+    }
+
+    let SemanticPromptString {
+        command_ok,
+        head,
+        len,
+    } = *string;
+    if !command_ok || len > SEMANTIC_PROMPT_MAX_LEN {
+        return;
+    }
+    // An empty string leaves `head` zeroed, which no command matches.
+    let new_prompt = match head[0] {
+        b'A' | b'N' if len == 1 || head[1] == b';' => true,
+        b'L' if len == 1 => false,
+        _ => return,
+    };
+
+    let oldpos = state.pos;
+    fresh_line(state);
+    // A new prompt starts its own line, so it ends the wrap into its row, as libghostty-vt does
+    // only in the first column.
+    if new_prompt && state.pos.col == 0 && state.lineinfo_at(state.pos.row as usize).continuation()
+    {
+        end_wrap_into(state, state.pos.row);
+    }
+    updatecursor(state, &oldpos, 1);
+}
+
+/// Moves the cursor to the start of a new line unless it is in the initial column: the left
+/// margin, or the first column when the cursor is left of the left margin. Like libghostty-vt's
+/// `semanticPromptFreshLine`, it does a carriage return, then a line feed that scrolls as LF does
+/// (#689).
+fn fresh_line(state: &mut VTermStateFull) {
+    let left = scrollregion_left(state);
+    let initial = if state.pos.col < left { 0 } else { left };
+    if state.pos.col == initial {
+        return;
+    }
+    carriage_return(state);
+    linefeed(state);
+}
+
 fn on_osc(command: i32, frag: VTermStringFragment, state: Option<&mut VTermStateFull>) -> i32 {
     let state = state.unwrap();
     match command {
@@ -3286,6 +3363,7 @@ fn on_osc(command: i32, frag: VTermStringFragment, state: Option<&mut VTermState
             osc_selection(state, frag);
         }
         4 | 104 => osc_palette(state, command, frag),
+        133 => osc_semantic_prompt(state, frag),
         _ => {}
     }
 

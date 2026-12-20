@@ -3338,6 +3338,188 @@ mod tests {
     }
 
     #[test]
+    fn spec_13state_osc133_fresh_line() {
+        // OSC 133;A and N, alone or followed by `;` and options, and L alone start a fresh line:
+        // unless the cursor is in the initial column, a carriage return and a line feed, which
+        // scrolls as LF does. Other commands don't move the cursor, and neither do strings that
+        // libghostty-vt's parser rejects, such as one over 2048 bytes after `133;` (#689).
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let state = wantstate(
+            vt,
+            StateOpts {
+                s: true,
+                ..StateOpts::default()
+            },
+        );
+        let osc = |text: &str| format!("\x1b]133;{text}\x1b\\");
+        // Sends `input` with the cursor on row 0, column `col`.
+        let from = |col: i32, input: &[u8]| {
+            push(format!("\x1b[1;{}H", col + 1).as_bytes(), vt);
+            push(input, vt);
+        };
+        let long = |command: &str, len: usize| osc(&format!("{command};{}", "x".repeat(len - 2)));
+        for text in ["A", "N", "L", "A;", "A;aid=1", "N;aid=1", "A;redraw=1"] {
+            from(3, osc(text).as_bytes());
+            cursor(1, 0, state);
+        }
+        from(3, b"\x1b]133;A\x07");
+        cursor(1, 0, state);
+        from(3, long("A", 2048).as_bytes());
+        cursor(1, 0, state);
+        for text in [
+            "P", "B", "I", "C", "D", "D;0", "P;k=s", "Z", "", "Ax", "a", "L;", "L;x",
+        ] {
+            from(3, osc(text).as_bytes());
+            cursor(0, 3, state);
+        }
+        for input in [
+            &b"\x1b]133\x1b\\"[..],
+            b"\x1b]0133;A\x1b\\",
+            long("A", 2049).as_bytes(),
+            long("N", 2049).as_bytes(),
+        ] {
+            from(3, input);
+            cursor(0, 3, state);
+        }
+        // A string can arrive in parts, even the command's digits.
+        from(3, b"\x1b]13");
+        push(b"3;A", vt);
+        push(b";aid=1\x1b\\", vt);
+        cursor(1, 0, state);
+        from(3, b"\x1b]133;L");
+        push(b"x\x1b\\", vt);
+        cursor(0, 3, state);
+        from(3, format!("\x1b]133;A;{}", "x".repeat(2000)).as_bytes());
+        push(format!("{}\x1b\\", "x".repeat(47)).as_bytes(), vt);
+        cursor(0, 3, state);
+        from(3, format!("\x1b]133;A;{}", "x".repeat(2000)).as_bytes());
+        push(format!("{}\x1b\\", "x".repeat(46)).as_bytes(), vt);
+        cursor(1, 0, state);
+        // In the first column nothing happens, and a pending wrap ends without wrapping.
+        from(0, osc("A").as_bytes());
+        cursor(0, 0, state);
+        push(format!("\x1b[1;1H{}", "x".repeat(80)).as_bytes(), vt);
+        push(osc("A").as_bytes(), vt);
+        cursor(1, 0, state);
+        push(b"X", vt);
+        cursor(1, 1, state);
+        lineinfo(1, false, false, false, state);
+        // With left and right margins, the initial column is the left margin, or the first column
+        // left of it.
+        push(b"\x1b[?69h\x1b[5;20s", vt);
+        for (col, row_after, col_after) in [(12, 1, 4), (5, 1, 4), (2, 1, 0), (4, 0, 4), (0, 0, 0)]
+        {
+            from(col, osc("A").as_bytes());
+            cursor(row_after, col_after, state);
+        }
+        // Right of the right margin, the carriage return goes to the first column, as xterm's does,
+        // where libghostty-vt's goes to the left margin (#564).
+        from(30, osc("A").as_bytes());
+        cursor(1, 0, state);
+        push(b"\x1b[?69l", vt);
+        expect_nothing();
+        // At the bottom of the screen or of a region the line feed scrolls. Below the region on the
+        // last row it can't move the cursor.
+        push(b"\x1b[25;5H", vt);
+        push(osc("A").as_bytes(), vt);
+        expect(b"scrollrect 0..25,0..80 => +1,+0");
+        cursor(24, 0, state);
+        push(b"\x1b[2;4r\x1b[4;3H", vt);
+        push(osc("A").as_bytes(), vt);
+        expect(b"scrollrect 1..4,0..80 => +1,+0");
+        cursor(3, 0, state);
+        push(b"\x1b[25;3H", vt);
+        push(osc("A").as_bytes(), vt);
+        expect_nothing();
+        cursor(24, 0, state);
+        // In origin mode the cursor goes to the next row in the region.
+        push(b"\x1b[?6h\x1b[1;3H", vt);
+        push(osc("A").as_bytes(), vt);
+        expect_nothing();
+        cursor(2, 0, state);
+        vterm_free(vt);
+    }
+
+    #[test]
+    fn spec_13state_osc133_wrap_end() {
+        // After its fresh line, OSC 133;A or N with the cursor in the first column ends the wrap
+        // into the cursor's row, since a new prompt starts its own line, as libghostty-vt does. L, P
+        // and B keep it, and so does A in another column (#689).
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let state = wantstate(vt, StateOpts::default());
+        resize(5, 10, vt);
+        let osc = |text: &str| format!("\x1b]133;{text}\x1b\\");
+        // A line of 25 characters from the first column of row 0, wrapping onto rows 1 and 2.
+        let wrapped = || {
+            push(b"\x1b[r\x1b[?69l\x1b[2J\x1b[1;1H", vt);
+            push("A".repeat(25).as_bytes(), vt);
+            lineinfo(1, false, false, true, state);
+            lineinfo(2, false, false, true, state);
+        };
+        for (text, ends) in [
+            ("A", true),
+            ("N", true),
+            ("A;aid=1", true),
+            ("N;aid=1", true),
+            ("L", false),
+            ("P", false),
+            ("B", false),
+            ("Ax", false),
+        ] {
+            wrapped();
+            push(b"\x1b[2;1H", vt);
+            push(osc(text).as_bytes(), vt);
+            cursor(1, 0, state);
+            lineinfo(1, false, false, !ends, state);
+            lineinfo(2, false, false, true, state);
+        }
+        // From another column, the fresh line first goes to the first column of the next row.
+        wrapped();
+        push(b"\x1b[1;5H", vt);
+        push(osc("A").as_bytes(), vt);
+        cursor(1, 0, state);
+        lineinfo(1, false, false, false, state);
+        lineinfo(2, false, false, true, state);
+        wrapped();
+        push(b"\x1b[2;5H", vt);
+        push(osc("A").as_bytes(), vt);
+        cursor(2, 0, state);
+        lineinfo(1, false, false, true, state);
+        lineinfo(2, false, false, false, state);
+        wrapped();
+        push(b"\x1b[1;5H", vt);
+        push(osc("L").as_bytes(), vt);
+        cursor(1, 0, state);
+        lineinfo(1, false, false, true, state);
+        // At a left margin, the cursor is in the initial column but not the first one. Left of the
+        // margin, the first column is the initial column.
+        wrapped();
+        push(b"\x1b[?69h\x1b[3;9s\x1b[2;3H", vt);
+        push(osc("A").as_bytes(), vt);
+        cursor(1, 2, state);
+        lineinfo(1, false, false, true, state);
+        wrapped();
+        push(b"\x1b[?69h\x1b[3;9s\x1b[2;1H", vt);
+        push(osc("A").as_bytes(), vt);
+        cursor(1, 0, state);
+        lineinfo(1, false, false, false, state);
+        // On the top row, the wrap from the line that went into history ends too.
+        push(b"\x1b[r\x1b[?69l\x1b[2J\x1b[1;1H", vt);
+        push("A".repeat(60).as_bytes(), vt);
+        lineinfo(0, false, false, true, state);
+        push(b"\x1b[1;1H", vt);
+        push(osc("A").as_bytes(), vt);
+        cursor(0, 0, state);
+        lineinfo(0, false, false, false, state);
+        lineinfo(1, false, false, true, state);
+        vterm_free(vt);
+    }
+
+    #[test]
     fn spec_13state_edit_rep_none() {
         // After RIS there is no preceding character, so REP repeats nothing, as in xterm and
         // libghostty-vt (#579). REP before any printed character looped forever, so that case is in
