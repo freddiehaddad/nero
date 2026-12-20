@@ -2355,6 +2355,66 @@ mod tests {
     }
 
     #[test]
+    fn spec_12state_scroll_region_limits() {
+        // DECSTBM takes a top margin of 0 as the first row and a bottom margin of 0 or below the
+        // screen as the last row. It ignores margins that don't leave at least two rows, without
+        // moving the cursor or ending a pending wrap, as libghostty-vt and xterm do (#746).
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let state = wantstate(
+            vt,
+            StateOpts {
+                s: true,
+                ..StateOpts::default()
+            },
+        );
+        // Margins at rows 4-9 stay, and so does the cursor.
+        push(b"\x1b[5;10r\x1b[3;4H", vt);
+        for ignored in [
+            &b"\x1b[7;7r"[..],
+            b"\x1b[8;6r",
+            b"\x1b[30;40r",
+            b"\x1b[25;0r",
+            b"\x1b[30r",
+        ] {
+            push(ignored, vt);
+            cursor(2, 3, state);
+        }
+        push(b"\x1b[10;1H\n", vt);
+        expect(b"scrollrect 4..10,0..80 => +1,+0");
+        push(b"\x1b[?6h\x1b[2;3H\x1b[9;5r", vt);
+        cursor(5, 2, state);
+        push(b"\x1b[?6l\x1b[20;0r", vt);
+        cursor(0, 0, state);
+        push(b"\x1b[25;1H\n", vt);
+        expect(b"scrollrect 19..25,0..80 => +1,+0");
+        push(b"\x1b[3;4H\x1b[20;100r", vt);
+        cursor(0, 0, state);
+        push(b"\x1b[25;1H\n", vt);
+        expect(b"scrollrect 19..25,0..80 => +1,+0");
+        push(b"\x1b[0;3r\x1b[3;1H\n", vt);
+        expect(b"scrollrect 0..3,0..80 => +1,+0");
+        // The pending wrap stays, so the next character wraps.
+        push(b"\x1b[r\x1b[1;80Hx", vt);
+        cursor(0, 79, state);
+        push(b"\x1b[3;3rx", vt);
+        cursor(1, 1, state);
+        // Margins at the screen's edges are the whole screen, which follows a resize.
+        push(b"\x1b[1;25r", vt);
+        resize(30, 80, vt);
+        push(b"\x1b[30;1H\n", vt);
+        expect(b"scrollrect 0..30,0..80 => +1,+0");
+        // On a screen one row high, even the whole screen is fewer than two rows.
+        resize(1, 80, vt);
+        push(b"\x1b[1;4H\x1b[r", vt);
+        cursor(0, 3, state);
+        push(b"\x1b[1;1r", vt);
+        cursor(0, 3, state);
+        vterm_free(vt);
+    }
+
+    #[test]
     fn spec_12state_scroll_outside_lrmargins() {
         // With left and right margins, LF, VT, FF, IND and NEL at the bottom margin, and RI at the
         // top margin, scroll only with the cursor between the margins. Outside them nothing

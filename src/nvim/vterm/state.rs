@@ -2802,27 +2802,27 @@ fn on_csi(
             }
         }
         0x72 => {
-            // DECSTBM - DEC custom
-            state.scrollregion_top = csi_arg_or(first_arg, 1) - 1;
-            state.scrollregion_bottom = if argcount < 2 || csi_arg_is_missing(args[1]) {
-                -1
+            // DECSTBM - DEC custom. A bottom margin of 0 or below the screen is the last row.
+            // Margins that don't leave at least two rows are ignored, and the cursor stays, as in
+            // libghostty-vt and xterm (#746).
+            let top = csi_arg_or(first_arg, 1).max(1);
+            let mut bottom = if argcount < 2 || csi_arg_is_missing(args[1]) {
+                0
             } else {
                 csi_arg(args[1])
             };
-            state.scrollregion_top = state.scrollregion_top.clamp(0, state.rows);
-            if state.scrollregion_bottom < -1 {
-                state.scrollregion_bottom = -1;
+            if bottom == 0 || bottom > state.rows {
+                bottom = state.rows;
             }
-            if state.scrollregion_top == 0 && state.scrollregion_bottom == state.rows {
-                state.scrollregion_bottom = -1;
-            } else if state.scrollregion_bottom > state.rows {
-                state.scrollregion_bottom = state.rows;
+            if top >= bottom {
+                return 1;
             }
-
-            if scrollregion_bottom(state) <= state.scrollregion_top {
-                state.scrollregion_top = 0;
-                state.scrollregion_bottom = -1;
-            }
+            state.scrollregion_top = top - 1;
+            state.scrollregion_bottom = if top == 1 && bottom == state.rows {
+                -1
+            } else {
+                bottom
+            };
 
             state.pos.row = 0;
             state.pos.col = 0;

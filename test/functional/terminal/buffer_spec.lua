@@ -3003,6 +3003,38 @@ describe('terminal saved cursor', function()
     })
   end)
 
+  -- As in libghostty-vt and xterm, DECSTBM ignores margins that don't leave at least two rows, after
+  -- it takes a bottom margin of 0 or below the screen as the last row. The region, the cursor and
+  -- a pending wrap stay as they were.
+  it('ignores top and bottom margins that leave fewer than two rows #746', function()
+    local fill = 'r1\r\nr2\r\nr3\r\nr4\r\nr5'
+    for _, case in ipairs({
+      { 5, fill .. '\027[3;5H\027[4;2rZ', { 'r1', 'r2', 'r3  Z', 'r4', 'r5' } },
+      { 5, fill .. '\027[3;5H\027[30;40rZ', { 'r1', 'r2', 'r3  Z', 'r4', 'r5' } },
+      { 5, fill .. '\027[3;5H\027[5;5rZ', { 'r1', 'r2', 'r3  Z', 'r4', 'r5' } },
+      { 5, fill .. '\027[3;3rZ', { 'r1', 'r2', 'r3', 'r4', 'r5Z' } },
+      { 5, fill .. '\027[3;3r\027[3;1H\nZ', { 'r1', 'r2', 'r3', 'Z4', 'r5' } },
+      { 5, fill .. '\027[2;4r\027[4;2r\027[4;1H\nZ', { 'r1', 'r3', 'r4', 'Z', 'r5' } },
+      { 5, fill .. '\027[?6h\027[2;4r\027[2;3H\027[4;2rZ', { 'r1', 'r2', 'r3Z', 'r4', 'r5' } },
+      { 5, ('x'):rep(80) .. '\027[3;3rZ', { ('x'):rep(80), 'Z', '', '', '' } },
+      { 5, fill .. '\027[2;0r\027[5;1H\nZ', { 'r1', 'r3', 'r4', 'r5', 'Z' } },
+      { 1, 'abc\027[rZ', { 'abcZ' } },
+      { 1, 'abc\027[1;1rZ', { 'abcZ' } },
+      -- Margins that leave at least two rows are set and move the cursor home.
+      { 5, fill .. '\027[2;4rZ', { 'Z1', 'r2', 'r3', 'r4', 'r5' } },
+      { 5, fill .. '\027[2;0rZ', { 'Z1', 'r2', 'r3', 'r4', 'r5' } },
+      { 2, 'ab\r\ncd\027[rZ', { 'Zb', 'cd' } },
+    }) do
+      clear()
+      command('resize ' .. case[1])
+      local term = api.nvim_open_term(0, {})
+      api.nvim_chan_send(term, case[2])
+      retry(nil, nil, function()
+        eq(case[3], api.nvim_buf_get_lines(0, 0, -1, false), vim.inspect(case[2]))
+      end)
+    end
+  end)
+
   -- As in libghostty-vt, DECBI and DECFI move the cursor a column, stopping only at the screen's
   -- edges. On the left or right margin inside the region, they shift the region's columns instead,
   -- as DECIC and DECDC at the left margin do. Both end a pending wrap without wrapping; DECBI
