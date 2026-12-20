@@ -2881,6 +2881,62 @@ mod tests {
     }
 
     #[test]
+    fn spec_13state_linefeed_ends_pendwrap() {
+        // LF, VT, FF, IND, NEL and RI end a pending wrap also when the cursor stays on its row, as
+        // DEC STD 070, xterm and libghostty-vt do, so the next character overwrites the last
+        // column. That includes RI that scrolls the region at its top margin, as in DEC STD 070
+        // and xterm, where upstream keeps it (see MAINTAIN.md, #698).
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let state = wantstate(vt, StateOpts::default());
+        resize(5, 10, vt);
+        for (setup, control, at) in [
+            // At the bottom of the screen, which scrolls.
+            (&b"\x1b[5;1H"[..], &b"\n"[..], (4, 9)),
+            (b"\x1b[5;1H", b"\x0b", (4, 9)),
+            (b"\x1b[5;1H", b"\x0c", (4, 9)),
+            (b"\x1b[5;1H", b"\x1bD", (4, 9)),
+            // At the bottom of a region, which scrolls.
+            (b"\x1b[1;3r\x1b[3;1H", b"\n", (2, 9)),
+            // On the screen's last row below a region, where nothing moves.
+            (b"\x1b[1;3r\x1b[5;1H", b"\n", (4, 9)),
+            (b"\x1b[1;3r\x1b[5;1H", b"\x1bD", (4, 9)),
+            // On the screen's first row above a region, where nothing moves.
+            (b"\x1b[3;5r\x1b[1;1H", b"\x1bM", (0, 9)),
+            // At the top of a region, which scrolls.
+            (b"\x1b[1;3r\x1b[1;1H", b"\x1bM", (0, 9)),
+            // A line feed and RI that move the cursor.
+            (b"\x1b[1;1H", b"\n", (1, 9)),
+            (b"\x1b[2;1H", b"\x1bM", (0, 9)),
+        ] {
+            push(b"\x1b[r\x1b[2J", vt);
+            push(setup, vt);
+            push(b"xxxxxxxxxx", vt);
+            push(control, vt);
+            push(b"Z", vt);
+            let mut pos = VTermPos { row: 0, col: 0 };
+            TEST_VT.with_borrow(|vt| {
+                vterm_state_get_cursorpos(vt.as_ref().unwrap().state_ref(), &mut pos);
+            });
+            assert_eq!(
+                (pos.row, pos.col),
+                at,
+                "{} {}",
+                setup.escape_ascii(),
+                control.escape_ascii()
+            );
+        }
+        // NEL's carriage return also ends it when it moves the cursor. On a terminal one column
+        // wide it doesn't, and `Z` would wrap and mark its row as continuing the row above.
+        resize(5, 1, vt);
+        push(b"\x1b[r\x1b[2J\x1b[5;1Hx\x1bEZ", vt);
+        cursor(4, 0, state);
+        lineinfo(4, false, false, false, state);
+        vterm_free(vt);
+    }
+
+    #[test]
     fn spec_13state_edit_wrap_reset() {
         // ECH, DCH and DECDC end the cursor's row's wrap into the next row. IL, DL, SD, RI at the
         // top of the region, and SU unless the rows go into history, end the wraps where rows

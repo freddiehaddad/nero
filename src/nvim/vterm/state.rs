@@ -1288,7 +1288,9 @@ fn on_control(control: u8, state: Option<&mut VTermStateFull>) -> i32 {
             tab(state, 1, 1);
         }
         0x0a..=0x0c => {
-            // LF, VT, FF - ECMA-48 8.3.74
+            // LF, VT, FF - ECMA-48 8.3.74. Each ends a pending wrap, also when the cursor stays on
+            // its row, as DEC STD 070, xterm and libghostty-vt's `index` do (#698).
+            state.at_phantom = 0;
             linefeed(state);
             if (state.mode & MODE_NEWLINE) != 0 {
                 carriage_return(state);
@@ -1307,11 +1309,13 @@ fn on_control(control: u8, state: Option<&mut VTermStateFull>) -> i32 {
             state.gl_set = 0;
         }
         0x84 => {
-            // IND
+            // IND, which ends a pending wrap as LF does (#698).
+            state.at_phantom = 0;
             linefeed(state);
         }
         0x85 => {
-            // NEL - ECMA-48 8.3.86
+            // NEL - ECMA-48 8.3.86, which ends a pending wrap as LF does (#698).
+            state.at_phantom = 0;
             linefeed(state);
             carriage_return(state);
         }
@@ -1320,8 +1324,11 @@ fn on_control(control: u8, state: Option<&mut VTermStateFull>) -> i32 {
             set_col_tabstop(state, state.pos.col);
         }
         0x8d => {
-            // RI - ECMA-48 8.3.104. At the top of the region libghostty-vt scrolls it as SD does,
-            // which ends the wraps around the moved rows (#680).
+            // RI - ECMA-48 8.3.104. It ends a pending wrap whether or not the cursor moves, as
+            // DEC STD 070 and xterm do; libghostty-vt keeps it when RI scrolls the region, which
+            // is an intentional difference (#698). At the top of the region libghostty-vt scrolls
+            // it as SD does, which ends the wraps around the moved rows (#680).
+            state.at_phantom = 0;
             if state.pos.row == state.scrollregion_top {
                 let rect = VTermRect {
                     start_row: state.scrollregion_top,

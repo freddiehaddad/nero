@@ -3111,6 +3111,50 @@ describe('terminal saved cursor', function()
     })
   end)
 
+  -- As DEC STD 070 lists and xterm and libghostty-vt do, LF, VT, FF, IND and NEL end a pending
+  -- wrap also when the cursor stays on its row, so the next character overwrites the last column.
+  -- So does RI, also when it scrolls the region at its top margin, as in DEC STD 070 and xterm.
+  -- Upstream keeps the pending wrap there (see MAINTAIN.md).
+  it('ends a pending wrap after a line feed or RI that keeps the cursor on its row #698', function()
+    local x80, x79z = ('x'):rep(80), ('x'):rep(79) .. 'Z'
+    local s79z = (' '):rep(79) .. 'Z'
+    --- Sends `seq`, with `%d` replaced by the last row, to a new terminal of `width` columns
+    --- without turning LF into CR LF, and waits until its first or last rows are `rows`.
+    local function expect_rows(width, seq, last, rows)
+      clear()
+      local chan = exec_lua(function(w)
+        if w then
+          vim.cmd('vnew')
+          vim.cmd('vertical resize ' .. w)
+        end
+        return vim.api.nvim_open_term(0, { force_crlf = false })
+      end, width)
+      api.nvim_chan_send(chan, seq:format(api.nvim_win_get_height(0)))
+      retry(nil, nil, function()
+        local got = last and api.nvim_buf_get_lines(0, -#rows - 1, -1, false)
+          or api.nvim_buf_get_lines(0, 0, #rows, false)
+        eq(rows, got, vim.inspect(seq))
+      end)
+    end
+    -- At the bottom of the screen, which scrolls.
+    for _, control in ipairs({ '\n', '\v', '\f', '\027D' }) do
+      expect_rows(nil, '\027[%d;1H' .. x80 .. control .. 'Z', true, { '', x80, s79z })
+    end
+    -- On the screen's last row below the region, where nothing moves.
+    for _, control in ipairs({ '\n', '\027D' }) do
+      expect_rows(nil, '\027[1;10r\027[%d;1H' .. x80 .. control .. 'Z', true, { '', x79z })
+    end
+    -- On the screen's first row above the region, where nothing moves.
+    expect_rows(nil, '\027[5;10r\027[1;1H' .. x80 .. '\027MZ', false, { x79z, '' })
+    -- At the top of the region, which scrolls.
+    expect_rows(nil, '\027[1;10r\027[1;1H' .. x80 .. '\027MZ', false, { s79z, x80 })
+    -- A line feed and RI that move the cursor.
+    expect_rows(nil, x80 .. '\nZ', false, { x80, s79z })
+    expect_rows(nil, '\027[2;1H' .. x80 .. '\027MZ', false, { s79z, x80 })
+    -- NEL's carriage return doesn't move the cursor on a terminal one column wide.
+    expect_rows(1, '\027[%d;1HA\027EB', true, { '', 'A', 'B' })
+  end)
+
   -- As in xterm and libghostty-vt, insert mode shifts the row by the character's width.
   it('shifts by the width of a wide character in insert mode #568', function()
     expect_lines({
