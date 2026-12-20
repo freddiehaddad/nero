@@ -1347,11 +1347,15 @@ fn on_control(control: u8, state: Option<&mut VTermStateFull>) -> i32 {
             }
         }
         0x08 => {
-            // BS - ECMA-48 8.3.5
+            // BS - ECMA-48 8.3.5. It ends a pending wrap also when the cursor can't move, as
+            // DEC STD 070, xterm's `CursorBack` and libghostty-vt's `cursorLeft` do (#739).
             if reverse_wraps(state) {
                 reverse_wrap_left(state, 1);
-            } else if state.pos.col > cursor_left_limit(state) {
-                state.pos.col -= 1;
+            } else {
+                if state.pos.col > cursor_left_limit(state) {
+                    state.pos.col -= 1;
+                }
+                state.at_phantom = 0;
             }
         }
         0x09 => {
@@ -1368,7 +1372,9 @@ fn on_control(control: u8, state: Option<&mut VTermStateFull>) -> i32 {
             }
         }
         0x0d => {
-            // CR - ECMA-48 8.3.15
+            // CR - ECMA-48 8.3.15. It ends a pending wrap also when the cursor can't move, as
+            // DEC STD 070, xterm's `CarriageReturn` and libghostty-vt's `carriageReturn` do (#739).
+            state.at_phantom = 0;
             carriage_return(state);
         }
         0x0e => {

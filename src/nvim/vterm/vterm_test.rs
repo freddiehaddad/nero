@@ -3006,6 +3006,58 @@ mod tests {
     }
 
     #[test]
+    fn spec_13state_bs_cr_end_pendwrap() {
+        // BS and CR end a pending wrap also when the cursor can't move, as DEC STD 070 lists and
+        // xterm and libghostty-vt do, so the next character overwrites the column. With a pending
+        // wrap the cursor is on the row's last column, so it can't move only on a row one column
+        // wide: on a screen one column wide, or a double-width row of a screen two or three columns
+        // wide (#739). CUB and BS with reverse wraparound already ended it; HT keeps it, as in
+        // xterm and libghostty-vt (#574).
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let state = wantstate(vt, StateOpts::default());
+        resize(5, 1, vt);
+        for (setup, control, wraps) in [
+            (&b""[..], &b""[..], true),
+            (b"", b"\x08", false),
+            (b"", b"\r", false),
+            (b"\x1b[?6h", b"\r", false),
+            (b"", b"\x1b[D", false),
+            (b"\x1b[?45h", b"\x08", false),
+            (b"", b"\t", true),
+        ] {
+            push(b"\x1b[?6l\x1b[?45l\x1b[2J\x1b[H", vt);
+            push(setup, vt);
+            push(b"x", vt);
+            push(control, vt);
+            push(b"Z", vt);
+            let mut pos = VTermPos { row: 0, col: 0 };
+            TEST_VT.with_borrow(|vt| {
+                vterm_state_get_cursorpos(vt.as_ref().unwrap().state_ref(), &mut pos);
+            });
+            let row = i32::from(wraps);
+            assert_eq!(
+                (pos.row, pos.col),
+                (row, 0),
+                "{} {}",
+                setup.escape_ascii(),
+                control.escape_ascii()
+            );
+            lineinfo(1, false, false, wraps, state);
+        }
+        // A double-width row of a screen two columns wide is one column wide too (#562).
+        resize(5, 2, vt);
+        for control in [&b"\x08"[..], b"\r"] {
+            push(b"\x1b[?6l\x1b[?45l\x1b[2J\x1b[H\x1b#6x", vt);
+            push(control, vt);
+            push(b"Z", vt);
+            cursor(0, 0, state);
+        }
+        vterm_free(vt);
+    }
+
+    #[test]
     fn spec_13state_edit_wrap_reset() {
         // ECH, DCH and DECDC end the cursor's row's wrap into the next row. IL, DL, SD, RI at the
         // top of the region, and SU unless the rows go into history, end the wraps where rows

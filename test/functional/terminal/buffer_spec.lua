@@ -3283,6 +3283,28 @@ describe('terminal saved cursor', function()
     expect_rows(1, '\027[%d;1HA\027EB', true, { '', 'A', 'B' })
   end)
 
+  -- As DEC STD 070 lists and xterm and libghostty-vt do, BS and CR end a pending wrap also when the
+  -- cursor can't move: on a row one column wide, such as in a terminal one column wide. HT keeps it
+  -- (#574).
+  it('ends a pending wrap after BS or CR that cannot move the cursor #739', function()
+    for _, case in ipairs({
+      { 'xY', { 'x', 'Y' } },
+      { 'x\bY', { 'Y', '' } },
+      { 'x\rY', { 'Y', '' } },
+      { 'x\027[DY', { 'Y', '' } },
+      { '\027[?45hx\bY', { 'Y', '' } },
+      { 'x\tY', { 'x', 'Y' } },
+    }) do
+      clear()
+      command('vnew | vertical resize 1')
+      local term = api.nvim_open_term(0, {})
+      api.nvim_chan_send(term, case[1])
+      retry(nil, nil, function()
+        eq(case[2], api.nvim_buf_get_lines(0, 0, 2, false), vim.inspect(case[1]))
+      end)
+    end
+  end)
+
   -- As in xterm and libghostty-vt, insert mode shifts the row by the character's width.
   it('shifts by the width of a wide character in insert mode #568', function()
     expect_lines({
