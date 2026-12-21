@@ -451,6 +451,20 @@ impl PromptMark {
     }
 }
 
+/// What the `redraw` option of OSC 133;A or N says the shell redraws after a resize, as
+/// libghostty-vt's `Redraw`, a Kitty extension that Ghostty extended with `last` (#691).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PromptRedraw {
+    /// `redraw=0`, and the value until a shell sends the option, as libghostty-vt's C API starts:
+    /// the shell doesn't redraw its prompt, so a resize keeps it.
+    #[default]
+    Off,
+    /// `redraw=1`: the shell redraws its whole prompt.
+    Full,
+    /// `redraw=last`: the shell redraws only the line of its prompt that the cursor is on.
+    Last,
+}
+
 pub struct VTermStateFields {
     pub pos: VTermPos,
     pub lineinfos: [Vec<VTermLineInfo>; 2],
@@ -462,6 +476,9 @@ pub struct VTermStateFields {
     /// (#713).
     pub default_fg: VTermColor,
     pub default_bg: VTermColor,
+    /// What the resize clears of the primary screen's prompt: `Off` unless that screen's cursor
+    /// writes a prompt or input and the shell said that it redraws its prompt (#691).
+    pub prompt_redraw: PromptRedraw,
 }
 
 /// Where a saved cursor is, and whether it waits to wrap.
@@ -486,6 +503,12 @@ pub type VTermSbPopLineFn = fn(
     keep: &mut dyn FnMut(&[VTermScreenCell]) -> usize,
     user: Option<&mut TermId>,
 ) -> i32;
+/// Gives `each` the prompt mark of each row of history, newest first, until it returns false
+/// (#691).
+pub type VTermSbMarksFn = fn(each: &mut dyn FnMut(PromptMark) -> bool, user: Option<&mut TermId>);
+/// Replaces every cell of the newest `rows` rows of history with `blank`, keeping their prompt
+/// marks, for a prompt that the shell redraws after a resize (#691).
+pub type VTermSbBlankFn = fn(rows: usize, blank: &VTermScreenCell, user: Option<&mut TermId>);
 
 pub struct VTermScreenCallbacks {
     pub damage: Option<fn(rect: VTermRect, user: Option<&mut TermId>) -> i32>,
@@ -500,6 +523,8 @@ pub struct VTermScreenCallbacks {
     pub sb_clear: Option<fn(user: Option<&mut TermId>) -> i32>,
     /// RIS discarded the history and every row of the screen, which it has erased (#556).
     pub full_reset: Option<fn(user: Option<&mut TermId>) -> i32>,
+    pub sb_marks: Option<VTermSbMarksFn>,
+    pub sb_blank: Option<VTermSbBlankFn>,
 }
 
 pub struct VTermScreen {
@@ -940,6 +965,22 @@ fn sb_pushline_from_cells(screen: &mut VTermScreen, row: &[ScreenCell], mark: Pr
             mark,
             screen.term_opt().as_mut(),
         );
+    }
+}
+
+/// Pushes a row of the screen's width whose cells are all `blank` into history with its prompt
+/// mark, for a row that a resize clears and pushes (#691).
+fn sb_pushline_blank(screen: &mut VTermScreen, blank: &ScreenCell, mark: PromptMark) {
+    let cols = screen.cols as usize;
+    let global_reverse = screen.global_reverse();
+    for cell in &mut screen.sb_buffer[..cols] {
+        fill_cell(cell, blank, false, global_reverse);
+    }
+
+    if let Some(callbacks) = screen.callbacks
+        && let Some(cb) = callbacks.sb_pushline
+    {
+        cb(&screen.sb_buffer[..cols], mark, screen.term_opt().as_mut());
     }
 }
 
@@ -1422,6 +1463,185 @@ fn advance_cols(n: i32, cols: i32, rows: &mut i32, col: &mut i32) {
     }
 }
 
+/// The rows that a resize clears so that the shell can redraw its prompt, as libghostty-vt's
+/// `Screen.resize` finds them with `promptRedrawStart` and clears them through
+/// `PageList.Resize.blank` and `clearPromptForRedraw` (#691).
+struct PromptClear {
+    /// The old rows of the primary screen to clear, from `first` to `last`; none when `first` is
+    /// greater.
+    first: i32,
+    last: i32,
+    /// The row of the screen where the prompt starts, or -1 when it starts in history. A re-wrap
+    /// keeps that row even without a mark, as libghostty-vt keeps the row of a tracked pin.
+    start: i32,
+    /// How many of the newest rows of history to clear.
+    history: usize,
+}
+
+impl PromptClear {
+    #[inline]
+    fn contains(&self, row: i32) -> bool {
+        self.first <= row && row <= self.last
+    }
+}
+
+/// A row where a prompt starts: a row of the screen, or the `n`th newest row of history.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PromptRow {
+    Screen(i32),
+    History(usize),
+}
+
+/// Finds where the prompt above a row starts, as libghostty-vt's `PromptIterator.nextLeftUp`,
+/// given the rows from that row up, one at a time. Rows without a mark are skipped up to the first
+/// row of a prompt, which is the start, or up to a row that continues a prompt. The start is then
+/// the next row up that is a prompt's first row, or the topmost row of the continuation when a row
+/// without a mark comes first (#691).
+#[derive(Default)]
+struct PromptStartFinder {
+    found: Option<PromptRow>,
+    /// The first row found that continues a prompt, and the topmost one so far.
+    continued: Option<(PromptRow, PromptRow)>,
+}
+
+impl PromptStartFinder {
+    /// Takes the next row up and its mark, and returns whether the row above is needed.
+    fn up(&mut self, row: PromptRow, mark: PromptMark) -> bool {
+        match (mark, self.continued) {
+            (PromptMark::Prompt, _) => self.found = Some(row),
+            (PromptMark::Continuation, None) => self.continued = Some((row, row)),
+            (PromptMark::Continuation, Some((first, _))) => self.continued = Some((first, row)),
+            (PromptMark::None, Some((_, top))) => self.found = Some(top),
+            (PromptMark::None, None) => {}
+        }
+        self.found.is_none()
+    }
+
+    /// The start, once there is no row above. When the rows that continue a prompt reach the
+    /// oldest row, it is the first of them that was found, as libghostty-vt returns it ("trimmed
+    /// scrollback probably").
+    fn start(self) -> Option<PromptRow> {
+        self.found.or(self.continued.map(|(first, _)| first))
+    }
+}
+
+/// The rows of the primary screen and of history that a resize clears for a shell that said, with
+/// OSC 133;A's `redraw` option, that it redraws its prompt, while the screen's cursor, `cursor`,
+/// writes a prompt or input. With `redraw=1` they are the prompt's rows from its first one, which
+/// can be in history, to the bottom of the screen. With `redraw=last` they are the row of the
+/// cursor, or with a re-wrap the cursor's line: from the first marked row that the cursor's row
+/// continues, through the marked rows that it wraps onto (#691).
+fn prompt_clear(
+    screen: &VTermScreen,
+    fields: &VTermStateFields,
+    cursor: VTermPos,
+    reflowing: bool,
+) -> Option<PromptClear> {
+    let lineinfo = &fields.lineinfos[BUFIDX_PRIMARY];
+    let old_rows = screen.rows;
+    let mark = |row: i32| {
+        lineinfo
+            .get(row as usize)
+            .map_or(PromptMark::None, VTermLineInfo::prompt_mark)
+    };
+    let continues = |row: i32| {
+        lineinfo
+            .get(row as usize)
+            .is_some_and(VTermLineInfo::continuation)
+    };
+    let history_marks = |each: &mut dyn FnMut(PromptMark) -> bool| {
+        if let Some(cb) = screen.callbacks.and_then(|cbs| cbs.sb_marks) {
+            cb(each, screen.term_opt().as_mut());
+        }
+    };
+
+    let start = match fields.prompt_redraw {
+        PromptRedraw::Off => return None,
+        PromptRedraw::Last => {
+            let mut row = cursor.row;
+            let mut start = PromptRow::Screen(row);
+            while reflowing && continues(row) {
+                if row == 0 {
+                    // The row above is the newest row of history. History doesn't record whether its
+                    // rows continue the ones above them, so the line goes back no further (#765).
+                    let mut above = PromptMark::None;
+                    history_marks(&mut |history_mark| {
+                        above = history_mark;
+                        false
+                    });
+                    if above != PromptMark::None {
+                        start = PromptRow::History(1);
+                    }
+                    break;
+                }
+                // Output that wrapped onto the prompt's row isn't part of the line the shell
+                // redraws.
+                if mark(row - 1) == PromptMark::None {
+                    break;
+                }
+                row -= 1;
+                start = PromptRow::Screen(row);
+            }
+            start
+        }
+        PromptRedraw::Full => {
+            let mut finder = PromptStartFinder::default();
+            let mut row = cursor.row;
+            while row >= 0 && finder.up(PromptRow::Screen(row), mark(row)) {
+                row -= 1;
+            }
+            if row < 0 {
+                let mut depth = 0;
+                history_marks(&mut |history_mark| {
+                    depth += 1;
+                    finder.up(PromptRow::History(depth), history_mark)
+                });
+            }
+            finder.start()?
+        }
+    };
+
+    // The rows after `first` that a re-wrap blanks with it: those that it wraps onto, while they
+    // are marked, as `PageList.Resize.blank` with extent `.line` does.
+    let line_end = |first: i32| {
+        let mut last = first;
+        while last + 1 < old_rows && continues(last + 1) && mark(last + 1) != PromptMark::None {
+            last += 1;
+        }
+        last
+    };
+    let full = fields.prompt_redraw == PromptRedraw::Full;
+    let (first, last, start_row, history) = match start {
+        PromptRow::Screen(row) if full => (row, old_rows - 1, row, 0),
+        PromptRow::Screen(row) if reflowing => (row, line_end(row), row, 0),
+        PromptRow::Screen(row) => (row, row, row, 0),
+        PromptRow::History(n) if full => (0, old_rows - 1, -1, n),
+        // Only a re-wrap starts the line in history, and the newest row there wraps onto the first
+        // row of the screen.
+        PromptRow::History(n) if mark(0) != PromptMark::None => (0, line_end(0), -1, n),
+        PromptRow::History(n) => (0, -1, -1, n),
+    };
+    Some(PromptClear {
+        first,
+        last,
+        start: start_row,
+        history,
+    })
+}
+
+/// The cell that fills the cells a resize adds or clears: blank, with the default colors and no
+/// attributes, as libghostty-vt's new cells are, not the program's pen (#713).
+fn resize_blank(fields: &VTermStateFields) -> ScreenCell {
+    ScreenCell {
+        schar: 0,
+        pen: ScreenPen {
+            fg: fields.default_fg,
+            bg: fields.default_bg,
+            ..ScreenPen::default()
+        },
+    }
+}
+
 fn resize_buffer(
     screen: &mut VTermScreen,
     bufidx: usize,
@@ -1429,6 +1649,7 @@ fn resize_buffer(
     new_cols: i32,
     active: bool,
     statefields: &mut VTermStateFields,
+    clear: Option<&PromptClear>,
 ) {
     let old_rows = screen.rows;
     let old_cols = screen.cols;
@@ -1456,17 +1677,14 @@ fn resize_buffer(
     // Whether lines re-wrap at a new width. libghostty-vt reflows only then; when only the height
     // changes, each row keeps its prompt mark, as the screen's lines keep their rows (#756).
     let reflowing = do_reflow && new_cols != old_cols;
+    // Whether the resize clears `row` for a shell that redraws its prompt. A re-wrap makes each
+    // such row a line of its own, `blank_line` (#691).
+    let cleared = |row: i32| clear.is_some_and(|clear| clear.contains(row));
+    let blank_line = |row: i32| reflowing && cleared(row);
 
     // The blanks a resize creates have the default colors and no attributes, as libghostty-vt's
     // new cells do, not the program's pen (#713).
-    let blank = ScreenCell {
-        schar: 0,
-        pen: ScreenPen {
-            fg: statefields.default_fg,
-            bg: statefields.default_bg,
-            ..ScreenPen::default()
-        },
-    };
+    let blank = resize_blank(statefields);
     // The rows of a line that the screen keeps only part of, which go into history (#595), and
     // their prompt marks.
     let mut over_rows: Vec<ScreenCell> = Vec::new();
@@ -1506,6 +1724,8 @@ fn resize_buffer(
                 && has_old_lineinfo
                 && old_row > 0
                 && old_lineinfo[old_row as usize].continuation()
+                && !blank_line(old_row)
+                && !blank_line(old_row - 1)
             {
                 old_row -= 1;
             }
@@ -1516,10 +1736,7 @@ fn resize_buffer(
             // start on that row.
             let (mut text_end, mut tail_start) = (old_cols, old_cols);
             for row in old_row_start..=old_row_end {
-                if do_reflow
-                    && row < (old_rows - 1)
-                    && old_lineinfo[(row + 1) as usize].continuation()
-                {
+                if do_reflow && row < old_row_end {
                     width += continued_cols(row);
                 } else {
                     let mut row_width = line_popcount(old_buffer, row, old_rows, old_cols);
@@ -1549,6 +1766,18 @@ fn resize_buffer(
                         && (row < new_rows || final_blank_row != new_row + 1)
                     {
                         row_width = 1;
+                    }
+                    // A row that the re-wrap clears is one blank row, kept only if it has a mark
+                    // or the cursor, the saved cursor or the prompt's start is on it, as
+                    // libghostty-vt's `reflowBlankRow` keeps a row with a mark or a tracked pin
+                    // and defers others like any blank row (#691).
+                    if blank_line(row) {
+                        let pinned = old_cursor.row == row
+                            || old_saved.is_some_and(|saved| saved.row == row)
+                            || clear.is_some_and(|clear| clear.start == row);
+                        row_width = i32::from(
+                            row_width > 0 && (mark_of(row) != PromptMark::None || pinned),
+                        );
                     }
                     if row == old_row_end {
                         tail_start = row_width;
@@ -1676,6 +1905,35 @@ fn resize_buffer(
             old_row = old_row_start;
             let mut left = width;
             while new_row <= new_row_end {
+                // A cleared row that the re-wrap keeps becomes one blank row that ends its line
+                // and keeps its mark. A cursor on it keeps its column up to the new right edge,
+                // without the blanks before it that could wrap the row, as in libghostty-vt's
+                // `reflowBlankRow` (#691).
+                if blank_line(old_row_start) {
+                    new_buffer_vec
+                        [(new_row * new_cols) as usize..((new_row + 1) * new_cols) as usize]
+                        .fill(blank);
+                    let kept = |pos: VTermPos| VTermPos {
+                        row: new_row,
+                        col: pos.col.min(new_cols - 1),
+                    };
+                    if old_cursor.row == old_row_start {
+                        new_cursor = kept(old_cursor);
+                    }
+                    if let Some(saved) = old_saved
+                        && saved.row == old_row_start
+                    {
+                        new_saved = kept(saved);
+                    }
+                    let mut info = VTermLineInfo::default();
+                    info.set_prompt_mark(mark_of(old_row_start));
+                    new_lineinfo_vec[new_row as usize] = info;
+                    new_row += 1;
+                    continue;
+                }
+                // The row whose cells start this one, which is the only one they come from when
+                // the width doesn't change.
+                let src_row = old_row;
                 let mut new_col: i32 = 0;
                 // The row takes the prompt mark of the row whose cells start it. In a reflow, a row
                 // that the line wraps onto continues a prompt rather than starting one, the marks
@@ -1861,6 +2119,15 @@ fn resize_buffer(
                     new_col += 1;
                 }
 
+                // Without a re-wrap, the rows keep their places, and the cleared ones only lose
+                // their text, as `clearPromptForRedraw` clears them after the resize (#691).
+                if !reflowing && cleared(src_row) {
+                    new_buffer_vec
+                        [(new_row * new_cols) as usize..((new_row + 1) * new_cols) as usize]
+                        .fill(blank);
+                    new_lineinfo_vec[new_row as usize].set_spacer_head(false);
+                }
+
                 let info = &mut new_lineinfo_vec[new_row as usize];
                 info.set_continuation(new_row > new_row_start);
                 info.set_prompt_mark(mark);
@@ -1913,7 +2180,12 @@ fn resize_buffer(
                 let mark = statefields.lineinfos[bufidx]
                     .get(row as usize)
                     .map_or(PromptMark::None, VTermLineInfo::prompt_mark);
-                sb_pushline_from_row(screen, bufidx, row, mark);
+                // A cleared row goes into history blank (#691).
+                if cleared(row) {
+                    sb_pushline_blank(screen, &blank, mark);
+                } else {
+                    sb_pushline_from_row(screen, bufidx, row, mark);
+                }
             }
         }
         if active {
@@ -2101,9 +2373,57 @@ fn resize(
         screen.sb_buffer = vec![VTermScreenCell::default(); new_cols as usize];
     }
 
-    resize_buffer(screen, 0, new_rows, new_cols, !altscreen_active, fields);
+    // A change of size clears the primary screen's prompt for a shell that redraws it, as
+    // libghostty-vt resizes the primary screen with `prompt_redraw`. History doesn't re-wrap, so
+    // its rows are cleared first, and a re-wrap brings them back blank (#691).
+    let clear = if new_rows != old_rows || new_cols != old_cols {
+        let cursor = if altscreen_active {
+            fields.inactive_pos
+        } else {
+            fields.pos
+        };
+        prompt_clear(
+            screen,
+            fields,
+            cursor,
+            screen.reflow() && new_cols != old_cols,
+        )
+    } else {
+        None
+    };
+    if let Some(clear) = &clear
+        && clear.history > 0
+        && let Some(cb) = screen.callbacks.and_then(|cbs| cbs.sb_blank)
+    {
+        let mut blank = VTermScreenCell::default();
+        fill_cell(
+            &mut blank,
+            &resize_blank(fields),
+            false,
+            screen.global_reverse(),
+        );
+        cb(clear.history, &blank, screen.term_opt().as_mut());
+    }
+
+    resize_buffer(
+        screen,
+        0,
+        new_rows,
+        new_cols,
+        !altscreen_active,
+        fields,
+        clear.as_ref(),
+    );
     if !screen.buffers[BUFIDX_ALTSCREEN].is_empty() {
-        resize_buffer(screen, 1, new_rows, new_cols, altscreen_active, fields);
+        resize_buffer(
+            screen,
+            1,
+            new_rows,
+            new_cols,
+            altscreen_active,
+            fields,
+            None,
+        );
     } else if new_rows != old_rows {
         fields.lineinfos[BUFIDX_ALTSCREEN] = vec![VTermLineInfo { flags: 0 }; new_rows as usize];
     }

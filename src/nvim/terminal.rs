@@ -306,6 +306,10 @@ pub struct Terminal {
     /// A resize took the last rows of the newest line of history that the buffer has back onto
     /// the screen, so the next refresh rewrites that line with the rest (#595).
     sb_newest_cut: bool,
+    /// How many of the newest rows of history that the buffer has a resize cleared for a shell
+    /// that redraws its prompt, so the next refresh rewrites the lines of those that history still
+    /// has (#691).
+    sb_blanked: usize,
     /// RIS discarded every row since the last refresh, so no line shows the text that its marks
     /// were set on (#556).
     full_reset: bool,
@@ -479,6 +483,8 @@ static VTERM_SCREEN_CALLBACKS: VTermScreenCallbacks = VTermScreenCallbacks {
     sb_popline: Some(term_sb_pop),
     sb_clear: Some(term_sb_clear),
     full_reset: Some(term_full_reset),
+    sb_marks: Some(term_sb_marks),
+    sb_blank: Some(term_sb_blank),
 };
 
 static VTERM_SELECTION_CALLBACKS: VTermSelectionCallbacks = VTermSelectionCallbacks {
@@ -834,6 +840,7 @@ pub fn terminal_alloc(buf: &FileBuf, mut opts: TerminalOptions) -> TermId {
         old_sb_deleted: 0,
         old_height: 1,
         sb_newest_cut: false,
+        sb_blanked: 0,
         full_reset: false,
         title: Vec::new(),
         buf_handle: buf.b_fnum.get(),
@@ -2390,6 +2397,7 @@ fn term_sb_pop(
             } else {
                 term.old_height += 1;
                 term.sb_newest_cut = false;
+                term.sb_blanked = term.sb_blanked.saturating_sub(1);
             }
         }
 
@@ -2434,6 +2442,36 @@ fn term_full_reset(term_id: Option<&mut TermId>) -> i32 {
 
         1
     })
+}
+
+fn term_sb_marks(each: &mut dyn FnMut(PromptMark) -> bool, term_id: Option<&mut TermId>) {
+    let term_id = *term_id.unwrap();
+    with_term(term_id, |term| {
+        for row in &term.sb_buffer {
+            if !each(row.mark) {
+                break;
+            }
+        }
+    });
+}
+
+/// Clears the newest `rows` rows of history; the next refresh rewrites those that the buffer
+/// already has (#691).
+fn term_sb_blank(rows: usize, blank: &VTermScreenCell, term_id: Option<&mut TermId>) {
+    let term_id = *term_id.unwrap();
+    with_term_mut(term_id, |term| {
+        let rows = rows.min(term.sb_buffer.len());
+        for row in term.sb_buffer.iter_mut().take(rows) {
+            row.cells.fill(*blank);
+        }
+        let in_buffer = rows.saturating_sub(term.sb_pending as usize);
+        if in_buffer > 0 {
+            term.sb_blanked = term.sb_blanked.max(in_buffer);
+            if !term.synchronized_output {
+                invalidate_terminal_add(term_id);
+            }
+        }
+    });
 }
 
 pub fn term_clipboard_set(mask: VTermSelectionMask, data: std::ffi::CString) {
@@ -3102,6 +3140,31 @@ fn refresh_scrollback(term_id: TermId, buf: &FileBuf) {
     });
     if let Some(lnum) = cut {
         changed_lines(buf, lnum, 0, lnum + 1, 0, true);
+    }
+
+    // A resize cleared rows of history that the buffer has, for a shell that redraws its prompt;
+    // rewrite their lines, the newest last. History may have dropped some of them since, the
+    // oldest first (#691).
+    let blanked = with_term_mut(term_id, |term| {
+        let rows = std::mem::take(&mut term.sb_blanked);
+        let newest = buf.b_ml.ml_line_count.get() - term.old_height;
+        let mut oldest = newest + 1;
+        for k in 0..rows {
+            let idx = term.sb_pending as usize + k;
+            let lnum = newest - k as Linenr;
+            if lnum < 1 || idx >= term.sb_buffer.len() {
+                break;
+            }
+            let row_cols = term.sb_buffer[idx].cells.len() as i32;
+            fetch_row(term_id, term, -(idx as i32) - 1, row_cols);
+            let line_bytes = crate::memory::bytes_until_nul(&term.textbuf);
+            ml_replace_buf(buf, lnum, line_bytes, true, false);
+            oldest = lnum;
+        }
+        (oldest <= newest).then_some((oldest, newest))
+    });
+    if let Some((oldest, newest)) = blanked {
+        changed_lines(buf, oldest, 0, newest + 1, 0, true);
     }
 
     with_term_mut(term_id, |term| {

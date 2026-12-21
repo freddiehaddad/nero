@@ -181,6 +181,10 @@ pub struct VTermStateFull {
     /// The same for the screen that isn't active. Each screen keeps its own, as each
     /// libghostty-vt screen has a cursor; modes 47, 1047 and 1049 copy it when they switch (#690).
     pub inactive_semantic_cursor: crate::vterm::state::SemanticCursor,
+    /// What the `redraw` option of the last OSC 133;A or N with a valid one said, which a resize
+    /// uses to clear the prompt that the shell redraws, as libghostty-vt's
+    /// `flags.shell_redraws_prompt` (#691).
+    pub prompt_redraw: crate::vterm::screen::PromptRedraw,
     pub key_encoding_stacks: [VTermKeyEncodingStack; 2],
     /// The modifyOtherKeys state (`CSI > 4 ; Pv m`). libghostty-vt keeps only its
     /// `modify_other_keys_2` flag; Nero also keeps state 1 (#657).

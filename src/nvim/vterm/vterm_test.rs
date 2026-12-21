@@ -679,6 +679,37 @@ pub fn screen_full_reset(_user: Option<&mut TermId>) -> i32 {
     0
 }
 
+/// Gives the prompt marks of the kept history, the newest first.
+pub fn screen_sb_marks(each: &mut dyn FnMut(PromptMark) -> bool, _user: Option<&mut TermId>) {
+    let marks: Vec<PromptMark> = VT_TEST_STATE.with_borrow(|st| {
+        if st.sb_keep {
+            st.sb_lines.iter().rev().map(|(_, mark)| *mark).collect()
+        } else {
+            Vec::new()
+        }
+    });
+    for mark in marks {
+        if !each(mark) {
+            break;
+        }
+    }
+}
+
+/// Prints `sb_blank` and the number of rows, and clears the newest kept rows of history.
+pub fn screen_sb_blank(rows: usize, blank: &VTermScreenCell, _user: Option<&mut TermId>) {
+    if !VT_TEST_STATE.with_borrow(|st| st.want_screen_scrollback) {
+        return;
+    }
+    append_test_output(format!("sb_blank {rows}\n").as_bytes());
+    VT_TEST_STATE.with_borrow_mut(|st| {
+        if st.sb_keep {
+            for (cells, _) in st.sb_lines.iter_mut().rev().take(rows) {
+                cells.fill(*blank);
+            }
+        }
+    });
+}
+
 pub fn term_output(s: &[u8], _user: Option<&mut TermId>) {
     let mut out = b"output ".to_vec();
     for (i, &b) in s.iter().enumerate() {
@@ -1062,6 +1093,8 @@ mod tests {
         sb_popline: Some(screen_sb_popline),
         sb_clear: Some(screen_sb_clear),
         full_reset: Some(screen_full_reset),
+        sb_marks: Some(screen_sb_marks),
+        sb_blank: Some(screen_sb_blank),
     };
 
     #[derive(Default)]
@@ -9048,6 +9081,624 @@ mod tests {
             push(b"Z", vt);
             screen_row(0, top, screen, vt.cols());
         }
+        vterm_free(vt);
+    }
+
+    /// Writes `input` on a reset screen `rows` by `cols` with empty history, resizes it to `new`
+    /// rows and columns, and checks what the resize reports, `reports`, then the screen's rows and
+    /// the cursor. `text` is the screen's rows joined by line feeds, as libghostty-vt's
+    /// `dumpString` writes them, without the blank rows at the bottom (#691).
+    #[allow(clippy::too_many_arguments)]
+    fn redraw_case(
+        state: TestVt,
+        (rows, cols): (i32, i32),
+        input: &str,
+        new: (i32, i32),
+        reports: &[u8],
+        text: &str,
+        at: (i32, i32),
+    ) -> TestVt {
+        let vt = state;
+        let screen = wantscreen(
+            vt,
+            ScreenOpts {
+                a: true,
+                r: true,
+                ..ScreenOpts::default()
+            },
+        );
+        resize(rows, cols, vt);
+        reset(Some(state), Some(screen));
+        VT_TEST_STATE.with_borrow_mut(|st| st.sb_lines.clear());
+        let screen = wantscreen(
+            vt,
+            ScreenOpts {
+                a: true,
+                b: true,
+                r: true,
+                ..ScreenOpts::default()
+            },
+        );
+        push(input.as_bytes(), vt);
+        clear_test_output();
+        resize(new.0, new.1, vt);
+        if reports.is_empty() {
+            expect_nothing();
+        } else {
+            expect(reports);
+        }
+        let lines: Vec<&str> = text.split('\n').collect();
+        for row in 0..new.0 {
+            let line = lines.get(row as usize).copied().unwrap_or("");
+            screen_row(row, line.as_bytes(), screen, new.1);
+        }
+        cursor(at.0, at.1, state);
+        screen
+    }
+
+    /// Asserts the text and prompt marks of the kept history, the oldest row first.
+    fn history(expected: &[(&str, PromptMark)]) {
+        let got: Vec<(Vec<Schar>, PromptMark)> = VT_TEST_STATE.with_borrow(|st| {
+            st.sb_lines
+                .iter()
+                .map(|(cells, mark)| {
+                    let mut text: Vec<Schar> = cells.iter().map(|cell| cell.schar).collect();
+                    while text.last() == Some(&0) {
+                        text.pop();
+                    }
+                    (text, *mark)
+                })
+                .collect()
+        });
+        let want: Vec<(Vec<Schar>, PromptMark)> = expected
+            .iter()
+            .map(|(text, mark)| (text.bytes().map(Schar::from).collect(), *mark))
+            .collect();
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn spec_69screen_resize_clears_redrawn_prompt() {
+        // A resize clears the prompt of a shell that said with OSC 133;A's `redraw` option that it
+        // redraws it, as libghostty-vt's `Screen.resize` does (#691). These are libghostty-vt's
+        // tests. Its terminal starts as if a prompt had said `redraw=1`, and Nero's as if one had
+        // said `redraw=0`, so their prompts say `redraw=1`. With `redraw=1` the prompt is cleared
+        // from its first row to the bottom; with `redraw=last`, only the line the cursor is on,
+        // which a re-wrap takes from the first marked row that the cursor's row continues. The
+        // shell moves up as many rows as its prompt took at the old width to redraw it, so the
+        // cleared rows keep their places: a re-wrap makes each of them a blank row of its own,
+        // kept if it has a mark or the cursor, and the cursor keeps its column up to the new right
+        // edge.
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        VT_TEST_STATE.with_borrow_mut(|st| st.sb_keep = true);
+        let state = wantstate(vt, StateOpts::default());
+        let (no, pr, co) = (
+            PromptMark::None,
+            PromptMark::Prompt,
+            PromptMark::Continuation,
+        );
+        let osc = |text: &str| format!("\x1b]133;{text}\x07");
+        let (a1, al) = (osc("A;redraw=1;cl=line"), osc("A;redraw=last;cl=line"));
+        let (b, d, i, ps, pc) = (osc("B"), osc("D;0"), osc("I"), osc("P;k=s"), osc("P;k=c"));
+
+        // "Terminal: resize prompt redraw clears prompts that reflow splits or joins". A two-line
+        // prompt whose first line is as wide as the screen, as zsh writes powerlevel10k's.
+        let two_line = format!("out\r\n{a1}{}R\r\n{ps}> {b}ls", "L".repeat(19));
+        let one_line = format!("out\r\n{a1}user@host ~/d $ {b}echo");
+        // Bash redraws only the last line of its prompt, from that line's first row.
+        let bash = format!("out\r\n{al}first\r\n{ps}abcdefghij");
+        let bash_wrapped = format!("out\r\n{al}first\r\n{ps}abcdefghijklmno");
+        // Output that wrapped and ended in a carriage return, so the prompt starts on the row
+        // that continued the output's.
+        let bash_after_cr = format!("0123456789abcdef\r\x1b[K{al}$ ls");
+        // A prompt printed over the first row of an old line that wrapped.
+        let bash_over_output = format!("0123456789abcdef\x1b[H{al}$ ls");
+        // A command that filled its row, after which readline wrote " \r" to wrap.
+        let bash_after_full_row = format!("{al}$ {b}: xxxxxxxx \r\x1b[A\x1b[C\x1b[C\r\n\r{al}$ ");
+        for (input, cols, new_cols, text, col, row) in [
+            (&two_line, 20, 15, "out", 4, 2),
+            (&two_line, 20, 25, "out", 4, 2),
+            (&one_line, 30, 8, "out", 7, 1),
+            (&one_line, 30, 40, "out", 20, 1),
+            (&bash, 12, 6, "out\nfirst", 5, 2),
+            // One column narrower is enough to split the row above the cursor.
+            (&bash_wrapped, 12, 11, "out\nfirst", 3, 3),
+            (&bash_wrapped, 12, 20, "out\nfirst", 3, 3),
+            (&bash_wrapped, 12, 6, "out\nfirst", 3, 3),
+            // The line takes three rows, which a wider screen would join.
+            (&bash_wrapped, 6, 20, "out\nfirst", 3, 4),
+            // The output above the prompt, the output below it and the previous command aren't
+            // part of the line that bash redraws.
+            (&bash_after_cr, 12, 20, "0123456789ab", 4, 1),
+            (&bash_over_output, 12, 20, "\ncdef", 4, 0),
+            (&bash_after_full_row, 12, 20, "$ : xxxxxxxx", 2, 1),
+        ] {
+            redraw_case(
+                state,
+                (6, cols),
+                input,
+                (6, new_cols),
+                b"",
+                text,
+                (row, col),
+            );
+        }
+
+        // "Terminal: resize prompt redraw keeps the previous prompt when reflow joins rows". Each
+        // prompt wrapped onto a second row; joined, both rows still start prompts, so only the
+        // second prompt is cleared.
+        let two_prompts = format!("out\r\n{a1}P1-abcdefghijk$ {b}\r\n{d}{a1}P2-abcdefghijk$ {b}ls");
+        redraw_case(
+            state,
+            (8, 10),
+            &two_prompts,
+            (8, 30),
+            b"",
+            "out\nP1-abcdefghijk$ ",
+            (3, 8),
+        );
+        prompt_marks(&[no, pr, pr, co], state);
+
+        // "Terminal: resize prompt redraw doesn't pile up prompts when zsh redraws". After each
+        // resize, zsh writes two carriage returns, CUU by the rows that its prompt took above the
+        // cursor at the old width, ED 0, then its prompt. The prompt's first line is padded to the
+        // screen's width, so it always took one row.
+        let screen = wantscreen(
+            vt,
+            ScreenOpts {
+                a: true,
+                r: true,
+                ..ScreenOpts::default()
+            },
+        );
+        resize(10, 80, vt);
+        reset(Some(state), Some(screen));
+        for (k, cols) in [80, 60, 80, 60, 80, 100, 80, 40, 80]
+            .into_iter()
+            .enumerate()
+        {
+            if k > 0 {
+                resize(10, cols, vt);
+            }
+            let start = if k == 0 {
+                "out\r\n"
+            } else {
+                "\r\r\x1b[A\x1b[J"
+            };
+            let first = format!("LEFT{}RIGHT", " ".repeat(cols as usize - 9));
+            push(format!("{start}{a1}{first}\r\n{ps}> {b}ls").as_bytes(), vt);
+            for (row, text) in [&b"out"[..], first.as_bytes(), b"> ls"]
+                .into_iter()
+                .enumerate()
+            {
+                screen_row(row as i32, text, screen, cols);
+            }
+            for row in 3..10 {
+                screen_row(row, b"", screen, cols);
+            }
+            cursor(2, 4, state);
+        }
+
+        // libghostty-vt's Screen tests: "resize more cols with cursor at prompt", "... not at
+        // prompt" (OSC 133;I's input ends at the line feed), "resize with prompt_redraw last
+        // clears only one line" and "... multiline prompt clears only last line".
+        let a1 = osc("A;redraw=1");
+        let al = osc("A;redraw=last");
+        redraw_case(
+            state,
+            (3, 10),
+            &format!("ABCDE\r\n{a1}> {i}echo"),
+            (3, 20),
+            b"",
+            "ABCDE",
+            (1, 6),
+        );
+        redraw_case(
+            state,
+            (3, 10),
+            &format!("ABCDE\r\n{a1}> {i}echo\r\noutput"),
+            (3, 20),
+            b"",
+            "ABCDE\n> echo\noutput",
+            (2, 6),
+        );
+        redraw_case(
+            state,
+            (4, 10),
+            &format!("ABCDE\r\n{al}> {b}hello\r\nworld"),
+            (4, 20),
+            b"",
+            "ABCDE\n> hello",
+            (2, 5),
+        );
+        redraw_case(
+            state,
+            (5, 20),
+            &format!("{al}line1\r\n{pc}line2\r\n{pc}line3"),
+            (5, 30),
+            b"",
+            "line1\nline2",
+            (2, 5),
+        );
+        // A secondary prompt after a command's output starts where the output ends: going up from
+        // a row that continues a prompt, `nextLeftUp` stops at the first row without a mark.
+        let c = osc("C");
+        redraw_case(
+            state,
+            (6, 10),
+            &format!("o1\r\n{a1}p$ {b}cmd{c}\r\nres\r\n{ps}q$ {b}c2"),
+            (6, 20),
+            b"",
+            "o1\np$ cmd\nres",
+            (3, 5),
+        );
+        // With `redraw=last`, output that wrapped onto the row where a prompt starts isn't part of
+        // the line that the shell redraws.
+        let wrapped_output = format!(
+            "{al}$ {b}run{c}\r\n{}\r{}p$ {b}cmd",
+            "w".repeat(15),
+            osc("P")
+        );
+        redraw_case(
+            state,
+            (6, 10),
+            &wrapped_output,
+            (6, 20),
+            b"",
+            "$ run\nwwwwwwwwww",
+            (2, 6),
+        );
+        // A cleared row with a mark below the cursor stays, as a blank row, so the rows above it
+        // that no longer fit go into history; libghostty-vt's `reflowBlankRow` doesn't defer a
+        // row with a mark.
+        let marked_below = format!("{}\r\n{a1}p$ {b}\r\n\r\n\x1b[2A\x1b[4G", "a".repeat(25));
+        redraw_case(
+            state,
+            (6, 10),
+            &marked_below,
+            (6, 5),
+            b"sb_pushline 5 = 61 61 61 61 61\nsb_pushline 5 = 61 61 61 61 61",
+            "aaaaa\naaaaa\naaaaa",
+            (3, 3),
+        );
+        prompt_marks(&[no, no, no, pr, co, co], state);
+        // A smaller height first removes the blank rows at the bottom, whatever their marks, as
+        // libghostty-vt's `trimTrailingBlankRows` does, so a cleared row that it removes isn't
+        // kept and the rows above it stay on the screen (#756).
+        let trimmed = format!("o1\r\n{a1}p$ {b}\r\n\r\n\r\n\r\n\x1b[4A\x1b[4G");
+        redraw_case(state, (6, 10), &trimmed, (4, 20), b"", "o1", (1, 3));
+        prompt_marks(&[no, pr, co, co], state);
+        // The cleared rows hold blanks with the default colors and no attributes, as the blanks a
+        // resize creates do (#713), not the prompt's colors.
+        let blank: &[u8] = b"{} width=1 attrs={} fg=rgb(240,240,240) bg=rgb(0,0,0)";
+        let colored = format!("o1\r\n{a1}\x1b[4;31;44mp$ {b}cmd");
+        for new in [(6, 20), (5, 10)] {
+            let screen = redraw_case(state, (6, 10), &colored, new, b"", "o1", (1, 6));
+            for col in 0..new.1 {
+                screen_cell(1, col, blank, screen);
+            }
+        }
+        // Without a re-wrap, a cleared row loses the padding that a wide character that wrapped
+        // left at its end, as libghostty-vt's `clearCells` clears that cell, so a later re-wrap
+        // keeps the row's last column (#592). U+FF10 is 2 columns wide.
+        let screen = redraw_case(
+            state,
+            (4, 10),
+            &format!("{a1}p$ {b}abcdef\u{ff10}"),
+            (3, 10),
+            b"",
+            "",
+            (1, 2),
+        );
+        push(format!("\x1b[1;1Hp$ \x1b[2;3Hzz{c}").as_bytes(), vt);
+        resize(3, 20, vt);
+        screen_row(0, format!("p${}zz", " ".repeat(10)).as_bytes(), screen, 20);
+        vterm_free(vt);
+    }
+
+    #[test]
+    fn spec_69screen_resize_prompt_redraw_conditions() {
+        // When a resize clears the prompt, as in libghostty-vt (#691). OSC 133;A and N set the
+        // `redraw` option, which lasts until an A or N with a valid one. The first `redraw` option
+        // decides, and a value other than 0, 1 or last changes nothing. P doesn't set it. The
+        // prompt is cleared only while the primary screen's cursor writes a prompt or input, and
+        // only when the size changes. Only the primary screen's prompt is cleared, also while the
+        // alternate screen shows. When only the height changes, the cleared rows keep their places
+        // and lose only their text.
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        VT_TEST_STATE.with_borrow_mut(|st| st.sb_keep = true);
+        let state = wantstate(vt, StateOpts::default());
+        let osc = |text: &str| format!("\x1b]133;{text}\x07");
+        let (b, c, ps) = (osc("B"), osc("C"), osc("P;k=s"));
+        let a = |options: &str| osc(&format!("A;{options}"));
+        let wider = |input: &str, text: &str, at: (i32, i32)| {
+            redraw_case(state, (6, 10), input, (6, 20), b"", text, at)
+        };
+        let prompt = |options: &str| format!("o1\r\n{}p$ {b}cmd", a(options));
+        let next = |first: &str, options: &str| {
+            format!(
+                "o1\r\n{}p$ {b}cmd{c}\r\nres\r\n{}q$ {b}c2",
+                a(first),
+                a(options)
+            )
+        };
+
+        wider(&prompt("redraw=1"), "o1", (1, 6));
+        wider(&prompt("redraw=last"), "o1", (1, 6));
+        wider(&prompt("redraw=0"), "o1\np$ cmd", (1, 6));
+        wider(&prompt("aid=1"), "o1\np$ cmd", (1, 6));
+        wider(
+            &format!("o1\r\n{}p$ {b}cmd", osc("N;redraw=1")),
+            "o1",
+            (1, 6),
+        );
+        // The option lasts.
+        wider(&next("redraw=1", "aid=1"), "o1\np$ cmd\nres", (3, 5));
+        wider(
+            &next("redraw=1", "redraw=0"),
+            "o1\np$ cmd\nres\nq$ c2",
+            (3, 5),
+        );
+        wider(&next("redraw=0", "redraw=1"), "o1\np$ cmd\nres", (3, 5));
+        // The first `redraw` option decides; an invalid value changes nothing.
+        wider(&prompt("redraw=1;redraw=0"), "o1", (1, 6));
+        wider(&prompt("redraw=0;redraw=1"), "o1\np$ cmd", (1, 6));
+        wider(&next("redraw=1", "redraw=x"), "o1\np$ cmd\nres", (3, 5));
+        wider(
+            &next("redraw=1", "redraw=x;redraw=0"),
+            "o1\np$ cmd\nres",
+            (3, 5),
+        );
+        wider(&next("redraw=1", "redraw="), "o1\np$ cmd\nres", (3, 5));
+        wider(&next("redraw=1", "xredraw=0"), "o1\np$ cmd\nres", (3, 5));
+        wider(&next("redraw=1", "redrawn=0"), "o1\np$ cmd\nres", (3, 5));
+        // P doesn't set it.
+        wider(
+            &format!(
+                "o1\r\n{}p$ {b}cmd{c}\r\n{}q$ {b}c2",
+                a("redraw=0"),
+                osc("P;redraw=1")
+            ),
+            "o1\np$ cmd\nq$ c2",
+            (2, 5),
+        );
+        // Not while the cursor writes output.
+        wider(
+            &format!("{}{c}\r\nres", prompt("redraw=1")),
+            "o1\np$ cmd\nres",
+            (2, 3),
+        );
+        // Not without a change of size.
+        redraw_case(
+            state,
+            (6, 10),
+            &prompt("redraw=1"),
+            (6, 10),
+            b"",
+            "o1\np$ cmd",
+            (1, 6),
+        );
+        // A smaller height: the rows keep their places. With `redraw=last`, only the cursor's
+        // row is cleared.
+        let two_rows = |options: &str| format!("o1\r\n{}dir\r\n{ps}> {b}cmd", a(options));
+        redraw_case(
+            state,
+            (6, 10),
+            &two_rows("redraw=1"),
+            (5, 10),
+            b"",
+            "o1",
+            (2, 5),
+        );
+        redraw_case(
+            state,
+            (6, 10),
+            &two_rows("redraw=last"),
+            (5, 10),
+            b"",
+            "o1\ndir",
+            (2, 5),
+        );
+        redraw_case(
+            state,
+            (6, 10),
+            &two_rows("redraw=last"),
+            (5, 20),
+            b"",
+            "o1\ndir",
+            (2, 5),
+        );
+        // A greater height.
+        redraw_case(
+            state,
+            (6, 10),
+            &two_rows("redraw=1"),
+            (8, 10),
+            b"",
+            "o1",
+            (2, 5),
+        );
+
+        // The alternate screen's prompt stays.
+        let alt = format!("\x1b[?1049h{}p$ {b}cmd", a("redraw=1"));
+        wider(&alt, "p$ cmd", (0, 6));
+        // The primary screen's is cleared while the alternate screen shows. Its saved cursor
+        // keeps its column up to the new right edge, as the cursor does.
+        let screen = redraw_case(
+            state,
+            (6, 10),
+            &format!("{}\x1b[?1049h", prompt("redraw=1")),
+            (6, 4),
+            b"",
+            "",
+            (1, 3),
+        );
+        push(b"\x1b[?1049lZ", vt);
+        for (row, text) in [&b"o1"[..], b"   Z", b""].into_iter().enumerate() {
+            screen_row(row as i32, text, screen, 4);
+        }
+        // A prompt on the alternate screen doesn't clear the output of the primary screen.
+        let screen = redraw_case(
+            state,
+            (6, 10),
+            &format!(
+                "{}{c}\r\nres\x1b[?1049h\x1b[H{}q$ ",
+                prompt("redraw=1"),
+                a("redraw=1")
+            ),
+            (6, 4),
+            b"",
+            "q$ ",
+            (0, 3),
+        );
+        push(b"\x1b[?1049lZ", vt);
+        for (row, text) in [&b"o1"[..], b"p$ c", b"md", b"resZ"]
+            .into_iter()
+            .enumerate()
+        {
+            screen_row(row as i32, text, screen, 4);
+        }
+        // The saved cursor of the screen that shows. Rows above the cursor are searched for the
+        // prompt, so the cursor is below it.
+        let screen = redraw_case(
+            state,
+            (6, 10),
+            &format!("{}\x1b7\x1b[4;2H", prompt("redraw=1")),
+            (6, 20),
+            b"",
+            "o1",
+            (3, 1),
+        );
+        push(b"\x1b8Z", vt);
+        screen_row(1, b"      Z", screen, 20);
+        // It keeps its column up to the new right edge, also through a later resize that clears
+        // nothing.
+        let screen = redraw_case(
+            state,
+            (6, 10),
+            &format!("{}\x1b7\x1b[2;3H", prompt("redraw=1")),
+            (6, 4),
+            b"",
+            "o1",
+            (1, 2),
+        );
+        push(c.as_bytes(), vt);
+        resize(6, 10, vt);
+        push(b"\x1b8Z", vt);
+        screen_row(1, b"   Z", screen, 10);
+        vterm_free(vt);
+    }
+
+    #[test]
+    fn spec_69screen_resize_clears_prompt_in_history() {
+        // A prompt that starts in history is cleared there too, as in libghostty-vt, whose
+        // history is rows of the same page list (#691). Nero's history doesn't re-wrap, so before
+        // the resize `sb_blank` clears its newest rows that belong to the prompt, and the rows
+        // that a greater height takes back come back blank. A row that the resize moves into
+        // history goes there blank.
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        VT_TEST_STATE.with_borrow_mut(|st| st.sb_keep = true);
+        let state = wantstate(vt, StateOpts::default());
+        let (no, pr, co) = (
+            PromptMark::None,
+            PromptMark::Prompt,
+            PromptMark::Continuation,
+        );
+        let osc = |text: &str| format!("\x1b]133;{text}\x07");
+        let (a1, al, b) = (osc("A;redraw=1"), osc("A;redraw=last"), osc("B"));
+
+        // A prompt taller than the screen.
+        let tall = format!("out1\r\nout2\r\n{a1}p1\r\np2\r\np3\r\np4\r\np5\r\np6\r\np7$ {b}cmd");
+        redraw_case(state, (6, 10), &tall, (6, 8), b"sb_blank 1", "", (5, 7));
+        history(&[("out1", no), ("out2", no), ("", pr)]);
+        prompt_marks(&[co, co, co, co, co, co], state);
+        redraw_case(
+            state,
+            (6, 10),
+            &tall,
+            (5, 10),
+            b"sb_blank 1\nsb_pushline 10 continuation =",
+            "",
+            (4, 7),
+        );
+        history(&[("out1", no), ("out2", no), ("", pr), ("", co)]);
+
+        // A smaller height moves cleared rows into history blank, and a greater one takes them
+        // back blank.
+        let below = format!("o1\r\n{a1}p$ {b}cmd\r\nmore");
+        redraw_case(
+            state,
+            (4, 10),
+            &below,
+            (1, 10),
+            b"sb_pushline 10 = 6f 31\nsb_pushline 10 prompt =",
+            "",
+            (0, 4),
+        );
+        prompt_marks(&[co], state);
+        let three = format!("o1\r\n{a1}p1\r\np2\r\np3$ {b}c");
+        redraw_case(
+            state,
+            (2, 10),
+            &three,
+            (4, 10),
+            b"sb_blank 1\nsb_popline 10\nsb_popline 10",
+            "o1",
+            (3, 5),
+        );
+        history(&[]);
+        prompt_marks(&[no, pr, co, co], state);
+
+        // With `redraw=last`, the line goes back into history through the rows the cursor's row
+        // continues. History doesn't record whether its rows continue the ones above them, so the
+        // line goes back only to the newest row there; libghostty-vt would also clear
+        // `p$ abcdefg` in the second case (#765).
+        let input = format!("o1\r\n{al}p$ {b}abcdefghijklmnopqrs");
+        redraw_case(state, (2, 10), &input, (2, 20), b"sb_blank 1", "", (1, 2));
+        history(&[("o1", no), ("", pr)]);
+        let input = format!("o1\r\n{al}p$ {b}abcdefghijklmnopqrstuvwxyz0AB");
+        redraw_case(state, (2, 10), &input, (2, 20), b"sb_blank 1", "", (1, 2));
+        history(&[("o1", no), ("p$ abcdefg", pr), ("", co)]);
+        // When the newest row of history holds output that wrapped onto the prompt's row, the line
+        // doesn't go into history.
+        let wrapped = format!(
+            "{al}$ {b}run{}\r\n{}\r{}p$ {b}cmd",
+            osc("C"),
+            "w".repeat(15),
+            osc("P")
+        );
+        redraw_case(state, (1, 10), &wrapped, (1, 20), b"", "", (0, 6));
+        history(&[("$ run", pr), ("wwwwwwwwww", no)]);
+        // The rows of the line that have no mark stay, here a command's output that wrapped onto
+        // the cursor's row; only the prompt's row in history is cleared.
+        let output = format!("{al}$ {b}cmd{}{}{b}", osc("C"), "x".repeat(12));
+        redraw_case(
+            state,
+            (1, 10),
+            &output,
+            (1, 20),
+            b"sb_blank 1",
+            "xxxxxxx",
+            (0, 7),
+        );
+        history(&[("", pr)]);
+        // Without a re-wrap, only the cursor's row; a greater height takes back the newest row of
+        // history, which the prompt continues but the cleared row doesn't include.
+        redraw_case(
+            state,
+            (2, 10),
+            &input,
+            (3, 10),
+            b"sb_popline 10",
+            "hijklmnopq\nrstuvwxyz0",
+            (2, 2),
+        );
         vterm_free(vt);
     }
 

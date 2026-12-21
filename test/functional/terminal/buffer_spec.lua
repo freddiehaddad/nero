@@ -3618,6 +3618,327 @@ describe('terminal saved cursor', function()
     end
   end)
 
+  --- The buffer's lines without trailing blanks or blank lines at the end.
+  local function trimmed_lines()
+    local lines = api.nvim_buf_get_lines(0, 0, -1, false)
+    for i, line in ipairs(lines) do
+      lines[i] = line:gsub('%s+$', '')
+    end
+    while lines[#lines] == '' do
+      table.remove(lines)
+    end
+    return lines
+  end
+
+  --- `lines` without the last `Z` and the blanks before it, and without blank lines at the end.
+  local function without_z(lines)
+    lines = vim.deepcopy(lines)
+    for i = #lines, 1, -1 do
+      if lines[i]:find('Z$') then
+        lines[i] = lines[i]:sub(1, -2):gsub('%s+$', '')
+        break
+      end
+    end
+    while lines[#lines] == '' do
+      table.remove(lines)
+    end
+    return lines
+  end
+
+  --- Runs `cmd` to resize the terminal and waits until its buffer's lines are `lines`. Neovim
+  --- resizes a terminal only when it next refreshes it, so text sent right after `cmd` could come
+  --- before the resize.
+  local function resize_to(cmd, lines)
+    command(cmd)
+    retry(nil, nil, function()
+      eq(lines, trimmed_lines(), cmd)
+    end)
+  end
+
+  -- As in libghostty-vt, a resize clears the prompt of a shell that said with OSC 133;A's or N's
+  -- `redraw` option that it redraws it: with `redraw=1` from the prompt's first row, which can be
+  -- in history, to the bottom, and with `redraw=last` only the line the cursor is on. The option
+  -- lasts until an A or N with a valid one, and the first `redraw` option decides. The cleared rows
+  -- keep their places and the cursor and saved cursor their columns, so the shell redraws its
+  -- prompt where it was. Nothing is cleared while the cursor writes output, without a change of
+  -- size, or on the alternate screen.
+  it('clears the prompt of a shell that redraws it after a resize #691', function()
+    local function Ar(value)
+      return osc133('A;redraw=' .. value)
+    end
+    local ps = osc133('P;k=s')
+    local function prompt(value, input)
+      return pre .. Ar(value) .. 'p$ ' .. B .. (input or 'cmd')
+    end
+    local function two_rows(value)
+      return pre .. Ar(value) .. 'dir\r\n' .. ps .. '> ' .. B .. 'cmd'
+    end
+    local function next(first, second)
+      return prompt(first) .. C .. '\r\nres\r\n' .. second .. 'q$ ' .. B .. 'c2'
+    end
+    local c90, x70 = ('c'):rep(90), ('x'):rep(70)
+    local cleared = { 'out1', 'out2', '      Z' }
+    local kept = { 'out1', 'out2', 'p$ cmdZ' }
+    local cleared_next = { 'out1', 'out2', 'p$ cmd', 'res', '     Z' }
+    local outputs = { 'o0', 'o1', 'o2', 'o3', 'o4', 'o5', 'o6', 'o7', 'o8', 'o9' }
+    local wrapped_output = prompt('last', 'run') .. C .. '\r\n' .. ('w'):rep(85) .. '\r'
+    -- Each case's output and its lines after the ending, `Z` by default. Each of its commands,
+    -- `set columns=60` by default, resizes the terminal, after which its lines are as in `waits`,
+    -- by default those at the end without the `Z`.
+    local cases = {
+      { prompt('1'), cleared },
+      { two_rows('1'), { 'out1', 'out2', '', '     Z' } },
+      { two_rows('last'), { 'out1', 'out2', 'dir', '     Z' } },
+      { prompt('last'), cleared, cmds = { 'resize 5' } },
+      { prompt('last', c90), { 'out1', 'out2', '', (' '):rep(13) .. 'Z' } },
+      { prompt('last') .. C .. '\r\nres', { 'out1', 'out2', 'p$ cmd', 'resZ' } },
+      { prompt('last'), kept, cmds = {} },
+      { pre .. A .. 'p$ ' .. B .. 'cmd', kept },
+      { prompt('0'), kept },
+      { next('1', A), cleared_next },
+      { pre .. osc133('N;redraw=1') .. 'p$ ' .. B .. 'cmd', cleared },
+      { next('1', Ar('x')), cleared_next },
+      { next('1', osc133('A;redrawn=0')), cleared_next },
+      -- A secondary prompt after a command's output starts where the output ends.
+      { next('1', ps), cleared_next },
+      { pre .. osc133('A;redraw=1;redraw=0') .. 'p$ ' .. B .. 'cmd', cleared },
+      -- A prompt taller than the screen.
+      {
+        pre .. Ar('1') .. 'p1\r\np2\r\np3\r\np4\r\np5\r\np6\r\np7$ ' .. B .. 'cmd',
+        { 'out1', 'out2', '', '', '', '', '', '', '       Z' },
+      },
+      -- The alternate screen's prompt stays; the primary screen's is cleared while the alternate
+      -- screen shows. The narrower alternate screen cuts off `edge`.
+      { '\027[?1049h' .. Ar('1') .. 'p$ ' .. B .. 'cmd', { 'p$ cmdZ' } },
+      {
+        prompt('1') .. '\027[?1049h\027[1;70Hedge',
+        cleared,
+        waits = { {} },
+        fin = '\027[?1049lZ',
+      },
+      -- A prompt on the alternate screen doesn't clear the output of the primary screen.
+      {
+        prompt('1') .. C .. '\r\nres\027[?1049h' .. Ar('1') .. '\027[1;70Hedge',
+        { 'out1', 'out2', 'p$ cmd', 'resZ' },
+        waits = { {} },
+        fin = '\027[?1049lZ',
+      },
+      { prompt('1') .. '\0277\027[5;2H', cleared, fin = '\0278Z' },
+      { '\027[?7l' .. prompt('1'), cleared },
+      { prompt('1'), cleared, cmds = { 'set columns=100' } },
+      { prompt('1'), cleared, cmds = { 'resize 8' } },
+      { prompt('1', c90), { 'out1', 'out2', '', (' '):rep(13) .. 'Z' } },
+      { two_rows('last'), { 'out1', 'out2', 'dir', '     Z' }, cmds = { 'resize 5' } },
+      { two_rows('1'), { 'out1', 'out2', '', '     Z' }, cmds = { 'resize 5' } },
+      -- The cursor in the prompt.
+      { pre .. Ar('1') .. 'p$ ', { 'out1', 'out2', '   Z' } },
+      -- Narrower, then wider again.
+      {
+        x70 .. '\r\n' .. Ar('1') .. 'p$ ' .. B .. 'cmd',
+        { x70, '      Z' },
+        cmds = { 'set columns=60', 'set columns=80' },
+        waits = { { ('x'):rep(60), ('x'):rep(10) }, { x70 } },
+      },
+      {
+        ('o%d\r\n'):rep(10):format(0, 1, 2, 3, 4, 5, 6, 7, 8, 9) .. prompt('1'):sub(#pre + 1),
+        vim.list_extend(outputs, { '      Z' }),
+      },
+      -- Output that wrapped onto the row where the prompt starts isn't part of the line that the
+      -- shell redraws.
+      {
+        wrapped_output .. osc133('P') .. 'p$ ' .. B .. 'cmd',
+        { 'out1', 'out2', 'p$ run', ('w'):rep(60), ('w'):rep(20), '      Z' },
+      },
+    }
+    for _, case in ipairs(cases) do
+      clear()
+      command('resize 6')
+      local term = api.nvim_open_term(0, {})
+      api.nvim_chan_send(term, case[1])
+      poke_eventloop()
+      for k, cmd in ipairs(case.cmds or { 'set columns=60' }) do
+        resize_to(cmd, (case.waits or {})[k] or without_z(case[2]))
+      end
+      api.nvim_chan_send(term, case.fin or 'Z')
+      retry(nil, nil, function()
+        eq(case[2], trimmed_lines(), vim.inspect(case[1]))
+      end)
+    end
+
+    -- Rows with a mark below the cursor stay, as blank rows, so the rows above them that no longer
+    -- fit go into history.
+    clear()
+    command('resize 6')
+    local term = api.nvim_open_term(0, {})
+    local a = ('a'):rep(80)
+    api.nvim_chan_send(
+      term,
+      a:rep(2) .. a:sub(1, 30) .. '\r\n' .. Ar('1') .. 'p$ ' .. B .. '\r\n\r\n\027[2A\027[4G'
+    )
+    poke_eventloop()
+    local narrower = { a:sub(1, 60), a:sub(1, 60), a:sub(1, 60), a:sub(1, 10) }
+    resize_to('set columns=60', narrower)
+    api.nvim_chan_send(term, 'Z')
+    retry(nil, nil, function()
+      local lines = api.nvim_buf_get_lines(0, 0, -1, false)
+      eq(
+        vim.list_extend(vim.deepcopy(narrower), { '   Z', '', '' }),
+        vim.tbl_map(function(line)
+          return (line:gsub('%s+$', ''))
+        end, lines)
+      )
+    end)
+
+    -- A saved cursor on a cleared row keeps its column up to the new right edge, also through a
+    -- later resize that clears nothing.
+    clear()
+    command('resize 6')
+    term = api.nvim_open_term(0, {})
+    api.nvim_chan_send(term, prompt('1') .. '\027[71G\0277\027[7G')
+    poke_eventloop()
+    resize_to('set columns=60', { 'out1', 'out2' })
+    api.nvim_chan_send(term, C)
+    command('set columns=80')
+    api.nvim_chan_send(term, '\0278Z')
+    retry(nil, nil, function()
+      eq({ 'out1', 'out2', (' '):rep(59) .. 'Z' }, trimmed_lines())
+    end)
+
+    -- Without a re-wrap, a cleared row loses the padding that a wide character that wrapped left at
+    -- its end, so a later re-wrap keeps the row's last column.
+    clear()
+    command('resize 6')
+    term = api.nvim_open_term(0, {})
+    api.nvim_chan_send(term, prompt('1', ('c'):rep(76) .. '\239\188\144'))
+    retry(nil, nil, function()
+      eq({ 'out1', 'out2', 'p$ ' .. ('c'):rep(76), '\239\188\144' }, trimmed_lines())
+    end)
+    resize_to('resize 5', { 'out1', 'out2' })
+    api.nvim_chan_send(term, '\027[3;1Hp$ \027[4;3Hzz' .. C)
+    retry(nil, nil, function()
+      eq({ 'out1', 'out2', 'p$', '  zz' }, trimmed_lines())
+    end)
+    resize_to('set columns=100', { 'out1', 'out2', 'p$' .. (' '):rep(80) .. 'zz' })
+  end)
+
+  -- The rows of history that a resize clears for a shell that redraws its prompt lose their text in
+  -- the buffer too, whether the buffer had them before the resize or not.
+  it('clears the rows of a prompt in history after a resize #691', function()
+    local tall = pre
+      .. osc133('A;redraw=1')
+      .. 'p1\r\np2\r\np3\r\np4\r\np5\r\np6\r\np7$ '
+      .. B
+      .. 'cmd'
+    local before = { 'out1', 'out2', 'p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7$ cmd' }
+    local after = { 'out1', 'out2', '', '', '', '', '', '', '       Z' }
+    for _, cmd in ipairs({ 'set columns=60', 'resize 8' }) do
+      for _, refreshed in ipairs({ true, false }) do
+        clear()
+        command('resize 6')
+        local term = api.nvim_open_term(0, {})
+        if refreshed then
+          api.nvim_chan_send(term, tall)
+          retry(nil, nil, function()
+            eq(before, trimmed_lines())
+          end)
+          resize_to(cmd, without_z(after))
+        else
+          -- The rows that go into history reach the buffer only when the terminal is refreshed,
+          -- after the resize.
+          exec_lua(function(chan, output, resize)
+            vim.api.nvim_chan_send(chan, output)
+            vim.cmd(resize)
+            vim.cmd.redraw()
+          end, term, tall, cmd)
+          retry(nil, nil, function()
+            eq(without_z(after), trimmed_lines(), cmd)
+          end)
+        end
+        api.nvim_chan_send(term, 'Z')
+        retry(nil, nil, function()
+          eq(after, trimmed_lines(), cmd)
+        end)
+      end
+    end
+
+    -- With `redraw=last`, the cursor's line starts in history when the cursor's row continues it.
+    -- The rows of the line that have no mark, here a command's output, stay.
+    clear()
+    command('resize 1')
+    local term = api.nvim_open_term(0, {})
+    local x100 = ('x'):rep(100)
+    api.nvim_chan_send(
+      term,
+      'out\r\n' .. osc133('A;redraw=last') .. '$ ' .. B .. 'cmd' .. C .. x100 .. B
+    )
+    retry(nil, nil, function()
+      eq({ 'out', '$ cmd' .. x100:sub(1, 75), x100:sub(1, 25) }, trimmed_lines())
+    end)
+    resize_to('set columns=60', { 'out', '', x100:sub(1, 25) })
+    api.nvim_chan_send(term, 'Z')
+    retry(nil, nil, function()
+      eq({ 'out', '', x100:sub(1, 25) .. 'Z' }, trimmed_lines())
+    end)
+  end)
+
+  -- Rows that output pushes into history before the next refresh drop the oldest rows from a full
+  -- history: `out1` and `out2`, then the cleared row `p1`. A cleared row that is left loses its
+  -- text in the buffer too. Nero resizes the terminal at once, so the output comes after the
+  -- resize; Neovim master resizes it at the next refresh, after the output (#758).
+  it('clears the rows of history that a resize cleared when output drops others #691', function()
+    local tall = pre
+      .. osc133('A;redraw=1')
+      .. 'p1\r\np2\r\np3\r\np4\r\np5\r\np6\r\np7$ '
+      .. B
+      .. 'cmd'
+    for _, case in ipairs({
+      { 2, { '', 'n1', 'n2', 'n3', '', '', '', '', 'Z' } },
+      { 3, { 'n1', 'n2', 'n3', '', '', '', '', '', 'Z' } },
+    }) do
+      clear()
+      command('set scrollback=3')
+      command('resize 6')
+      local term = api.nvim_open_term(0, {})
+      api.nvim_chan_send(term, tall)
+      retry(nil, nil, function()
+        eq({ 'out1', 'out2', 'p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7$ cmd' }, trimmed_lines())
+      end)
+      exec_lua(function(chan, pushes)
+        vim.cmd('set columns=60')
+        vim.api.nvim_chan_send(chan, '\027[Hn1\r\nn2\r\nn3\027[6H' .. ('\r\n'):rep(pushes) .. 'Z')
+      end, term, case[1])
+      retry(nil, nil, function()
+        eq(case[2], trimmed_lines(), ('%d pushes'):format(case[1]))
+      end)
+    end
+  end)
+
+  -- A window that shows the rows of history that a resize clears redraws them.
+  it('redraws the rows of a prompt in history that a resize clears #691', function()
+    clear()
+    local screen = Screen.new(30, 7)
+    command('set laststatus=0')
+    local term = api.nvim_open_term(0, {})
+    local prompt = 'p1\r\np2\r\np3\r\np4\r\np5\r\np6\r\np7$ '
+    api.nvim_chan_send(term, pre .. osc133('A;redraw=1') .. prompt .. B)
+    feed('gg')
+    screen:expect([[
+      ^out1                          |
+      out2                          |
+      p1                            |
+      p2                            |
+      p3                            |
+      p4                            |
+                                    |
+    ]])
+    screen:try_resize(20, 7)
+    screen:expect([[
+      ^out1                |
+      out2                |
+                          |*5
+    ]])
+  end)
+
   -- As in libghostty-vt, DECBI and DECFI move the cursor a column, stopping only at the screen's
   -- edges. On the left or right margin inside the region, they shift the region's columns instead,
   -- as DECIC and DECDC at the left margin do. Both end a pending wrap without wrapping; DECBI

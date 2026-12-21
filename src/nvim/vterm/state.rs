@@ -33,8 +33,8 @@ use crate::vterm::pen::{
     vterm_state_restorepen, vterm_state_set_penattr, vterm_state_setpen,
 };
 use crate::vterm::screen::{
-    PromptMark, ScreenPen, VTERM_PROP_ALTSCREEN, VTERM_PROP_REVERSE, VTermGlyphInfo, VTermLineInfo,
-    VTermSavedPos, VTermStateFields, vterm_screen_clear_altscreen,
+    PromptMark, PromptRedraw, ScreenPen, VTERM_PROP_ALTSCREEN, VTERM_PROP_REVERSE, VTermGlyphInfo,
+    VTermLineInfo, VTermSavedPos, VTermStateFields, vterm_screen_clear_altscreen,
 };
 use crate::vterm::vterm::{
     vterm_push_output_bytes_slice, vterm_push_output_ctrl_bytes, vterm_push_output_str_bytes,
@@ -682,6 +682,7 @@ fn vterm_state_new(vt: &mut VTerm) -> Box<VTermStateFull> {
         semantic_prompt: SemanticPromptString::default(),
         semantic_cursor: SemanticCursor::default(),
         inactive_semantic_cursor: SemanticCursor::default(),
+        prompt_redraw: PromptRedraw::Off,
         key_encoding_stacks: Default::default(),
         modify_other_keys: ModifyOtherKeys::Unset,
         visible: true,
@@ -3520,6 +3521,22 @@ fn prompt_kind_mark(options: &[u8]) -> PromptMark {
     }
 }
 
+/// The `redraw` option of OSC 133;A or N, as libghostty-vt's `Option.read(.redraw)` reads it: the
+/// first option whose key is `redraw` decides, its values are `0`, `1` and `last`, and another
+/// value changes nothing (#691).
+fn prompt_redraw_option(options: &[u8]) -> Option<PromptRedraw> {
+    let value = options.split(|&b| b == b';').find_map(|option| {
+        let eq = option.iter().position(|&b| b == b'=')?;
+        (&option[..eq] == b"redraw").then(|| &option[eq + 1..])
+    })?;
+    match value {
+        b"0" => Some(PromptRedraw::Off),
+        b"1" => Some(PromptRedraw::Full),
+        b"last" => Some(PromptRedraw::Last),
+        _ => None,
+    }
+}
+
 /// OSC 133 (semantic prompts), as libghostty-vt's `semanticPrompt`. `A` (prompt start) and `N`
 /// (new command), alone or followed by `;` and options, and `L` alone start a fresh line; `A` and
 /// `N` then end the wrap into the cursor's row when the cursor is in the first column (#689).
@@ -3570,6 +3587,11 @@ fn osc_semantic_prompt(state: &mut VTermStateFull, frag: VTermStringFragment) {
                 end_wrap_into(state, state.pos.row);
             }
             start_prompt(state);
+            // The shell says whether it redraws its prompt after a resize, which holds until an
+            // A or N with another valid value (#691).
+            if let Some(redraw) = prompt_redraw_option(&state.semantic_prompt.options) {
+                state.prompt_redraw = redraw;
+            }
         }
         b'P' => start_prompt(state),
         b'B' | b'I' => {
@@ -3883,6 +3905,13 @@ fn resize_grid(state: &mut VTermStateFull, rows: i32, cols: i32) {
         && let Some(resize_cb) = callbacks.resize
     {
         let lineinfos = std::mem::take(&mut *state_ref.lineinfos.borrow_mut());
+        // The primary screen's prompt is cleared only while its cursor writes a prompt or input,
+        // as libghostty-vt's `promptRedrawStart` checks (#691).
+        let primary_cursor = if state_ref.bufidx() == BUFIDX_PRIMARY {
+            state_ref.semantic_cursor
+        } else {
+            state_ref.inactive_semantic_cursor
+        };
         let mut fields = VTermStateFields {
             pos: state_ref.pos,
             lineinfos,
@@ -3895,6 +3924,11 @@ fn resize_grid(state: &mut VTermStateFull, rows: i32, cols: i32) {
             }),
             default_fg: state_ref.default_fg,
             default_bg: state_ref.default_bg,
+            prompt_redraw: if primary_cursor.content == SemanticContent::Output {
+                PromptRedraw::Off
+            } else {
+                state_ref.prompt_redraw
+            },
         };
         let _ = resize_cb(rows, cols, &mut fields, state_ref.screen_opt());
         state_ref.pos = fields.pos;
