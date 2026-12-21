@@ -495,6 +495,23 @@ pub fn vterm_input_write(vt: &mut VTerm, bytes: &[u8]) -> usize {
                     // ends almost every sequence.
                     vt.parser.state = CSI_IGNORE;
                     break 'state_machine;
+                } else if !c1_allowed {
+                    // Only a byte from 0x80 to 0xFF gets here. With UTF-8 on it is part of a
+                    // character, not a C1 control, and is ignored, as libghostty-vt ignores 0xA0
+                    // to 0xFF (#783). Without an intermediate byte, this byte has just left
+                    // CSI_ARGS, or CSI_LEADER through it; undo that, so the sequence reads as if
+                    // the byte weren't there.
+                    if vt.parser.intermedlen == 0 {
+                        vt.parser.csi.argi -= 1;
+                        vt.parser.state = if vt.parser.csi.argi == 0
+                            && vt.parser.csi.args[0] == CSI_ARG_MISSING
+                        {
+                            CSI_LEADER
+                        } else {
+                            CSI_ARGS
+                        };
+                    }
+                    break 'state_machine;
                 }
 
                 vt.parser.state = NORMAL;
@@ -503,9 +520,10 @@ pub fn vterm_input_write(vt: &mut VTerm, bytes: &[u8]) -> usize {
             }
 
             if vt.parser.state == CSI_IGNORE {
-                // Parameter and intermediate bytes are dropped; the final byte ends the sequence
-                // without dispatching it. C0 controls were executed above.
-                if !(0x20..=0x3f).contains(&c) {
+                // Parameter and intermediate bytes, and with UTF-8 on bytes from 0x80 to 0xFF
+                // (#783), are dropped; the final byte ends the sequence without dispatching it.
+                // C0 controls were executed above.
+                if !(0x20..=0x3f).contains(&c) && (c < 0x80 || c1_allowed) {
                     vt.parser.state = NORMAL;
                     string_start = None;
                 }

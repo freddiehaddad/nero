@@ -280,5 +280,31 @@ describe(':terminal', function()
       t.eq('\027P1$r0;1;4m\027\\', pen_after('1;4', '38:5:1:2'))
       t.eq('\027P1$r0;38:2::1:2:3m\027\\', pen_after('0', '38:2::1:2:3:4'))
     end)
+
+    it('ignores a byte from 0xA0 to 0xFF inside a sequence #783', function()
+      -- ED 1 erases up to the cursor; CUB 12; DECSED 2; DECRQM.
+      local erased = { '', '', '     Z', '' }
+      t.eq(erased, lines_after('\027[1\195\169J'))
+      t.eq({ 'out1', 'out2', 'Zbcdef', '' }, lines_after('\027[1\195\1692D'))
+      t.eq(erased, lines_after('\027[\195\169?2J'))
+      t.eq('\027[4;2$y', replies('', '\027[4$\195\169p'))
+      t.eq(unchanged, lines_after('\027[1?2\195\169J'))
+    end)
+
+    it('ignores a byte from 0x80 to 0x9F inside a sequence #783', function()
+      -- With UTF-8 on, such a byte is part of a character, not a C1 control. Neovim master,
+      -- with libghostty-vt, acts on it as a C1 control (MAINTAIN.md): the last bytes of `Ü`
+      -- (9C, ST), `Ā` (80) and 0x85 (NEL) end the sequence, `Û` (9B) starts another one, and
+      -- `Ð` (90, DCS) and U+1F61F (9F, APC) start a string, which drops `xy`.
+      local erased = { '', '', '     Z', '' }
+      t.eq(erased, lines_after('\027[1\195\156J'))
+      t.eq(erased, lines_after('\027[1\196\128J'))
+      t.eq({ 'out1', 'out2', 'Zbcdef', '' }, lines_after('\027[3\195\1552D'))
+      t.eq({ 'out1', 'out2', 'abcdxyZ', '' }, lines_after('\027[1\195\144Dxy\027\\'))
+      t.eq({ 'out1', 'out2', 'abcdxyZ', '' }, lines_after('\027[1\240\159\152\159Dxy\027\\'))
+      t.eq('\027[4;2$y', replies('', '\027[4$\195\156p'))
+      t.eq(unchanged, lines_after('\027[1?2\195\156J'))
+      t.eq(unchanged, lines_after('\027[1?2\133J'))
+    end)
   end)
 end)

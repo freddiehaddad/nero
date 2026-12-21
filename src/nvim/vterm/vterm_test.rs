@@ -1904,6 +1904,69 @@ mod tests {
         vterm_free(vt);
     }
 
+    /// With UTF-8 on, a byte from 0x80 to 0xFF inside a control sequence is part of a character,
+    /// not a C1 control, and is ignored (#783).
+    #[test]
+    fn spec_02parser_utf8_csi() {
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        vterm_set_utf8(vt, 1);
+        wantparser(vt);
+        // The last bytes of U+00E9, U+00DC and U+0100 are A9, 9C (ST) and 80.
+        for ch in ["\u{e9}", "\u{dc}", "\u{100}"] {
+            push(format!("\x1b[1{ch}Jx").as_bytes(), vt);
+            expect(b"csi 4a 1\ntext 78");
+        }
+        // Inside the parameters, before and after the leader, after an intermediate byte and in
+        // an ignored sequence.
+        push("\x1b[1\u{e9}2Cx".as_bytes(), vt);
+        expect(b"csi 43 12\ntext 78");
+        push("\x1b[;\u{e9}2Hx".as_bytes(), vt);
+        expect(b"csi 48 *,2\ntext 78");
+        push("\x1b[\u{e9}?2Jx".as_bytes(), vt);
+        expect(b"csi 4a L=3f 2\ntext 78");
+        push("\x1b[?\u{e9}2Jx".as_bytes(), vt);
+        expect(b"csi 4a L=3f 2\ntext 78");
+        push("\x1b[4$\u{dc}px".as_bytes(), vt);
+        expect(b"csi 70 4 I=24\ntext 78");
+        for ch in ["\u{dc}", "\u{100}"] {
+            push(format!("\x1b[1?2{ch}Jx").as_bytes(), vt);
+            expect(b"text 78");
+        }
+        push(b"\x1b[1?2\x85Jx", vt);
+        expect(b"text 78");
+        // U+00DB, U+00D0 and U+1F61F end in 9B (CSI), 90 (DCS) and 9F (APC); none of them starts
+        // a sequence or a string.
+        push("\x1b[3\u{db}2Cx".as_bytes(), vt);
+        expect(b"csi 43 32\ntext 78");
+        push("\x1b[3\u{d0}Cxy".as_bytes(), vt);
+        expect(b"csi 43 3\ntext 78,79");
+        push("\x1b[3\u{1f61f}Cxy".as_bytes(), vt);
+        expect(b"csi 43 3\ntext 78,79");
+        // A lone byte, and a character split between writes.
+        push(b"\x1b[3\xc3Cx", vt);
+        expect(b"csi 43 3\ntext 78");
+        push(b"\x1b[1\xc3", vt);
+        expect_nothing();
+        push(b"\xa9Jx", vt);
+        expect(b"csi 4a 1\ntext 78");
+        // The byte doesn't count toward the parameter limit (#539).
+        let ones = |n: usize| vec!["1"; n].join(";");
+        push(format!("\x1b[{}\u{e9}c", ones(24)).as_bytes(), vt);
+        expect(format!("csi 63 {}", vec!["1"; 24].join(",")).as_bytes());
+        push(format!("\x1b[{}\u{e9}c\x1b[3c", ones(25)).as_bytes(), vt);
+        expect(b"csi 63 3");
+        // With UTF-8 off, which `:terminal` doesn't use, the byte ends the sequence and is
+        // dropped, as before.
+        vterm_set_utf8(vt, 0);
+        push(b"\x1b[1\x85Jx", vt);
+        expect(b"text 4a,78");
+        push(b"\x1b[1?2\x85Jx", vt);
+        expect(b"text 4a,78");
+        vterm_free(vt);
+    }
+
     #[test]
     fn spec_03encoding_utf8() {
         let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
