@@ -9590,6 +9590,19 @@ mod tests {
         resize(6, 10, vt);
         push(b"\x1b8Z", vt);
         screen_row(1, b"   Z", screen, 10);
+
+        // RIS returns the option to `redraw=0`, as the terminal starts; libghostty-vt sets
+        // `redraw=1`. DECSTR keeps it, as in libghostty-vt.
+        wider(
+            &format!("{}\x1bc{}", a("redraw=1"), prompt("aid=1")),
+            "o1\np$ cmd",
+            (1, 6),
+        );
+        wider(
+            &format!("{}\x1b[!p{}", a("redraw=1"), prompt("aid=1")),
+            "o1",
+            (1, 6),
+        );
         vterm_free(vt);
     }
 

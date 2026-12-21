@@ -3939,6 +3939,28 @@ describe('terminal saved cursor', function()
     ]])
   end)
 
+  -- RIS returns OSC 133's `redraw` option to `redraw=0`, the value a new terminal has, so a resize
+  -- after it keeps the prompt of a shell that doesn't say that it redraws it. Neovim master's
+  -- libghostty-vt sets `redraw=1` instead, so such a resize clears the prompt, and bash, which
+  -- redraws only the last line of its prompt, loses the lines above it.
+  it('keeps the prompt after RIS for a shell that does not say it redraws it #691', function()
+    local output = '\027c' .. pre .. A .. 'p$ ' .. B .. 'cmd'
+    for _, before in ipairs({ '', osc133('A;redraw=1') .. 'x\r\n', osc133('A;redraw=0') .. 'x\r\n' }) do
+      clear()
+      command('resize 6')
+      local term = api.nvim_open_term(0, {})
+      api.nvim_chan_send(term, before .. output)
+      retry(nil, nil, function()
+        eq({ 'out1', 'out2', 'p$ cmd' }, trimmed_lines())
+      end)
+      command('set columns=60')
+      api.nvim_chan_send(term, 'Z')
+      retry(nil, nil, function()
+        eq({ 'out1', 'out2', 'p$ cmdZ' }, trimmed_lines(), vim.inspect(before))
+      end)
+    end
+  end)
+
   -- As in libghostty-vt, DECBI and DECFI move the cursor a column, stopping only at the screen's
   -- edges. On the left or right margin inside the region, they shift the region's columns instead,
   -- as DECIC and DECDC at the left margin do. Both end a pending wrap without wrapping; DECBI

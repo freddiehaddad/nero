@@ -4116,6 +4116,11 @@ pub fn vterm_state_reset(state: &mut VTermStateFull, hard: i32) {
         // alternate screen's state needs no reset: every switch to it copies this one (#690).
         state.semantic_cursor = SemanticCursor::default();
         clear_prompt_marks(state, 0, state.rows);
+        // RIS returns OSC 133's `redraw` option to `redraw=0`, as the terminal starts with it.
+        // libghostty-vt's `fullReset` sets `redraw=1`, the default of `Terminal.init`, although
+        // its C API starts the terminal with `redraw=0`; a resize after `reset` in a shell that
+        // never sends the option then clears prompt lines that the shell doesn't redraw (#691).
+        state.prompt_redraw = PromptRedraw::Off;
 
         // RIS empties the alternate screen and makes its lines single width, as libghostty-vt's
         // `fullReset` removes that screen, so 1047 and 47 don't show it again (#652).
