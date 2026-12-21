@@ -2456,6 +2456,36 @@ describe('terminal input', function()
     eq(report(0), replies('\027[>4;1m\027c'))
   end)
 
+  -- XTMODKEYS and `CSI > Ps n` change only the resource they name, as in xterm. Nero implements
+  -- only modifyOtherKeys (4); upstream turns it off for resources 0 to 2 and for every
+  -- `CSI > Ps n` (#786).
+  it('keeps modifyOtherKeys when the program sets another key resource #786', function()
+    local function input(data, keys)
+      api.nvim_chan_send(chan, data .. '\027[5n')
+      retry(nil, nil, function()
+        eq('\027[0n', exec_lua('return _G.input_data'))
+      end)
+      exec_lua('_G.input_data = ""')
+      feed(keys)
+      return exec_lua(function()
+        local data = _G.input_data
+        _G.input_data = ''
+        return data
+      end)
+    end
+
+    eq('\027[27;5;97~', input('\027[>4;2m', '<C-a>'))
+    for _, seq in ipairs({ '\027[>0;1m', '\027[>1;2m', '\027[>2;1m', '\027[>2m', '\027[>3;1m' }) do
+      eq('\027[27;5;97~', input(seq, '<C-a>'), vim.inspect(seq))
+    end
+    for _, seq in ipairs({ '\027[>n', '\027[>0n', '\027[>1n', '\027[>2n' }) do
+      eq('\027[27;5;97~', input(seq, '<C-a>'), vim.inspect(seq))
+    end
+    eq('\001', input('\027[>4n', '<C-a>'))
+    eq('\027[27;2;13~', input('\027[>4;1m\027[>1;2m\027[>n', '<S-CR>'))
+    eq('\r', input('\027[>4;1n', '<S-CR>'))
+  end)
+
   -- Upstream sends CR alone (#543). As in xterm and the Ghostty app, every CR that a key sends
   -- becomes CR LF while LNM is on; pasted text is unchanged.
   it('sends CR LF for each CR of a key while LNM is on', function()

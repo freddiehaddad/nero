@@ -2295,16 +2295,17 @@ fn set_key_encoding_flags(state: &mut VTermStateFull, params: &[u16]) {
     }
 }
 
-/// XTMODKEYS (`CSI > Pp ; Pv m`), as libghostty-vt: of the key modifier options, only
-/// modifyOtherKeys changes the key encoding, and every other accepted option selects the default
-/// encoding. An unknown resource ignores the sequence. Parameters after the second are ignored,
-/// as in xterm; libghostty-vt ignores the sequence (#749). libghostty-vt encodes state 1 as the
-/// default; Nero keeps it apart from the default (#657).
+/// XTMODKEYS (`CSI > Pp ; Pv m`) for modifyOtherKeys (`Pp` 4), the only key modifier option that
+/// Nero implements. A request for another resource leaves modifyOtherKeys unchanged, as in xterm;
+/// libghostty-vt resets it for resources 0 to 2 (#786). `CSI > m` resets every resource, as
+/// xterm's documentation specifies. Parameters after the second are ignored, as in xterm;
+/// libghostty-vt ignores the sequence (#749). libghostty-vt encodes state 1 as the default; Nero
+/// keeps it apart from the default (#657).
 fn set_modify_key_format(state: &mut VTermStateFull, params: &[u16]) {
     state.modify_other_keys = match &params[..params.len().min(2)] {
         [4, 1] => ModifyOtherKeys::One,
         [4, 2] => ModifyOtherKeys::Two,
-        [] | [0..=2] | [0..=2, _] | [4] | [4, _] => ModifyOtherKeys::Unset,
+        [] | [4] | [4, _] => ModifyOtherKeys::Unset,
         _ => return,
     };
 }
@@ -2926,8 +2927,12 @@ fn on_csi(
             set_modify_key_format(state, GhosttyCsiParams::new(args).as_slice());
         }
         CMD_XTMODKEYS_DISABLE => {
-            // libghostty-vt resets modifyOtherKeys whatever the parameters.
-            state.modify_other_keys = ModifyOtherKeys::Unset;
+            // `CSI > Ps n` disables resource Ps, and without a parameter modifyFunctionKeys, as
+            // in xterm, so only `CSI > 4 n` turns modifyOtherKeys off. libghostty-vt turns it off
+            // whatever the parameters (#786).
+            if GhosttyCsiParams::new(args).as_slice().first() == Some(&4) {
+                state.modify_other_keys = ModifyOtherKeys::Unset;
+            }
         }
         0x6e | CMD_DECDSR => {
             // DSR / DECDSR
