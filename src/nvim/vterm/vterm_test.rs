@@ -5888,6 +5888,17 @@ mod tests {
         check(b"", b"\x1b[20$p", "\x1b[20;1$y");
         check(b"\x1b[4h\x1bc", b"\x1b[4$p", "\x1b[4;2$y");
         check(b"", b"\x1b[20$p", "\x1b[20;2$y");
+        // SM and RM set or reset each mode in their list, skipping empty and unknown ones (#777).
+        check(b"\x1b[20;4h", b"\x1b[4$p", "\x1b[4;1$y");
+        check(b"", b"\x1b[20$p", "\x1b[20;1$y");
+        check(b"\x1b[20;4l", b"\x1b[4$p", "\x1b[4;2$y");
+        check(b"", b"\x1b[20$p", "\x1b[20;2$y");
+        check(b"\x1b[4;20h", b"\x1b[20$p", "\x1b[20;1$y");
+        check(b"", b"\x1b[4$p", "\x1b[4;1$y");
+        check(b"\x1b[4;20l", b"\x1b[20$p", "\x1b[20;2$y");
+        check(b"", b"\x1b[4$p", "\x1b[4;2$y");
+        check(b"\x1b[;99;4h", b"\x1b[4$p", "\x1b[4;1$y");
+        check(b"\x1b[;99;4l", b"\x1b[4$p", "\x1b[4;2$y");
         // Upstream reports `2;1` and `12;2`.
         check(b"\x1b[2h", b"\x1b[2$p", "\x1b[2;4$y");
         check(b"\x1b[12l", b"\x1b[12$p", "\x1b[12;3$y");

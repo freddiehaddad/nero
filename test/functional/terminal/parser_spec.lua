@@ -214,5 +214,20 @@ describe(':terminal', function()
       t.eq('\027[?1u', replies('\027[>1;2u', '\027[?u'))
       t.eq('\027[?1u', replies('\027[>1u\027[>2u\027[>3u\027[<2;1u', '\027[?u'))
     end)
+
+    it('SM and RM set or reset each mode in their list #777', function()
+      --- DECRQM's replies for IRM (4) and LNM (20) after `setup`: 1 is set, 2 reset.
+      local function modes(setup)
+        return replies(setup, '\027[4$p\027[20$p')
+      end
+      t.eq('\027[4;1$y\027[20;1$y', modes('\027[20;4h'))
+      t.eq('\027[4;1$y\027[20;1$y', modes('\027[4;20h'))
+      t.eq('\027[4;2$y\027[20;2$y', modes('\027[4h\027[20h\027[20;4l'))
+      t.eq('\027[4;2$y\027[20;2$y', modes('\027[4h\027[20h\027[4;20l'))
+      -- An empty parameter or an unknown mode doesn't stop the rest of the list.
+      t.eq('\027[4;1$y\027[20;2$y', modes('\027[;99;4h'))
+      -- Insert mode, set second, inserts `Z` before `f`.
+      t.eq({ 'out1', 'out2', 'abcdeZf', '' }, lines_after('\027[20;4h'))
+    end)
   end)
 end)

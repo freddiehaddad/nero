@@ -2860,9 +2860,11 @@ fn on_csi(
             }
         }
         0x68 => {
-            // SM - ECMA-48 8.3.125
-            if !csi_arg_is_missing(first_arg) {
-                set_mode(state, csi_arg(first_arg), 1);
+            // SM - ECMA-48 8.3.125, which sets each mode in its list (#777)
+            for &arg in args {
+                if !csi_arg_is_missing(arg) {
+                    set_mode(state, csi_arg(arg), 1);
+                }
             }
         }
         CMD_DECSET => {
@@ -2890,9 +2892,11 @@ fn on_csi(
             state.at_phantom = 0;
         }
         0x6c => {
-            // RM - ECMA-48 8.3.106
-            if !csi_arg_is_missing(first_arg) {
-                set_mode(state, csi_arg(first_arg), 0);
+            // RM - ECMA-48 8.3.106, which resets each mode in its list (#777)
+            for &arg in args {
+                if !csi_arg_is_missing(arg) {
+                    set_mode(state, csi_arg(arg), 0);
+                }
             }
         }
         CMD_DECRST => {
