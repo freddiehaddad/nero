@@ -2168,7 +2168,7 @@ describe('terminal input', function()
   -- Compares the bytes of 421 keys in 9 keyboard modes, and the reply to `CSI ? u`, with
   -- test/functional/fixtures/terminal_keys.txt, recorded from upstream, where
   -- terminal_keys_nero.txt replaces the rows in which Nero differs from upstream (#536, #545,
-  -- #657). Set NVIM_TEST_RECORD_KEYS to a file name to record the rows of the tested binary
+  -- #657, #789). Set NVIM_TEST_RECORD_KEYS to a file name to record the rows of the tested binary
   -- instead.
   it('encodes keys like upstream in each keyboard mode', function()
     local chars = { 'a', 'A', 'z', '1', ';', '[', '/', 'Space', 'Bslash', 'ä' }
@@ -2288,12 +2288,13 @@ describe('terminal input', function()
         feed(k.key)
         table.insert(rows, ('%s %s "%s"'):format(mode[1], k.key, escape(take_input())))
         -- On macOS, Command (Super) with a character types no text in libghostty-vt's legacy
-        -- encoding (key_encode.zig, legacy()), unless an encoding before it applies.
+        -- encoding (key_encode.zig, legacy()), unless an encoding before it applies, such as
+        -- Nero's modifyOtherKeys encoding (#789).
         if
           k.char
           and (k.mods == 'D-' or k.mods == 'D-S-')
           and not mode[1]:find('^kitty')
-          and mode[1] ~= 'mok2'
+          and not mode[1]:find('^mok')
         then
           mac_no_text[#rows] = true
         end
@@ -2365,7 +2366,7 @@ describe('terminal input', function()
     end
 
     eq('A', input('A'))
-    -- With modifyOtherKeys 2, a letter with Shift would be `CSI 27;2;65~`.
+    -- modifyOtherKeys 2 sends a letter with Shift as the letter, as xterm does (#789).
     send('\027[>4;2m')
     eq('A', input('A'))
     send('\027[>1u')
@@ -2408,12 +2409,17 @@ describe('terminal input', function()
     -- The plain keys are unchanged.
     eq('\r\027\r\t\027\t\027[Z\027\027\027', input('<CR><M-CR><Tab><M-Tab><S-Tab><Esc><M-Esc>'))
 
+    -- A request selects xterm's sequences (#789). In level 1, xterm sends Esc with Ctrl as ESC, as
+    -- for other keys that send a control character.
     send('\027[>4;1m')
-    eq('\027[27;2;13~\027[27;5;9~\027[27;5;27~\027[Z', input('<S-CR><C-Tab><C-Esc><S-Tab>'))
+    eq('\027[27;2;13~\027[27;5;9~\027\027[Z', input('<S-CR><C-Tab><C-Esc><S-Tab>'))
     send('\027[>4m')
     eq(plain, input(keys))
     send('\027[>4;2m')
-    eq('\027[27;2;13~\027[27;3;13~\027[27;2;9~', input('<S-CR><M-CR><S-Tab>'))
+    eq(
+      '\027[27;2;13~\027[27;3;13~\027[Z\027[27;6;9~\027[27;5;27~',
+      input('<S-CR><M-CR><S-Tab><C-S-Tab><C-Esc>')
+    )
     send('\027[>4;0m')
     eq(plain, input(keys))
     send('\027[>1u')

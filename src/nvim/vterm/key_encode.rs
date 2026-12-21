@@ -6,9 +6,12 @@
 //! It omits release and repeat events, lock and side modifiers, modifier keys and the keys that
 //! upstream never sends. Upstream always treats the macOS Option key as Alt
 //! (`GHOSTTY_OPTION_AS_ALT_TRUE`), so that setting is fixed. Upstream never enables
-//! win32-input-mode; Nero sends its key records (`win32.rs`) when a terminal opts in.
+//! win32-input-mode; Nero sends its key records (`win32.rs`) when a terminal opts in. While a
+//! program requests modifyOtherKeys, the keys that xterm calls ordinary send xterm's bytes
+//! (`modify_other_keys.rs`).
 #![forbid(unsafe_code)]
 
+use super::modify_other_keys;
 use super::win32;
 
 /// The keys that upstream's `convert_key()` produces, as libghostty-vt's `key.Key`.
@@ -119,12 +122,11 @@ const KITTY_REPORT_ALL: u8 = 1 << 3;
 const KITTY_REPORT_ASSOCIATED: u8 = 1 << 4;
 
 /// The xterm modifyOtherKeys state that the program selected with XTMODKEYS (`CSI > 4 ; Pv m`).
-/// libghostty-vt keeps only whether state 2 is set, and encodes state 1 as it does without a
-/// request. Nero also keeps state 1, as a request for the modified Enter, Tab and Escape
-/// sequences that it sends only on request (#657).
+/// libghostty-vt keeps only whether state 2 is set. While a state is set, the keys that xterm
+/// calls ordinary send xterm's bytes for it (`modify_other_keys.rs`, #789).
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub(crate) enum ModifyOtherKeys {
-    /// No request, or one that libghostty-vt treats as a reset.
+    /// No request, or a reset.
     #[default]
     Unset,
     /// State 1.
@@ -153,14 +155,6 @@ pub(crate) struct Options {
     /// Whether keys are sent as win32-input-mode key records. The caller decides, as
     /// libghostty-vt's `Options.fromTerminal` leaves it unset.
     pub(crate) win32_input: bool,
-}
-
-impl Options {
-    /// Whether modifyOtherKeys is in state 2 (libghostty-vt's `modify_other_keys_state_2`).
-    #[inline]
-    fn modify_other_keys_2(&self) -> bool {
-        self.modify_other_keys == ModifyOtherKeys::Two
-    }
 }
 
 /// A key press (`key.KeyEvent`).
@@ -430,8 +424,13 @@ impl KittySequence<'_> {
 }
 
 /// Legacy encoding: traditional terminals, xterm's modifyOtherKeys and the "fixterms" CSI u
-/// encoding (`legacy`).
+/// encoding (`legacy`). While the program requests modifyOtherKeys, ordinary keys send xterm's
+/// bytes instead (#789).
 fn legacy(out: &mut Vec<u8>, event: &KeyEvent<'_>, opts: &Options) {
+    if modify_other_keys::encode(out, event, opts) {
+        return;
+    }
+
     let mods = event.mods;
     let binding_mods = event.effective_mods();
 
@@ -442,31 +441,13 @@ fn legacy(out: &mut Vec<u8>, event: &KeyEvent<'_>, opts: &Options) {
             && matches!(event.key, Key::Backspace | Key::Enter | Key::Escape)
             && !is_control_utf8(event.utf8);
         if !ime_text {
-            match unrequested_modified_key(event.key, mods, opts) {
+            match unrequested_modified_key(event.key, mods) {
                 Some(plain) => out.extend_from_slice(plain),
                 None => seq.write(out, mods),
             }
             return;
         }
         if event.key == Key::Backspace {
-            return;
-        }
-    }
-
-    // modifyOtherKeys state 2 encodes a modified character as `CSI 27 ; mods ; char ~`, before
-    // Ctrl+<char> becomes a C0 byte.
-    if opts.modify_other_keys_2()
-        && let Some(cp) = single_codepoint(event.utf8)
-    {
-        // xterm's ModifyOtherKeys.
-        let should_modify =
-            (0x40..=0x7f).contains(&cp) || !mods.without(Mods::SHIFT).is_empty() || cp == 0x20;
-        if should_modify && !mods.is_empty() {
-            out.extend_from_slice(b"\x1b[27;");
-            push_decimal(out, mods.param());
-            out.push(b';');
-            push_decimal(out, cp);
-            out.push(b'~');
             return;
         }
     }
@@ -573,16 +554,6 @@ enum ModeReq {
     Application,
 }
 
-/// The modifyOtherKeys state that an entry requires (`function_keys.ModifyKeys`).
-#[derive(Clone, Copy)]
-enum ModifyKeys {
-    Any,
-    /// Not state 2.
-    Set,
-    /// State 2.
-    SetOther,
-}
-
 #[derive(Clone, Copy)]
 enum Seq {
     Fixed(&'static [u8]),
@@ -615,7 +586,6 @@ struct Entry {
     pc_style: bool,
     cursor: ModeReq,
     keypad: ModeReq,
-    modify_other_keys: ModifyKeys,
     seq: Seq,
     /// The sequence if DECBKM is set.
     seq_decbkm: Option<&'static [u8]>,
@@ -628,7 +598,6 @@ const fn fixed(seq: &'static [u8]) -> Entry {
         pc_style: false,
         cursor: ModeReq::Any,
         keypad: ModeReq::Any,
-        modify_other_keys: ModifyKeys::Any,
         seq: Seq::Fixed(seq),
         seq_decbkm: None,
     }
@@ -636,14 +605,6 @@ const fn fixed(seq: &'static [u8]) -> Entry {
 
 const fn modified(mods: Mods, seq: &'static [u8]) -> Entry {
     Entry { mods, ..fixed(seq) }
-}
-
-const fn modify_keys(mods: Mods, mok: ModifyKeys, seq: &'static [u8]) -> Entry {
-    Entry {
-        mods,
-        modify_other_keys: mok,
-        ..fixed(seq)
-    }
 }
 
 const fn pc_style(prefix: &'static [u8], suffix: &'static [u8]) -> Entry {
@@ -709,7 +670,6 @@ macro_rules! keypad_entries {
 
 /// The PC-style function key entries of a key, in match order (`function_keys.keys`).
 fn function_key_entries(key: Key) -> &'static [Entry] {
-    use ModifyKeys::{Set, SetOther};
     const SHIFT: Mods = Mods::SHIFT;
     const ALT: Mods = Mods::ALT;
     const CTRL: Mods = Mods::CTRL;
@@ -778,36 +738,20 @@ fn function_key_entries(key: Key) -> &'static [Entry] {
         Key::NumpadEnter => keypad_entries!(b"\x1bOM", b"M", b"\r"),
 
         Key::Backspace => entries![
-            // modifyOtherKeys other than state 2.
-            modify_keys(SHIFT, Set, b"\x7f"),
-            modify_keys(ALT, Set, b"\x1b\x7f"),
-            modify_keys(m(ALT, SHIFT), Set, b"\x1b\x7f"),
-            modify_keys(m(CTRL, SHIFT), Set, b"\x08"),
-            modify_keys(m(ALT, CTRL), Set, b"\x1b\x08"),
-            modify_keys(m3(ALT, SHIFT, CTRL), Set, b"\x1b\x08"),
-            modify_keys(SUPER, Set, b"\x7f"),
-            modify_keys(m(SUPER, SHIFT), Set, b"\x7f"),
-            modify_keys(m(ALT, SUPER), Set, b"\x1b\x7f"),
-            modify_keys(m3(ALT, SUPER, SHIFT), Set, b"\x1b\x7f"),
-            modify_keys(m(SUPER, CTRL), Set, b"\x08"),
-            modify_keys(m3(SUPER, CTRL, SHIFT), Set, b"\x08"),
-            modify_keys(m3(ALT, SUPER, CTRL), Set, b"\x1b\x08"),
-            modify_keys(ALL, Set, b"\x1b\x08"),
-            // modifyOtherKeys state 2.
-            modify_keys(SHIFT, SetOther, b"\x1b[27;2;127~"),
-            modify_keys(ALT, SetOther, b"\x1b[27;3;127~"),
-            modify_keys(m(ALT, SHIFT), SetOther, b"\x1b[27;4;127~"),
-            modify_keys(m(CTRL, SHIFT), SetOther, b"\x1b[27;6;127~"),
-            modify_keys(m(ALT, CTRL), SetOther, b"\x1b[27;7;127~"),
-            modify_keys(m3(ALT, SHIFT, CTRL), SetOther, b"\x1b[27;8;127~"),
-            modify_keys(SUPER, SetOther, b"\x1b[27;9;127~"),
-            modify_keys(m(SUPER, SHIFT), SetOther, b"\x1b[27;10;127~"),
-            modify_keys(m(ALT, SUPER), SetOther, b"\x1b[27;11;127~"),
-            modify_keys(m3(ALT, SUPER, SHIFT), SetOther, b"\x1b[27;12;127~"),
-            modify_keys(m(SUPER, CTRL), SetOther, b"\x1b[27;13;127~"),
-            modify_keys(m3(SUPER, CTRL, SHIFT), SetOther, b"\x1b[27;14;127~"),
-            modify_keys(m3(ALT, SUPER, CTRL), SetOther, b"\x1b[27;15;127~"),
-            modify_keys(ALL, SetOther, b"\x1b[27;16;127~"),
+            modified(SHIFT, b"\x7f"),
+            modified(ALT, b"\x1b\x7f"),
+            modified(m(ALT, SHIFT), b"\x1b\x7f"),
+            modified(m(CTRL, SHIFT), b"\x08"),
+            modified(m(ALT, CTRL), b"\x1b\x08"),
+            modified(m3(ALT, SHIFT, CTRL), b"\x1b\x08"),
+            modified(SUPER, b"\x7f"),
+            modified(m(SUPER, SHIFT), b"\x7f"),
+            modified(m(ALT, SUPER), b"\x1b\x7f"),
+            modified(m3(ALT, SUPER, SHIFT), b"\x1b\x7f"),
+            modified(m(SUPER, CTRL), b"\x08"),
+            modified(m3(SUPER, CTRL, SHIFT), b"\x08"),
+            modified(m3(ALT, SUPER, CTRL), b"\x1b\x08"),
+            modified(ALL, b"\x1b\x08"),
             Entry {
                 seq_decbkm: Some(b"\x7f"),
                 ..modified(CTRL, b"\x08")
@@ -819,10 +763,8 @@ fn function_key_entries(key: Key) -> &'static [Entry] {
         ],
 
         Key::Tab => entries![
-            modify_keys(SHIFT, Set, b"\x1b[Z"),
-            modify_keys(ALT, Set, b"\x1b\t"),
-            modify_keys(SHIFT, SetOther, b"\x1b[27;2;9~"),
-            modify_keys(ALT, SetOther, b"\x1b[27;3;9~"),
+            modified(SHIFT, b"\x1b[Z"),
+            modified(ALT, b"\x1b\t"),
             modified(m(ALT, SHIFT), b"\x1b[27;4;9~"),
             modified(CTRL, b"\x1b[27;5;9~"),
             modified(m(CTRL, SHIFT), b"\x1b[27;6;9~"),
@@ -841,8 +783,7 @@ fn function_key_entries(key: Key) -> &'static [Entry] {
 
         Key::Enter => entries![
             modified(SHIFT, b"\x1b[27;2;13~"),
-            modify_keys(ALT, Set, b"\x1b\r"),
-            modify_keys(ALT, SetOther, b"\x1b[27;3;13~"),
+            modified(ALT, b"\x1b\r"),
             modified(m(ALT, SHIFT), b"\x1b[27;4;13~"),
             modified(CTRL, b"\x1b[27;5;13~"),
             modified(m(CTRL, SHIFT), b"\x1b[27;6;13~"),
@@ -861,8 +802,7 @@ fn function_key_entries(key: Key) -> &'static [Entry] {
 
         Key::Escape => entries![
             modified(SHIFT, b"\x1b[27;2;27~"),
-            modify_keys(ALT, Set, b"\x1b\x1b"),
-            modify_keys(ALT, SetOther, b"\x1b[27;3;27~"),
+            modified(ALT, b"\x1b\x1b"),
             modified(m(ALT, SHIFT), b"\x1b[27;4;27~"),
             modified(CTRL, b"\x1b[27;5;27~"),
             modified(m(CTRL, SHIFT), b"\x1b[27;6;27~"),
@@ -884,13 +824,14 @@ fn function_key_entries(key: Key) -> &'static [Entry] {
 }
 
 /// The bytes of Enter, Tab or Escape with Shift, Ctrl or Super while the program has requested
-/// neither modifyOtherKeys nor Kitty flags, which `legacy()` implies. libghostty-vt sends
-/// modifyOtherKeys sequences for these keys without a request, which shells type as text and
-/// Windows consoles drop; Nero sends what Neovim 0.13.0 sent (#657). Super is dropped and Alt is
-/// an ESC prefix, except that Tab with Shift is a backtab with Alt and Ctrl as its parameter.
-/// Without Shift, Ctrl and Super, the function key table already gives these bytes.
-fn unrequested_modified_key(key: Key, mods: Mods, opts: &Options) -> Option<&'static [u8]> {
-    if opts.modify_other_keys != ModifyOtherKeys::Unset || mods.without(Mods::ALT).is_empty() {
+/// neither modifyOtherKeys nor Kitty flags, as `legacy()` encodes these keys with the function key
+/// table only then. libghostty-vt sends modifyOtherKeys sequences for these keys without a
+/// request, which shells type as text and Windows consoles drop; Nero sends what Neovim 0.13.0
+/// sent (#657). Super is dropped and Alt is an ESC prefix, except that Tab with Shift is a backtab
+/// with Alt and Ctrl as its parameter. Without Shift, Ctrl and Super, the function key table
+/// already gives these bytes.
+fn unrequested_modified_key(key: Key, mods: Mods) -> Option<&'static [u8]> {
+    if mods.without(Mods::ALT).is_empty() {
         return None;
     }
     let alt = mods.contains(Mods::ALT);
@@ -932,12 +873,6 @@ fn pc_style_function_key(key: Key, mods: Mods, opts: &Options) -> Option<Seq> {
             || !mode_matches(entry.keypad, keypad_key_application)
         {
             continue;
-        }
-        match entry.modify_other_keys {
-            ModifyKeys::Any => {}
-            ModifyKeys::Set if opts.modify_other_keys_2() => continue,
-            ModifyKeys::SetOther if !opts.modify_other_keys_2() => continue,
-            ModifyKeys::Set | ModifyKeys::SetOther => {}
         }
         if entry.pc_style {
             if mods.is_empty() {
@@ -1026,18 +961,18 @@ fn is_control(cp: u32) -> bool {
 
 /// Whether text is one ASCII control character (`isControlUtf8`).
 #[inline]
-fn is_control_utf8(text: &[u8]) -> bool {
+pub(super) fn is_control_utf8(text: &[u8]) -> bool {
     text.len() == 1 && is_control(u32::from(text[0]))
 }
 
 /// The codepoint of text that is exactly one valid UTF-8 codepoint.
-fn single_codepoint(text: &[u8]) -> Option<u32> {
+pub(super) fn single_codepoint(text: &[u8]) -> Option<u32> {
     let mut chars = std::str::from_utf8(text).ok()?.chars();
     let c = chars.next()?;
     chars.next().is_none().then_some(u32::from(c))
 }
 
-fn push_decimal(out: &mut Vec<u8>, mut n: u32) {
+pub(super) fn push_decimal(out: &mut Vec<u8>, mut n: u32) {
     let mut digits = [0u8; 10];
     let mut i = digits.len();
     loop {
@@ -1478,9 +1413,10 @@ mod tests {
             modify_other_keys: ModifyOtherKeys::Two,
             ..legacy_opts()
         };
+        // xterm's byte, BS for Ctrl (#789); libghostty-vt sends `CSI 27;8;127~`.
         assert_eq!(
             enc(Key::Backspace, CTRL | ALT | SHIFT, "", 0, mok2),
-            "\x1b[27;8;127~"
+            "\x1b[27;8;8~"
         );
     }
 
@@ -1656,7 +1592,7 @@ mod tests {
             }
         }
 
-        // A request selects libghostty-vt's sequences.
+        // A request selects xterm's sequences (#789).
         let mok1 = Options {
             modify_other_keys: ModifyOtherKeys::One,
             ..legacy_opts()
@@ -1664,14 +1600,14 @@ mod tests {
         assert_eq!(enc(Key::Enter, SHIFT, "", 0, mok1), "\x1b[27;2;13~");
         assert_eq!(enc(Key::Tab, CTRL, "", 0, mok1), "\x1b[27;5;9~");
         assert_eq!(enc(Key::Tab, CTRL | SHIFT, "", 0, mok1), "\x1b[27;6;9~");
-        assert_eq!(enc(Key::Escape, CTRL, "", 0, mok1), "\x1b[27;5;27~");
+        assert_eq!(enc(Key::Escape, CTRL, "", 0, mok1), "\x1b");
         assert_eq!(enc(Key::Tab, SHIFT, "", 0, mok1), "\x1b[Z");
         let mok2 = Options {
             modify_other_keys: ModifyOtherKeys::Two,
             ..legacy_opts()
         };
         assert_eq!(enc(Key::Enter, ALT, "", 0, mok2), "\x1b[27;3;13~");
-        assert_eq!(enc(Key::Tab, SHIFT, "", 0, mok2), "\x1b[27;2;9~");
+        assert_eq!(enc(Key::Tab, SHIFT, "", 0, mok2), "\x1b[Z");
         assert_eq!(
             enc(Key::Enter, SHIFT, "", 0, kitty_opts(DISAMBIGUATE)),
             "\x1b[13;2u"

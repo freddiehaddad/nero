@@ -4,6 +4,7 @@ pub mod color;
 pub mod encoding;
 pub mod key_encode;
 pub mod keyboard;
+mod modify_other_keys;
 pub mod mouse;
 pub mod mouse_encode;
 pub mod parser;
