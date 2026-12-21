@@ -9712,6 +9712,50 @@ mod tests {
             "hijklmnopq\nrstuvwxyz0",
             (2, 2),
         );
+
+        // When the rows that continue a prompt reach the oldest row, history dropped the prompt's
+        // first row, and the prompt is cleared from the oldest of them, on the screen or in
+        // history. libghostty-vt clears it only from the first of them that it finds, the
+        // cursor's row here, which leaves the others above the prompt that the shell redraws
+        // (#691).
+        for (input, reports, kept) in [
+            ("c1\r\nc2", &b""[..], vec![]),
+            ("c1\r\nc2\r\nc3", &b"sb_blank 1"[..], vec![("", co)]),
+        ] {
+            let screen = wantscreen(
+                vt,
+                ScreenOpts {
+                    a: true,
+                    r: true,
+                    ..ScreenOpts::default()
+                },
+            );
+            resize(2, 10, vt);
+            reset(Some(state), Some(screen));
+            VT_TEST_STATE.with_borrow_mut(|st| st.sb_lines.clear());
+            let screen = wantscreen(
+                vt,
+                ScreenOpts {
+                    a: true,
+                    b: true,
+                    r: true,
+                    ..ScreenOpts::default()
+                },
+            );
+            push(format!("{a1}p0\r\n{input}").as_bytes(), vt);
+            VT_TEST_STATE.with_borrow_mut(|st| assert_eq!(st.sb_lines.remove(0).1, pr));
+            clear_test_output();
+            resize(2, 20, vt);
+            if reports.is_empty() {
+                expect_nothing();
+            } else {
+                expect(reports);
+            }
+            history(&kept);
+            screen_row(0, b"", screen, 20);
+            screen_row(1, b"", screen, 20);
+            cursor(1, 2, state);
+        }
         vterm_free(vt);
     }
 

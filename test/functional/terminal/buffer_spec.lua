@@ -3961,6 +3961,30 @@ describe('terminal saved cursor', function()
     end
   end)
 
+  -- When 'scrollback' dropped the first row of a prompt that the shell redraws, a resize clears the
+  -- prompt from the oldest of its rows that history keeps. Neovim master's libghostty-vt clears it
+  -- only from the first of the prompt's rows that it finds going up, the cursor's row, which
+  -- leaves the others above the prompt that the shell redraws.
+  it('clears a prompt whose first row history dropped from its oldest row left #691', function()
+    clear()
+    command('set scrollback=1')
+    command('resize 6')
+    local term = api.nvim_open_term(0, {})
+    local output = { pre .. osc133('A;redraw=1') .. 'p0' }
+    for i = 1, 20 do
+      output[#output + 1] = ('\r\np%d'):format(i)
+    end
+    api.nvim_chan_send(term, table.concat(output))
+    retry(nil, nil, function()
+      eq({ 'p14', 'p15', 'p16', 'p17', 'p18', 'p19', 'p20' }, trimmed_lines())
+    end)
+    resize_to('set columns=60', {})
+    api.nvim_chan_send(term, 'Z')
+    retry(nil, nil, function()
+      eq({ '', '', '', '', '', '', '   Z' }, trimmed_lines())
+    end)
+  end)
+
   -- As in libghostty-vt, DECBI and DECFI move the cursor a column, stopping only at the screen's
   -- edges. On the left or right margin inside the region, they shift the region's columns instead,
   -- as DECIC and DECDC at the left margin do. Both end a pending wrap without wrapping; DECBI

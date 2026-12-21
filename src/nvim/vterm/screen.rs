@@ -1500,8 +1500,8 @@ enum PromptRow {
 #[derive(Default)]
 struct PromptStartFinder {
     found: Option<PromptRow>,
-    /// The first row found that continues a prompt, and the topmost one so far.
-    continued: Option<(PromptRow, PromptRow)>,
+    /// The topmost row so far of the rows that continue a prompt.
+    continued: Option<PromptRow>,
 }
 
 impl PromptStartFinder {
@@ -1509,19 +1509,20 @@ impl PromptStartFinder {
     fn up(&mut self, row: PromptRow, mark: PromptMark) -> bool {
         match (mark, self.continued) {
             (PromptMark::Prompt, _) => self.found = Some(row),
-            (PromptMark::Continuation, None) => self.continued = Some((row, row)),
-            (PromptMark::Continuation, Some((first, _))) => self.continued = Some((first, row)),
-            (PromptMark::None, Some((_, top))) => self.found = Some(top),
+            (PromptMark::Continuation, _) => self.continued = Some(row),
+            (PromptMark::None, Some(top)) => self.found = Some(top),
             (PromptMark::None, None) => {}
         }
         self.found.is_none()
     }
 
     /// The start, once there is no row above. When the rows that continue a prompt reach the
-    /// oldest row, it is the first of them that was found, as libghostty-vt returns it ("trimmed
-    /// scrollback probably").
+    /// oldest row, the prompt's first row is gone, as history dropped it, and the start is the
+    /// topmost of them, so that the whole prompt that is left is cleared. libghostty-vt returns
+    /// the first of them that it found ("trimmed scrollback probably"), usually the cursor's row,
+    /// which leaves the prompt's other rows above the redrawn prompt (#691).
     fn start(self) -> Option<PromptRow> {
-        self.found.or(self.continued.map(|(first, _)| first))
+        self.found.or(self.continued)
     }
 }
 
