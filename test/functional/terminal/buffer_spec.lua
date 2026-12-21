@@ -2426,6 +2426,36 @@ describe('terminal input', function()
     eq(plain, input(keys))
   end)
 
+  -- XTQMODKEYS and DECRQSS report the modifyOtherKeys state that the keys use, as xterm does.
+  -- Upstream reports 1 without a request, where Nero's keys differ from state 1 (#657).
+  it('reports modifyOtherKeys 0 until the program requests it #788', function()
+    --- Sends `data`, then XTQMODKEYS, DECRQSS and DSR, and returns the replies before DSR's.
+    local function replies(data)
+      api.nvim_chan_send(chan, data .. '\027[?4m\027P$q>4m\027\\\027[5n')
+      local got
+      retry(nil, nil, function()
+        got = exec_lua('return _G.input_data')
+        eq('\027[0n', got:sub(-4))
+      end)
+      exec_lua('_G.input_data = ""')
+      return got:sub(1, -5)
+    end
+    local function report(value)
+      return ('\027[>4;%dm\027P1$r>4;%dm\027\\'):format(value, value)
+    end
+
+    eq(report(0), replies(''))
+    eq(report(1), replies('\027[>4;1m'))
+    eq(report(2), replies('\027[>4;2m'))
+    eq(report(0), replies('\027[>4m'))
+    eq(report(1), replies('\027[>4;1m'))
+    eq(report(0), replies('\027[>4;0m'))
+    eq(report(1), replies('\027[>4;1m'))
+    eq(report(0), replies('\027[>m'))
+    eq(report(0), replies('\027[>4;2m\027[!p'))
+    eq(report(0), replies('\027[>4;1m\027c'))
+  end)
+
   -- Upstream sends CR alone (#543). As in xterm and the Ghostty app, every CR that a key sends
   -- becomes CR LF while LNM is on; pasted text is unchanged.
   it('sends CR LF for each CR of a key while LNM is on', function()

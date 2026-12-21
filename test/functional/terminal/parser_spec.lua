@@ -174,8 +174,8 @@ describe(':terminal', function()
       end
       -- Neovim master acts on the private sequences that end in `m`: its parser exempts every
       -- final `m` from the colon check, not only SGR.
-      t.eq('\027[>4;1m', replies('\027[>4:2m', '\027[?4m'))
-      t.eq('\027[>4;1m', replies('\027[>4;2:1m', '\027[?4m'))
+      t.eq('\027[>4;0m', replies('\027[>4:2m', '\027[?4m'))
+      t.eq('\027[>4;0m', replies('\027[>4;2:1m', '\027[?4m'))
       t.eq('', replies('\027[>4;2m', '\027[?4:m'))
       t.eq('\027[?0u', replies('\027[>1:2u', '\027[?u'))
       t.eq('', replies('', '\027[4:1$p'))

@@ -2309,13 +2309,15 @@ fn set_modify_key_format(state: &mut VTermStateFull, params: &[u16]) {
     };
 }
 
-/// The modifyOtherKeys report of XTQMODKEYS (`CSI ? 4 m`) and DECRQSS (`> 4 m`), as
-/// libghostty-vt's `modifyOtherKeysReport()`.
+/// The modifyOtherKeys report of XTQMODKEYS (`CSI ? 4 m`) and DECRQSS (`> 4 m`): the state that
+/// the keys use, 0 without a request, as xterm reports it. libghostty-vt's
+/// `modifyOtherKeysReport()` reports 1 without a request, where Nero's keys differ from state 1
+/// (#657, #788).
 fn modify_other_keys_report(state: &VTermStateFull) -> &'static [u8] {
-    if state.modify_other_keys == ModifyOtherKeys::Two {
-        b">4;2m"
-    } else {
-        b">4;1m"
+    match state.modify_other_keys {
+        ModifyOtherKeys::Unset => b">4;0m",
+        ModifyOtherKeys::One => b">4;1m",
+        ModifyOtherKeys::Two => b">4;2m",
     }
 }
 
