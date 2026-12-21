@@ -1660,6 +1660,30 @@ mod tests {
         expect(b"csi 63 L=3e *");
         push(b"\x1b[12 q", vt);
         expect(b"csi 71 12 I=20");
+        // A sequence whose bytes don't fit ECMA-48's format is ignored up to its final byte. C0
+        // controls inside it are still executed, and ESC and CAN still cancel it (#778).
+        push(b"\x1b[1?2Jx", vt);
+        expect(b"text 78");
+        push(b"\x1b[1<2Hx", vt);
+        expect(b"text 78");
+        push(b"\x1b[1$2px", vt);
+        expect(b"text 78");
+        push(b"\x1b[$?px", vt);
+        expect(b"text 78");
+        push(b"\x1b[2$3xx", vt);
+        expect(b"text 78");
+        push(b"\x1b[1 ;2 qx", vt);
+        expect(b"text 78");
+        push(b"\x1b[1?2\x08Jx", vt);
+        expect(b"control 08\ntext 78");
+        push(b"\x1b[1?2\x1b[3Cx", vt);
+        expect(b"csi 43 3\ntext 78");
+        push(b"\x1b[1?2\x18x", vt);
+        expect(b"text 78");
+        push(b"\x1b[1?2", vt);
+        expect_nothing();
+        push(b";3Jx", vt);
+        expect(b"text 78");
         push(b"A\x1b[8mB", vt);
         expect(b"text 41\ncsi 6d 8\ntext 42");
         push(b"\x1b", vt);

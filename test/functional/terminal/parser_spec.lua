@@ -229,5 +229,20 @@ describe(':terminal', function()
       -- Insert mode, set second, inserts `Z` before `f`.
       t.eq({ 'out1', 'out2', 'abcdeZf', '' }, lines_after('\027[20;4h'))
     end)
+
+    it('ignores a sequence whose bytes are out of order up to its final byte #778', function()
+      for _, seq in ipairs({
+        '\027[1?2J',
+        '\027[1<2H',
+        '\027[1$2p',
+        '\027[$?p',
+        '\027[2$3x',
+        '\027[1 ;2 q',
+      }) do
+        t.eq(unchanged, lines_after(seq), vim.inspect(seq))
+      end
+      -- A C0 control inside it is still executed: BS moves the cursor onto `e`.
+      t.eq({ 'out1', 'out2', 'abcdZf', '' }, lines_after('\027[1?2\bJ'))
+    end)
   end)
 end)

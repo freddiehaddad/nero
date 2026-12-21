@@ -18,13 +18,15 @@ pub(crate) const NORMAL: i32 = 0;
 const CSI_LEADER: i32 = 1;
 const CSI_ARGS: i32 = 2;
 const CSI_INTERMED: i32 = 3;
-const DCS_COMMAND: i32 = 4;
-const OSC_COMMAND: i32 = 5;
-const OSC: i32 = 6;
-const DCS_VTERM: i32 = 7;
-const APC: i32 = 8;
-const PM: i32 = 9;
-const SOS: i32 = 10;
+/// A control sequence that doesn't fit ECMA-48's format, ignored up to its final byte (#778).
+const CSI_IGNORE: i32 = 4;
+const DCS_COMMAND: i32 = 5;
+const OSC_COMMAND: i32 = 6;
+const OSC: i32 = 7;
+const DCS_VTERM: i32 = 8;
+const APC: i32 = 9;
+const PM: i32 = 10;
+const SOS: i32 = 11;
 
 #[derive(Clone, Copy)]
 pub struct VTermStringFragment<'a> {
@@ -136,6 +138,7 @@ fn is_intermed(c: u8) -> bool {
     (0x20..=0x2f).contains(&c)
 }
 
+/// Whether `state` is in a string: the string states are numbered after all the others.
 #[inline]
 fn is_string_state(state: i32) -> bool {
     state >= OSC_COMMAND
@@ -484,10 +487,28 @@ pub fn vterm_input_write(vt: &mut VTerm, bytes: &[u8]) -> usize {
                 } else if (0x40..=0x7e).contains(&c) {
                     vt.parser.intermed[vt.parser.intermedlen as usize] = 0;
                     do_csi(vt, c);
+                } else if (0x30..=0x3f).contains(&c) {
+                    // A parameter byte here is `<`, `=`, `>` or `?` after the first byte of the
+                    // parameters, which ECMA-48 5.4.2 d) reserves, or any parameter byte after an
+                    // intermediate byte. The sequence is ignored up to its final byte, as in DEC's
+                    // parser, xterm and libghostty-vt (#778). Tested after the final byte, which
+                    // ends almost every sequence.
+                    vt.parser.state = CSI_IGNORE;
+                    break 'state_machine;
                 }
 
                 vt.parser.state = NORMAL;
                 string_start = None;
+                break 'state_machine;
+            }
+
+            if vt.parser.state == CSI_IGNORE {
+                // Parameter and intermediate bytes are dropped; the final byte ends the sequence
+                // without dispatching it. C0 controls were executed above.
+                if !(0x20..=0x3f).contains(&c) {
+                    vt.parser.state = NORMAL;
+                    string_start = None;
+                }
                 break 'state_machine;
             }
 
