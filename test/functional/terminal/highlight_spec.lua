@@ -305,6 +305,40 @@ it(':terminal reports the underline color in a DECRQSS SGR reply #632', function
   end)
 end)
 
+it(':terminal ignores SGR it does not draw and orders the DECRQSS SGR reply #773', function()
+  clear()
+  local chan = exec_lua(function()
+    _G.input = {}
+    return vim.api.nvim_open_term(0, {
+      on_input = function(_, _, _, data)
+        table.insert(_G.input, data)
+      end,
+    })
+  end)
+  local replies = {}
+  for _, case in ipairs({
+    -- Overline follows the underline, before blink, reverse, conceal and strikethrough.
+    { '1;2;3;4;5;7;8;9;53', '0;1;2;3;4;53;5;7;8;9' },
+    { '53;31;44', '0;53;31;44' },
+    { '4:3;53;31', '0;4:3;53;31' },
+    -- A double underline is written as `4:2`, whether SGR 21 or SGR 4:2 set it.
+    { '21;53', '0;4:2;53' },
+    { '4:2', '0;4:2' },
+    -- Alternate fonts and superscript and subscript are ignored, DECSGR included.
+    { '1;11', '0;1' },
+    { '19;73', '0' },
+    { '74', '0' },
+  }) do
+    api.nvim_chan_send(chan, '\027[0;' .. case[1] .. 'm\027P$qm\027\\')
+    table.insert(replies, '\027P1$r' .. case[2] .. 'm\027\\')
+  end
+  api.nvim_chan_send(chan, '\027[0m\027[?5m\027P$qm\027\\\027[?24m\027P$qm\027\\')
+  table.insert(replies, '\027P1$r0m\027\\\027P1$r0m\027\\')
+  retry(nil, nil, function()
+    eq(table.concat(replies), table.concat(exec_lua('return _G.input')))
+  end)
+end)
+
 it('CursorLine and CursorColumn work in :terminal buffer in Normal mode', function()
   clear()
   local screen = Screen.new(50, 7)

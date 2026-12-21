@@ -50,10 +50,6 @@ pub(crate) const VTERM_UNDERLINE_CURLY: u32 = 3;
 pub(crate) const VTERM_UNDERLINE_DOTTED: u32 = 4;
 pub(crate) const VTERM_UNDERLINE_DASHED: u32 = 5;
 
-const VTERM_BASELINE_NORMAL: u32 = 0;
-const VTERM_BASELINE_RAISE: u32 = 1;
-const VTERM_BASELINE_LOWER: u32 = 2;
-
 pub(crate) const CSI_ARG_FLAG_MORE_U32: u32 = 1u32 << 31;
 pub(crate) const CSI_ARG_MASK_U32: u32 = !(1u32 << 31);
 
@@ -774,9 +770,11 @@ pub fn vterm_state_setpen(state: &mut VTermStateFull, args: &[i64]) {
                 state.pen.set_strike(1);
                 setpenattr_bool(state, VTERM_ATTR_STRIKE, 1);
             }
-            10..=19 => {
-                state.pen.set_font((arg - 10) as u32);
-                setpenattr_int(state, VTERM_ATTR_FONT, state.pen.font() as i32);
+            // The primary font. Nero draws no other, so the alternate fonts (11 to 19) are ignored
+            // below (#773).
+            10 => {
+                state.pen.set_font(0);
+                setpenattr_int(state, VTERM_ATTR_FONT, 0);
             }
             21 => {
                 state.pen.set_underline(VTERM_UNDERLINE_DOUBLE);
@@ -883,18 +881,6 @@ pub fn vterm_state_setpen(state: &mut VTermStateFull, args: &[i64]) {
                 set_pen_ul_color(state, ul);
             }
             59 => set_pen_ul_color(state, VTERM_NO_UNDERLINE_COLOR),
-            73..=75 => {
-                state.pen.set_small(u32::from(arg != 75));
-                state.pen.set_baseline(if arg == 73 {
-                    VTERM_BASELINE_RAISE
-                } else if arg == 74 {
-                    VTERM_BASELINE_LOWER
-                } else {
-                    VTERM_BASELINE_NORMAL
-                });
-                setpenattr_bool(state, VTERM_ATTR_SMALL, state.pen.small() as i32);
-                setpenattr_int(state, VTERM_ATTR_BASELINE, state.pen.baseline() as i32);
-            }
             90..=97 => {
                 let value = arg - 90 + 8;
                 set_pen_col_ansi(state, VTERM_ATTR_FOREGROUND, value);
@@ -903,6 +889,9 @@ pub fn vterm_state_setpen(state: &mut VTermStateFull, args: &[i64]) {
                 let value = arg - 100 + 8;
                 set_pen_col_ansi(state, VTERM_ATTR_BACKGROUND, value);
             }
+            // Parameters Nero doesn't implement, among them the alternate fonts (11 to 19) and
+            // superscript and subscript (73 to 75), which it doesn't draw. DEC STD 070 ignores
+            // them, so a DECRQSS reply doesn't report them either, as in libghostty-vt (#773).
             _ => {}
         }
 
@@ -952,7 +941,9 @@ fn vterm_state_getpen_color(col: &VTermColor, args: &mut Vec<i64>, fg: bool) {
     }
 }
 
-/// Appends the SGR arguments that select the current pen to `args`.
+/// Appends the SGR arguments that select the current pen to `args`, in the order of
+/// libghostty-vt's `printAttributes()`: an underline style other than single as `4:n`, double
+/// included, and overline right after the underline (#773).
 pub fn vterm_state_getpen(state: &VTermStateFull, args: &mut Vec<i64>) {
     let more = CSI_ARG_FLAG_MORE_U32 as i64;
 
@@ -965,20 +956,16 @@ pub fn vterm_state_getpen(state: &VTermStateFull, args: &mut Vec<i64>) {
     if state.pen.italic() != 0 {
         args.push(3);
     }
-    if state.pen.underline() == VTERM_UNDERLINE_SINGLE {
-        args.push(4);
+    match state.pen.underline() {
+        VTERM_UNDERLINE_SINGLE => args.push(4),
+        style @ VTERM_UNDERLINE_DOUBLE..=VTERM_UNDERLINE_DASHED => {
+            args.push(4 | more);
+            args.push(i64::from(style));
+        }
+        _ => {}
     }
-    if state.pen.underline() == VTERM_UNDERLINE_CURLY {
-        args.push(4 | more);
-        args.push(3);
-    }
-    if state.pen.underline() == VTERM_UNDERLINE_DOTTED {
-        args.push(4 | more);
-        args.push(4);
-    }
-    if state.pen.underline() == VTERM_UNDERLINE_DASHED {
-        args.push(4 | more);
-        args.push(5);
+    if state.pen.overline() != 0 {
+        args.push(53);
     }
     if state.pen.blink() != 0 {
         args.push(5);
@@ -992,12 +979,6 @@ pub fn vterm_state_getpen(state: &VTermStateFull, args: &mut Vec<i64>) {
     if state.pen.strike() != 0 {
         args.push(9);
     }
-    if state.pen.font() != 0 {
-        args.push((10 + state.pen.font()) as i64);
-    }
-    if state.pen.underline() == VTERM_UNDERLINE_DOUBLE {
-        args.push(21);
-    }
 
     vterm_state_getpen_color(&state.pen.fg, args, true);
     vterm_state_getpen_color(&state.pen.bg, args, false);
@@ -1006,18 +987,6 @@ pub fn vterm_state_getpen(state: &VTermStateFull, args: &mut Vec<i64>) {
         && (ul.is_indexed() || ul.is_rgb())
     {
         push_extended_color(&ul, 58, args);
-    }
-
-    if state.pen.overline() != 0 {
-        args.push(53);
-    }
-
-    if state.pen.small() != 0 {
-        if state.pen.baseline() == VTERM_BASELINE_RAISE {
-            args.push(73);
-        } else if state.pen.baseline() == VTERM_BASELINE_LOWER {
-            args.push(74);
-        }
     }
 }
 

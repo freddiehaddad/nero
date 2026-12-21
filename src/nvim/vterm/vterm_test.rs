@@ -1369,6 +1369,8 @@ mod tests {
             "blink" => VTERM_ATTR_BLINK,
             "reverse" => VTERM_ATTR_REVERSE,
             "font" => VTERM_ATTR_FONT,
+            "small" => VTERM_ATTR_SMALL,
+            "baseline" => VTERM_ATTR_BASELINE,
             "dim" => VTERM_ATTR_DIM,
             "overline" => VTERM_ATTR_OVERLINE,
             _ => unreachable!(),
@@ -5533,13 +5535,32 @@ mod tests {
         push(b"\x1b[0;38:2:24:68:112;48:2:13:57:101m", vt);
         push(b"\x1bP$qm\x1b\\", vt);
         expect_output(b"\x1bP1$r0;38:2::24:68:112;48:2::13:57:101m\x1b\\");
-        // A pen with more than 20 parameters (#613).
+        // A pen with more than 20 parameters (#613). SGR 11 and 73 are ignored (#773).
         push(
             b"\x1b[0;1;2;3;4:3;5;7;8;9;11;38;2;1;2;3;48;2;4;5;6;53;73m",
             vt,
         );
         push(b"\x1bP$qm\x1b\\", vt);
-        expect_output(b"\x1bP1$r0;1;2;3;4:3;5;7;8;9;11;38:2::1:2:3;48:2::4:5:6;53;73m\x1b\\");
+        expect_output(b"\x1bP1$r0;1;2;3;4:3;53;5;7;8;9;38:2::1:2:3;48:2::4:5:6m\x1b\\");
+        // Overline follows the underline, and a double underline is `4:2`, as in libghostty-vt;
+        // the alternate fonts and superscript and subscript are ignored (#773).
+        for (sgr, reply) in [
+            (
+                b"\x1b[0;53;31;44m".as_slice(),
+                b"\x1bP1$r0;53;31;44m\x1b\\".as_slice(),
+            ),
+            (b"\x1b[0;5;53;4m", b"\x1bP1$r0;4;53;5m\x1b\\"),
+            (b"\x1b[0;21m", b"\x1bP1$r0;4:2m\x1b\\"),
+            (b"\x1b[0;4:2;53m", b"\x1bP1$r0;4:2;53m\x1b\\"),
+            (b"\x1b[0;1;11m", b"\x1bP1$r0;1m\x1b\\"),
+            (b"\x1b[0;19;73m", b"\x1bP1$r0m\x1b\\"),
+            (b"\x1b[0;74m", b"\x1bP1$r0m\x1b\\"),
+            (b"\x1b[0m\x1b[?5m", b"\x1bP1$r0m\x1b\\"),
+        ] {
+            push(sgr, vt);
+            push(b"\x1bP$qm\x1b\\", vt);
+            expect_output(reply);
+        }
         // Dotted and dashed underlines (#615).
         push(b"\x1b[0;4:4m", vt);
         push(b"\x1bP$qm\x1b\\", vt);
@@ -5560,14 +5581,12 @@ mod tests {
         push(b"\x1b[59m", vt);
         push(b"\x1bP$qm\x1b\\", vt);
         expect_output(b"\x1bP1$r0;4;31m\x1b\\");
-        // The longest pen: 30 parameters, set with two SGR sequences because the parser ignores a
+        // The longest pen: 28 parameters, set with two SGR sequences because the parser ignores a
         // sequence with more than 24 parameters, counting each colon-separated part.
-        push(b"\x1b[0;1;2;3;4:3;5;7;8;9;11;38;2;1;2;3m", vt);
-        push(b"\x1b[48;2;4;5;6;58;2;7;8;9;53;73m", vt);
+        push(b"\x1b[0;1;2;3;4:3;5;7;8;9;38;2;1;2;3m", vt);
+        push(b"\x1b[48;2;4;5;6;58;2;7;8;9;53m", vt);
         push(b"\x1bP$qm\x1b\\", vt);
-        expect_output(
-            b"\x1bP1$r0;1;2;3;4:3;5;7;8;9;11;38:2::1:2:3;48:2::4:5:6;58:2::7:8:9;53;73m\x1b\\",
-        );
+        expect_output(b"\x1bP1$r0;1;2;3;4:3;53;5;7;8;9;38:2::1:2:3;48:2::4:5:6;58:2::7:8:9m\x1b\\");
         // S8C1T is ignored, so replies stay 7-bit (#544).
         push(b"\x1b G", vt);
         push(b"\x1b[5n", vt);
@@ -5956,14 +5975,34 @@ mod tests {
         pen("reverse", 0, state);
         push(b"\x1b[7m\x1b[m", vt);
         pen("reverse", 0, state);
+        // Nero draws no alternate font, so SGR 11 to 19 are ignored; SGR 10 is the primary font
+        // (#773).
         push(b"\x1b[11m", vt);
-        pen("font", 1, state);
+        pen("font", 0, state);
         push(b"\x1b[19m", vt);
-        pen("font", 9, state);
+        pen("font", 0, state);
         push(b"\x1b[10m", vt);
         pen("font", 0, state);
-        push(b"\x1b[11m\x1b[m", vt);
+        TEST_VT.with_borrow_mut(|vt| {
+            let state = vt.as_mut().unwrap().state_mut();
+            let mut font = VTermValue::Number(3);
+            vterm_state_set_penattr(state, VTERM_ATTR_FONT, VTERM_VALUETYPE_INT, &mut font);
+        });
+        pen("font", 3, state);
+        push(b"\x1b[10m", vt);
         pen("font", 0, state);
+        // Nor superscript or subscript: SGR 73 to 75 and libvterm's DECSGR (`CSI ? 4 m`,
+        // `CSI ? 5 m` and `CSI ? 24 m`) are ignored too.
+        for sgr in [
+            b"\x1b[73m".as_slice(),
+            b"\x1b[74m",
+            b"\x1b[?5m",
+            b"\x1b[?4;5m",
+        ] {
+            push(sgr, vt);
+            pen("small", 0, state);
+            pen("baseline", 0, state);
+        }
         push(b"\x1b[2m", vt);
         pen("dim", 1, state);
         push(b"\x1b[22m", vt);
@@ -7034,11 +7073,12 @@ mod tests {
             b"{45} width=1 attrs={} fg=rgb(240,240,240) bg=rgb(0,0,0)",
             screen,
         );
+        // Nero draws no alternate font, so SGR 11 is ignored (#773).
         push(b"\x1b[11mF\x1b[m", vt);
         screen_cell(
             0,
             5,
-            b"{46} width=1 attrs={F1} fg=rgb(240,240,240) bg=rgb(0,0,0)",
+            b"{46} width=1 attrs={} fg=rgb(240,240,240) bg=rgb(0,0,0)",
             screen,
         );
         push(b"\x1b[31mG\x1b[m", vt);
@@ -7055,6 +7095,7 @@ mod tests {
             b"{48} width=1 attrs={} fg=rgb(240,240,240) bg=rgb(0,224,0)",
             screen,
         );
+        // Nero draws neither superscript nor subscript, so SGR 73 and 74 are ignored (#773).
         push(b"x\x1b[74m0\x1b[73m2\x1b[m", vt);
         screen_cell(
             0,
@@ -7065,13 +7106,13 @@ mod tests {
         screen_cell(
             0,
             9,
-            b"{30} width=1 attrs={S_} fg=rgb(240,240,240) bg=rgb(0,0,0)",
+            b"{30} width=1 attrs={} fg=rgb(240,240,240) bg=rgb(0,0,0)",
             screen,
         );
         screen_cell(
             0,
             10,
-            b"{32} width=1 attrs={S^} fg=rgb(240,240,240) bg=rgb(0,0,0)",
+            b"{32} width=1 attrs={} fg=rgb(240,240,240) bg=rgb(0,0,0)",
             screen,
         );
         push(b"\x1b[2mI\x1b[m", vt);
@@ -7419,7 +7460,7 @@ mod tests {
         // color, which `wantstate`'s bold-is-bright option doesn't change.
         reset(Some(state), Some(screen));
         push(
-            b"\x1b[1;2;3;4;5;7;8;9;11;53;73;58:5:2;38;2;10;20;30;42m\x1b#8",
+            b"\x1b[1;2;3;4;5;7;8;9;53;58:5:2;38;2;10;20;30;42m\x1b#8",
             vt,
         );
         let plain = b"width=1 attrs={} fg=rgb(10,20,30) bg=rgb(0,224,0)";

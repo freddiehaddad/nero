@@ -2383,7 +2383,7 @@ fn on_csi(
     const CMD_DA2: i32 = leader(b'>' as i32, 0x63);
     const CMD_DECSET: i32 = leader(b'?' as i32, 0x68);
     const CMD_DECRST: i32 = leader(b'?' as i32, 0x6c);
-    const CMD_DECSGR: i32 = leader(b'?' as i32, 0x6d);
+    const CMD_XTQMODKEYS: i32 = leader(b'?' as i32, 0x6d);
     const CMD_XTMODKEYS: i32 = leader(b'>' as i32, 0x6d);
     const CMD_DECDSR: i32 = leader(b'?' as i32, 0x6e);
     const CMD_XTMODKEYS_DISABLE: i32 = leader(b'>' as i32, 0x6e);
@@ -2905,21 +2905,12 @@ fn on_csi(
             // SGR - ECMA-48 8.3.117
             vterm_state_setpen(state, args);
         }
-        CMD_DECSGR => {
+        CMD_XTQMODKEYS => {
+            // XTQMODKEYS, as libghostty-vt. libvterm also read `CSI ? Ps m` as DECSGR,
+            // superscript and subscript, which Nero doesn't draw (#773).
             if GhosttyCsiParams::new(args, command).is_some_and(|params| params.as_slice() == [4]) {
-                // XTQMODKEYS, as libghostty-vt
                 let report = modify_other_keys_report(state);
                 vterm_push_output_ctrl_bytes(state.vt(), C1_CSI, report);
-            } else {
-                // DECSGR
-                for &arg in args {
-                    match csi_arg(arg) {
-                        4 => vterm_state_setpen(state, &[73]),
-                        5 => vterm_state_setpen(state, &[74]),
-                        24 => vterm_state_setpen(state, &[75]),
-                        _ => {}
-                    }
-                }
             }
         }
         CMD_XTMODKEYS => {
@@ -3727,7 +3718,7 @@ fn request_status_string(state: &mut VTermStateFull, frag: VTermStringFragment) 
             // Query SGR, with room for the longest pen and reply so that each
             // is allocated once. As in xterm, the reply starts with 0 so that
             // it restores the pen rather than adding to it.
-            let mut args = Vec::with_capacity(30);
+            let mut args = Vec::with_capacity(28);
             vterm_state_getpen(state, &mut args);
             let mut s = String::with_capacity(128);
             s.push_str("1$r0");
