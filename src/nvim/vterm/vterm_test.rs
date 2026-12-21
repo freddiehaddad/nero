@@ -5726,6 +5726,47 @@ mod tests {
         push(b"\x1b[59m", vt);
         push(b"\x1bP$qm\x1b\\", vt);
         expect_output(b"\x1bP1$r0;4;31m\x1b\\");
+        // A parameter with sub-parameters that no specification defines is ignored, with them
+        // (#779): each case sets a starting pen, then the SGR.
+        for (start, sgr, reply) in [
+            ("1;4", "1:2", "0;1;4"),
+            ("0", "1:2", "0"),
+            ("0", "1:2;3", "0;3"),
+            ("0", "3;1:2:5;9", "0;3;9"),
+            ("0", "7:1;9", "0;9"),
+            ("0", "21:1", "0"),
+            ("1;4", "22:1", "0;1;4"),
+            ("1;4", "24:1", "0;1;4"),
+            ("1;4", "0:1", "0;1;4"),
+            ("1;4", ":1", "0;1;4"),
+            ("1;4", ":", "0;1;4"),
+            // Underline styles: only `4:0` to `4:5`, and a style kitty doesn't define is a single
+            // underline.
+            ("0", "4:", "0"),
+            ("1;4", "4:;3", "0;1;3;4"),
+            ("0", "4::3", "0"),
+            ("0", "4:3:1", "0"),
+            ("0", "4:9", "0;4"),
+            ("4", "4:0", "0"),
+            // Colors: ISO 8613-6's forms, and `2:Pr:Pg:Pb` without the color-space ID.
+            ("1;4", "38:5:1:2", "0;1;4"),
+            ("0", "38:5", "0"),
+            ("0", "38:5:", "0"),
+            ("0", "38:2:1:2", "0"),
+            ("0", "38:3:1:2:3", "0"),
+            ("0", "38:2::1:2:3:4", "0;38:2::1:2:3"),
+            ("0", "38:2::1:2:3:4:5:6", "0;38:2::1:2:3"),
+            ("0", "38:2::1:2:3:4:5:6:7", "0"),
+            ("0", "38:2:1:2:3", "0;38:2::1:2:3"),
+            ("0", "48:5:9:1", "0"),
+            ("0", "48:2::4:5:6:1", "0;48:2::4:5:6"),
+            ("0", "58:5:9:1", "0"),
+            ("0", "58:2::7:8:9:1", "0;58:2::7:8:9"),
+        ] {
+            push(format!("\x1b[0;{start}m\x1b[{sgr}m").as_bytes(), vt);
+            push(b"\x1bP$qm\x1b\\", vt);
+            expect_output(format!("\x1bP1$r{reply}m\x1b\\").as_bytes());
+        }
         // The longest pen: 28 parameters, set with two SGR sequences because the parser ignores a
         // sequence with more than 24 parameters, counting each colon-separated part.
         push(b"\x1b[0;1;2;3;4:3;5;7;8;9;38;2;1;2;3m", vt);

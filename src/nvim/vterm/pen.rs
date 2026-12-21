@@ -553,6 +553,86 @@ fn lookup_colour(
     }
 }
 
+/// Reads into `col` the sub-parameters of 38, 48 or 58 in a form that ISO 8613-6 (ITU T.416)
+/// defines: `5:Pi`, or `2:Pi:Pr:Pg:Pb` followed by up to 3 elements that Nero doesn't use. It also
+/// reads `2:Pr:Pg:Pb`, without the color-space ID, which programs send. Returns false for any other
+/// form, which SGR ignores (#779).
+fn lookup_colour_group(subs: &[i64], col: &mut VTermColor) -> bool {
+    match subs {
+        [space, index] if csi_arg(*space) == 5 && !csi_arg_is_missing(*index) => {
+            col.set_indexed(csi_arg(*index) as u8);
+            true
+        }
+        [space, rest @ ..] if csi_arg(*space) == 2 && (3..=7).contains(&rest.len()) => {
+            let rgb = if rest.len() == 3 { rest } else { &rest[1..4] };
+            col.set_rgb(
+                csi_arg(rgb[0]) as u8,
+                csi_arg(rgb[1]) as u8,
+                csi_arg(rgb[2]) as u8,
+            );
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Acts on the SGR parameter at `argi`, which has colon sub-parameters, and returns the index of
+/// the parameter after them. ECMA-48 5.4.2 b) makes the parameter one value. SGR acts on the ones
+/// that a specification defines and ignores the rest, with their sub-parameters, as DEC STD 070
+/// ignores parameters it doesn't implement (#779). Kept out of `vterm_state_setpen()`, which
+/// handles parameters without sub-parameters. The parser always passes the parameter after a
+/// colon; without one, the list of sub-parameters is empty and the parameter is ignored.
+#[cold]
+#[inline(never)]
+fn setpen_group(state: &mut VTermStateFull, args: &[i64], argi: usize) -> usize {
+    let mut last = argi;
+    while last + 1 < args.len() && csi_arg_has_more(args[last]) {
+        last += 1;
+    }
+    let subs = &args[argi + 1..=last];
+    match csi_arg(args[argi]) {
+        // kitty's underline styles; one it doesn't define is a single underline, as in Neovim
+        // master.
+        4 => {
+            if let [style] = subs
+                && !csi_arg_is_missing(*style)
+            {
+                state.pen.set_underline(match csi_arg(*style) {
+                    0 => 0,
+                    2 => VTERM_UNDERLINE_DOUBLE,
+                    3 => VTERM_UNDERLINE_CURLY,
+                    4 => VTERM_UNDERLINE_DOTTED,
+                    5 => VTERM_UNDERLINE_DASHED,
+                    _ => VTERM_UNDERLINE_SINGLE,
+                });
+                setpenattr_int(state, VTERM_ATTR_UNDERLINE, state.pen.underline() as i32);
+            }
+        }
+        38 => {
+            let mut fg = state.pen.fg;
+            if lookup_colour_group(subs, &mut fg) {
+                state.pen.fg = fg;
+                setpenattr_col(state, VTERM_ATTR_FOREGROUND, fg);
+            }
+        }
+        48 => {
+            let mut bg = state.pen.bg;
+            if lookup_colour_group(subs, &mut bg) {
+                state.pen.bg = bg;
+                setpenattr_col(state, VTERM_ATTR_BACKGROUND, bg);
+            }
+        }
+        58 => {
+            let mut ul = state.pen.ul_color().unwrap_or(VTERM_NO_UNDERLINE_COLOR);
+            if lookup_colour_group(subs, &mut ul) {
+                set_pen_ul_color(state, ul);
+            }
+        }
+        _ => {}
+    }
+    last + 1
+}
+
 fn setpenattr(
     state: &mut VTermStateFull,
     attr: VTermAttr,
@@ -711,6 +791,10 @@ pub fn vterm_state_setpen(state: &mut VTermStateFull, args: &[i64]) {
     let mut argi: usize = 0;
 
     while argi < argcount {
+        if csi_arg_has_more(args[argi]) {
+            argi = setpen_group(state, args, argi);
+            continue;
+        }
         let arg = csi_arg(args[argi]);
         match arg {
             CSI_ARG_MISSING | 0 => {
@@ -739,18 +823,6 @@ pub fn vterm_state_setpen(state: &mut VTermStateFull, args: &[i64]) {
             }
             4 => {
                 state.pen.set_underline(VTERM_UNDERLINE_SINGLE);
-                if csi_arg_has_more(args[argi]) && argi + 1 < argcount {
-                    argi += 1;
-                    match csi_arg(args[argi]) {
-                        0 => state.pen.set_underline(0),
-                        1 => state.pen.set_underline(VTERM_UNDERLINE_SINGLE),
-                        2 => state.pen.set_underline(VTERM_UNDERLINE_DOUBLE),
-                        3 => state.pen.set_underline(VTERM_UNDERLINE_CURLY),
-                        4 => state.pen.set_underline(VTERM_UNDERLINE_DOTTED),
-                        5 => state.pen.set_underline(VTERM_UNDERLINE_DASHED),
-                        _ => {}
-                    }
-                }
                 setpenattr_int(state, VTERM_ATTR_UNDERLINE, state.pen.underline() as i32);
             }
             // Rapid blink (6) sets the one blink attribute, as in xterm (#616).

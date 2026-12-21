@@ -244,5 +244,41 @@ describe(':terminal', function()
       -- A C0 control inside it is still executed: BS moves the cursor onto `e`.
       t.eq({ 'out1', 'out2', 'abcdZf', '' }, lines_after('\027[1?2\bJ'))
     end)
+
+    --- Sets the pen to `start`, sends the SGR parameters `sgr`, and returns the DECRQSS reply that
+    --- reports the pen.
+    local function pen_after(start, sgr)
+      return replies('\027[0;' .. start .. 'm\027[' .. sgr .. 'm', '\027P$qm\027\\')
+    end
+
+    it('SGR ignores a parameter with sub-parameters that no specification defines #779', function()
+      for _, case in ipairs({
+        { '0', '1:2;3', '0;3' },
+        { '0', '3;1:2:5;9', '0;3;9' },
+        { '0', '21:1', '0' },
+        { '1;4', '22:1', '0;1;4' },
+        { '1;4', '24:1', '0;1;4' },
+        { '1;4', '0:1', '0;1;4' },
+        { '1;4', ':1', '0;1;4' },
+        { '1;4', ':', '0;1;4' },
+        { '1;4', '4:3:1', '0;1;4' },
+        -- An underline style that kitty doesn't define is a single underline.
+        { '0', '4:9', '0;4' },
+        { '0', '38:2:1:2:3', '0;38:2::1:2:3' },
+      }) do
+        t.eq('\027P1$r' .. case[3] .. 'm\027\\', pen_after(case[1], case[2]), vim.inspect(case))
+      end
+    end)
+
+    it('SGR reads only the underline and color forms the specifications define #779', function()
+      -- Neovim master, with libghostty-vt, reads `4:;3` as `4:0;3`; reads a sub-parameter left
+      -- over from a color form as an attribute, so `38:5` sets blink and the `2` in `38:5:1:2`
+      -- faint; and ignores `38:2::1:2:3:4`, whose last value is element 6, which xterm's reading
+      -- of ISO 8613-6 ignores (MAINTAIN.md).
+      t.eq('\027P1$r0;1;3;4m\027\\', pen_after('1;4', '4:;3'))
+      t.eq('\027P1$r0m\027\\', pen_after('0', '38:5'))
+      t.eq('\027P1$r0;1;4m\027\\', pen_after('1;4', '38:5:1:2'))
+      t.eq('\027P1$r0;38:2::1:2:3m\027\\', pen_after('0', '38:2::1:2:3:4'))
+    end)
   end)
 end)
