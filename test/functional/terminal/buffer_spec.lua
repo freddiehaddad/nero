@@ -5773,7 +5773,8 @@ describe('terminal reset', function()
       { '\027[?1049h', '\027[?1049$p\027[?1047$p', '\027[?1049;1$y\027[?1047;1$y' },
       { '\027[?1049h\027[?1049l', '\027[?1049$p', '\027[?1049;2$y' },
       { '\027[?1047h', '\027[?1049$p', '\027[?1049;1$y' },
-      { '', '\027[4;20$p\027[$p', '' },
+      -- DECRQM asks about the first parameter's mode (#749); a query without a mode gets no reply.
+      { '', '\027[4;20$p\027[$p', '\027[4;2$y' },
     }) do
       open_term()
       send(case[1])

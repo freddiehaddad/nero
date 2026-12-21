@@ -5,6 +5,7 @@ local describe, it, before_each = t.describe, t.it, t.before_each
 local api = n.api
 local assert_alive = n.assert_alive
 local clear = n.clear
+local command = n.command
 local exec_lua = n.exec_lua
 
 local OSC_PREFIX = string.char(0x1b, 0x5d)
@@ -106,5 +107,112 @@ describe(':terminal', function()
       vim.api.nvim_buf_delete(buf, { force = true })
     end, OSC_PREFIX, ST)
     assert_alive()
+  end)
+
+  describe('CSI parameters', function()
+    --- Sends `out1`, `out2` and `abcdef` to a terminal 4 rows high, moves the cursor onto `f`,
+    --- then sends `seq` and `Z`, and returns the lines.
+    local function lines_after(seq)
+      clear()
+      command('resize 4')
+      local chan = api.nvim_open_term(0, {})
+      api.nvim_chan_send(chan, 'out1\r\nout2\r\nabcdef\027[D' .. seq .. 'Z')
+      local lines
+      t.retry(nil, nil, function()
+        lines = api.nvim_buf_get_lines(0, 0, -1, true)
+        t.neq(nil, table.concat(lines):find('Z'))
+      end)
+      return lines
+    end
+
+    --- Sends `setup`, then `query`, and returns the replies to `query`.
+    local function replies(setup, query)
+      clear()
+      local chan = exec_lua(function()
+        _G.input = {}
+        return vim.api.nvim_open_term(0, {
+          on_input = function(_, _, _, data)
+            table.insert(_G.input, data)
+          end,
+        })
+      end)
+      api.nvim_chan_send(chan, setup .. '\027[5n')
+      t.retry(nil, nil, function()
+        t.eq('\027[0n', table.concat(exec_lua('return _G.input')))
+      end)
+      exec_lua('_G.input = {}')
+      api.nvim_chan_send(chan, query .. '\027[5n')
+      local got
+      t.retry(nil, nil, function()
+        got = table.concat(exec_lua('return _G.input'))
+        t.eq('\027[0n', got:sub(-4))
+      end)
+      return got:sub(1, -5)
+    end
+
+    local unchanged = { 'out1', 'out2', 'abcdeZ', '' }
+
+    it('ignores a sequence other than SGR with a colon in its parameters #749', function()
+      for _, case in ipairs({
+        { '\027[2:1J', unchanged },
+        { '\027[2:J', unchanged },
+        { '\027[22:J', unchanged },
+        { '\027[2:1K', unchanged },
+        { '\027[1:2H', unchanged },
+        { '\027[1;2:1H', unchanged },
+        { '\027[2:1A', unchanged },
+        { '\027[:2C', unchanged },
+        { '\027[2:1G', unchanged },
+        { '\027[1:1L', unchanged },
+        { '\027[1:1S', unchanged },
+        { '\027[2:1b', unchanged },
+        { '\027[4:1h', unchanged },
+        -- Without a scroll region, the line feed moves the cursor down a row.
+        { '\027[1:3r\027[3H\n', { 'out1', 'out2', 'abcdef', 'Z' } },
+      }) do
+        t.eq(case[2], lines_after(case[1]), vim.inspect(case[1]))
+      end
+      -- Neovim master acts on the private sequences that end in `m`: its parser exempts every
+      -- final `m` from the colon check, not only SGR.
+      t.eq('\027[>4;1m', replies('\027[>4:2m', '\027[?4m'))
+      t.eq('\027[>4;1m', replies('\027[>4;2:1m', '\027[?4m'))
+      t.eq('', replies('\027[>4;2m', '\027[?4:m'))
+      t.eq('\027[?0u', replies('\027[>1:2u', '\027[?u'))
+      t.eq('', replies('', '\027[4:1$p'))
+      -- SGR keeps its sub-parameters.
+      t.eq('\027P1$r0;4:3m\027\\', replies('\027[4:3m', '\027P$qm\027\\'))
+    end)
+
+    it('acts on the parameters a function takes and ignores the rest #749 #541', function()
+      for _, case in ipairs({
+        { '\027[2;1J', { '', '', '     Z', '' } },
+        { '\027[2;;J', { '', '', '     Z', '' } },
+        { '\027[2;1K', { 'out1', 'out2', '     Z', '' } },
+        { '\027[1;2;1H', { 'oZt1', 'out2', 'abcdef', '' } },
+        { '\027[2;1A', { 'out1 Z', 'out2', 'abcdef', '' } },
+        { '\027[1;1B', { 'out1', 'out2', 'abcdef', '     Z' } },
+        { '\027[2;1D', { 'out1', 'out2', 'abcZef', '' } },
+        { '\027[1;1C', { 'out1', 'out2', 'abcdefZ', '' } },
+        { '\027[2;1G', { 'out1', 'out2', 'aZcdef', '' } },
+        { '\027[1;1d', { 'out1 Z', 'out2', 'abcdef', '' } },
+        { '\027[2;1@', { 'out1', 'out2', 'abcdeZ f', '' } },
+        { '\027[3G\027[2;1P', { 'out1', 'out2', 'abZf', '' } },
+        { '\027[3G\027[2;1X', { 'out1', 'out2', 'abZ ef', '' } },
+        { '\027[1;1L', { 'out1', 'out2', 'Z', 'abcdef' } },
+        { '\027[1;1M', { 'out1', 'out2', 'Z', '' } },
+        { '\027[1;1S', { 'out1', 'out2', 'abcdef', '     Z', '' } },
+        { '\027[2;1b', { 'out1', 'out2', 'abcdeffZ', '' } },
+        -- The scroll region is rows 1 to 3, whose top row goes into history.
+        { '\027[1;3;1r\027[3H\n', { 'out1', 'out2', 'abcdef', 'Z', '' } },
+      }) do
+        t.eq(case[2], lines_after(case[1]), vim.inspect(case[1]))
+      end
+      -- The functions that Neovim master ports from libghostty-vt, which ignores these.
+      t.eq('\027[4;2$y', replies('', '\027[4;1$p'))
+      t.eq('\027[>4;2m', replies('\027[>4;2m', '\027[?4;1m'))
+      t.eq('\027[>4;2m', replies('\027[>4;2;1m', '\027[?4m'))
+      t.eq('\027[?1u', replies('\027[>1;2u', '\027[?u'))
+      t.eq('\027[?1u', replies('\027[>1u\027[>2u\027[>3u\027[<2;1u', '\027[?u'))
+    end)
   end)
 end)

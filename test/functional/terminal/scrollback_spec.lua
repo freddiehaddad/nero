@@ -1074,9 +1074,9 @@ describe(':terminal CSI 22 J', function()
       { '\027[2;80H' .. wide .. '\027[2K\027[22JZ', { '', '', '  Z', '', '', '', '', '' } },
       { '\027[2;80H' .. wide .. '\027[22JZ', { '', '', wide, 'Z', '', '', '', '', '' } },
       { '\027[2;80H' .. wide .. '\027[3;6r\027[S\027[r\027[22JZ', { 'Z', '', '', '', '', '' } },
-      -- Another parameter or a colon makes it ignored.
-      { base .. '\027[22;1JZ', { 'out1', 'out2', 'p$Z', '', '', '' } },
-      { base .. '\027[22;;JZ', { 'out1', 'out2', 'p$Z', '', '', '' } },
+      -- Parameters after the first are ignored, and a colon makes the sequence ignored (#749).
+      { base .. '\027[22;1JZ', moved },
+      { base .. '\027[22;;JZ', moved },
       { base .. '\027[22:JZ', { 'out1', 'out2', 'p$Z', '', '', '' } },
     }) do
       clear()

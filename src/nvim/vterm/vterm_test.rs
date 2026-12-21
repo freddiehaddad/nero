@@ -2747,14 +2747,16 @@ mod tests {
         push(b"\x1b[3J", vt);
         expect(b"sb_clear");
         // Without a screen to find the last row that isn't empty, CSI 22 J moves every row into
-        // history. As in libghostty-vt, an empty last parameter is dropped, and another parameter
-        // or a colon makes it ignored (#688).
-        push(b"\x1b[22;1J\x1b[22;;J\x1b[22:J\x1b[22:1J", vt);
+        // history. As for every function, parameters after the ones it takes are ignored, and a
+        // colon makes the sequence ignored (#688, #749).
+        push(b"\x1b[22:J\x1b[22:1J\x1b[2:2J", vt);
         expect_nothing();
         cursor(1, 1, state);
-        push(b"\x1b[22;J", vt);
-        expect(b"scrollrect 0..25,0..80 => +25,+0");
-        cursor(0, 0, state);
+        for seq in [b"\x1b[22;J".as_slice(), b"\x1b[22;1J", b"\x1b[22;;J"] {
+            push(seq, vt);
+            expect(b"scrollrect 0..25,0..80 => +25,+0");
+            cursor(0, 0, state);
+        }
         // RIS discards the history and every row, after erasing the screen, and DECSTR keeps
         // them (#556).
         push(b"\x1bc", vt);
@@ -5273,13 +5275,17 @@ mod tests {
                 ("mok >4;2m >1m", b"\x1b[>4;2m\x1b[>1m", [2, 2, 2, 1, 1, 2], 1, 0),
                 ("mok >4;2m >0;2m", b"\x1b[>4;2m\x1b[>0;2m", [2, 2, 2, 1, 1, 2], 1, 0),
                 ("mok >4;2m >4;2;3m", b"\x1b[>4;2m\x1b[>4;2;3m", [2, 2, 2, 1, 1, 2], 2, 0),
+                // Differences from libghostty-vt (#749): it ignores a sequence with more
+                // parameters than the function takes, where Nero acts on the ones it takes, and it
+                // acts on `CSI > 4:2 m`, which Nero ignores for its colon.
+                ("mok >4;1m >4;2;3m", b"\x1b[>4;1m\x1b[>4;2;3m", [2, 2, 2, 1, 1, 2], 2, 0),
                 ("mok >4;2m >5m", b"\x1b[>4;2m\x1b[>5m", [2, 2, 2, 1, 1, 2], 2, 0),
                 ("mok >4;2m >3m", b"\x1b[>4;2m\x1b[>3m", [2, 2, 2, 1, 1, 2], 2, 0),
                 ("mok >4;2m >n", b"\x1b[>4;2m\x1b[>n", [2, 2, 2, 1, 1, 2], 1, 0),
                 ("mok >4;2m >4n", b"\x1b[>4;2m\x1b[>4n", [2, 2, 2, 1, 1, 2], 1, 0),
                 ("mok >4;3m", b"\x1b[>4;3m", [2, 2, 2, 1, 1, 2], 1, 0),
-                ("mok >4:2m", b"\x1b[>4:2m", [2, 2, 2, 1, 1, 2], 2, 0),
-                ("mok >4;2m ?4;1m", b"\x1b[>4;2m\x1b[?4;1m", [2, 2, 2, 1, 1, 2], 2, 0),
+                ("mok >4:2m", b"\x1b[>4:2m", [2, 2, 2, 1, 1, 2], 1, 0),
+                ("mok >4;2m >4;1:2m", b"\x1b[>4;2m\x1b[>4;1:2m", [2, 2, 2, 1, 1, 2], 2, 0),
                 ("kitty >1u", b"\x1b[>1u", [2, 2, 2, 1, 1, 2], 1, 1),
                 ("kitty >1u >2u <u", b"\x1b[>1u\x1b[>2u\x1b[<u", [2, 2, 2, 1, 1, 2], 1, 1),
                 ("kitty >1u =2;2u", b"\x1b[>1u\x1b[=2;2u", [2, 2, 2, 1, 1, 2], 1, 3),
@@ -5291,7 +5297,8 @@ mod tests {
                 ("kitty >32u", b"\x1b[>32u", [2, 2, 2, 1, 1, 2], 1, 0),
                 ("kitty >31u", b"\x1b[>31u", [2, 2, 2, 1, 1, 2], 1, 31),
                 ("kitty >1u >u", b"\x1b[>1u\x1b[>u", [2, 2, 2, 1, 1, 2], 1, 0),
-                ("kitty >1u >1;2u", b"\x1b[>1u\x1b[>1;2u", [2, 2, 2, 1, 1, 2], 1, 0),
+                ("kitty >1u >1;2u", b"\x1b[>1u\x1b[>1;2u", [2, 2, 2, 1, 1, 2], 1, 1),
+                ("kitty >2;1u", b"\x1b[>2;1u", [2, 2, 2, 1, 1, 2], 1, 2),
                 ("kitty >1:2u", b"\x1b[>1:2u", [2, 2, 2, 1, 1, 2], 1, 0),
                 ("kitty <u =1u >2u", b"\x1b[<u\x1b[=1u\x1b[>2u", [2, 2, 2, 1, 1, 2], 1, 2),
                 ("kitty <u =1u >2u <u", b"\x1b[<u\x1b[=1u\x1b[>2u\x1b[<u", [2, 2, 2, 1, 1, 2], 1, 1),
@@ -5302,6 +5309,7 @@ mod tests {
                 ("kitty >1u >2u <2u", b"\x1b[>1u\x1b[>2u\x1b[<2u", [2, 2, 2, 1, 1, 2], 1, 0),
                 ("kitty >1u <0u", b"\x1b[>1u\x1b[<0u", [2, 2, 2, 1, 1, 2], 1, 1),
                 ("kitty >1u <1;2u", b"\x1b[>1u\x1b[>2u\x1b[<1;2u", [2, 2, 2, 1, 1, 2], 1, 1),
+                ("kitty >1u >2u >3u <2;1u", b"\x1b[>1u\x1b[>2u\x1b[>3u\x1b[<2;1u", [2, 2, 2, 1, 1, 2], 1, 1),
                 ("kitty >1u ?1049h", b"\x1b[>1u\x1b[?1049h", [2, 2, 2, 1, 1, 2], 1, 0),
                 ("kitty >1u ?1049h >2u", b"\x1b[>1u\x1b[?1049h\x1b[>2u", [2, 2, 2, 1, 1, 2], 1, 2),
                 ("kitty >1u ?1049h >2u ?1049l", b"\x1b[>1u\x1b[?1049h\x1b[>2u\x1b[?1049l", [2, 2, 2, 1, 1, 2], 1, 1),
@@ -5331,7 +5339,11 @@ mod tests {
             ("mok with an empty resource", b"\x1b[>4;2m\x1b[>;2m", &[b"\x1b[?4m"], b"\x1b[>4;1m"),
             ("mok after DECSTR", b"\x1b[>4;2m\x1b[!p", &[b"\x1b[?4m"], b"\x1b[>4;1m"),
             ("XTQMODKEYS with a trailing separator", b"\x1b[>4;2m", &[b"\x1b[?4;m"], b"\x1b[>4;2m"),
-            ("XTQMODKEYS with a colon", b"\x1b[>4;2m", &[b"\x1b[?4:m"], b"\x1b[>4;2m"),
+            ("XTQMODKEYS with a colon", b"\x1b[>4;2m", &[b"\x1b[?4:m"], b""),
+            ("XTQMODKEYS with two parameters", b"\x1b[>4;2m", &[b"\x1b[?4;1m"], b"\x1b[>4;2m"),
+            ("XTQMODKEYS of 1;4", b"\x1b[>4;2m", &[b"\x1b[?1;4m"], b""),
+            ("DECRQM of 4;1", b"\x1b[4h", &[b"\x1b[4;1$p"], b"\x1b[4;1$y"),
+            ("DECRQM of 4:1", b"\x1b[4h", &[b"\x1b[4:1$p"], b""),
             ("XTQMODKEYS of 04", b"\x1b[>4;2m", &[b"\x1b[?04m"], b"\x1b[>4;2m"),
             ("XTQMODKEYS without parameters", b"\x1b[>4;2m", &[b"\x1b[?m"], b""),
             ("XTQMODKEYS of 5", b"\x1b[>4;2m", &[b"\x1b[?5m"], b""),
@@ -5421,7 +5433,7 @@ mod tests {
         const CASES: &[(&[u8], ModifyOtherKeys)] = &[
             (b"", Unset),
             (b"\x1b[>4;1m", One),
-            (b"\x1b[>4:1m", One),
+            (b"\x1b[>4:1m", Unset),
             (b"\x1b[>4;2m", Two),
             (b"\x1b[>4;2m\x1b[>4;1m", One),
             (b"\x1b[>4;1m\x1b[>4;2m", Two),
@@ -5434,7 +5446,8 @@ mod tests {
             (b"\x1b[>4;1m\x1b[>4n", Unset),
             (b"\x1b[>4;1m\x1b[>n", Unset),
             (b"\x1b[>4;1m\x1b[>5m", One),
-            (b"\x1b[>4;1m\x1b[>4;2;3m", One),
+            (b"\x1b[>4;1m\x1b[>4;2;3m", Two),
+            (b"\x1b[>4;2m\x1b[>4;1;3m", One),
             (b"\x1b[>4;1m\x1b[?1049h", One),
             (b"\x1b[>4;1m\x1bc", Unset),
             (b"\x1b[>4;1m\x1b[!p", Unset),
@@ -5455,6 +5468,114 @@ mod tests {
                 String::from_utf8_lossy(setup).escape_debug()
             );
             vterm_free(vt);
+        }
+    }
+
+    /// A CSI function acts on the parameters it takes and ignores the rest, as DEC STD 070
+    /// §3.5.1.3 ignores unimplemented parameters and xterm does (#749, #541): from the same start,
+    /// each sequence with an extra parameter logs, replies and moves the cursor as it does without
+    /// it, and differently from sending nothing. SM and RM take any number of modes (#777), SGR
+    /// any number of attributes, and SCOSC and SCORC with parameters are ignored (#559).
+    #[test]
+    fn csi_extra_parameters() {
+        // The cursor is on row 10, column 25, a tab stop.
+        const AT: &[u8] = b"\x1b[10;25H";
+        /// (setup, the sequence with an extra parameter, without it, what shows its effect after)
+        type ExtraCase = (&'static [u8], &'static [u8], &'static [u8], &'static [u8]);
+        #[rustfmt::skip]
+        const CASES: &[ExtraCase] = &[
+            (AT, b"\x1b[2;1@", b"\x1b[2@", b""),
+            (AT, b"\x1b[3;1A", b"\x1b[3A", b""),
+            (AT, b"\x1b[3;1B", b"\x1b[3B", b""),
+            (AT, b"\x1b[3;1C", b"\x1b[3C", b""),
+            (AT, b"\x1b[3;1D", b"\x1b[3D", b""),
+            (AT, b"\x1b[3;1E", b"\x1b[3E", b""),
+            (AT, b"\x1b[3;1F", b"\x1b[3F", b""),
+            (AT, b"\x1b[3;1G", b"\x1b[3G", b""),
+            (AT, b"\x1b[3;4;1H", b"\x1b[3;4H", b""),
+            (AT, b"\x1b[2;1I", b"\x1b[2I", b""),
+            (AT, b"\x1b[1;2J", b"\x1b[1J", b""),
+            (AT, b"\x1b[22;1J", b"\x1b[22J", b""),
+            (AT, b"\x1b[?1;2J", b"\x1b[?1J", b""),
+            (AT, b"\x1b[1;2K", b"\x1b[1K", b""),
+            (AT, b"\x1b[?1;2K", b"\x1b[?1K", b""),
+            (AT, b"\x1b[2;1L", b"\x1b[2L", b""),
+            (AT, b"\x1b[2;1M", b"\x1b[2M", b""),
+            (AT, b"\x1b[2;1P", b"\x1b[2P", b""),
+            (AT, b"\x1b[2;1S", b"\x1b[2S", b""),
+            (AT, b"\x1b[2;1T", b"\x1b[2T", b""),
+            (AT, b"\x1b[2;1X", b"\x1b[2X", b""),
+            (AT, b"\x1b[2;1Z", b"\x1b[2Z", b""),
+            (AT, b"\x1b[5;1`", b"\x1b[5`", b""),
+            (AT, b"\x1b[5;1a", b"\x1b[5a", b""),
+            (b"\x1b[10;25Hx", b"\x1b[3;1b", b"\x1b[3b", b""),
+            (AT, b"\x1b[0;1c", b"\x1b[c", b""),
+            (AT, b"\x1b[>0;1c", b"\x1b[>c", b""),
+            (AT, b"\x1b[5;1d", b"\x1b[5d", b""),
+            (AT, b"\x1b[5;1e", b"\x1b[5e", b""),
+            (AT, b"\x1b[3;4;1f", b"\x1b[3;4f", b""),
+            (AT, b"\x1b[0;3g", b"\x1b[0g", b"\x1b[10;17H\t"),
+            (AT, b"\x1b[3;1g", b"\x1b[3g", b"\x1b[10;1H\t"),
+            (AT, b"\x1b[2;1j", b"\x1b[2j", b""),
+            (AT, b"\x1b[2;1k", b"\x1b[2k", b""),
+            (b"\x1b[>4;2m", b"\x1b[?4;1m", b"\x1b[?4m", b""),
+            (AT, b"\x1b[>4;2;1m", b"\x1b[>4;2m", b"\x1b[?4m"),
+            (b"\x1b[>4;2m", b"\x1b[>4;1n", b"\x1b[>4n", b"\x1b[?4m"),
+            (AT, b"\x1b[5;1n", b"\x1b[5n", b""),
+            (AT, b"\x1b[6;1n", b"\x1b[6n", b""),
+            (AT, b"\x1b[?6;1n", b"\x1b[?6n", b""),
+            (b"\x1b[4h", b"\x1b[1!p", b"\x1b[!p", b"\x1b[4$p"),
+            (AT, b"\x1b[4;1$p", b"\x1b[4$p", b""),
+            (AT, b"\x1b[?7;1$p", b"\x1b[?7$p", b""),
+            (AT, b"\x1b[>0;1q", b"\x1b[>0q", b""),
+            (AT, b"\x1b[4;1 q", b"\x1b[4 q", b""),
+            (AT, b"\x1b[1;0\"q", b"\x1b[1\"q", b"x\x1b[10;25H\x1b[?2K"),
+            (AT, b"\x1b[2;10;1r", b"\x1b[2;10r", b"\x1b[10;1H\n"),
+            (b"\x1b[?69h", b"\x1b[5;40;1s", b"\x1b[5;40s", b"\x1b[?6h\x1b[H"),
+            (AT, b"\x1b[?1u", b"\x1b[?u", b""),
+            (AT, b"\x1b[>1;2u", b"\x1b[>1u", b"\x1b[?u"),
+            (b"\x1b[>1u\x1b[>2u\x1b[>3u", b"\x1b[<2;1u", b"\x1b[<2u", b"\x1b[?u"),
+            (AT, b"\x1b[=5;1;9u", b"\x1b[=5;1u", b"\x1b[?u"),
+            (AT, b"\x1b[2;1'}", b"\x1b[2'}", b""),
+            (AT, b"\x1b[2;1'~", b"\x1b[2'~", b""),
+        ];
+
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let run = |setup: &[u8], seq: &[u8], after: &[u8]| {
+            clear_test_output();
+            let vt = init();
+            let opts = StateOpts {
+                b: true,
+                e: true,
+                g: true,
+                m: true,
+                p: true,
+                s: true,
+                ..StateOpts::default()
+            };
+            let _ = wantstate(vt, opts);
+            push(setup, vt);
+            let _ = take_test_output();
+            push(seq, vt);
+            push(after, vt);
+            let mut pos = VTermPos { row: 0, col: 0 };
+            TEST_VT.with_borrow(|vt| {
+                vterm_state_get_cursorpos(vt.as_ref().unwrap().state_ref(), &mut pos);
+            });
+            let log = String::from_utf8_lossy(&take_test_output()).into_owned();
+            vterm_free(vt);
+            (log, pos.row, pos.col)
+        };
+        for &(setup, extra, plain, after) in CASES {
+            let name = String::from_utf8_lossy(extra);
+            let name = name.escape_debug();
+            let acted = run(setup, plain, after);
+            assert_ne!(
+                acted,
+                run(setup, b"", after),
+                "{name} without its extra parameter"
+            );
+            assert_eq!(run(setup, extra, after), acted, "{name}");
         }
     }
 
@@ -5770,9 +5891,10 @@ mod tests {
         // Upstream reports `2;1` and `12;2`.
         check(b"\x1b[2h", b"\x1b[2$p", "\x1b[2;4$y");
         check(b"\x1b[12l", b"\x1b[12$p", "\x1b[12;3$y");
-        // libghostty-vt answers only a query with one parameter.
+        // DECRQM asks about the first parameter's mode and ignores the rest (#749); libghostty-vt
+        // answers only a query with one parameter. A colon makes the query ignored.
         check(b"", b"\x1b[$p", "");
-        check(b"", b"\x1b[4;20$p", "");
+        check(b"", b"\x1b[4;20$p", "\x1b[4;2$y");
         check(b"", b"\x1b[4:20$p", "");
 
         check(b"", b"\x1b[?1049$p", "\x1b[?1049;2$y");
@@ -5887,6 +6009,14 @@ mod tests {
         expect(b"control 03");
         push(b"\x1b[?15;2z", vt);
         expect(b"csi 7a L=3f 15,2");
+        // A sequence other than SGR with a colon in its parameters is ignored whole, not passed
+        // on, also with an intermediate and final `m` (#749).
+        push(b"\x1b[?15:2z", vt);
+        expect_nothing();
+        push(b"\x1b[1$m", vt);
+        expect(b"csi 6d 1 I=24");
+        push(b"\x1b[1:2$m", vt);
+        expect_nothing();
         push(b"\x1b]27;Something\x1b\\", vt);
         expect(b"osc [27;Something]");
         push(b"\x1bPz123\x1b\\", vt);
@@ -8437,8 +8567,10 @@ mod tests {
                 (0, 0),
             );
             run(b"\x1b[4;5H\x1b[22J", b"", (3, 4));
-            // Ignored with another parameter, and discarded on the alternate screen.
-            run(b"a\x1b[22;1J", b"", (0, 1));
+            // Parameters after the first are ignored (#749), a colon makes the sequence ignored,
+            // and the alternate screen's rows are discarded.
+            run(b"a\x1b[22;1J", b"sb_pushline 10 = 61", (0, 0));
+            run(b"a\x1b[22:1J", b"", (0, 1));
             let screen = run(b"\x1b[?1049ha\r\nb\x1b[4;3H\x1b[22J", b"", (1, 2));
             screen_row(0, b"", screen, 10);
         }

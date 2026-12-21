@@ -2219,18 +2219,14 @@ fn request_version_string(state: &mut VTermStateFull) {
 
 /// CSI parameters as libghostty-vt's parser (`src/terminal/Parser.zig`) passes them to the
 /// handlers ported from it: a final parameter without digits is dropped, and other empty
-/// parameters are 0. The parser ignores a sequence with a colon separator unless it is SGR (`m`);
-/// `new()` returns `None` for it.
+/// parameters are 0. `on_csi()` has already ignored a sequence with a colon unless it is SGR.
 struct GhosttyCsiParams {
     values: [u16; CSI_ARGS_MAX],
     len: usize,
 }
 
 impl GhosttyCsiParams {
-    fn new(args: &[i64], command: u8) -> Option<Self> {
-        if command != b'm' && args.iter().any(|&arg| csi_arg_has_more(arg)) {
-            return None;
-        }
+    fn new(args: &[i64]) -> Self {
         let args = match args.split_last() {
             Some((&last, rest)) if csi_arg_is_missing(last) => rest,
             _ => args,
@@ -2241,10 +2237,10 @@ impl GhosttyCsiParams {
                 *value = u16::try_from(csi_arg(arg)).unwrap_or(u16::MAX);
             }
         }
-        Some(Self {
+        Self {
             values,
             len: args.len().min(CSI_ARGS_MAX),
-        })
+        }
     }
 
     fn as_slice(&self) -> &[u16] {
@@ -2266,12 +2262,10 @@ fn request_key_encoding_flags(state: &mut VTermStateFull) {
 
 // The Kitty keyboard commands follow libghostty-vt's `csiDispatch()` (`src/terminal/stream.zig`).
 
-/// `CSI > flags u`.
+/// `CSI > flags u`. Parameters after the first are ignored, as DEC STD 070 §3.5.1.3 ignores
+/// unimplemented parameters; libghostty-vt pushes 0 instead (#749).
 fn push_key_encoding_flags(state: &mut VTermStateFull, params: &[u16]) {
-    let flags = match params {
-        [flags] => *flags,
-        _ => 0,
-    };
+    let flags = params.first().copied().unwrap_or(0);
     if let Ok(flags) = u8::try_from(flags)
         && flags <= KITTY_FLAGS_MAX
     {
@@ -2279,12 +2273,9 @@ fn push_key_encoding_flags(state: &mut VTermStateFull, params: &[u16]) {
     }
 }
 
-/// `CSI < n u`.
+/// `CSI < n u`. Parameters after the first are ignored; libghostty-vt pops 1 instead (#749).
 fn pop_key_encoding_flags(state: &mut VTermStateFull, params: &[u16]) {
-    let n = match params {
-        [n] => *n,
-        _ => 1,
-    };
+    let n = params.first().copied().unwrap_or(1);
     key_encoding_stack(state).pop(usize::from(n));
 }
 
@@ -2306,10 +2297,11 @@ fn set_key_encoding_flags(state: &mut VTermStateFull, params: &[u16]) {
 
 /// XTMODKEYS (`CSI > Pp ; Pv m`), as libghostty-vt: of the key modifier options, only
 /// modifyOtherKeys changes the key encoding, and every other accepted option selects the default
-/// encoding. An unknown resource or more than two parameters ignore the sequence. libghostty-vt
-/// encodes state 1 as the default; Nero keeps it apart from the default (#657).
+/// encoding. An unknown resource ignores the sequence. Parameters after the second are ignored,
+/// as in xterm; libghostty-vt ignores the sequence (#749). libghostty-vt encodes state 1 as the
+/// default; Nero keeps it apart from the default (#657).
 fn set_modify_key_format(state: &mut VTermStateFull, params: &[u16]) {
-    state.modify_other_keys = match params {
+    state.modify_other_keys = match &params[..params.len().min(2)] {
         [4, 1] => ModifyOtherKeys::One,
         [4, 2] => ModifyOtherKeys::Two,
         [] | [0..=2] | [0..=2, _] | [4] | [4, _] => ModifyOtherKeys::Unset,
@@ -2373,6 +2365,18 @@ fn on_csi(
             }
             _ => return 0,
         }
+    }
+
+    // DEC STD 070 §3.5.3.1 reserves the colon: a sequence with one in its parameters is ignored
+    // whole. Only SGR takes colon sub-parameters, from ITU T.416 and its extensions (#749). The
+    // parser flags a parameter only when another follows it, so the last one needs no check.
+    let sgr = leader_slice.is_empty() && intermed_slice.is_empty() && command == b'm';
+    if !sgr
+        && args
+            .split_last()
+            .is_some_and(|(_, rest)| rest.iter().any(|&arg| csi_arg_has_more(arg)))
+    {
+        return 1;
     }
 
     let oldpos = state.pos;
@@ -2504,9 +2508,9 @@ fn on_csi(
         0x4a | CMD_DECSED => {
             // ED / DECSED. Modes 0-2 clear the pending wrap, as DEC STD 070 specifies, even when
             // every cell is protected from DECSED; mode 3 (history) keeps it, as in xterm and
-            // libghostty-vt (#574). Mode 22 moves the screen into history (#688), only as the
-            // sole parameter: libghostty-vt's parser drops an empty last parameter, its ED ignores
-            // more than one, and it ignores a sequence other than SGR with a colon.
+            // libghostty-vt (#574). Mode 22 moves the screen into history (#688). As in every
+            // function, parameters after the ones it takes are ignored (#749); libghostty-vt's ED
+            // ignores a sequence with more than one.
             let selective = i32::from(leader_byte == b'?' as i32);
             match csi_arg(first_arg) {
                 CSI_ARG_MISSING | 0 => {
@@ -2596,9 +2600,7 @@ fn on_csi(
                         return 1;
                     }
                 }
-                22 if (argcount == 1 || (argcount == 2 && csi_arg_is_missing(args[1])))
-                    && !csi_arg_has_more(first_arg) =>
-                {
+                22 => {
                     // libghostty-vt's `cursorReload` can leave the cursor above the scroll region
                     // in origin mode, so the clamp below doesn't run.
                     scroll_clear(state);
@@ -2907,22 +2909,19 @@ fn on_csi(
         }
         CMD_XTQMODKEYS => {
             // XTQMODKEYS, as libghostty-vt. libvterm also read `CSI ? Ps m` as DECSGR,
-            // superscript and subscript, which Nero doesn't draw (#773).
-            if GhosttyCsiParams::new(args, command).is_some_and(|params| params.as_slice() == [4]) {
+            // superscript and subscript, which Nero doesn't draw (#773). Parameters after the
+            // first are ignored; libghostty-vt ignores the sequence (#749).
+            if GhosttyCsiParams::new(args).as_slice().first() == Some(&4) {
                 let report = modify_other_keys_report(state);
                 vterm_push_output_ctrl_bytes(state.vt(), C1_CSI, report);
             }
         }
         CMD_XTMODKEYS => {
-            if let Some(params) = GhosttyCsiParams::new(args, command) {
-                set_modify_key_format(state, params.as_slice());
-            }
+            set_modify_key_format(state, GhosttyCsiParams::new(args).as_slice());
         }
         CMD_XTMODKEYS_DISABLE => {
             // libghostty-vt resets modifyOtherKeys whatever the parameters.
-            if GhosttyCsiParams::new(args, command).is_some() {
-                state.modify_other_keys = ModifyOtherKeys::Unset;
-            }
+            state.modify_other_keys = ModifyOtherKeys::Unset;
         }
         0x6e | CMD_DECDSR => {
             // DSR / DECDSR
@@ -2962,10 +2961,9 @@ fn on_csi(
             request_dec_mode(state, csi_arg(first_arg));
         }
         CMD_DECRQM_ANSI => {
-            // libghostty-vt answers only a query with one parameter.
-            if let Some(params) = GhosttyCsiParams::new(args, command)
-                && let &[num] = params.as_slice()
-            {
+            // DECRQM asks about one mode, the first parameter, as in xterm; libghostty-vt answers
+            // only a query with one parameter (#749).
+            if let Some(&num) = GhosttyCsiParams::new(args).as_slice().first() {
                 request_ansi_mode(state, num);
             }
         }
@@ -3071,26 +3069,10 @@ fn on_csi(
             }
             return 1;
         }
-        CMD_KITTY_QUERY => {
-            if GhosttyCsiParams::new(args, command).is_some() {
-                request_key_encoding_flags(state);
-            }
-        }
-        CMD_KITTY_PUSH => {
-            if let Some(params) = GhosttyCsiParams::new(args, command) {
-                push_key_encoding_flags(state, params.as_slice());
-            }
-        }
-        CMD_KITTY_POP => {
-            if let Some(params) = GhosttyCsiParams::new(args, command) {
-                pop_key_encoding_flags(state, params.as_slice());
-            }
-        }
-        CMD_KITTY_SET => {
-            if let Some(params) = GhosttyCsiParams::new(args, command) {
-                set_key_encoding_flags(state, params.as_slice());
-            }
-        }
+        CMD_KITTY_QUERY => request_key_encoding_flags(state),
+        CMD_KITTY_PUSH => push_key_encoding_flags(state, GhosttyCsiParams::new(args).as_slice()),
+        CMD_KITTY_POP => pop_key_encoding_flags(state, GhosttyCsiParams::new(args).as_slice()),
+        CMD_KITTY_SET => set_key_encoding_flags(state, GhosttyCsiParams::new(args).as_slice()),
         CMD_DECIC => {
             // DECIC. It applies ICH to each row of the region, so it clears the pending wrap when
             // it takes effect, as ICH does and as libghostty-vt does (#574).
