@@ -6434,6 +6434,69 @@ describe('terminal resize', function()
     end
   end)
 
+  -- When only the height changes, each row stays as it is, as libghostty-vt's
+  -- `resizeWithoutReflow` keeps them: a row that continues a line and that a shell erased, with
+  -- its prompt mark, so Ctrl-L at the prompt still moves the output into history (#756), and the
+  -- padding that a wide character left at the right edge when it wrapped to the erased row (#761).
+  it('keeps every row when only the height changes #761', function()
+    local function xs(count)
+      return ('x'):rep(count)
+    end
+    local erased = xs(81) .. '\r\027[K'
+    -- U+FF0A is 2 columns wide.
+    local wide = xs(79) .. '＊\r\027[K\027[2;5Hy'
+    local prompt = '\027]133;P\027\\'
+    local fin = 'Z\027[1;1HT'
+    for _, case in ipairs({
+      { 6, erased .. '\027[4;1Hc', 'resize 5', { 'T' .. xs(79), '', '', 'cZ', '' } },
+      { 6, erased .. '\027[4;1Hc', 'resize 8', { 'T' .. xs(79), '', '', 'cZ', '', '', '', '' } },
+      { 6, erased .. '\027[4;1Hc', 'resize 3', { xs(80), 'T', '', 'cZ' } },
+      { 4, erased .. '\027[4;1Hc', 'resize 6', { 'T' .. xs(79), '', '', 'cZ', '', '' } },
+      -- With the cursor on the erased row.
+      { 6, erased .. '\027[4;1Hc\027[2;1H', 'resize 5', { 'T' .. xs(79), 'Z', '', 'c', '' } },
+      { 6, wide, 'resize 5', { 'T' .. xs(78), '    yZ', '', '', '' } },
+      { 6, wide .. '\027[4;1Hc', 'resize 3', { xs(79), 'T   y', '', 'cZ' } },
+      {
+        6,
+        erased .. prompt .. '\027[4;1H',
+        'resize 5',
+        { xs(80), 'Z', '', '', '', '' },
+        fin = '\027[H\027[2JZ',
+      },
+    }) do
+      clear()
+      command('set laststatus=0')
+      command('resize ' .. case[1])
+      local chan = exec_lua(function()
+        _G.input = {}
+        return vim.api.nvim_open_term(0, {
+          on_input = function(_, _, _, data)
+            table.insert(_G.input, data)
+          end,
+        })
+      end)
+      api.nvim_chan_send(chan, case[2])
+      poke_eventloop()
+      command(case[3])
+      -- Wait until the terminal has the new height: the cursor stops at the bottom row.
+      local rows = tonumber(case[3]:match('%d+'))
+      retry(nil, nil, function()
+        exec_lua('_G.input = {}')
+        api.nvim_chan_send(chan, '\0277\027[99;1H\027[6n\0278')
+        poke_eventloop()
+        eq(('\027[%d;1R'):format(rows), table.concat(exec_lua('return _G.input')), case[3])
+      end)
+      api.nvim_chan_send(chan, case.fin or fin)
+      retry(nil, nil, function()
+        local got = api.nvim_buf_get_lines(0, 0, -1, false)
+        for i, line in ipairs(got) do
+          got[i] = line:gsub('%s+$', '')
+        end
+        eq(case[4], got, vim.inspect(case[2]) .. ' ' .. case[3])
+      end)
+    end
+  end)
+
   -- A cursor whose row a resize moves into history, or off the top of the alternate screen, goes
   -- to the top-left, as in libghostty-vt. A pending wrap there becomes a move one column right.
   it('moves a cursor whose row goes into history to the top-left #733', function()

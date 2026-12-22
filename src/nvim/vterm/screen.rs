@@ -1721,7 +1721,10 @@ fn resize_buffer(
 
         while old_row >= 0 {
             let old_row_end = old_row;
-            while do_reflow
+            // Only a re-wrap joins a line's rows. When the width doesn't change, each row stays as
+            // it is, as in libghostty-vt's `resizeWithoutReflow`, also an empty row that continues
+            // a line and the padding before a wide character that wrapped (#761).
+            while reflowing
                 && has_old_lineinfo
                 && old_row > 0
                 && old_lineinfo[old_row as usize].continuation()
@@ -2126,11 +2129,19 @@ fn resize_buffer(
                     new_buffer_vec
                         [(new_row * new_cols) as usize..((new_row + 1) * new_cols) as usize]
                         .fill(blank);
-                    new_lineinfo_vec[new_row as usize].set_spacer_head(false);
                 }
 
                 let info = &mut new_lineinfo_vec[new_row as usize];
-                info.set_continuation(new_row > new_row_start);
+                if do_reflow && !reflowing {
+                    // The row keeps its wraps, and a cleared row loses the padding with its text.
+                    let old = old_lineinfo.get(src_row as usize);
+                    info.set_continuation(old.is_some_and(|old| old.continuation()));
+                    info.set_spacer_head(
+                        !cleared(src_row) && old.is_some_and(|old| old.spacer_head()),
+                    );
+                } else {
+                    info.set_continuation(new_row > new_row_start);
+                }
                 info.set_prompt_mark(mark);
                 new_row += 1;
             }
