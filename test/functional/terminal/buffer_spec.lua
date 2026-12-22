@@ -2760,6 +2760,41 @@ describe('terminal input', function()
     eq('\027[?1;2$y', reply('\027[?1$p'))
   end)
 
+  -- DA1, DA2 and DA3 answer a request, without a parameter or with 0, as upstream does. Another
+  -- parameter identifies the sender (ECMA-48 8.3.24) and gets no reply, as in xterm; upstream
+  -- answers it. DECID, the obsolete form of DA1, answers as DA1 (#766).
+  it('answers device attribute requests and DECID #766', function()
+    --- Sends `data` and DSR, and returns the replies before DSR's.
+    local function replies(data)
+      api.nvim_chan_send(chan, data .. '\027[5n')
+      local got
+      retry(nil, nil, function()
+        got = exec_lua('return _G.input_data')
+        eq('\027[0n', got:sub(-4))
+      end)
+      exec_lua('_G.input_data = ""')
+      return got:sub(1, -5)
+    end
+
+    local da1 = '\027[?62;22;52c'
+    local da2 = '\027[>1;10;0c'
+    local da3 = '\027P!|00000000\027\\'
+    for _, case in ipairs({
+      { '\027[c', da1 },
+      { '\027[0c', da1 },
+      { '\027[1c', '' },
+      { '\027[>c', da2 },
+      { '\027[>0c', da2 },
+      { '\027[>1c', '' },
+      { '\027[=c', da3 },
+      { '\027[=0c', da3 },
+      { '\027[=1c', '' },
+      { '\027Z', da1 },
+    }) do
+      eq(case[2], replies(case[1]), vim.inspect(case[1]))
+    end
+  end)
+
   it('unknown special keys are not sent', function()
     feed('aaa<Help>bbb')
     eq('aaabbb', exec_lua([[return _G.input_data]]))

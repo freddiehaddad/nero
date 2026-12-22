@@ -141,21 +141,15 @@ pub(crate) const VT_MODE_UTF8: u32 = 1 << 0;
 
 pub(crate) const CSI_ARG_MISSING: i32 = ((1u32 << 31) - 1) as i32;
 
-/// Primary Device Attributes (DA1) response.
+/// Whether the DA1 reply includes the clipboard feature (52), as upstream's `terminal_da_clipboard`
+/// in `terminal.c`. Functional tests clear it through LuaJIT's FFI so that a program's OSC 52
+/// detection falls back to XTGETTCAP. It is defined here because `terminal.rs` forbids unsafe
+/// code; `AtomicI32` has the layout of the C `int` that the tests declare.
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 #[allow(non_upper_case_globals)]
-pub static vterm_primary_device_attr: [std::sync::atomic::AtomicU8; 9] = [
-    std::sync::atomic::AtomicU8::new(b'6'),
-    std::sync::atomic::AtomicU8::new(b'1'),
-    std::sync::atomic::AtomicU8::new(b';'),
-    std::sync::atomic::AtomicU8::new(b'2'),
-    std::sync::atomic::AtomicU8::new(b'2'),
-    std::sync::atomic::AtomicU8::new(b';'),
-    std::sync::atomic::AtomicU8::new(b'5'),
-    std::sync::atomic::AtomicU8::new(b'2'),
-    std::sync::atomic::AtomicU8::new(0),
-];
+pub static terminal_da_clipboard: std::sync::atomic::AtomicI32 =
+    std::sync::atomic::AtomicI32::new(1);
 
 pub struct VTermStateFallbacks {
     pub control: Option<fn(control: u8, user: Option<&mut TermId>) -> i32>,
@@ -1560,6 +1554,17 @@ fn reach_right_limit(state: &mut VTermStateFull, width: i32, right_limit: i32) {
     }
 }
 
+/// Sends the DA1 reply: a VT220 (62) with ANSI color (22) and, unless the tests clear
+/// [`terminal_da_clipboard`], the clipboard (52), as upstream (#766).
+fn send_primary_device_attributes(state: &mut VTermStateFull) {
+    let reply: &[u8] = if terminal_da_clipboard.load(std::sync::atomic::Ordering::Relaxed) != 0 {
+        b"?62;22;52c"
+    } else {
+        b"?62;22c"
+    };
+    vterm_push_output_ctrl_bytes(state.vt(), C1_CSI, reply);
+}
+
 fn on_control(control: u8, state: Option<&mut VTermStateFull>) -> i32 {
     let state = state.unwrap();
     let oldpos = state.pos;
@@ -1658,6 +1663,11 @@ fn on_control(control: u8, state: Option<&mut VTermStateFull>) -> i32 {
         0x8f => {
             // SS3 - ECMA-48 8.3.142
             state.gsingle_set = 3;
+        }
+        0x9a => {
+            // DECID (`ESC Z`), the obsolete form of DA1, which xterm answers as DA1 also for the
+            // C1 control and libghostty-vt for `ESC Z` (#766).
+            send_primary_device_attributes(state);
         }
         _ => {
             if let Some(fallbacks) = state.fallbacks
@@ -2496,6 +2506,7 @@ fn on_csi(
     const CMD_DECSED: i32 = leader(b'?' as i32, 0x4a);
     const CMD_DECSEL: i32 = leader(b'?' as i32, 0x4b);
     const CMD_DA2: i32 = leader(b'>' as i32, 0x63);
+    const CMD_DA3: i32 = leader(b'=' as i32, 0x63);
     const CMD_DECSET: i32 = leader(b'?' as i32, 0x68);
     const CMD_DECRST: i32 = leader(b'?' as i32, 0x6c);
     const CMD_XTQMODKEYS: i32 = leader(b'?' as i32, 0x6d);
@@ -2888,28 +2899,29 @@ fn on_csi(
                 cancel_phantom = 0;
             }
         }
+        // DA1, DA2 and DA3 answer only a request: ECMA-48 (8.3.24) makes DA with a parameter other
+        // than 0 an identification of its sender, and xterm answers all three only for 0. Upstream
+        // answers any parameter (#766).
         0x63 => {
             // DA - ECMA-48 8.3.24
-            let val = csi_arg_or(first_arg, 0);
-            if val == 0 {
-                let da_slice = vterm_primary_device_attr
-                    .each_ref()
-                    .map(|b| b.load(std::sync::atomic::Ordering::Relaxed));
-                let end = da_slice
-                    .iter()
-                    .position(|&b| b == 0)
-                    .unwrap_or(da_slice.len());
-                let attr = &da_slice[..end];
-                let mut buf = Vec::with_capacity(attr.len() + 2);
-                buf.push(b'?');
-                buf.extend_from_slice(attr);
-                buf.push(b'c');
-                vterm_push_output_ctrl_bytes(state.vt(), C1_CSI, &buf);
+            if csi_arg_or(first_arg, 0) == 0 {
+                send_primary_device_attributes(state);
             }
         }
         CMD_DA2 => {
-            // DEC secondary Device Attributes
-            vterm_push_output_ctrl_bytes(state.vt(), C1_CSI, b">0;100;0c");
+            // Secondary DA: a VT220 (1), firmware version 10 and no ROM cartridge, as upstream. Vim
+            // keeps the underline color (`t_8u`) for this version, which it drops for libvterm's
+            // `>0;100;0c` (#766).
+            if csi_arg_or(first_arg, 0) == 0 {
+                vterm_push_output_ctrl_bytes(state.vt(), C1_CSI, b">1;10;0c");
+            }
+        }
+        CMD_DA3 => {
+            // Tertiary DA: DECRPTUI with unit ID 0, as upstream; an emulator has no factory ID
+            // (#766).
+            if csi_arg_or(first_arg, 0) == 0 {
+                vterm_push_output_str_bytes(state.vt(), C1_DCS, true, b"!|00000000");
+            }
         }
         0x64 => {
             // VPA - ECMA-48 8.3.158. In origin mode the row is relative to the top margin and the

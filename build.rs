@@ -512,7 +512,7 @@ fn main() {
             "build_stl_str_hl",
             "ui_call_set_title",
             "ui_call_chdir",
-            "vterm_primary_device_attr",
+            "terminal_da_clipboard",
         ] {
             println!("cargo:rustc-link-arg-bin={EXECUTABLE_NAME}=/EXPORT:{sym}");
         }

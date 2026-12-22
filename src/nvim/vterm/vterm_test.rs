@@ -5976,7 +5976,7 @@ mod tests {
         let state = wantstate(vt, StateOpts::default());
         reset(Some(state), None);
         push(b"\x1b[c", vt);
-        expect_output(b"\x1b[?61;22;52c");
+        expect_output(b"\x1b[?62;22;52c");
         reset(Some(state), None);
         push(b"\x1b[>q", vt);
         expect_output(b"\x1bP>|libvterm(0.3)\x1b\\");
@@ -6117,6 +6117,52 @@ mod tests {
         push(b"\x1b F", vt);
         push(b"\x1b[5n", vt);
         expect_output(b"\x1b[0n");
+        vterm_free(vt);
+    }
+
+    #[test]
+    fn spec_26state_query_device_attributes() {
+        // DA1, DA2 and DA3 answer a request (no parameter or 0) as upstream does, and not an
+        // identification (any other parameter), as ECMA-48 8.3.24 defines it. DECID, as `ESC Z`
+        // or the C1 control, answers as DA1 (#766).
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let _state = wantstate(vt, StateOpts::default());
+        for (seq, reply) in [
+            (b"\x1b[c".as_slice(), b"\x1b[?62;22;52c".as_slice()),
+            (b"\x1b[0c", b"\x1b[?62;22;52c"),
+            (b"\x1b[>c", b"\x1b[>1;10;0c"),
+            (b"\x1b[>0c", b"\x1b[>1;10;0c"),
+            (b"\x1b[=c", b"\x1bP!|00000000\x1b\\"),
+            (b"\x1b[=0c", b"\x1bP!|00000000\x1b\\"),
+            (b"\x1bZ", b"\x1b[?62;22;52c"),
+        ] {
+            push(seq, vt);
+            expect_output(reply);
+        }
+        for seq in [b"\x1b[1c".as_slice(), b"\x1b[>1c", b"\x1b[=1c"] {
+            push(seq, vt);
+            expect_nothing();
+        }
+        vterm_set_utf8(vt, 0);
+        push(b"\x9a", vt);
+        expect_output(b"\x1b[?62;22;52c");
+        vterm_set_utf8(vt, 1);
+        // The tests clear `terminal_da_clipboard` to leave the clipboard (52) out of DA1.
+        struct RestoreDaClipboard;
+        impl Drop for RestoreDaClipboard {
+            fn drop(&mut self) {
+                crate::vterm::state::terminal_da_clipboard
+                    .store(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+        let _restore = RestoreDaClipboard;
+        crate::vterm::state::terminal_da_clipboard.store(0, std::sync::atomic::Ordering::Relaxed);
+        for seq in [b"\x1b[c".as_slice(), b"\x1bZ"] {
+            push(seq, vt);
+            expect_output(b"\x1b[?62;22c");
+        }
         vterm_free(vt);
     }
 
