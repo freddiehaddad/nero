@@ -658,6 +658,26 @@ describe(':terminal palette', function()
     ]])
   end)
 
+  -- kitty's color protocol, OSC 21, sets and restores the same palette (#808).
+  it('draws the colors that OSC 21 sets and restores', function()
+    open_term()
+    api.nvim_chan_send(chan, '\027[31mA\027[m\027[44mB\027[m')
+    screen:expect([[
+      {1:^A}{3:B}                                                |
+                                                        |*6
+    ]])
+    api.nvim_chan_send(chan, '\027]21;1=#123456;4=rgb:65/43/21\027\\')
+    screen:expect([[
+      {2:^A}{4:B}                                                |
+                                                        |*6
+    ]])
+    api.nvim_chan_send(chan, '\027]21;1;04\007')
+    screen:expect([[
+      {1:^A}{3:B}                                                |
+                                                        |*6
+    ]])
+  end)
+
   -- Upstream draws a cell in a changed color only when the program writes more output, and a
   -- history line never; Nero, like xterm, draws them again at once.
   it('draws the cells in a changed color again at once, in history too', function()

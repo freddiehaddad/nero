@@ -3019,6 +3019,96 @@ describe('terminal input', function()
     end)
   end)
 
+  -- kitty's color protocol, OSC 21, as kitty's specification defines it (#808). Neovim master
+  -- leaves out the fields of unknown keys and of colors that the terminal doesn't have, restores
+  -- the default of a color given an empty value, and reports a palette key as a number (`01` as
+  -- `1`).
+  describe('OSC 21 #808', function()
+    --- Sends `data` and DSR to the terminal, and returns the replies before DSR's.
+    local function replies(data)
+      api.nvim_chan_send(chan, data .. '\027[5n')
+      local got
+      retry(nil, nil, function()
+        got = exec_lua('return _G.input_data')
+        eq('\027[0n', got:sub(-4))
+      end)
+      exec_lua('_G.input_data = ""')
+      return got:sub(1, -5)
+    end
+
+    local query = '\027]21;foreground=?;background=?;cursor=?;1=?\027\\'
+
+    it('reports and sets the colors of OSC 4, 10, 11 and 12', function()
+      -- The editor's colors, which OSC 10, 11 and 12 report too; a cursor without a color has
+      -- no value.
+      eq(
+        '\027]21;foreground=rgb:00/00/00;background=rgb:ff/ff/ff;cursor=;1=rgb:cc/66/66\027\\',
+        replies(query)
+      )
+      command('set termguicolors')
+      command('highlight Normal guifg=#102030 guibg=#405060')
+      command('highlight TermCursor gui=NONE guibg=#abcdef')
+      eq(
+        '\027]21;foreground=rgb:10/20/30;background=rgb:40/50/60;cursor=rgb:ab/cd/ef;1=rgb:cc/66/66\027\\',
+        replies(query)
+      )
+      -- The colors that a program sets with OSC 21, OSC 4, 10, 11 or 12, which each reports.
+      eq('', replies('\027]21;foreground=#112233;cursor=red;1=rgbi:0/0/1\007'))
+      eq(
+        '\027]10;rgb:1111/2222/3333\007\027]11;rgb:4040/5050/6060\007\027]12;rgb:ffff/0000/0000\007',
+        replies('\027]10;?;?;?\007')
+      )
+      eq('\027]4;1;rgb:0000/0000/ffff\007', replies('\027]4;1;?\007'))
+      eq('', replies('\027]11;#010203\007\027]4;2;#040506\007'))
+      eq(
+        '\027]21;background=rgb:01/02/03;2=rgb:04/05/06\007',
+        replies('\027]21;background=?;2=?\007')
+      )
+      -- A key alone restores the default. An empty value leaves the cursor without a fixed
+      -- color, so OSC 12 reports the foreground color, and changes no other color.
+      eq('', replies('\027]21;foreground;background;1;2=;cursor=;2\007'))
+      eq(
+        '\027]21;foreground=rgb:10/20/30;background=rgb:40/50/60;cursor=;1=rgb:cc/66/66\027\\',
+        replies(query)
+      )
+      eq('\027]12;rgb:1010/2020/3030\007', replies('\027]12;?\007'))
+      eq('', replies('\027]21;foreground=;background=;3=\007'))
+      eq(
+        '\027]21;foreground=rgb:10/20/30;background=rgb:40/50/60;3=rgb:f0/c6/74\007',
+        replies('\027]21;foreground=?;background=?;3=?\007')
+      )
+      eq('\027]21;cursor=rgb:ab/cd/ef\007', replies('\027]21;cursor\007\027]21;cursor=?\007'))
+      -- An empty foreground or background value leaves the cursor's color as it is.
+      eq('\027]21;cursor=rgb:ab/cd/ef\007', replies('\027]21;foreground=;background=;cursor=?\007'))
+    end)
+
+    it('reports colors that the terminal lacks without a value, and unknown keys', function()
+      eq(
+        '\027]21;selection_background=;foreground=rgb:00/00/00;unknown=bm9uc2Vuc2U;01=rgb:cc/66/66;'
+          .. 'transparent_background_color7=\027\\',
+        replies(
+          '\027]21;selection_background=?;foreground=?;nonsense=?;01=?;transparent_background_color7=?\027\\'
+        )
+      )
+      -- An unknown key is reported also without a query; its name is in Base64 without padding.
+      eq(
+        '\027]21;unknown=MjU2;unknown=IGZvcmVncm91bmQ\007',
+        replies('\027]21;256=red; foreground=?;visual_bell=red\007')
+      )
+      eq('', replies('\027]21;selection_foreground;cursor_text=;foreground=bogus\007'))
+    end)
+
+    -- kitty's color encoding: `rgbi:` values with an exponent or out of range, which are
+    -- clipped, an alpha value, which is ignored, and the name `debianred`. Neovim master ignores
+    -- them, and reads `#3a7` as 33aa77.
+    it("reads kitty's color encoding", function()
+      eq(
+        '\027]21;1=rgb:ff/80/00;2=rgb:ff/00/00;3=rgb:d7/07/51;4=rgb:30/a0/70\007',
+        replies('\027]21;1=rgbi:1e0/5e-1/-1;2=red@0.5;3=DebianRed;4=#3a7;1=?;2=?;3=?;4=?\007')
+      )
+    end)
+  end)
+
   it('unknown special keys are not sent', function()
     feed('aaa<Help>bbb')
     eq('aaabbb', exec_lua([[return _G.input_data]]))

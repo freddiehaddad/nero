@@ -1,14 +1,15 @@
-//! OSC 4 and OSC 104, which set, query and reset palette colors (#561), and OSC 10 to 19 and 110
-//! to 119, which do the same for xterm's dynamic colors (#770). Their lists are parsed as
-//! libghostty-vt 1.1.0 parses them (`osc/parsers/color.zig`), and a color specification as
-//! XParseColor reads it.
+//! OSC 4 and OSC 104, which set, query and reset palette colors (#561), OSC 10 to 19 and 110
+//! to 119, which do the same for xterm's dynamic colors (#770), and OSC 21, kitty's color protocol,
+//! which does both (#808). The lists of the others are parsed as libghostty-vt 1.1.0 parses them
+//! (`osc/parsers/color.zig`), and a color specification as XParseColor reads it. OSC 21 is parsed
+//! as kitty's specification defines it.
 #![forbid(unsafe_code)]
 
 use std::cmp::Ordering;
 
 use super::x11_colors::X11_COLORS;
 
-/// The longest OSC 4, 10 to 19, 104 or 110 to 119 string that is applied, without its command
+/// The longest OSC 4, 10 to 19, 21, 104 or 110 to 119 string that is applied, without its command
 /// number. A longer one is ignored, as libghostty-vt's parser ignores one that overflows its fixed
 /// capture (`MAX_BUF`).
 pub(crate) const MAX_PALETTE_STRING_LEN: usize = 2048;
@@ -190,6 +191,198 @@ pub(crate) fn parse_osc_dynamic_reset(command: i32, body: &[u8]) -> Option<Dynam
 /// The reply to an OSC 10, 11 or 12 query, in xterm's form, ended as the query was.
 pub(crate) fn dynamic_query_reply(color: DynamicColor, rgb: [u8; 3], bel: bool) -> Vec<u8> {
     color_reply(&(10 + color as i32).to_string(), rgb, bel)
+}
+
+/// What a key of kitty's color protocol, OSC 21, names (#808).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum KittyKey {
+    /// `0` to `255`: a palette color, as OSC 4 names it.
+    Palette(u8),
+    /// `foreground`, `background` or `cursor`: a color of OSC 10, 11 or 12.
+    Dynamic(DynamicColor),
+    /// A color that the specification defines and the terminal doesn't have: the selection,
+    /// cursor text, visual bell and transparent background colors.
+    NoColor,
+}
+
+/// What a field of an OSC 21 string asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum KittyValue {
+    /// `key=?`: report the color.
+    Query,
+    /// `key=spec`: set the color.
+    Set([u8; 3]),
+    /// `key=`: give the color no fixed value, which the specification calls dynamic.
+    Unfixed,
+    /// `key` alone: restore the default.
+    Reset,
+}
+
+/// A field of an OSC 21 string.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum KittyField<'a> {
+    /// A key that the specification defines, as written, with what it names and asks for.
+    Color {
+        key: &'a [u8],
+        color: KittyKey,
+        value: KittyValue,
+    },
+    /// A key that the specification doesn't define, as written.
+    Unknown(&'a [u8]),
+}
+
+/// What `key` names in OSC 21: the keys of kitty's specification, in lowercase, and palette
+/// indexes in decimal digits, as kitty reads them (`01` is `1`). `None` for another key.
+fn kitty_key(key: &[u8]) -> Option<KittyKey> {
+    Some(match key {
+        b"foreground" => KittyKey::Dynamic(DynamicColor::Foreground),
+        b"background" => KittyKey::Dynamic(DynamicColor::Background),
+        b"cursor" => KittyKey::Dynamic(DynamicColor::Cursor),
+        b"selection_background"
+        | b"selection_foreground"
+        | b"cursor_text"
+        | b"visual_bell"
+        | b"transparent_background_color1"
+        | b"transparent_background_color2"
+        | b"transparent_background_color3"
+        | b"transparent_background_color4"
+        | b"transparent_background_color5"
+        | b"transparent_background_color6"
+        | b"transparent_background_color7" => KittyKey::NoColor,
+        _ => {
+            if !key.iter().all(u8::is_ascii_digit) {
+                return None;
+            }
+            let digits = &key[key.iter().position(|&b| b != b'0').unwrap_or(key.len())..];
+            if digits.len() > 3 {
+                return None;
+            }
+            let index = digits
+                .iter()
+                .fold(0u16, |index, &d| index * 10 + u16::from(d - b'0'));
+            KittyKey::Palette(u8::try_from(index).ok()?)
+        }
+    })
+}
+
+/// Parses the text of OSC 21 after `21;`: `key=value` fields separated by `;`, as kitty's
+/// specification defines them (https://sw.kovidgoyal.net/kitty/color-stack/). As in kitty and
+/// libghostty-vt, empty fields and fields without a key are left out, a set with an invalid color
+/// is ignored, and a key is read as sent: the spaces in the specification's syntax are only there
+/// for reading. As in libghostty-vt, spaces around a value are ignored.
+pub(crate) fn parse_osc21(body: &[u8]) -> Vec<KittyField<'_>> {
+    let mut parsed = Vec::new();
+    for field in fields(body) {
+        let (key, value) = match field.iter().position(|&b| b == b'=') {
+            Some(eq) => (&field[..eq], Some(&field[eq + 1..])),
+            None => (field, None),
+        };
+        if key.is_empty() {
+            continue;
+        }
+        let Some(color) = kitty_key(key) else {
+            parsed.push(KittyField::Unknown(key));
+            continue;
+        };
+        let value = match value.map(trim_spaces) {
+            None => KittyValue::Reset,
+            Some(b"") => KittyValue::Unfixed,
+            Some(b"?") => KittyValue::Query,
+            Some(spec) => match parse_kitty_color_spec(spec) {
+                Some(rgb) => KittyValue::Set(rgb),
+                None => continue,
+            },
+        };
+        parsed.push(KittyField::Color { key, color, value });
+    }
+    parsed
+}
+
+/// Appends a field to the reply to an OSC 21 string: `;key=rgb:rr/gg/bb`, or `;key=` for a color
+/// without a fixed value, as kitty's specification encodes them.
+pub(crate) fn push_kitty_color(reply: &mut Vec<u8>, key: &[u8], rgb: Option<[u8; 3]>) {
+    reply.push(b';');
+    reply.extend_from_slice(key);
+    reply.push(b'=');
+    if let Some([r, g, b]) = rgb {
+        reply.extend_from_slice(format!("rgb:{r:02x}/{g:02x}/{b:02x}").as_bytes());
+    }
+}
+
+/// Appends the field that answers an unknown key in an OSC 21 string: `;unknown=` and the key in
+/// Base64 without padding, as kitty's specification requires.
+pub(crate) fn push_kitty_unknown(reply: &mut Vec<u8>, key: &[u8]) {
+    reply.extend_from_slice(b";unknown=");
+    let mut encoded = crate::base64::encode_bytes(key);
+    while encoded.last() == Some(&b'=') {
+        encoded.pop();
+    }
+    reply.extend_from_slice(&encoded);
+}
+
+/// A number of kitty's color encoding, for `rgbi:` components: an optional sign, digits with an
+/// optional decimal point and at least one digit, and an optional exponent.
+fn kitty_number(text: &[u8]) -> Option<f64> {
+    let digits = |text: &[u8]| text.iter().take_while(|b| b.is_ascii_digit()).count();
+    let mut i = usize::from(matches!(text.first(), Some(b'+' | b'-')));
+    let int = digits(&text[i..]);
+    i += int;
+    let mut frac = 0;
+    if text.get(i) == Some(&b'.') {
+        frac = digits(&text[i + 1..]);
+        i += 1 + frac;
+    }
+    if int + frac == 0 {
+        return None;
+    }
+    if matches!(text.get(i), Some(b'e' | b'E')) {
+        i += 1 + usize::from(matches!(text.get(i + 1), Some(b'+' | b'-')));
+        let exp = digits(&text[i..]);
+        if exp == 0 {
+            return None;
+        }
+        i += exp;
+    }
+    if i != text.len() {
+        return None;
+    }
+    std::str::from_utf8(text).ok()?.parse().ok()
+}
+
+/// Reads an OSC 21 color value as kitty's specification encodes it: the forms of
+/// `parse_color_spec()`, except that `rgbi:` components may have an exponent and are clipped to 0
+/// to 1, and the name `debianred` of the specification's table is also a color. The value may end
+/// with an alpha value after `@`, which is ignored, as the terminal has no alpha; the
+/// specification takes the default alpha for one that isn't a number.
+pub(crate) fn parse_kitty_color_spec(spec: &[u8]) -> Option<[u8; 3]> {
+    let spec = trim_blanks(match spec.iter().position(|&b| b == b'@') {
+        Some(at) => &spec[..at],
+        None => spec,
+    });
+    if let Some(components) = strip_prefix_ignore_case(spec, b"rgbi:") {
+        let level = |text: &[u8]| {
+            kitty_number(text).map(|value| (value.clamp(0.0, 1.0) * 255.0).round() as u8)
+        };
+        let mut parts = components.splitn(3, |&b| b == b'/');
+        let (Some(r), Some(g), Some(b)) = (parts.next(), parts.next(), parts.next()) else {
+            return None;
+        };
+        return Some([level(r)?, level(g)?, level(b)?]);
+    }
+    if spec.eq_ignore_ascii_case(b"debianred") {
+        return Some([0xd7, 0x07, 0x51]);
+    }
+    parse_color_spec(spec)
+}
+
+/// Leaves out spaces at both ends.
+fn trim_spaces(text: &[u8]) -> &[u8] {
+    let start = text.iter().position(|&b| b != b' ').unwrap_or(text.len());
+    let end = text
+        .iter()
+        .rposition(|&b| b != b' ')
+        .map_or(start, |end| end + 1);
+    &text[start..end]
 }
 
 /// Leaves out spaces and tabs at both ends.
@@ -516,5 +709,167 @@ mod tests {
                 body.escape_ascii()
             );
         }
+    }
+
+    /// OSC 21 values: the forms of `parse_color_spec()`, with kitty's `rgbi:` numbers, alpha
+    /// values and `debianred` (#808).
+    #[test]
+    fn kitty_color_specs() {
+        let cases: &[(&[u8], Option<[u8; 3]>)] = &[
+            (b"rgb:12/34/56", Some([0x12, 0x34, 0x56])),
+            (b"rgb:f/0/0", Some([0xff, 0x00, 0x00])),
+            (b"#3a7", Some([0x30, 0xa0, 0x70])),
+            (b"#3000a0007000", Some([0x30, 0xa0, 0x70])),
+            (b"Red", Some([0xff, 0x00, 0x00])),
+            (b"sea green", Some([0x2e, 0x8b, 0x57])),
+            (b"DebianRed", Some([0xd7, 0x07, 0x51])),
+            (b"crimson", Some([0xdc, 0x14, 0x3c])),
+            (b"rgbi:0.5/0.25/1", Some([0x80, 0x40, 0xff])),
+            (b"rgbi:1e0/5E-1/+.5", Some([0xff, 0x80, 0x80])),
+            (b"rgbi:2/-1/1e400", Some([0xff, 0x00, 0xff])),
+            (b"rgbi:1./0/0", Some([0xff, 0x00, 0x00])),
+            (b"rgbi:./0/0", None),
+            (b"rgbi:1e/0/0", None),
+            (b"rgbi:1e+/0/0", None),
+            (b"rgbi:inf/0/0", None),
+            (b"rgbi:nan/0/0", None),
+            (b"rgbi:0x1/0/0", None),
+            (b"rgbi:1/0", None),
+            (b"rgbi:1/0/0/0", None),
+            (b"red@0.5", Some([0xff, 0x00, 0x00])),
+            (b"rgb:ff0000@0.1", None),
+            (b"rgb:ff/00/00@0.1", Some([0xff, 0x00, 0x00])),
+            (b"#ff0000@0.3", Some([0xff, 0x00, 0x00])),
+            (b"red@-1", Some([0xff, 0x00, 0x00])),
+            (b"red@2e0", Some([0xff, 0x00, 0x00])),
+            (b" red @ 1 ", Some([0xff, 0x00, 0x00])),
+            // An alpha value that isn't a number takes the default alpha.
+            (b"red@", Some([0xff, 0x00, 0x00])),
+            (b"red@x", Some([0xff, 0x00, 0x00])),
+            (b"red@0.5@0.5", Some([0xff, 0x00, 0x00])),
+            (b"@0.5", None),
+            (b"bogus@0.5", None),
+            (b"123456", None),
+            (b"", None),
+        ];
+        for &(spec, rgb) in cases {
+            assert_eq!(parse_kitty_color_spec(spec), rgb, "{}", spec.escape_ascii());
+        }
+    }
+
+    #[test]
+    fn osc21_fields() {
+        use DynamicColor::{Background, Cursor, Foreground};
+        use KittyField::Unknown;
+        use KittyKey::{Dynamic, NoColor, Palette};
+        use KittyValue::{Query, Reset, Set, Unfixed};
+        let color = |key: &'static [u8], color, value| KittyField::Color { key, color, value };
+        let cases: &[(&[u8], &[KittyField])] = &[
+            (
+                b"foreground=?;background=#010203;cursor=;1",
+                &[
+                    color(b"foreground", Dynamic(Foreground), Query),
+                    color(b"background", Dynamic(Background), Set([1, 2, 3])),
+                    color(b"cursor", Dynamic(Cursor), Unfixed),
+                    color(b"1", Palette(1), Reset),
+                ],
+            ),
+            (
+                b"0=?;01=?;255=red;0000000000007=?",
+                &[
+                    color(b"0", Palette(0), Query),
+                    color(b"01", Palette(1), Query),
+                    color(b"255", Palette(255), Set([255, 0, 0])),
+                    color(b"0000000000007", Palette(7), Query),
+                ],
+            ),
+            (
+                b"256=?;-1=?;+1=?;1x=?;1_0=?",
+                &[
+                    Unknown(b"256"),
+                    Unknown(b"-1"),
+                    Unknown(b"+1"),
+                    Unknown(b"1x"),
+                    Unknown(b"1_0"),
+                ],
+            ),
+            (
+                b"selection_background=?;selection_foreground;cursor_text=red;visual_bell=",
+                &[
+                    color(b"selection_background", NoColor, Query),
+                    color(b"selection_foreground", NoColor, Reset),
+                    color(b"cursor_text", NoColor, Set([255, 0, 0])),
+                    color(b"visual_bell", NoColor, Unfixed),
+                ],
+            ),
+            (
+                b"transparent_background_color1=?;transparent_background_color7=?",
+                &[
+                    color(b"transparent_background_color1", NoColor, Query),
+                    color(b"transparent_background_color7", NoColor, Query),
+                ],
+            ),
+            (
+                b"transparent_background_color0;transparent_background_color8;transparent_background_color01",
+                &[
+                    Unknown(b"transparent_background_color0"),
+                    Unknown(b"transparent_background_color8"),
+                    Unknown(b"transparent_background_color01"),
+                ],
+            ),
+            (
+                b"Foreground=?; foreground=?;foreground =?;nonsense",
+                &[
+                    Unknown(b"Foreground"),
+                    Unknown(b" foreground"),
+                    Unknown(b"foreground "),
+                    Unknown(b"nonsense"),
+                ],
+            ),
+            // Spaces around a value are ignored.
+            (
+                b"foreground= ? ;background= ;cursor= red ",
+                &[
+                    color(b"foreground", Dynamic(Foreground), Query),
+                    color(b"background", Dynamic(Background), Unfixed),
+                    color(b"cursor", Dynamic(Cursor), Set([255, 0, 0])),
+                ],
+            ),
+            // A set with an invalid color is left out, also for a key without a color.
+            (
+                b"foreground=bogus;cursor_text=bogus;foreground=\t;foreground=rgb:ff/00/00=x;nonsense=bogus",
+                &[Unknown(b"nonsense")],
+            ),
+            (b";;=?;=;", &[]),
+            (b"", &[]),
+            (
+                b"foreground=?;foreground=?",
+                &[
+                    color(b"foreground", Dynamic(Foreground), Query),
+                    color(b"foreground", Dynamic(Foreground), Query),
+                ],
+            ),
+        ];
+        for &(body, fields) in cases {
+            assert_eq!(parse_osc21(body), fields, "{}", body.escape_ascii());
+        }
+    }
+
+    #[test]
+    fn osc21_reply_fields() {
+        let mut reply = Vec::new();
+        push_kitty_color(&mut reply, b"foreground", Some([0x0a, 0xbc, 0xff]));
+        push_kitty_color(&mut reply, b"cursor", None);
+        push_kitty_color(&mut reply, b"01", Some([0, 0, 0]));
+        // Base64 without padding, of the key as sent.
+        for key in [&b"nonsense"[..], b"n", b"no", b"non", b"\xff\x00;"] {
+            push_kitty_unknown(&mut reply, key);
+        }
+        assert_eq!(
+            reply.escape_ascii().to_string(),
+            b";foreground=rgb:0a/bc/ff;cursor=;01=rgb:00/00/00;unknown=bm9uc2Vuc2U;unknown=bg;unknown=bm8;unknown=bm9u;unknown=/wA7"
+                .escape_ascii()
+                .to_string()
+        );
     }
 }

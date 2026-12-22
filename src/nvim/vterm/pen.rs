@@ -260,37 +260,65 @@ impl VTermPalette {
     }
 }
 
+/// The color that a program gave a dynamic color.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum ProgramColor {
+    /// None, or the program restored the default.
+    #[default]
+    Default,
+    /// A color, set with OSC 10, 11, 12 or 21.
+    Rgb([u8; 3]),
+    /// No fixed color, set with OSC 21 `cursor=` (#808).
+    Unfixed,
+}
+
 /// xterm's dynamic colors (#770), as libghostty-vt's `DynamicRGB`: for the foreground, background
 /// and cursor, the default that the editor gives and the color that the program set with OSC 10,
-/// 11 or 12, which applies until OSC 110, 111 or 112. RIS and DECSTR keep both, as in xterm and
-/// libghostty-vt. The colors only answer queries: cells in the default colors are drawn with the
-/// editor's, as upstream draws them.
+/// 11, 12 or 21, which applies until OSC 110, 111, 112 or 21 restores the default. RIS and DECSTR
+/// keep both, as in xterm and libghostty-vt. The colors only answer queries: cells in the default
+/// colors are drawn with the editor's, as upstream draws them.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DynamicColors {
     default: [Option<[u8; 3]>; 3],
-    set: [Option<[u8; 3]>; 3],
+    set: [ProgramColor; 3],
 }
 
 impl DynamicColors {
-    /// The color that an OSC 10, 11 or 12 query reports: the program's, otherwise the default.
-    /// Without either, the cursor is reported in the foreground color, as libghostty-vt's
-    /// `colorForXterm` reports it.
+    /// The color that an OSC 21 query reports: the program's, otherwise the default. `None` if the
+    /// color has no fixed value: it has no default and the program set none, or the program made
+    /// the cursor color unfixed (#808).
+    pub fn fixed(&self, color: DynamicColor) -> Option<[u8; 3]> {
+        match self.set[color as usize] {
+            ProgramColor::Default => self.default[color as usize],
+            ProgramColor::Rgb(rgb) => Some(rgb),
+            ProgramColor::Unfixed => None,
+        }
+    }
+
+    /// The color that an OSC 10, 11 or 12 query reports: the fixed color. A cursor without one is
+    /// reported in the foreground color, as libghostty-vt's `colorForXterm` reports it.
     pub fn get(&self, color: DynamicColor) -> Option<[u8; 3]> {
-        let own = self.set[color as usize].or(self.default[color as usize]);
+        let own = self.fixed(color);
         match color {
             DynamicColor::Cursor => own.or_else(|| self.get(DynamicColor::Foreground)),
             _ => own,
         }
     }
 
-    /// Sets the color as the program does with OSC 10, 11 or 12.
+    /// Sets the color as the program does with OSC 10, 11, 12 or 21.
     pub fn set(&mut self, color: DynamicColor, rgb: [u8; 3]) {
-        self.set[color as usize] = Some(rgb);
+        self.set[color as usize] = ProgramColor::Rgb(rgb);
     }
 
-    /// Restores the default, as OSC 110, 111 or 112 does.
+    /// Restores the default, as OSC 110, 111, 112 or 21 does.
     pub fn reset(&mut self, color: DynamicColor) {
-        self.set[color as usize] = None;
+        self.set[color as usize] = ProgramColor::Default;
+    }
+
+    /// Gives the cursor no fixed color, as OSC 21 `cursor=` does: kitty's specification says that
+    /// the cursor then usually takes the color of the text under it (#808).
+    pub fn unfix_cursor(&mut self) {
+        self.set[DynamicColor::Cursor as usize] = ProgramColor::Unfixed;
     }
 
     /// Sets the defaults, which the editor takes from its colors; `None` has no default.

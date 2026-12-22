@@ -200,6 +200,14 @@ background color, or it is reversed or fully blended. Programs can change the
 colors that are reported with OSC 10, 11 and 12, and restore them with
 OSC 110, 111 and 112; this doesn't change how the terminal is drawn.
 
+Programs can also ask for, set and restore these colors with kitty's color
+protocol, OSC 21 (https://sw.kovidgoyal.net/kitty/color-stack/), with the
+keys "foreground", "background" and "cursor", and the palette colors with
+the keys 0 to 255, which OSC 4 also sets. An empty "cursor" value leaves the
+cursor without a color of its own: OSC 21 then reports it empty and OSC 12
+reports the foreground color. The other colors that kitty defines, such as
+"selection_background", are reported empty, and setting them does nothing.
+
 ------------------------------------------------------------------------------
 EVENTS                                                        *terminal-events*
 

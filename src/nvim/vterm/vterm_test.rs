@@ -5157,6 +5157,139 @@ mod tests {
         vterm_free(vt);
     }
 
+    /// OSC 21, kitty's color protocol, sets, queries and restores the palette colors of OSC 4 and
+    /// the colors of OSC 10, 11 and 12, as kitty's specification defines it (#808).
+    #[test]
+    fn spec_18state_kitty_colors() {
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let state = wantstate(
+            vt,
+            StateOpts {
+                b: false,
+                e: false,
+                f: false,
+                g: false,
+                m: false,
+                p: true,
+                s: false,
+            },
+        );
+        reset(Some(state), None);
+        expect(b"settermprop 1 true\nsettermprop 2 true\nsettermprop 7 1");
+        let set_defaults = |fg: [u8; 3], bg: [u8; 3], cursor: Option<[u8; 3]>| {
+            TEST_VT.with_borrow_mut(|vt| {
+                let state = vt.as_mut().unwrap().state_mut();
+                crate::vterm::state::vterm_state_set_default_dynamic_colors(state, fg, bg, cursor);
+            });
+        };
+
+        // Without colors from the editor, the foreground, background and cursor have no value.
+        // The answers go out in one reply, ended as the string was.
+        push(b"\x1b]21;foreground=?;background=?;cursor=?;1=?\x1b\\", vt);
+        expect_output(b"\x1b]21;foreground=;background=;cursor=;1=rgb:cc/66/66\x1b\\");
+        // A cursor without a color has no value, where OSC 12 reports the foreground color.
+        set_defaults([0x10, 0x20, 0x30], [0x40, 0x50, 0x60], None);
+        push(b"\x1b]21;foreground=?;background=?;cursor=?\x07", vt);
+        expect_output(b"\x1b]21;foreground=rgb:10/20/30;background=rgb:40/50/60;cursor=\x07");
+        push(b"\x1b]12;?\x07", vt);
+        expect_output(b"\x1b]12;rgb:1010/2020/3030\x07");
+        set_defaults(
+            [0x10, 0x20, 0x30],
+            [0x40, 0x50, 0x60],
+            Some([0xab, 0xcd, 0xef]),
+        );
+        push(b"\x1b]21;cursor=?\x07", vt);
+        expect_output(b"\x1b]21;cursor=rgb:ab/cd/ef\x07");
+
+        // OSC 21 sets the colors that OSC 4, 10, 11 and 12 report, and reports those that they
+        // set. A palette change is reported as `VTERM_PROP_PALETTE`.
+        push(
+            b"\x1b]21;foreground=#112233;background=rgb:44/55/66;cursor=red;1=blue\x1b\\",
+            vt,
+        );
+        expect(b"settermprop 12 true");
+        push(b"\x1b]10;?;?;?\x07", vt);
+        expect_output(
+            b"\x1b]10;rgb:1111/2222/3333\x07\x1b]11;rgb:4444/5555/6666\x07\x1b]12;rgb:ffff/0000/0000\x07",
+        );
+        push(b"\x1b]4;1;?\x07", vt);
+        expect_output(b"\x1b]4;1;rgb:0000/0000/ffff\x07");
+        push(b"\x1b]10;#010203\x07\x1b]4;2;#040506\x07", vt);
+        expect(b"settermprop 12 true");
+        push(b"\x1b]21;foreground=?;2=?\x07", vt);
+        expect_output(b"\x1b]21;foreground=rgb:01/02/03;2=rgb:04/05/06\x07");
+
+        // A key alone restores the default.
+        push(b"\x1b]21;foreground;1;2\x07", vt);
+        expect(b"settermprop 12 true");
+        push(b"\x1b]21;foreground=?;1=?;2=?\x07", vt);
+        expect_output(b"\x1b]21;foreground=rgb:10/20/30;1=rgb:cc/66/66;2=rgb:b5/bd/68\x07");
+
+        // An empty value leaves the cursor without a fixed color, until it is set or restored,
+        // and OSC 12 reports the foreground color then. RIS and DECSTR keep it. The specification
+        // doesn't let other colors be unfixed, so it changes nothing for them, and nothing for the
+        // cursor either.
+        push(b"\x1b]21;foreground=;background=\x07", vt);
+        expect_nothing();
+        push(b"\x1b]21;cursor=?\x07", vt);
+        expect_output(b"\x1b]21;cursor=rgb:ff/00/00\x07");
+        push(b"\x1b]21;3=#0a0b0c\x07", vt);
+        expect(b"settermprop 12 true");
+        push(b"\x1b]21;cursor=;background=;3=\x07", vt);
+        expect_nothing();
+        push(b"\x1b]21;cursor=?;background=?;3=?\x07", vt);
+        expect_output(b"\x1b]21;cursor=;background=rgb:44/55/66;3=rgb:0a/0b/0c\x07");
+        push(b"\x1b]12;?\x07", vt);
+        expect_output(b"\x1b]12;rgb:1010/2020/3030\x07");
+        push(b"\x1b]21;3\x07", vt);
+        expect(b"settermprop 12 true");
+        set_defaults([0x10, 0x20, 0x30], [0x40, 0x50, 0x60], Some([1, 2, 3]));
+        push(b"\x1bc\x1b[!p", vt);
+        expect(b"settermprop 1 true\nsettermprop 2 true\nsettermprop 7 1\nsettermprop 1 true\nsettermprop 2 true\nsettermprop 7 1");
+        push(b"\x1b]21;cursor=?\x07", vt);
+        expect_output(b"\x1b]21;cursor=\x07");
+        push(b"\x1b]112\x07\x1b]21;cursor=?\x07", vt);
+        expect_output(b"\x1b]21;cursor=rgb:01/02/03\x07");
+        push(
+            b"\x1b]21;cursor=\x07\x1b]21;cursor\x07\x1b]21;cursor=?\x07",
+            vt,
+        );
+        expect_output(b"\x1b]21;cursor=rgb:01/02/03\x07");
+
+        // A color that the terminal doesn't have is reported without a value, and an unknown key
+        // in Base64 without padding, in the order of the fields. Keys are reported as sent.
+        push(
+            b"\x1b]21;selection_background=?;nonsense=?;01=?;cursor_text=red;visual_bell\x1b\\",
+            vt,
+        );
+        expect_output(b"\x1b]21;selection_background=;unknown=bm9uc2Vuc2U;01=rgb:cc/66/66\x1b\\");
+        push(b"\x1b]21;256=red\x07", vt);
+        expect_output(b"\x1b]21;unknown=MjU2\x07");
+        // Without a query or an unknown key, there's no reply.
+        push(
+            b"\x1b]21\x07\x1b]21;\x07\x1b]21;foreground=bogus;cursor_text\x07",
+            vt,
+        );
+        expect_nothing();
+
+        // A string can arrive in pieces, and one longer than libghostty-vt's 2048-byte capture
+        // is ignored.
+        push(b"\x1b]21;fore", vt);
+        push(b"ground=?\x07", vt);
+        expect_output(b"\x1b]21;foreground=rgb:10/20/30\x07");
+        let mut osc = b"\x1b]21;".to_vec();
+        osc.resize(osc.len() + 2048 - b"1=?".len(), b';');
+        osc.extend_from_slice(b"1=?\x07");
+        push(&osc, vt);
+        expect_output(b"\x1b]21;1=rgb:cc/66/66\x07");
+        osc.insert(5, b';');
+        push(&osc, vt);
+        expect_nothing();
+        vterm_free(vt);
+    }
+
     #[test]
     fn state_default_cursor() {
         let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());

@@ -11,8 +11,9 @@ use crate::mbyte::{
 use crate::regexp::GRAPHEME_STATE_INIT;
 use crate::terminal::TermId;
 use crate::vterm::color::{
-    DynamicRequest, MAX_PALETTE_STRING_LEN, PaletteRequest, dynamic_query_reply, parse_osc_dynamic,
-    parse_osc_dynamic_reset, parse_osc4, parse_osc104, query_reply,
+    DynamicColor, DynamicRequest, KittyField, KittyKey, KittyValue, MAX_PALETTE_STRING_LEN,
+    PaletteRequest, dynamic_query_reply, parse_osc_dynamic, parse_osc_dynamic_reset, parse_osc4,
+    parse_osc21, parse_osc104, push_kitty_color, push_kitty_unknown, query_reply,
 };
 use crate::vterm::encoding::{VTermEncodingType, vterm_lookup_encoding};
 use crate::vterm::key_encode;
@@ -3541,8 +3542,8 @@ fn osc_selection(state: &mut VTermStateFull, frag: VTermStringFragment) {
     }
 }
 
-/// Collects an OSC 4, 10 to 19, 104 or 110 to 119 string, which libghostty-vt applies once it has
-/// all of it. Returns the text after the final fragment, or `None` before it, and for a string
+/// Collects an OSC 4, 10 to 19, 21, 104 or 110 to 119 string, which libghostty-vt applies once it
+/// has all of it. Returns the text after the final fragment, or `None` before it, and for a string
 /// longer than `MAX_PALETTE_STRING_LEN`, which is ignored.
 fn color_string<'a>(
     state: &mut VTermStateFull,
@@ -3631,6 +3632,67 @@ fn osc_dynamic_color(state: &mut VTermStateFull, command: i32, frag: VTermString
     }
     if !replies.is_empty() {
         vterm_push_output_bytes_slice(state.vt(), &replies);
+    }
+}
+
+/// Applies OSC 21, kitty's color protocol, once the whole string has arrived (#808): its keys
+/// set, query and restore the palette colors of OSC 4 and 104 and the colors of OSC 10 to 12, as
+/// kitty's specification defines them. A query of a color that the terminal doesn't have reports
+/// no value, and an unknown key is reported as `unknown`. The answers go out in one reply, in
+/// order, ended as the string was; there is none without them. A string longer than
+/// `MAX_PALETTE_STRING_LEN` is ignored, as libghostty-vt ignores it.
+fn osc_kitty_color(state: &mut VTermStateFull, frag: VTermStringFragment) {
+    let Some(text) = color_string(state, &frag) else {
+        return;
+    };
+
+    let mut fields = Vec::new();
+    let mut changed = false;
+    for field in parse_osc21(&text) {
+        let (key, color, value) = match field {
+            KittyField::Color { key, color, value } => (key, color, value),
+            KittyField::Unknown(key) => {
+                push_kitty_unknown(&mut fields, key);
+                continue;
+            }
+        };
+        match (color, value) {
+            (KittyKey::Palette(index), KittyValue::Query) => {
+                push_kitty_color(&mut fields, key, Some(state.palette.get(index)));
+            }
+            (KittyKey::Palette(index), KittyValue::Set(rgb)) => {
+                changed |= state.palette.set(index, rgb);
+            }
+            (KittyKey::Palette(index), KittyValue::Reset) => changed |= state.palette.reset(index),
+            (KittyKey::Dynamic(color), KittyValue::Query) => {
+                push_kitty_color(&mut fields, key, state.dynamic_colors.fixed(color));
+            }
+            (KittyKey::Dynamic(color), KittyValue::Set(rgb)) => {
+                state.dynamic_colors.set(color, rgb);
+            }
+            (KittyKey::Dynamic(color), KittyValue::Reset) => state.dynamic_colors.reset(color),
+            (KittyKey::Dynamic(DynamicColor::Cursor), KittyValue::Unfixed) => {
+                state.dynamic_colors.unfix_cursor();
+            }
+            (KittyKey::NoColor, KittyValue::Query) => push_kitty_color(&mut fields, key, None),
+            // The specification doesn't let the palette, foreground and background colors be
+            // unfixed, and the terminal can't set colors that it doesn't have.
+            (KittyKey::Palette(_) | KittyKey::Dynamic(_), KittyValue::Unfixed)
+            | (KittyKey::NoColor, _) => {}
+        }
+    }
+    if changed {
+        let _ = settermprop_bool(state, VTERM_PROP_PALETTE, 1);
+    }
+    if !fields.is_empty() {
+        let mut reply = b"\x1b]21".to_vec();
+        reply.extend_from_slice(&fields);
+        reply.extend_from_slice(if frag.terminator == VTERM_TERMINATOR_BEL {
+            b"\x07"
+        } else {
+            b"\x1b\\"
+        });
+        vterm_push_output_bytes_slice(state.vt(), &reply);
     }
 }
 
@@ -3841,6 +3903,7 @@ fn on_osc(command: i32, frag: VTermStringFragment, state: Option<&mut VTermState
         }
         4 | 104 => osc_palette(state, command, frag),
         10..=19 | 110..=119 => osc_dynamic_color(state, command, frag),
+        21 => osc_kitty_color(state, frag),
         133 => osc_semantic_prompt(state, frag),
         _ => {}
     }

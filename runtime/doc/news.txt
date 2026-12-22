@@ -143,6 +143,9 @@ TERMINAL
 • |:terminal| supports win32-input-mode (mode 9001) where
   |b:terminal_win32_input| is set: console programs on Windows, such as
   PowerShell, receive keys with all their modifiers.
+• |:terminal| supports kitty's color protocol (OSC 21): programs can ask for,
+  set and restore the default foreground, background and cursor colors and
+  the palette. |terminal-colors|
 
 TREESITTER
 
