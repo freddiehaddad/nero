@@ -189,6 +189,10 @@ pub struct VTermStateFull {
     /// The modifyOtherKeys state (`CSI > 4 ; Pv m`). libghostty-vt keeps only its
     /// `modify_other_keys_2` flag; Nero also keeps states 1 (#657) and 3 (#787).
     pub modify_other_keys: ModifyOtherKeys,
+    /// The modifier mask of modifyOtherKeys (`CSI > 4 ; Pv : Pm m`), in X11 modifier state bits:
+    /// a key with one modifier, which the mask has, sends no `CSI 27` sequence. libghostty-vt has
+    /// none (#775).
+    pub modify_other_keys_mask: u16,
     /// Whether the terminal may be visible, which the embedder sets. It belongs to the views of
     /// the terminal, so resets keep it, as libghostty-vt's `flags.visible` (#645).
     pub visible: bool,

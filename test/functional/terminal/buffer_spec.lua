@@ -2532,6 +2532,42 @@ describe('terminal input', function()
     eq('a\r', input('a<CR>'))
   end)
 
+  -- xterm patch 398 lets a program name modifiers that modifyOtherKeys ignores
+  -- (`CSI > 4 ; Pv : Pm m`): an ordinary key with one of them alone sends what it sends without a
+  -- request, and a masked Shift doesn't select the character. Upstream ignores the request (#775).
+  it('ignores the modifiers that the program masks in modifyOtherKeys #775', function()
+    --- Sends `data` and DSR, and returns the replies before DSR's.
+    local function send(data)
+      api.nvim_chan_send(chan, data .. '\027[5n')
+      local got
+      retry(nil, nil, function()
+        got = exec_lua('return _G.input_data')
+        eq('\027[0n', got:sub(-4))
+      end)
+      exec_lua('_G.input_data = ""')
+      return got:sub(1, -5)
+    end
+    local function input(keys)
+      feed(keys)
+      return exec_lua(function()
+        local data = _G.input_data
+        _G.input_data = ''
+        return data
+      end)
+    end
+
+    eq('\027[>4;2:1m\027P1$r>4;2:1m\027\\', send('\027[>4;2:1m\027[?4m\027P$q>4m\027\\'))
+    eq(
+      '\r \027\027[27;5;97~\027[27;6;97~\027[27;4;97~\027[27;2;127~',
+      input('<S-CR><S-Space><S-Esc><C-a><C-S-a><M-A><S-BS>')
+    )
+    eq('\027[>4;2:4m', send('\027[>4;2:4m\027[?4m'))
+    eq('\001\t \027[27;6;65~', input('<C-a><C-Tab><C-Space><C-S-a>'))
+    -- A request without a mask clears it.
+    eq('\027[>4;2m', send('\027[>4;2m\027[?4m'))
+    eq('\027[27;2;13~\027[27;5;97~', input('<S-CR><C-a>'))
+  end)
+
   -- Upstream sends CR alone (#543). As in xterm and the Ghostty app, every CR that a key sends
   -- becomes CR LF while LNM is on; pasted text is unchanged.
   it('sends CR LF for each CR of a key while LNM is on', function()

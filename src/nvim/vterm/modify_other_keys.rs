@@ -64,6 +64,12 @@ impl Keysym {
     fn is_control_input(self) -> bool {
         matches!(self, Self::Char(0x40..=0x7f))
     }
+
+    /// `IsOrdinaryKey()`: every keysym here but Delete, an editing key, which sends `CSI 3 ~` as
+    /// xterm's `deleteIsDEL` is false by default.
+    fn is_ordinary(self) -> bool {
+        self != Self::Delete
+    }
 }
 
 /// `IS_CTRL()`: a C0 or C1 control character, or DEL.
@@ -110,6 +116,8 @@ struct Xterm<'a> {
     /// The least modifier parameter that sends an escape sequence (`work.min_mod`): 0 in state 3,
     /// where keys without modifiers send one too, else 1.
     min_mod: u16,
+    /// The modifiers that the program asks to ignore (`ignore_now.other_keys`), in X11 state bits.
+    mask: u16,
 }
 
 impl Xterm<'_> {
@@ -166,7 +174,8 @@ impl Xterm<'_> {
     }
 
     /// `allowedCharModifiers()`: the modifiers that a key reports. State 1 leaves out those that
-    /// the plain key already conveys.
+    /// the plain key already conveys, and none are reported for an ordinary key whose one modifier
+    /// the mask has.
     fn allowed_char_modifiers(&self, state: u16, kd: &KeyData) -> u16 {
         let mut result = state & (CONTROL_MASK | SHIFT_MASK | MOD1_MASK);
         if self.mok == 1 {
@@ -182,6 +191,13 @@ impl Xterm<'_> {
                 result &= !SHIFT_MASK;
             }
             result = self.filter_alt_meta(result, kd);
+        }
+        if result != 0
+            && state & self.mask != 0
+            && state.is_power_of_two()
+            && kd.keysym.is_ordinary()
+        {
+            result = 0;
         }
         result
     }
@@ -319,6 +335,7 @@ pub(super) fn encode(out: &mut Vec<u8>, event: &KeyEvent<'_>, opts: &Options) ->
         opts,
         mok,
         min_mod: u16::from(mok < 3),
+        mask: opts.modify_other_keys_mask,
     };
     let evt_state = x_state(event.mods);
 
@@ -340,13 +357,21 @@ pub(super) fn encode(out: &mut Vec<u8>, event: &KeyEvent<'_>, opts: &Options) ->
         let mod_state = x.allowed_char_modifiers(evt_state, &modified);
         if mod_state >= x.min_mod {
             // The character of the keysym; for BackSpace, Tab, Return and Escape the byte.
+            // xterm looks the keysym up without the modifiers in the mask (`use_unmodified`), of
+            // which only Shift changes it. The terminal knows the unshifted character only for a
+            // letter (`get_unshifted_codepoint()`).
             let input_char = match kd.keysym {
+                Keysym::Char(_)
+                    if evt_state & x.mask & SHIFT_MASK != 0 && event.unshifted_codepoint != 0 =>
+                {
+                    event.unshifted_codepoint
+                }
                 Keysym::Char(c) => c,
                 _ => u32::from(kd.bytes[0]),
             };
             // Alt that state 1 leaves to mode 1036 is an ESC prefix, as for the plain key;
             // xterm drops it.
-            if evt_state & MOD1_MASK != 0 && mod_state & MOD1_MASK == 0 {
+            if x.mok == 1 && evt_state & MOD1_MASK != 0 && mod_state & MOD1_MASK == 0 {
                 out.push(0x1b);
             }
             write_csi_27(out, x.param(mod_state), input_char);
@@ -357,7 +382,11 @@ pub(super) fn encode(out: &mut Vec<u8>, event: &KeyEvent<'_>, opts: &Options) ->
     // The plain key. xterm sends Alt as an ESC prefix with `metaSendsEscape` (mode 1036). Without
     // it, Nero keeps the ESC prefix of a control character and drops Alt from other text, as
     // without a request.
-    let bytes = kd.bytes();
+    let mut bytes = kd.bytes();
+    // `?` with Ctrl, which X11 leaves as it is, is DEL. Only the mask sends it as the plain key.
+    if bytes == b"?" && evt_state & CONTROL_MASK != 0 {
+        bytes = b"\x7f";
+    }
     if evt_state & MOD1_MASK != 0 && (opts.alt_esc_prefix || is_control_utf8(bytes)) {
         out.push(0x1b);
     }
@@ -607,8 +636,8 @@ mod tests {
     ];
 
     /// The key event of an xdotool key name as X11 reports it: Shift selects the shifted
-    /// character.
-    fn event_of(name: &str) -> (Key, &'static str, Mods) {
+    /// character, and the unshifted codepoint is the character without Shift.
+    fn event_of(name: &str) -> (Key, &'static str, u32, Mods) {
         let mut mods = Mods::NONE;
         let mut parts: Vec<&str> = name.split('+').collect();
         let base = parts.pop().unwrap();
@@ -623,13 +652,13 @@ mod tests {
         }
         let shift = mods.contains(Mods::SHIFT);
         let (lower, upper) = match base {
-            "Return" => return (Key::Enter, "", mods),
-            "Tab" => return (Key::Tab, "", mods),
-            "BackSpace" => return (Key::Backspace, "", mods),
-            "Escape" => return (Key::Escape, "", mods),
-            "Up" => return (Key::ArrowUp, "", mods),
-            "Delete" => return (Key::Delete, "", mods),
-            "KP_Enter" => return (Key::NumpadEnter, "", mods),
+            "Return" => return (Key::Enter, "", 0, mods),
+            "Tab" => return (Key::Tab, "", 0, mods),
+            "BackSpace" => return (Key::Backspace, "", 0, mods),
+            "Escape" => return (Key::Escape, "", 0, mods),
+            "Up" => return (Key::ArrowUp, "", 0, mods),
+            "Delete" => return (Key::Delete, "", 0, mods),
+            "KP_Enter" => return (Key::NumpadEnter, "", 0, mods),
             "a" => ("a", "A"),
             "z" => ("z", "Z"),
             "1" => ("1", "!"),
@@ -653,16 +682,18 @@ mod tests {
             "space" => (" ", " "),
             _ => panic!("{name}"),
         };
-        (Key::Unidentified, if shift { upper } else { lower }, mods)
+        let text = if shift { upper } else { lower };
+        let unshifted = lower.chars().next().map_or(0, u32::from);
+        (Key::Unidentified, text, unshifted, mods)
     }
 
     fn enc(name: &str, opts: Options) -> String {
-        let (key, text, mods) = event_of(name);
+        let (key, text, unshifted_codepoint, mods) = event_of(name);
         let event = KeyEvent {
             key,
             mods,
             utf8: text.as_bytes(),
-            unshifted_codepoint: 0,
+            unshifted_codepoint,
             consumed_mods: Mods::NONE,
         };
         let mut out = Vec::new();
@@ -765,6 +796,76 @@ mod tests {
         };
         assert_eq!(enc("BackSpace", three), "\x1b[27;1;8~");
         assert_eq!(enc("ctrl+BackSpace", three), "\x1b[27;5;127~");
+    }
+
+    /// The modifier mask (`CSI > 4 ; Pv : Pm m`): the mask, the state, the key and the bytes that
+    /// xterm 407 sends, typed as for `XTERM` (#775 has the probe). A key whose one modifier the mask
+    /// has sends no `CSI 27` sequence, and a masked Shift doesn't select the character. BackSpace
+    /// that the backarrow toggle turns into the editing key Delete isn't affected. xterm 407 sent
+    /// Alt+a as an 8-bit character, as its `metaSendsEscape` was off; with it, as with Nero's mode
+    /// 1036 here, Alt is an ESC prefix. `event_of` gives the unshifted character of every key, as
+    /// X11 does, where the terminal gives it only for a letter.
+    #[test]
+    fn modifier_mask() {
+        use ModifyOtherKeys::{One, Three, Two};
+        #[rustfmt::skip]
+        const CASES: &[(u16, ModifyOtherKeys, &str, &str)] = &[
+            (1, Two, "shift+a", "A"),
+            (1, Two, "ctrl+shift+a", "\x1b[27;6;97~"),
+            (1, Two, "ctrl+shift+1", "\x1b[27;6;49~"),
+            (1, Two, "shift+Return", "\r"),
+            (1, Two, "shift+Escape", "\x1b"),
+            (1, Two, "shift+space", " "),
+            (1, Two, "shift+BackSpace", "\x1b[27;2;127~"),
+            (8, Two, "alt+BackSpace", "\x1b[27;3;127~"),
+            (4, Two, "ctrl+a", "\x01"),
+            (4, Two, "ctrl+Tab", "\t"),
+            (4, Two, "ctrl+space", " "),
+            (8, Two, "alt+a", "\x1ba"),
+            (8, Two, "ctrl+alt+a", "\x1b[27;7;97~"),
+            (5, Two, "ctrl+shift+a", "\x1b[27;6;97~"),
+            (1, One, "shift+Return", "\r"),
+            (1, One, "ctrl+shift+1", "\x1b[27;6;49~"),
+            // Lock (2) isn't a modifier of Nero's keys, and Super (64) isn't reported.
+            (2, Two, "alt+a", "\x1b[27;3;97~"),
+            (64, Two, "super+a", "a"),
+            (64, Two, "ctrl+super+a", "\x1b[27;5;97~"),
+            // In state 3, from xterm 414's source: a masked modifier is left out of the
+            // parameter, so Alt doesn't become an ESC prefix either.
+            (1, Three, "shift+a", "\x1b[27;1;97~"),
+            (8, Three, "alt+a", "\x1b[27;1;97~"),
+        ];
+        for &(mask, state, name, want) in CASES {
+            let opts = Options {
+                modify_other_keys_mask: mask,
+                ..mok(state)
+            };
+            assert_eq!(enc(name, opts), want, "{mask} {state:?} {name}");
+        }
+        // `?` with Ctrl alone is DEL as the plain key.
+        let opts = Options {
+            modify_other_keys_mask: 4,
+            ..mok(Two)
+        };
+        assert_eq!(enc_text("?", Mods::CTRL, opts), "\x7f");
+        assert_eq!(enc_text("?", Mods::CTRL, mok(Two)), "\x1b[27;5;63~");
+        // Without an unshifted codepoint, a masked Shift leaves the character.
+        let shift = Options {
+            modify_other_keys_mask: 1,
+            ..mok(Two)
+        };
+        assert_eq!(
+            enc_text("A", Mods::CTRL | Mods::SHIFT, shift),
+            "\x1b[27;6;65~"
+        );
+        // With DECBKM set, Backspace without Ctrl stays BackSpace, an ordinary key.
+        let bkm = Options {
+            backarrow_key_mode: true,
+            modify_other_keys_mask: 1,
+            ..mok(Two)
+        };
+        assert_eq!(enc("shift+BackSpace", bkm), "\x08");
+        assert_eq!(enc("ctrl+shift+BackSpace", bkm), "\x1b[27;6;127~");
     }
 
     // A character outside ASCII is its codepoint, which X11 doesn't translate with Ctrl.

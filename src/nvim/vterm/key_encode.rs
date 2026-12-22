@@ -152,6 +152,9 @@ pub(crate) struct Options {
     pub(crate) alt_esc_prefix: bool,
     /// The xterm modifyOtherKeys state.
     pub(crate) modify_other_keys: ModifyOtherKeys,
+    /// The modifier mask of modifyOtherKeys (`CSI > 4 ; Pv : Pm m`), in X11 modifier state bits
+    /// (#775).
+    pub(crate) modify_other_keys_mask: u16,
     /// The Kitty keyboard flags of the active screen.
     pub(crate) kitty_flags: u8,
     /// Whether keys are sent as win32-input-mode key records. The caller decides, as

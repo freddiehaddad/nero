@@ -685,6 +685,7 @@ fn vterm_state_new(vt: &mut VTerm) -> Box<VTermStateFull> {
         prompt_redraw: PromptRedraw::Off,
         key_encoding_stacks: Default::default(),
         modify_other_keys: ModifyOtherKeys::Unset,
+        modify_other_keys_mask: 0,
         visible: true,
     });
 
@@ -2219,7 +2220,8 @@ fn request_version_string(state: &mut VTermStateFull) {
 
 /// CSI parameters as libghostty-vt's parser (`src/terminal/Parser.zig`) passes them to the
 /// handlers ported from it: a final parameter without digits is dropped, and other empty
-/// parameters are 0. `on_csi()` has already ignored a sequence with a colon unless it is SGR.
+/// parameters are 0. `on_csi()` has already ignored a sequence with a colon unless it is SGR, or
+/// XTMODKEYS with a mask, whose sub-parameter follows the value here.
 struct GhosttyCsiParams {
     values: [u16; CSI_ARGS_MAX],
     len: usize,
@@ -2302,8 +2304,9 @@ fn set_key_encoding_flags(state: &mut VTermStateFull, params: &[u16]) {
 /// libghostty-vt ignores the sequence (#749). libghostty-vt encodes state 1 as the default; Nero
 /// keeps it apart from the default (#657). xterm's manual defines states 0 to 3, and xterm 414
 /// leaves the state unchanged for a larger value; libghostty-vt resets it for any value but 2
-/// (#787).
-fn set_modify_key_format(state: &mut VTermStateFull, params: &[u16]) {
+/// (#787). `mask` is the sub-parameter of the value (`CSI > 4 ; Pv : Pm m`), 0 without one, which
+/// replaces the mask with the state, as in xterm; libghostty-vt has no mask (#775).
+fn set_modify_key_format(state: &mut VTermStateFull, params: &[u16], mask: u16) {
     state.modify_other_keys = match &params[..params.len().min(2)] {
         [4, 1] => ModifyOtherKeys::One,
         [4, 2] => ModifyOtherKeys::Two,
@@ -2311,19 +2314,25 @@ fn set_modify_key_format(state: &mut VTermStateFull, params: &[u16]) {
         [] | [4] | [4, 0] => ModifyOtherKeys::Unset,
         _ => return,
     };
+    state.modify_other_keys_mask = mask;
 }
 
 /// The modifyOtherKeys report of XTQMODKEYS (`CSI ? 4 m`) and DECRQSS (`> 4 m`): the state that
-/// the keys use, 0 without a request, as xterm reports it. libghostty-vt's
-/// `modifyOtherKeysReport()` reports 1 without a request, where Nero's keys differ from state 1
-/// (#657, #788).
-fn modify_other_keys_report(state: &VTermStateFull) -> &'static [u8] {
-    match state.modify_other_keys {
-        ModifyOtherKeys::Unset => b">4;0m",
-        ModifyOtherKeys::One => b">4;1m",
-        ModifyOtherKeys::Two => b">4;2m",
-        ModifyOtherKeys::Three => b">4;3m",
+/// the keys use, 0 without a request, as xterm reports it, with the mask as a sub-parameter where
+/// one is set, as xterm 414 reports it (#775). libghostty-vt's `modifyOtherKeysReport()` reports 1
+/// without a request, where Nero's keys differ from state 1 (#657, #788).
+fn modify_other_keys_report(state: &VTermStateFull) -> Vec<u8> {
+    let value = match state.modify_other_keys {
+        ModifyOtherKeys::Unset => 0,
+        ModifyOtherKeys::One => 1,
+        ModifyOtherKeys::Two => 2,
+        ModifyOtherKeys::Three => 3,
+    };
+    match state.modify_other_keys_mask {
+        0 => format!(">4;{value}m"),
+        mask => format!(">4;{value}:{mask}m"),
     }
+    .into_bytes()
 }
 
 #[inline]
@@ -2334,6 +2343,76 @@ const fn leader(l: i32, b: i32) -> i32 {
 #[inline]
 const fn intermed(i: i32, b: i32) -> i32 {
     (i << 16) | b
+}
+
+/// A CSI sequence other than SGR with a colon in its parameters, which `on_csi()` ignores unless it
+/// is XTMODKEYS with the modifier mask after its value, `CSI > Pp ; Pv : Pm m` (xterm's ctlseqs),
+/// the only place where xterm accepts a sub-parameter (#775). Such a sequence is rare; handled here,
+/// out of line, it leaves as it was the code that `on_csi()` runs for every sequence, where a test
+/// within `on_csi()` made callgrind count 3 more instructions per sequence.
+#[cold]
+#[inline(never)]
+fn on_csi_with_colon(
+    leader_slice: &[u8],
+    args: &[i64],
+    intermed_slice: &[u8],
+    command: u8,
+    state: &mut VTermStateFull,
+) -> i32 {
+    if leader_slice == b">"
+        && intermed_slice.is_empty()
+        && command == b'm'
+        && matches!(args, [resource, _, rest @ ..]
+            if !csi_arg_has_more(*resource) && !rest.iter().any(|&arg| csi_arg_has_more(arg)))
+    {
+        let oldpos = state.pos;
+        let params = GhosttyCsiParams::new(args);
+        let mask = params.as_slice().get(2).copied().unwrap_or(0);
+        set_modify_key_format(state, params.as_slice(), mask);
+        end_csi(state, &oldpos, 1);
+    }
+    1
+}
+
+/// What `on_csi()` does after each sequence that it handles: it keeps the cursor within the screen,
+/// or the margins in origin mode, and reports a move.
+#[inline(always)]
+fn end_csi(state: &mut VTermStateFull, oldpos: &VTermPos, cancel_phantom: i32) {
+    if (state.mode & MODE_ORIGIN) != 0 {
+        let min_row = state.scrollregion_top;
+        let max_row = scrollregion_bottom(state) - 1;
+        let min_col = scrollregion_left(state);
+        let max_col = scrollregion_right(state) - 1;
+        if state.pos.row < min_row {
+            state.pos.row = min_row;
+        }
+        if state.pos.row > max_row {
+            state.pos.row = max_row;
+        }
+        if state.pos.col < min_col {
+            state.pos.col = min_col;
+        }
+        if state.pos.col > max_col {
+            state.pos.col = max_col;
+        }
+    } else {
+        let max_row = state.rows - 1;
+        if state.pos.row < 0 {
+            state.pos.row = 0;
+        }
+        if state.pos.row > max_row {
+            state.pos.row = max_row;
+        }
+        let max_col = thisrowwidth(state) - 1;
+        if state.pos.col < 0 {
+            state.pos.col = 0;
+        }
+        if state.pos.col > max_col {
+            state.pos.col = max_col;
+        }
+    }
+
+    updatecursor(state, oldpos, cancel_phantom);
 }
 
 fn on_csi(
@@ -2375,15 +2454,16 @@ fn on_csi(
     }
 
     // DEC STD 070 §3.5.3.1 reserves the colon: a sequence with one in its parameters is ignored
-    // whole. Only SGR takes colon sub-parameters, from ITU T.416 and its extensions (#749). The
-    // parser flags a parameter only when another follows it, so the last one needs no check.
+    // whole. Only SGR takes colon sub-parameters, from ITU T.416 and its extensions (#749), and
+    // XTMODKEYS one (#775), which `on_csi_with_colon()` handles. The parser flags a parameter only
+    // when another follows it, so the last one needs no check.
     let sgr = leader_slice.is_empty() && intermed_slice.is_empty() && command == b'm';
     if !sgr
         && args
             .split_last()
             .is_some_and(|(_, rest)| rest.iter().any(|&arg| csi_arg_has_more(arg)))
     {
-        return 1;
+        return on_csi_with_colon(leader_slice, args, intermed_slice, command, state);
     }
 
     let oldpos = state.pos;
@@ -2924,11 +3004,11 @@ fn on_csi(
             // first are ignored; libghostty-vt ignores the sequence (#749).
             if GhosttyCsiParams::new(args).as_slice().first() == Some(&4) {
                 let report = modify_other_keys_report(state);
-                vterm_push_output_ctrl_bytes(state.vt(), C1_CSI, report);
+                vterm_push_output_ctrl_bytes(state.vt(), C1_CSI, &report);
             }
         }
         CMD_XTMODKEYS => {
-            set_modify_key_format(state, GhosttyCsiParams::new(args).as_slice());
+            set_modify_key_format(state, GhosttyCsiParams::new(args).as_slice(), 0);
         }
         CMD_XTMODKEYS_DISABLE => {
             // `CSI > Ps n` disables resource Ps, and without a parameter modifyFunctionKeys, as
@@ -2936,6 +3016,7 @@ fn on_csi(
             // whatever the parameters (#786).
             if GhosttyCsiParams::new(args).as_slice().first() == Some(&4) {
                 state.modify_other_keys = ModifyOtherKeys::Unset;
+                state.modify_other_keys_mask = 0;
             }
         }
         0x6e | CMD_DECDSR => {
@@ -3123,41 +3204,7 @@ fn on_csi(
         }
     }
 
-    if (state.mode & MODE_ORIGIN) != 0 {
-        let min_row = state.scrollregion_top;
-        let max_row = scrollregion_bottom(state) - 1;
-        let min_col = scrollregion_left(state);
-        let max_col = scrollregion_right(state) - 1;
-        if state.pos.row < min_row {
-            state.pos.row = min_row;
-        }
-        if state.pos.row > max_row {
-            state.pos.row = max_row;
-        }
-        if state.pos.col < min_col {
-            state.pos.col = min_col;
-        }
-        if state.pos.col > max_col {
-            state.pos.col = max_col;
-        }
-    } else {
-        let max_row = state.rows - 1;
-        if state.pos.row < 0 {
-            state.pos.row = 0;
-        }
-        if state.pos.row > max_row {
-            state.pos.row = max_row;
-        }
-        let max_col = thisrowwidth(state) - 1;
-        if state.pos.col < 0 {
-            state.pos.col = 0;
-        }
-        if state.pos.col > max_col {
-            state.pos.col = max_col;
-        }
-    }
-
-    updatecursor(state, &oldpos, cancel_phantom);
+    end_csi(state, &oldpos, cancel_phantom);
 
     1
 }
@@ -3772,7 +3819,7 @@ fn request_status_string(state: &mut VTermStateFull, frag: VTermStringFragment) 
         KEY_GT_4_M if !overflow => {
             // Query modifyOtherKeys, as libghostty-vt
             let mut s = b"1$r".to_vec();
-            s.extend_from_slice(modify_other_keys_report(state));
+            s.extend_from_slice(&modify_other_keys_report(state));
             vterm_push_output_str_bytes(state.vt(), C1_DCS, true, &s);
         }
         _ => {
@@ -4008,6 +4055,7 @@ pub fn vterm_state_reset(state: &mut VTermStateFull, hard: i32) {
     set_mode_bit(&mut state.mode, MODE_REVERSE_WRAP, false);
     set_mode_bit(&mut state.mode, MODE_REVERSE_WRAP_EXTENDED, false);
     state.modify_other_keys = ModifyOtherKeys::Unset;
+    state.modify_other_keys_mask = 0;
 
     // A soft reset (DECSTR) keeps the other modes, the tab stops and these keyboard settings, as in
     // xterm and libghostty-vt; a full reset restores their defaults (#552).
@@ -4280,6 +4328,7 @@ pub(crate) fn vterm_state_key_encode_options(state: &VTermStateFull) -> key_enco
         ignore_keypad_with_numlock: (state.mode & MODE_IGNORE_KEYPAD_WITH_NUMLOCK) != 0,
         alt_esc_prefix: (state.mode & MODE_ALT_ESC_PREFIX) != 0,
         modify_other_keys: state.modify_other_keys,
+        modify_other_keys_mask: state.modify_other_keys_mask,
         kitty_flags: state.key_encoding_stacks[state.bufidx()].current(),
         win32_input: false,
     }

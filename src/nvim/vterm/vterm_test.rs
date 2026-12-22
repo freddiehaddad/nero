@@ -5375,7 +5375,10 @@ mod tests {
                 ("mok >4;3m >4;65535m", b"\x1b[>4;3m\x1b[>4;65535m", [2, 2, 2, 1, 1, 2], 3, 0),
                 ("mok >4;3m >4;0m", b"\x1b[>4;3m\x1b[>4;0m", [2, 2, 2, 1, 1, 2], 0, 0),
                 ("mok >4:2m", b"\x1b[>4:2m", [2, 2, 2, 1, 1, 2], 0, 0),
-                ("mok >4;2m >4;1:2m", b"\x1b[>4;2m\x1b[>4;1:2m", [2, 2, 2, 1, 1, 2], 2, 0),
+                // A colon elsewhere than one sub-parameter of the value, the mask, is ignored
+                // (#775).
+                ("mok >4;2m >4;1:2:3m", b"\x1b[>4;2m\x1b[>4;1:2:3m", [2, 2, 2, 1, 1, 2], 2, 0),
+                ("mok >4;2m >4;1;3:1m", b"\x1b[>4;2m\x1b[>4;1;3:1m", [2, 2, 2, 1, 1, 2], 2, 0),
                 // Differences from libghostty-vt (#786): a request to set or disable another
                 // resource leaves modifyOtherKeys unchanged, as in xterm, where libghostty-vt
                 // turns it off.
@@ -5427,6 +5430,9 @@ mod tests {
         const QUERIES: &[QueryCase] = &[
             ("kitty query with parameters", b"\x1b[>1u", &[b"\x1b[?1u"], b"\x1b[?1u"),
             ("kitty query with a colon", b"\x1b[>1u", &[b"\x1b[?1:2u"], b""),
+            // Only XTMODKEYS takes a sub-parameter after the second parameter (#775).
+            ("XTQMODKEYS with a sub-parameter", b"\x1b[>4;2m", &[b"\x1b[?4;1:2m"], b""),
+            ("DA2 with a sub-parameter", b"", &[b"\x1b[>0;1:2c"], b""),
             ("kitty query after a colon", b"\x1b[>1u\x1b[?1:2u", &[b"\x1b[?u"], b"\x1b[?1u"),
             ("kitty push with a colon", b"\x1b[>1u\x1b[>2:3u", &[b"\x1b[?u"], b"\x1b[?1u"),
             ("kitty pop of an empty parameter", b"\x1b[>1u\x1b[<;u", &[b"\x1b[?u"], b"\x1b[?1u"),
@@ -5439,6 +5445,30 @@ mod tests {
             ("mok with a trailing separator", b"\x1b[>4;2;m", &[b"\x1b[?4m"], b"\x1b[>4;2m"),
             ("mok with an empty resource", b"\x1b[>4;2m\x1b[>;2m", &[b"\x1b[?4m"], b"\x1b[>4;2m"),
             ("mok after DECSTR", b"\x1b[>4;2m\x1b[!p", &[b"\x1b[?4m"], b"\x1b[>4;0m"),
+            // The modifier mask, which libghostty-vt doesn't take: XTQMODKEYS and DECRQSS report
+            // it as xterm 414 does, and each XTMODKEYS for modifyOtherKeys replaces it (#775).
+            ("mok mask", b"\x1b[>4;2:1m", &[b"\x1b[?4m"], b"\x1b[>4;2:1m"),
+            ("mok mask DECRQSS", b"\x1b[>4;1:5m", &[b"\x1bP$q>4m\x1b\\"], b"\x1bP1$r>4;1:5m\x1b\\"),
+            ("mok mask of state 0", b"\x1b[>4;0:4m", &[b"\x1b[?4m"], b"\x1b[>4;0:4m"),
+            ("mok mask of state 3", b"\x1b[>4;3:8m", &[b"\x1b[?4m"], b"\x1b[>4;3:8m"),
+            ("mok mask and a parameter", b"\x1b[>4;2:1;3m", &[b"\x1b[?4m"], b"\x1b[>4;2:1m"),
+            ("mok empty mask", b"\x1b[>4;2:1m\x1b[>4;2:m", &[b"\x1b[?4m"], b"\x1b[>4;2m"),
+            // xterm caps a parameter at 65535.
+            ("mok mask over 65535", b"\x1b[>4;2:70000m", &[b"\x1b[?4m"], b"\x1b[>4;2:65535m"),
+            ("mok mask replaced", b"\x1b[>4;2:1m\x1b[>4;1m", &[b"\x1b[?4m"], b"\x1b[>4;1m"),
+            ("mok mask after >4m", b"\x1b[>4;2:1m\x1b[>4m", &[b"\x1b[?4m"], b"\x1b[>4;0m"),
+            ("mok mask after >m", b"\x1b[>4;2:1m\x1b[>m", &[b"\x1b[?4m"], b"\x1b[>4;0m"),
+            ("mok mask after >4n", b"\x1b[>4;2:1m\x1b[>4n", &[b"\x1b[?4m"], b"\x1b[>4;0m"),
+            ("mok mask after DECSTR", b"\x1b[>4;2:1m\x1b[!p", &[b"\x1b[?4m"], b"\x1b[>4;0m"),
+            ("mok mask after RIS", b"\x1b[>4;2:1m\x1bc", &[b"\x1b[?4m"], b"\x1b[>4;0m"),
+            ("mok mask with state 4", b"\x1b[>4;2:1m\x1b[>4;4:2m", &[b"\x1b[?4m"], b"\x1b[>4;2:1m"),
+            ("mok mask of another resource", b"\x1b[>4;2:1m\x1b[>1;2:4m", &[b"\x1b[?4m"], b"\x1b[>4;2:1m"),
+            ("mok mask on the resource", b"\x1b[>4;2:1m\x1b[>4:1;3m", &[b"\x1b[?4m"], b"\x1b[>4;2:1m"),
+            // Only XTMODKEYS takes the mask: with another leader, intermediate or final byte, the
+            // sequence is ignored.
+            ("mok mask with another leader", b"\x1b[>4;2:1m\x1b[?4;1:4m", &[b"\x1b[?4m"], b"\x1b[>4;2:1m"),
+            ("mok mask with an intermediate", b"\x1b[>4;2:1m\x1b[>4;1:4$m", &[b"\x1b[?4m"], b"\x1b[>4;2:1m"),
+            ("mok mask with another final byte", b"\x1b[>4;2:1m\x1b[>4;1:4n", &[b"\x1b[?4m"], b"\x1b[>4;2:1m"),
             ("XTQMODKEYS with a trailing separator", b"\x1b[>4;2m", &[b"\x1b[?4;m"], b"\x1b[>4;2m"),
             ("XTQMODKEYS with a colon", b"\x1b[>4;2m", &[b"\x1b[?4:m"], b""),
             ("XTQMODKEYS with two parameters", b"\x1b[>4;2m", &[b"\x1b[?4;1m"], b"\x1b[>4;2m"),
@@ -5540,6 +5570,7 @@ mod tests {
             (b"", Unset),
             (b"\x1b[>4;1m", One),
             (b"\x1b[>4:1m", Unset),
+            (b"\x1b[>4;1:4m", One),
             (b"\x1b[>4;2m", Two),
             (b"\x1b[>4;2m\x1b[>4;1m", One),
             (b"\x1b[>4;1m\x1b[>4;2m", Two),
@@ -5583,6 +5614,41 @@ mod tests {
             );
             vterm_free(vt);
         }
+    }
+
+    /// XTMODKEYS with a modifier mask ends as other CSI sequences do (#775): like `CSI > 4 ; 2 m`,
+    /// it puts a cursor that DECRC restored below the scroll region in origin mode back within it,
+    /// and logs the move. Not a libghostty-vt test.
+    #[test]
+    fn modify_other_keys_mask_ends_sequence() {
+        // The cursor is saved on row 5, the top of the region in origin mode, and restored there
+        // after the region becomes rows 1 to 3.
+        const SETUP: &[u8] = b"\x1b[5;10r\x1b[?6h\x1b7\x1b[1;3r\x1b8";
+
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let run = |seq: &[u8]| {
+            clear_test_output();
+            let vt = init();
+            let opts = StateOpts {
+                m: true,
+                ..StateOpts::default()
+            };
+            let _ = wantstate(vt, opts);
+            push(SETUP, vt);
+            let _ = take_test_output();
+            push(seq, vt);
+            let mut pos = VTermPos { row: 0, col: 0 };
+            TEST_VT.with_borrow(|vt| {
+                vterm_state_get_cursorpos(vt.as_ref().unwrap().state_ref(), &mut pos);
+            });
+            let log = String::from_utf8_lossy(&take_test_output()).into_owned();
+            vterm_free(vt);
+            (log, pos.row, pos.col)
+        };
+        let plain = run(b"\x1b[>4;2m");
+        assert_eq!(plain.1, 2);
+        assert_ne!(plain, run(b""));
+        assert_eq!(run(b"\x1b[>4;2:1m"), plain);
     }
 
     /// A CSI function acts on the parameters it takes and ignores the rest, as DEC STD 070
