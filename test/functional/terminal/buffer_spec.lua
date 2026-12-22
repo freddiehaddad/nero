@@ -2995,6 +2995,28 @@ describe('terminal input', function()
       end)
       eq(colors('000000', 'ffffff', '123456'), replies(query, open_term()))
     end)
+
+    -- The cursor color follows the group that the 'guicursor' t: entry's group links to. Neovim
+    -- master doesn't update it for a link made with :highlight, or a change to a linked group
+    -- (#804).
+    it('report the color of a linked cursor group #804', function()
+      command('highlight Foo gui=NONE guibg=#fedcba')
+      command('highlight! link TermCursor Foo')
+      eq(colors('000000', 'ffffff', 'fedcba'), replies(query))
+      command('highlight Foo guibg=#111111')
+      eq(colors('000000', 'ffffff', '111111'), replies(query))
+      api.nvim_set_hl(0, 'Bar', { bg = '#222222' })
+      api.nvim_set_hl(0, 'TermCursor', { link = 'Bar' })
+      eq(colors('000000', 'ffffff', '222222'), replies(query))
+      api.nvim_set_hl(0, 'Bar', { bg = '#333333' })
+      eq(colors('000000', 'ffffff', '333333'), replies(query))
+      -- A linked group whose color is Normal's changes with Normal.
+      command('highlight Bar guibg=fg')
+      command('highlight Normal guifg=#445566')
+      eq(colors('000000', 'ffffff', '445566'), replies(query))
+      api.nvim_set_hl(0, 'Normal', { fg = '#556677' })
+      eq(colors('000000', 'ffffff', '556677'), replies(query))
+    end)
   end)
 
   it('unknown special keys are not sent', function()

@@ -3023,7 +3023,8 @@ fn terminal_default_colors() -> DefaultColors {
 
 /// Gives every terminal the default colors that OSC 10, 11 and 12 report, if they changed, when a
 /// terminal opens or 'background', 'guicursor', 'termguicolors', `Normal` or the group of the
-/// 'guicursor' `t:` entry changes, as upstream (#770).
+/// 'guicursor' `t:` entry changes, as upstream (#770), and when a group or link that the `t:`
+/// entry's group leads to changes, which upstream doesn't (#804).
 pub fn terminal_update_colors_all() {
     if !for_all_buffers_ptr().any(|buf| buf.terminal.get().opt().is_some()) {
         return;

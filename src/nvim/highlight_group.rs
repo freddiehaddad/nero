@@ -13,7 +13,7 @@ use crate::buffer::K_UIMESSAGES;
 use crate::change::HLF_W;
 use crate::charset::{ascii_iswhite, getdigits_int, vim_isprintc};
 use crate::cmdexpand::{EXPAND_HIGHLIGHT, EXPAND_NOTHING, HLF_D};
-use crate::cursor_shape::cursor_mode_uses_syn_id;
+use crate::cursor_shape::{SHAPE_IDX_TERM, cursor_mode_uses_syn_id, shape_table_entry};
 use crate::decoration::NS;
 use crate::decoration_provider::decor_provider_invalidate_hl;
 use crate::drawline::{HL_OVERLINE, HL_STRIKETHROUGH, HL_UNDERLINE_MASK};
@@ -1100,6 +1100,10 @@ pub fn set_hl_group(id: i32, attrs: HlAttrs, dict: &KeyDictHighlight, link_id: i
     } else if cursor_mode_uses_syn_id(id) {
         terminal_update_colors_all();
         ui_mode_info_set();
+    } else if term_cursor_uses_syn_id(id) {
+        // Upstream doesn't update the terminals' cursor color for a group that the cursor's group
+        // links to (#804).
+        terminal_update_colors_all();
     }
 
     if !screen_state().updating_screen.get() {
@@ -1229,7 +1233,7 @@ pub fn do_highlight(line_in: &CStr, forceit: bool, init: bool) {
                             emsg(gettext(E_GROUP_HAS_SETTINGS_HIGHLIGHT_LINK_IGNORED));
                         }
                     } else {
-                        with_hl_group_mut((from_id - 1) as usize, |hlg| {
+                        let changed = with_hl_group_mut((from_id - 1) as usize, |hlg| {
                             if hlg.sg_link != to_id
                                 || hlg.sg_script_ctx.sc_sid != exc_state().current_sctx.get().sc_sid
                                 || hlg.sg_cleared
@@ -1244,8 +1248,15 @@ pub fn do_highlight(line_in: &CStr, forceit: bool, init: bool) {
                                 hlg.sg_cleared = false;
                                 redraw_all_later(UPD_SOME_VALID);
                                 screen_state().need_highlight_changed.set(true);
+                                true
+                            } else {
+                                false
                             }
                         });
+                        // Upstream doesn't update the terminals' cursor color for a link (#804).
+                        if changed && term_cursor_uses_syn_id(from_id) {
+                            terminal_update_colors_all();
+                        }
                     }
                 }
             }
@@ -2078,6 +2089,16 @@ pub fn syn_list_header(did_header: bool, outlen: i32, id: i32, force_newline: bo
 }
 
 fn set_hl_attr(idx: i32) {
+    if !store_hl_attr(idx) && term_cursor_uses_syn_id(idx + 1) {
+        // Upstream doesn't update the terminals' cursor color for a group that the cursor's group
+        // links to (#804).
+        terminal_update_colors_all();
+    }
+}
+
+/// Computes and stores the attributes of group `idx`, and updates the cursor styles that use the
+/// group. Returns whether one does.
+fn store_hl_attr(idx: i32) -> bool {
     let mut at_en = HLATTRS_INIT;
     let font_bytes = with_hl_group(idx as usize, |sgp| {
         at_en.cterm_ae_attr = sgp.sg_cterm;
@@ -2112,7 +2133,39 @@ fn set_hl_attr(idx: i32) {
     if cursor_mode_uses_syn_id(idx + 1) {
         terminal_update_colors_all();
         ui_mode_info_set();
+        return true;
     }
+    false
+}
+
+/// Whether the color that the terminals report for their cursor, the background color of the
+/// group of the 'guicursor' `t:` entry, can depend on group `id`: whether `id` is that group or a
+/// group that it leads to through links or a cleared group's parent, as `syn_ns_get_final_id()`
+/// follows them (#804).
+fn term_cursor_uses_syn_id(id: i32) -> bool {
+    if opt_vars().p_guicursor.is_empty() {
+        return false;
+    }
+    let mut hl_id = shape_table_entry(SHAPE_IDX_TERM).id;
+    for _ in 0..100 {
+        if hl_id < 1 || hl_id > hl_len() {
+            return false;
+        }
+        if hl_id == id {
+            return true;
+        }
+        let (sg_link, sg_cleared, sg_parent) = with_hl_group((hl_id - 1) as usize, |sgp| {
+            (sgp.sg_link, sgp.sg_cleared, sgp.sg_parent)
+        });
+        hl_id = if sg_link > 0 && sg_link <= hl_len() {
+            sg_link
+        } else if sg_cleared && sg_parent > 0 {
+            sg_parent
+        } else {
+            return false;
+        };
+    }
+    false
 }
 
 pub fn syn_name2id(name: &CStr) -> i32 {
@@ -2323,7 +2376,10 @@ pub fn highlight_attr_set_all() {
                 sgp.sg_rgb_sp = screen_state().normal_bg.get();
             }
         });
-        set_hl_attr(idx);
+        // Not `set_hl_attr()`, which follows the terminal cursor's links for each group (#804):
+        // the callers that change colors here update the terminals afterwards, and
+        // `clear_hl_tables()` changes no group's colors.
+        store_hl_attr(idx);
     }
 }
 
