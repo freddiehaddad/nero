@@ -1864,6 +1864,26 @@ describe(':terminal buffer', function()
     end)
   end)
 
+  -- DEC's line-drawing set from `_` to `~`, as master shows it: `y` and `z` are less than or equal
+  -- to and greater than or equal to, as the VT100's chart names them (#833), and `_` stays as it is.
+  it('shows the line-drawing set as master does #833', function()
+    local chan = api.nvim_open_term(0, {})
+    local sent = {}
+    for c = 0x5f, 0x7e do
+      sent[#sent + 1] = string.char(c)
+    end
+    api.nvim_chan_send(chan, '\27(0' .. table.concat(sent) .. '\27(B')
+    -- stylua: ignore
+    local expected = fn.list2str({
+      0x5f, 0x25c6, 0x2592, 0x2409, 0x240c, 0x240d, 0x240a, 0xb0, 0xb1, 0x2424, 0x240b, 0x2518,
+      0x2510, 0x250c, 0x2514, 0x253c, 0x23ba, 0x23bb, 0x2500, 0x23bc, 0x23bd, 0x251c, 0x2524,
+      0x2534, 0x252c, 0x2502, 0x2264, 0x2265, 0x3c0, 0x2260, 0xa3, 0xb7,
+    })
+    retry(nil, nil, function()
+      eq(expected, api.nvim_get_current_line())
+    end)
+  end)
+
   it("handles bell respecting 'belloff' and 'visualbell'", function()
     local screen = Screen.new(50, 7)
     local chan = api.nvim_open_term(0, {})

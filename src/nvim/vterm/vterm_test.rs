@@ -4534,6 +4534,10 @@ mod tests {
         expect(
             b"putglyph 2502 1 0,0\nputglyph fffd 1 0,1\nputglyph 2500 1 0,2\nputglyph 2500 1 0,3",
         );
+        // y and z are less than or equal to and greater than or equal to (#833).
+        reset(Some(state), None);
+        push(b"\x1b(0xyz\x1b(B", vt);
+        expect(b"putglyph 2502 1 0,0\nputglyph 2264 1 0,1\nputglyph 2265 1 0,2");
         vterm_free(vt);
     }
 

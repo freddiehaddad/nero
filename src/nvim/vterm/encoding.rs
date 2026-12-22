@@ -79,8 +79,10 @@ const DEC_DRAWING_CHARS: [u32; 128] = {
     chars[0x76] = 0x2534;
     chars[0x77] = 0x252C;
     chars[0x78] = 0x2502;
-    chars[0x79] = 0x2A7D;
-    chars[0x7a] = 0x2A7E;
+    // The VT100's chart names these "less than or equal to" and "greater than or equal to", which
+    // xterm and libghostty-vt show as U+2264 and U+2265; libvterm had U+2A7D and U+2A7E (#833).
+    chars[0x79] = 0x2264;
+    chars[0x7a] = 0x2265;
     chars[0x7b] = 0x03C0;
     chars[0x7c] = 0x2260;
     chars[0x7d] = 0x00A3;
