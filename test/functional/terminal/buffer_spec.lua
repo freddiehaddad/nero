@@ -3063,6 +3063,21 @@ describe('terminal saved cursor', function()
     })
   end)
 
+  -- In origin mode, CHA and HPA count the column from the left margin, as CUP does, and stop at the
+  -- right margin, as in xterm and libghostty-vt.
+  it('counts CHA and HPA columns from the left margin in origin mode #800', function()
+    local origin = fill .. margins .. '\027[?6h\027[2;3H'
+    expect_lines({
+      { origin .. '\027[3GZ', { row, '012345Z789ABCDEF', row } },
+      { origin .. '\027[3`Z', { row, '012345Z789ABCDEF', row } },
+      { origin .. '\027[GZ', { row, '0123Z56789ABCDEF', row } },
+      { origin .. '\027[9GZ', { row, '012345678ZABCDEF', row } },
+      { origin .. '\027[9`Z', { row, '012345678ZABCDEF', row } },
+      { fill .. margins .. '\027[2;8H\027[3GZ', { row, '01Z3456789ABCDEF', row } },
+      { fill .. margins .. '\027[2;8H\027[3`Z', { row, '01Z3456789ABCDEF', row } },
+    })
+  end)
+
   -- VPB and HPB are the inverses of VPR and HPR, as ECMA-48 pairs them: outside origin mode they
   -- move past the top and left margins, and HPB doesn't wrap back to the row above with reverse
   -- wraparound. Upstream treats them as CUU and CUB, which stop at the margins and wrap back; the

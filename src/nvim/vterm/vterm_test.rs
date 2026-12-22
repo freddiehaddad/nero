@@ -2330,6 +2330,38 @@ mod tests {
     }
 
     #[test]
+    fn spec_11state_movecursor_origin_column() {
+        // In origin mode, CHA and HPA count the column from the left margin, as CUP does, and stop
+        // at the right margin, as in xterm and libghostty-vt (#800).
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let state = wantstate(vt, StateOpts::default());
+        // Margins at rows 1-4 and columns 3-7.
+        push(b"\x1b[?69h\x1b[4;8s\x1b[2;5r\x1b[?6h", vt);
+        push(b"\x1b[2;2H", vt);
+        cursor(2, 4, state);
+        push(b"\x1b[3G", vt);
+        cursor(2, 5, state);
+        push(b"\x1b[2;2H\x1b[3`", vt);
+        cursor(2, 5, state);
+        push(b"\x1b[G", vt);
+        cursor(2, 3, state);
+        push(b"\x1b[99G", vt);
+        cursor(2, 7, state);
+        push(b"\x1b[`", vt);
+        cursor(2, 3, state);
+        push(b"\x1b[99`", vt);
+        cursor(2, 7, state);
+        // Outside origin mode, they count from the screen's left edge.
+        push(b"\x1b[?6l\x1b[3;6H\x1b[2G", vt);
+        cursor(2, 1, state);
+        push(b"\x1b[3;6H\x1b[2`", vt);
+        cursor(2, 1, state);
+        vterm_free(vt);
+    }
+
+    #[test]
     fn spec_11state_movecursor_reverse_wrap() {
         // With autowrap set, BS and CUB continue at the end of the row above with reverse
         // wraparound (45) if that row wrapped, and with extended reverse wraparound (1045) whether

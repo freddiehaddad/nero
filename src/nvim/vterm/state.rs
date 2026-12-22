@@ -2566,9 +2566,13 @@ fn on_csi(
             state.at_phantom = 0;
         }
         0x47 => {
-            // CHA - ECMA-48 8.3.9
+            // CHA - ECMA-48 8.3.9. In origin mode the column is relative to the left margin, as
+            // for CUP, as in xterm and libghostty-vt (#800).
             let val = csi_arg_or(first_arg, 1);
             state.pos.col = val - 1;
+            if (state.mode & MODE_ORIGIN) != 0 {
+                state.pos.col += scrollregion_left(state);
+            }
             state.at_phantom = 0;
         }
         0x48 => {
@@ -2841,9 +2845,13 @@ fn on_csi(
             tab(state, count, -1);
         }
         0x60 => {
-            // HPA - ECMA-48 8.3.57
+            // HPA - ECMA-48 8.3.57. In origin mode the column is relative to the left margin, as
+            // for CHA (#800).
             let col = csi_arg_or(first_arg, 1);
             state.pos.col = col - 1;
+            if (state.mode & MODE_ORIGIN) != 0 {
+                state.pos.col += scrollregion_left(state);
+            }
             state.at_phantom = 0;
         }
         0x61 => {
