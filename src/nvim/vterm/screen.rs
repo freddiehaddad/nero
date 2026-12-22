@@ -2204,6 +2204,45 @@ fn resize_buffer(
             sb_pushline_from_cells(screen, row, mark);
         }
     }
+    // When the width changes, the cursor keeps as many rows below it as it had, less the rows that
+    // the re-wrap added above it, as libghostty-vt's `resizeCols` keeps them: the screen's rows
+    // move up into the rows left free at the top and blank rows fill the bottom, so lines from
+    // history come back only into the free rows that remain (#753). The wraps counted are those of
+    // the screen's own rows, as `resizeCols` describes them; it also counts the history rows that
+    // its re-wrap brings onto the screen, which can leave part of a history line above the cursor
+    // (#845).
+    if reflowing
+        && new_row >= 0
+        && new_cursor.row > new_row
+        && (0..old_rows).contains(&old_cursor.row)
+    {
+        let wraps = |infos: &[VTermLineInfo]| {
+            infos.iter().filter(|info| info.continuation()).count() as i32
+        };
+        let wraps_before = statefields.lineinfos[bufidx]
+            .get(..=old_cursor.row as usize)
+            .map_or(0, wraps);
+        let wraps_after =
+            wraps(&new_lineinfo_vec[(new_row + 1) as usize..=new_cursor.row as usize]);
+        let keep_below = old_rows - 1 - old_cursor.row - (wraps_after - wraps_before).max(0);
+        let lift = (keep_below - (new_rows - 1 - new_cursor.row)).clamp(0, new_row + 1);
+        if lift > 0 {
+            let cols = new_cols as usize;
+            let first = (new_row + 1) as usize;
+            let to = first - lift as usize;
+            new_buffer_vec.copy_within(first * cols.., to * cols);
+            new_lineinfo_vec.copy_within(first.., to);
+            for row in (new_rows - lift) as usize..new_rows as usize {
+                new_buffer_vec[row * cols..(row + 1) * cols].fill(blank);
+                new_lineinfo_vec[row] = VTermLineInfo::default();
+            }
+            new_row -= lift;
+            new_cursor.row -= lift;
+            if new_saved.row >= 0 {
+                new_saved.row -= lift;
+            }
+        }
+    }
     if new_row >= 0
         && bufidx == BUFIDX_PRIMARY
         && let Some(callbacks) = screen.callbacks
