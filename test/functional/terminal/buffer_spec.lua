@@ -2795,6 +2795,16 @@ describe('terminal input', function()
     end
   end)
 
+  -- XTVERSION names Nero's own emulator, with the version that `:version` shows, without its `v`.
+  -- Upstream answers `libghostty` (#768).
+  it('answers XTVERSION with its name and version #768', function()
+    local name, version = n.exec_capture('version'):match('(%S+) v(%S+)')
+    api.nvim_chan_send(chan, '\027[>q\027[5n')
+    retry(nil, nil, function()
+      eq(('\027P>|%s(%s)\027\\\027[0n'):format(name, version), exec_lua('return _G.input_data'))
+    end)
+  end)
+
   it('unknown special keys are not sent', function()
     feed('aaa<Help>bbb')
     eq('aaabbb', exec_lua([[return _G.input_data]]))

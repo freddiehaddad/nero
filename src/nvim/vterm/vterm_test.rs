@@ -5979,7 +5979,14 @@ mod tests {
         expect_output(b"\x1b[?62;22;52c");
         reset(Some(state), None);
         push(b"\x1b[>q", vt);
-        expect_output(b"\x1bP>|libvterm(0.3)\x1b\\");
+        let name = crate::branding::DISPLAY_NAME;
+        let version = crate::version::long_version().to_str().unwrap();
+        let version = version
+            .strip_prefix(name)
+            .unwrap()
+            .strip_prefix(" v")
+            .unwrap();
+        expect_output(format!("\x1bP>|{name}({version})\x1b\\").as_bytes());
         reset(Some(state), None);
         push(b"\x1b[5n", vt);
         expect_output(b"\x1b[0n");

@@ -45,9 +45,6 @@ pub type VTermSelectionMask = i32;
 
 const C1_DCS: u8 = 0x90;
 
-const VTERM_VERSION_MAJOR: i32 = 0;
-const VTERM_VERSION_MINOR: i32 = 3;
-
 /// The largest Kitty keyboard flags value; libghostty-vt ignores a push or set of a larger one.
 const KITTY_FLAGS_MAX: u8 = 0x1f;
 
@@ -2266,8 +2263,23 @@ fn request_ansi_mode(state: &mut VTermStateFull, num: u16) {
 }
 
 fn request_version_string(state: &mut VTermStateFull) {
-    let s = format!(">|libvterm({VTERM_VERSION_MAJOR}.{VTERM_VERSION_MINOR})");
-    vterm_push_output_str_bytes(state.vt(), C1_DCS, true, s.as_bytes());
+    let long_version = crate::version::long_version().to_string_lossy();
+    vterm_push_output_str_bytes(
+        state.vt(),
+        C1_DCS,
+        true,
+        version_string(&long_version).as_bytes(),
+    );
+}
+
+/// The XTVERSION reply: the product's name and the version that `--version` prints after it,
+/// without its `v`, in the `name(version)` form of xterm and libvterm (#768).
+fn version_string(long_version: &str) -> String {
+    let version = long_version
+        .split_once(' ')
+        .map_or(long_version, |(_, v)| v);
+    let version = version.strip_prefix('v').unwrap_or(version);
+    format!(">|{}({version})", crate::branding::DISPLAY_NAME)
 }
 
 /// CSI parameters as libghostty-vt's parser (`src/terminal/Parser.zig`) passes them to the
@@ -3083,7 +3095,8 @@ fn on_csi(
             }
         }
         CMD_XTVERSION => {
-            // XTVERSION - xterm query version string
+            // XTVERSION - xterm query version string. The reply names Nero's own emulator, which is
+            // neither libvterm nor libghostty-vt; upstream answers `DCS > | libghostty ST` (#768).
             request_version_string(state);
         }
         CMD_DECSCUSR => {
@@ -4431,5 +4444,21 @@ mod tests {
         assert_eq!(csi_arg_count(missing), 1);
         assert_eq!(csi_arg_count(0), 1);
         assert_eq!(csi_arg_count(4), 4);
+    }
+
+    #[test]
+    fn version_string_names_the_product_and_its_version() {
+        // XTVERSION's reply is `name(version)`, with the version that `--version` prints after the
+        // name, without its `v` (#768).
+        let name = crate::branding::DISPLAY_NAME;
+        for (long_version, version) in [
+            ("v0.14.0-dev-198+g80f311620d", "0.14.0-dev-198+g80f311620d"),
+            ("v0.14.0", "0.14.0"),
+        ] {
+            assert_eq!(
+                version_string(&format!("{name} {long_version}")),
+                format!(">|{name}({version})")
+            );
+        }
     }
 }
