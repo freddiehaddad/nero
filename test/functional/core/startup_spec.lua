@@ -926,8 +926,10 @@ describe('startup', function()
   it('-r works without --headless in PTY #23294', function()
     exec([[
       func Normalize(data) abort
+        " ConPTY can send a space as cursor forward (CSI Pn C): turn it back into spaces.
+        let data = mapnew(a:data, {_, v -> substitute(v, "\x1b\\[\\(\\d*\\)C", {m -> repeat(' ', max([1, str2nr(m[1])]))}, 'g')})
         " Windows: remove ^M and term escape sequences
-        return mapnew(a:data, 'substitute(substitute(v:val, "\r", "", "g"), "\x1b\\%(\\]\\d\\+;.\\{-}\x07\\|\\[.\\{-}[\x40-\x7E]\\)", "", "g")')
+        return mapnew(data, 'substitute(substitute(v:val, "\r", "", "g"), "\x1b\\%(\\]\\d\\+;.\\{-}\x07\\|\\[.\\{-}[\x40-\x7E]\\)", "", "g")')
       endfunc
       func OnOutput(id, data, event) dict
         let g:stdout = Normalize(a:data)
