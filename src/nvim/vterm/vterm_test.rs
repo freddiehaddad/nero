@@ -1996,6 +1996,12 @@ mod tests {
         expect(b"encout fffd,fffd");
         encin(b"\xed\xa0\x80\xed\xbf\xbf", &mut encoding);
         expect(b"encout fffd,fffd");
+        // Noncharacters are well-formed, so they're kept (#818).
+        encin(
+            b"\xef\xbf\xbe\xef\xbf\xbf\xef\xb7\x90\xf0\x9f\xbf\xbf\xf4\x8f\xbf\xbf",
+            &mut encoding,
+        );
+        expect(b"encout fffe,ffff,fdd0,1ffff,10ffff");
         encin(b"\xc2", &mut encoding);
         encin(b"\xa0", &mut encoding);
         expect(b"encout a0");

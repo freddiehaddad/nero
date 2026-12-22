@@ -119,10 +119,9 @@ impl VTermEncodingInstance {
                                 }
                                 _ => {}
                             }
-                            if (0xD800..=0xDFFF).contains(&self.this_cp)
-                                || self.this_cp == 0xFFFE
-                                || self.this_cp == 0xFFFF
-                            {
+                            // Noncharacters, U+FFFE and U+FFFF among them, are well-formed, so
+                            // they're kept (Unicode Corrigendum #9, #818).
+                            if (0xD800..=0xDFFF).contains(&self.this_cp) {
                                 self.this_cp = UNICODE_INVALID as i32;
                             }
                             cp[*cpi as usize] = self.this_cp as u32;
