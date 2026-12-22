@@ -678,6 +678,7 @@ fn vterm_state_new(vt: &mut VTerm) -> Box<VTermStateFull> {
         mouse_format: MouseFormat::X10,
         grapheme_buf: [0; 32],
         grapheme_len: 0,
+        grapheme_truncated: false,
         grapheme_last: 0,
         grapheme_state: 0,
         combine_width: 0,
@@ -1171,6 +1172,7 @@ fn is_combining_mark(c: u32) -> bool {
 struct PrintedCluster {
     buf: [u8; MAX_SCHAR_SIZE],
     len: usize,
+    truncated: bool,
     last: u32,
     gstate: i32,
     width: i32,
@@ -1186,6 +1188,7 @@ impl PrintedCluster {
         Self {
             buf,
             len,
+            truncated: state.grapheme_truncated,
             last: state.grapheme_last,
             gstate: state.grapheme_state,
             width: state.combine_width,
@@ -1197,6 +1200,7 @@ impl PrintedCluster {
     fn restore(&self, state: &mut VTermStateFull) {
         state.grapheme_buf[..self.len].copy_from_slice(&self.buf[..self.len]);
         state.grapheme_len = self.len;
+        state.grapheme_truncated = self.truncated;
         state.grapheme_last = self.last;
         state.grapheme_state = self.gstate;
         state.combine_width = self.width;
@@ -1206,7 +1210,8 @@ impl PrintedCluster {
 }
 
 /// The cluster that `c`, the first character of a text run, continues, if any: its column, its
-/// length in `grapheme_buf`, which then holds its text, and the grapheme-break state after `c`.
+/// length in `grapheme_buf`, which then holds its text, the grapheme-break state after `c`, and
+/// whether characters of it were dropped because they didn't fit (#819).
 ///
 /// It is the cluster in the cell left of the cursor, or in the cell under the cursor while a wrap
 /// is pending or, with autowrap off, in the last column when that cell has text, as
@@ -1214,7 +1219,11 @@ impl PrintedCluster {
 /// last cluster printed, which the program may have erased or moved away from since (#583).
 /// When the cell doesn't hold the last cluster printed, that cluster is saved in `printed` first:
 /// REP repeats the last character printed, as libghostty-vt's `printRepeat` does, whichever
-/// cell a combining mark joins.
+/// cell a combining mark joins. Only the last cluster printed is known to have been cut short.
+/// The screen doesn't keep whether another cell's cluster was, so it counts as cut once its text
+/// is 28 bytes or more, where the longest valid character, 4 bytes, may not have fitted: the cell
+/// then keeps the start of its cluster, at the cost of a character that would fit in a cluster
+/// never cut.
 ///
 /// A cluster that wasn't written, because it didn't fit with autowrap off, is the exception: a
 /// character that continues it joins it while the cursor stays there, and isn't written either
@@ -1223,7 +1232,7 @@ fn cluster_to_extend(
     state: &mut VTermStateFull,
     c: u32,
     printed: &mut Option<PrintedCluster>,
-) -> Option<(i32, usize, i32)> {
+) -> Option<(i32, usize, i32, bool)> {
     let pos = state.pos;
     if state.combine_unwritten
         && pos.row == state.combine_pos.row
@@ -1234,6 +1243,7 @@ fn cluster_to_extend(
             pos.col,
             state.grapheme_len,
             gstate,
+            state.grapheme_truncated,
         ));
     }
     if pos.col == 0 {
@@ -1283,16 +1293,21 @@ fn cluster_to_extend(
     let is_printed = pos.row == state.combine_pos.row
         && col == state.combine_pos.col
         && state.grapheme_buf[..state.grapheme_len] == text[..len];
+    let truncated = if is_printed {
+        state.grapheme_truncated
+    } else {
+        len >= MAX_SCHAR_SIZE - 4
+    };
     if !is_printed {
         *printed = Some(PrintedCluster::save(state));
     }
     state.grapheme_buf[..len].copy_from_slice(&text[..len]);
-    Some((col, len, gstate))
+    Some((col, len, gstate, truncated))
 }
 
 /// `cluster_to_extend` for a state without a screen, as in the state's own tests: the last
 /// cluster printed stands for the text of the cells it was written to.
-fn remembered_cluster_to_extend(state: &VTermStateFull, c: u32) -> Option<(i32, usize, i32)> {
+fn remembered_cluster_to_extend(state: &VTermStateFull, c: u32) -> Option<(i32, usize, i32, bool)> {
     let pos = state.pos;
     let start = state.combine_pos.col;
     let covers = |col: i32| {
@@ -1310,6 +1325,7 @@ fn remembered_cluster_to_extend(state: &VTermStateFull, c: u32) -> Option<(i32, 
         start,
         state.grapheme_len,
         gstate,
+        state.grapheme_truncated,
     ))
 }
 
@@ -1352,12 +1368,14 @@ fn on_text(bytes: &[u8], state: Option<&mut VTermStateFull>) -> i32 {
     let mut i: usize = 0;
     let mut grapheme_state: i32 = GRAPHEME_STATE_INIT;
     let mut grapheme_len: usize = 0;
+    let mut truncated = false;
     let mut recombine = false;
     let mut printed = None;
 
-    if let Some((col, len, gstate)) = cluster_to_extend(state, codepoints[0], &mut printed) {
+    if let Some((col, len, gstate, cut)) = cluster_to_extend(state, codepoints[0], &mut printed) {
         grapheme_len = len;
         grapheme_state = gstate;
+        truncated = cut;
         state.pos.col = col;
         state.at_phantom = 0;
         recombine = true;
@@ -1374,10 +1392,14 @@ fn on_text(bytes: &[u8], state: Option<&mut VTermStateFull>) -> i32 {
     let mut right_limit = cursor_right_limit(state);
     while i < npoints as usize {
         loop {
-            // A character joins the cluster only if it fits in a cell's text: the decoder still
-            // gives code points that take 5 or 6 bytes (#828). Up to 25 bytes, any character fits.
+            // A character joins the cluster if it fits in a cell's text, MAX_SCHAR_SIZE - 1
+            // bytes, whatever its length (#819); the decoder still gives code points that take 5
+            // or 6 bytes (#828). Once one doesn't fit, the rest of the cluster is dropped, so the
+            // cell keeps its start, as upstream's `cell_text()` describes its cut of
+            // libghostty-vt's text. Up to 25 bytes, any character fits, and the cluster can't
+            // have been cut.
             if grapheme_len <= MAX_SCHAR_SIZE - 7
-                || (grapheme_len < state.grapheme_buf.len() - 4
+                || (!truncated
                     && grapheme_len + (utf_char2len(codepoints[i] as i32) as usize)
                         < MAX_SCHAR_SIZE)
             {
@@ -1385,6 +1407,8 @@ fn on_text(bytes: &[u8], state: Option<&mut VTermStateFull>) -> i32 {
                     codepoints[i] as i32,
                     &mut state.grapheme_buf[grapheme_len..],
                 );
+            } else {
+                truncated = true;
             }
             i += 1;
             if i >= npoints as usize
@@ -1416,6 +1440,7 @@ fn on_text(bytes: &[u8], state: Option<&mut VTermStateFull>) -> i32 {
             printed.restore(state);
         } else if i == npoints as usize {
             state.grapheme_len = grapheme_len;
+            state.grapheme_truncated = truncated;
             state.grapheme_last = codepoints[i - 1];
             state.grapheme_state = grapheme_state;
             state.combine_width = width;
@@ -1423,6 +1448,7 @@ fn on_text(bytes: &[u8], state: Option<&mut VTermStateFull>) -> i32 {
             state.combine_unwritten = !written;
         } else {
             grapheme_len = 0;
+            truncated = false;
             recombine = false;
         }
 
@@ -4353,6 +4379,7 @@ pub fn vterm_state_reset(state: &mut VTermStateFull, hard: i32) {
         // character doesn't extend the erased cluster, as libghostty-vt's `fullReset` clears
         // `previous_char` (#579).
         state.grapheme_len = 0;
+        state.grapheme_truncated = false;
         state.grapheme_last = 0;
         state.grapheme_state = 0;
         state.combine_width = 0;

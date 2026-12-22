@@ -2065,7 +2065,7 @@ mod tests {
         expect(b"putglyph 65,301 1 0,0\nputglyph 5a 1 0,1");
         reset(Some(state), None);
         push(b"e\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81", vt);
-        expect(b"putglyph 65,301,301,301,301,301,301,301,301,301,301,301,301,301,301 1 0,0");
+        expect(b"putglyph 65,301,301,301,301,301,301,301,301,301,301,301,301,301,301,301 1 0,0");
         reset(Some(state), None);
         push(b"e", vt);
         expect(b"putglyph 65 1 0,0");
@@ -7489,7 +7489,7 @@ mod tests {
         reset(None, Some(screen));
         push(b"e\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81", vt);
         push(b"\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81", vt);
-        screen_cell(0, 0, b"{65,301,301,301,301,301,301,301,301,301,301,301,301,301,301} width=1 attrs={} fg=rgb(240,240,240) bg=rgb(0,0,0)", screen);
+        screen_cell(0, 0, b"{65,301,301,301,301,301,301,301,301,301,301,301,301,301,301,301} width=1 attrs={} fg=rgb(240,240,240) bg=rgb(0,0,0)", screen);
         reset(None, Some(screen));
         push(b"\x1b[80G\xef\xbc\x90", vt);
         screen_cell(

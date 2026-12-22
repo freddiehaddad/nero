@@ -140,6 +140,10 @@ pub struct VTermStateFull {
     pub(crate) mouse_format: mouse_encode::Format,
     pub grapheme_buf: [u8; 32],
     pub grapheme_len: usize,
+    /// Whether a character of the last cluster printed was dropped because it didn't fit in a
+    /// cell's text. Every later character of the cluster is dropped too, so the cell keeps the
+    /// start of the cluster (#819).
+    pub grapheme_truncated: bool,
     pub grapheme_last: u32,
     pub grapheme_state: i32,
     pub combine_width: i32,

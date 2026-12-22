@@ -1548,7 +1548,36 @@ describe(':terminal buffer', function()
     local composing = ('a̳'):sub(2)
     api.nvim_chan_send(chan, 'a' .. composing:rep(20))
     retry(nil, nil, function()
-      eq('a' .. composing:rep(14), api.nvim_get_current_line())
+      eq('a' .. composing:rep(15), api.nvim_get_current_line())
+    end)
+  end)
+
+  -- A cluster keeps every character that fits in a cell's 31 bytes, whatever its length, and
+  -- stops at the first one that doesn't, also when the rest arrives in a later write (#819).
+  -- A cell that the program returns to after printing elsewhere may have been cut once it holds
+  -- 28 bytes, so it then takes no more characters: the cell keeps the start of its cluster.
+  it('keeps the start of a cluster that a cell cannot hold #819', function()
+    local chan = api.nvim_open_term(0, {})
+    local m2, m3, m4 = '\204\179', '\226\131\144', '\240\157\133\167' -- U+0333, U+20D0, U+1D167
+    api.nvim_chan_send(chan, 'a' .. m3:rep(20) .. '\r\n')
+    api.nvim_chan_send(chan, 'a' .. m3:rep(9) .. m4 .. m2 .. '\r\n')
+    api.nvim_chan_send(chan, 'a' .. m3:rep(9) .. m4)
+    api.nvim_chan_send(chan, m2 .. '\r\n')
+    api.nvim_chan_send(chan, 'a' .. m2:rep(10))
+    api.nvim_chan_send(chan, m2:rep(10) .. '\r\n')
+    api.nvim_chan_send(chan, 'a' .. m3:rep(9) .. m4 .. 'Z\27[D' .. m2 .. '\r\n')
+    api.nvim_chan_send(chan, 'a' .. m2:rep(14) .. 'Z\27[D' .. m2 .. '\r\n')
+    api.nvim_chan_send(chan, 'a' .. m2:rep(13) .. 'Z\27[D' .. m4 .. '\r\n')
+    retry(nil, nil, function()
+      eq({
+        'a' .. m3:rep(10),
+        'a' .. m3:rep(9),
+        'a' .. m3:rep(9),
+        'a' .. m2:rep(15),
+        'a' .. m3:rep(9) .. 'Z',
+        'a' .. m2:rep(14) .. 'Z',
+        'a' .. m2:rep(13) .. m4 .. 'Z',
+      }, api.nvim_buf_get_lines(0, 0, 7, false))
     end)
   end)
 
