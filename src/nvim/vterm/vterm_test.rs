@@ -6049,7 +6049,7 @@ mod tests {
         push(b"\x1b[10;10H\x1b[6n", vt);
         expect_output(b"\x1b[10;10R");
         push(b"\x1b[?6n", vt);
-        expect_output(b"\x1b[?10;10R");
+        expect_output(b"\x1b[?10;10;1R");
         push(b"\x1b[3 q", vt);
         push(b"\x1bP$q q\x1b\\", vt);
         expect_output(b"\x1bP1$r3 q\x1b\\");
@@ -6228,6 +6228,44 @@ mod tests {
     }
 
     #[test]
+    fn spec_26state_query_device_status() {
+        // DEC's reports about hardware and features that Nero doesn't have, as DEC STD 070 and the
+        // VT510 manual define them, answered only with the `?` leader (#767).
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let _state = wantstate(vt, StateOpts::default());
+        for (seq, reply) in [
+            (b"\x1b[?15n".as_slice(), b"\x1b[?13n".as_slice()),
+            (b"\x1b[?25n", b"\x1b[?23n"),
+            (b"\x1b[?26n", b"\x1b[?27;0n"),
+            (b"\x1b[?55n", b"\x1b[?53n"),
+            (b"\x1b[?56n", b"\x1b[?57;0n"),
+            (b"\x1b[?62n", b"\x1b[0*{"),
+            (b"\x1b[?63n", b"\x1bP0!~0000\x1b\\"),
+            (b"\x1b[?63;123n", b"\x1bP123!~0000\x1b\\"),
+            (b"\x1b[?75n", b"\x1b[?70n"),
+            (b"\x1b[?85n", b"\x1b[?83n"),
+        ] {
+            push(seq, vt);
+            expect_output(reply);
+        }
+        for seq in [
+            b"\x1b[15n".as_slice(),
+            b"\x1b[25n",
+            b"\x1b[26n",
+            b"\x1b[55n",
+            b"\x1b[63n",
+            b"\x1b[85n",
+            b"\x1b[?53n",
+        ] {
+            push(seq, vt);
+            expect_nothing();
+        }
+        vterm_free(vt);
+    }
+
+    #[test]
     fn spec_26state_query_cpr_origin() {
         // In origin mode, CPR and DECXCPR report the position relative to the top and left
         // margins, as CUP takes it, and a cursor above or left of them in row or column 1, as
@@ -6242,7 +6280,7 @@ mod tests {
         push(b"\x1b[5;10r\x1b[10;40s\x1b[2;3H\x1b[6n", vt);
         expect_output(b"\x1b[2;3R");
         push(b"\x1b[?6n", vt);
-        expect_output(b"\x1b[?2;3R");
+        expect_output(b"\x1b[?2;3;1R");
         push(b"\x1b[99;99H\x1b[6n", vt);
         expect_output(b"\x1b[6;31R");
         // DECRC restores the cursor above and left of the margins.

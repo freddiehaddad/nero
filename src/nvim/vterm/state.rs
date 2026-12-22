@@ -3061,10 +3061,48 @@ fn on_csi(
                     // CPR and DECXCPR. In origin mode the position is relative to the top and left
                     // margins, as CUP takes it, and a cursor above or left of them is in row or
                     // column 1, as in libghostty-vt's `cursorReportPos`; xterm also counts from the
-                    // margins (#801).
+                    // margins (#801). DECXCPR adds the page, which is always 1, as DEC STD 070's
+                    // format has it (#767).
                     let (row, col) = cursor_pos_for_set(state);
-                    let s = format!("{qmark}{row};{col}R");
+                    let page = if qmark.is_empty() { "" } else { ";1" };
+                    let s = format!("{qmark}{row};{col}{page}R");
                     vterm_push_output_ctrl_bytes(state.vt(), C1_CSI, s.as_bytes());
+                }
+                // DEC's reports about hardware and features that Nero doesn't have, which are
+                // therefore fixed, as DEC STD 070 and the VT510 manual define them (#767).
+                15 | 25 | 26 | 55 | 56 | 62 | 75 | 85 if leader_byte == b'?' as i32 => {
+                    let reply: &[u8] = match val {
+                        // No printer.
+                        15 => b"?13n",
+                        // No user-defined keys: Nero doesn't implement DECUDK. Upstream answers
+                        // `?21n` (locked).
+                        25 => b"?23n",
+                        // The keyboard's language can't be determined. The VT510 adds the status
+                        // and type only at level 4, and DA1 reports level 2.
+                        26 => b"?27;0n",
+                        // No locator. Upstream answers `?50n`, locator ready.
+                        55 => b"?53n",
+                        // The locator type is unknown.
+                        56 => b"?57;0n",
+                        // DECMSR: no space for macros.
+                        62 => b"0*{",
+                        // No communication errors.
+                        75 => b"?70n",
+                        // Not configured for multiple sessions.
+                        _ => b"?83n",
+                    };
+                    vterm_push_output_ctrl_bytes(state.vt(), C1_CSI, reply);
+                }
+                63 if leader_byte == b'?' as i32 => {
+                    // DECCKSR of the macro memory, which is empty, labeled with the request's ID
+                    // (#767).
+                    let id = if argcount >= 2 {
+                        csi_arg_or(args[1], 0)
+                    } else {
+                        0
+                    };
+                    let s = format!("{id}!~0000");
+                    vterm_push_output_str_bytes(state.vt(), C1_DCS, true, s.as_bytes());
                 }
                 996 => {
                     if let Some(callbacks) = state.callbacks

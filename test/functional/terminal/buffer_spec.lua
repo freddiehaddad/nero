@@ -2837,6 +2837,39 @@ describe('terminal input', function()
     end
   end)
 
+  -- DEC's reports about hardware and features that Nero doesn't have, as DEC STD 070 and the
+  -- VT510 manual define them, and DECXCPR with the page, which is always 1. Upstream answers the
+  -- UDK request with `?21n` (locked) and the locator request with `?50n` (locator ready) (#767).
+  it('answers DEC device status requests #767', function()
+    --- Sends `data` and DSR, and returns the replies before DSR's.
+    local function replies(data)
+      api.nvim_chan_send(chan, data .. '\027[5n')
+      local got
+      retry(nil, nil, function()
+        got = exec_lua('return _G.input_data')
+        eq('\027[0n', got:sub(-4))
+      end)
+      exec_lua('_G.input_data = ""')
+      return got:sub(1, -5)
+    end
+
+    for _, case in ipairs({
+      { '\027[?6n', '\027[?1;1;1R' },
+      { '\027[?15n', '\027[?13n' },
+      { '\027[?25n', '\027[?23n' },
+      { '\027[?26n', '\027[?27;0n' },
+      { '\027[?55n', '\027[?53n' },
+      { '\027[?56n', '\027[?57;0n' },
+      { '\027[?62n', '\027[0*{' },
+      { '\027[?63;1n', '\027P1!~0000\027\\' },
+      { '\027[?75n', '\027[?70n' },
+      { '\027[?85n', '\027[?83n' },
+      { '\027[15n', '' },
+    }) do
+      eq(case[2], replies(case[1]), vim.inspect(case[1]))
+    end
+  end)
+
   it('unknown special keys are not sent', function()
     feed('aaa<Help>bbb')
     eq('aaabbb', exec_lua([[return _G.input_data]]))
@@ -3160,9 +3193,9 @@ describe('terminal saved cursor', function()
   it('reports the position within the margins in origin mode #801', function()
     open_term()
     send(margins .. '\027[2;5r\027[?6h\027[2;3H\027[6n\027[?6n')
-    eq('\027[2;3R\027[?2;3R', take_input())
+    eq('\027[2;3R\027[?2;3;1R', take_input())
     send('\027[?6l\027[2;3H\027[6n\027[?6n')
-    eq('\027[2;3R\027[?2;3R', take_input())
+    eq('\027[2;3R\027[?2;3;1R', take_input())
     send('\027[?6h\027[9;99H\027[6n')
     eq('\027[4;6R', take_input())
   end)
