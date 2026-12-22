@@ -312,13 +312,6 @@ pub fn selection_set(
     1
 }
 
-pub fn selection_query(mask: VTermSelectionMask, _user: Option<&mut TermId>) -> i32 {
-    let mut out = Vec::new();
-    let _ = writeln!(out, "selection-query mask={mask:04X}");
-    append_test_output(&out);
-    1
-}
-
 fn format_schar(out: &mut Vec<u8>, schar: Schar) {
     let mut buf = [0u8; MAX_SCHAR_SIZE];
     let len = schar_get_bytes(&mut buf, schar);
@@ -1068,7 +1061,6 @@ mod tests {
 
     static SELECTION_CBS: VTermSelectionCallbacks = VTermSelectionCallbacks {
         set: Some(selection_set),
-        query: Some(selection_query),
     };
 
     static FALLBACK_CBS: VTermStateFallbacks = VTermStateFallbacks {
@@ -6999,6 +6991,72 @@ mod tests {
         vterm_free(vt);
     }
 
+    /// An OSC 52 query, the data `?`, gets an empty clipboard. The reply names the selections that
+    /// the query names, as xterm does, in its order and each once, or `s0` when it names none, as
+    /// a write does then (#631); and it is ended as the query was (#807).
+    #[test]
+    fn spec_40state_selection_query() {
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let _ = wantstate(vt, StateOpts::default());
+        for (names, reply_names) in [
+            (&b"c"[..], &b"c"[..]),
+            (b"p", b"p"),
+            (b"q", b"q"),
+            (b"s", b"s"),
+            (b"7", b"7"),
+            (b"pc", b"pc"),
+            (b"cp", b"cp"),
+            (b"cpc", b"cp"),
+            (b"s0", b"s0"),
+            (b"", b"s0"),
+            (b"x", b"s0"),
+            (b"xq", b"q"),
+            (b"0123456789", b"01234567"),
+            (b"76543210sqpc", b"76543210sqpc"),
+        ] {
+            let mut query = b"\x1b]52;".to_vec();
+            query.extend_from_slice(names);
+            query.extend_from_slice(b";?\x07");
+            push(&query, vt);
+            let mut reply = b"\x1b]52;".to_vec();
+            reply.extend_from_slice(reply_names);
+            reply.extend_from_slice(b";\x07");
+            expect_output(&reply);
+        }
+
+        // The names, `;` and `?` can come in separate writes.
+        push(b"\x1b]52;c", vt);
+        push(b"pc", vt);
+        push(b";", vt);
+        push(b"?", vt);
+        expect_nothing();
+        push(b"\x1b\\", vt);
+        expect_output(b"\x1b]52;cp;\x1b\\");
+
+        // Data that goes on after `?`, also in a later write, is neither a query nor a write; nor
+        // is a `?` without `;` after the names.
+        for data in [&b"?x"[..], b"??", b"?;", b"?=", b"?aA=="] {
+            push(b"\x1b]52;c;", vt);
+            push(data, vt);
+            push(b"\x07", vt);
+            expect_nothing();
+        }
+        push(b"\x1b]52;c;?", vt);
+        push(b"aA==\x1b\\", vt);
+        expect_nothing();
+        push(b"\x1b]52;?\x07", vt);
+        expect_nothing();
+
+        // A query that an escape sequence cuts off never ends, so it gets no reply (#623).
+        push(b"\x1b]52;c;?\x1b=", vt);
+        expect_nothing();
+        push(b"\x1b]52;p;?\x07", vt);
+        expect_output(b"\x1b]52;p;\x07");
+        vterm_free(vt);
+    }
+
     #[test]
     fn spec_40state_selection() {
         let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -7037,18 +7095,19 @@ mod tests {
         expect(b"selection-set mask=0001 []");
         push(b"\x1b]52;c;SGVs*SGVsbG8s\x1b\\", vt);
         expect_nothing();
+        // A query gets an empty clipboard, ended as it was, and writes nothing, also when the
+        // terminator comes in a later write (#628, #807). A missing data field and invalid data
+        // write nothing either (#628, #629).
         push(b"\x1b]52;c;?\x1b\\", vt);
-        expect(b"selection-query mask=0001");
-        // A query, a missing data field and invalid data write nothing, also when the terminator
-        // comes in a later write (#628, #629).
+        expect_output(b"\x1b]52;c;\x1b\\");
         push(b"\x1b]52;c;?", vt);
-        expect(b"selection-query mask=0001");
+        expect_nothing();
         push(b"\x1b\\", vt);
-        expect_nothing();
+        expect_output(b"\x1b]52;c;\x1b\\");
         push(b"\x1b]52;c;?", vt);
-        expect(b"selection-query mask=0001");
-        push(b"\x07", vt);
         expect_nothing();
+        push(b"\x07", vt);
+        expect_output(b"\x1b]52;c;\x07");
         push(b"\x1b]52;c", vt);
         push(b"\x1b\\", vt);
         expect_nothing();

@@ -88,7 +88,7 @@ EDITOR
 
 EVENTS
 
-• todo
+• |TermRequest| also fires for OSC 52 (clipboard) sequences. |terminal-osc52|
 
 HIGHLIGHTS
 

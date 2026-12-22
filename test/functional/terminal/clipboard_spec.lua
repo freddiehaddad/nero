@@ -20,6 +20,7 @@ describe(':terminal', function()
       local function clipboard(reg, type)
         if type == 'copy' then
           return function(lines)
+            vim.g.clipboard_reg = reg
             vim.g.clipboard_lines = lines
             local data = table.concat(lines, '\n')
             vim.g.clipboard_data = data
@@ -106,6 +107,109 @@ describe(':terminal', function()
     retry(nil, 1000, function()
       eq({ '', 'foo', '', 'bar', '' }, exec_lua([[ return vim.g.clipboard_lines ]]))
     end)
+  end)
+
+  it('writes to the register selected by the OSC 52 selector', function()
+    local term = api.nvim_open_term(0, {})
+    for _, case in ipairs({ { 'c', '+' }, { 'p', '*' }, { 's', '+' }, { '', '+' } }) do
+      local selector, reg = case[1], case[2]
+      exec_lua('vim.g.clipboard_reg = nil')
+      local text = 'selector ' .. selector
+      local encoded = exec_lua('return vim.base64.encode(...)', text)
+      api.nvim_chan_send(term, string.format('\027]52;%s;%s\027\\', selector, encoded))
+      retry(nil, 1000, function()
+        eq({ reg, text }, exec_lua('return { vim.g.clipboard_reg, vim.g.clipboard_data }'))
+      end)
+    end
+  end)
+
+  it('clears the clipboard on an empty OSC 52 payload', function()
+    local term = api.nvim_open_term(0, {})
+    exec_lua('vim.g.clipboard_lines = nil')
+    api.nvim_chan_send(term, '\027]52;c;\027\\')
+    retry(nil, 1000, function()
+      eq({ '+', { '' } }, exec_lua('return { vim.g.clipboard_reg, vim.g.clipboard_lines }'))
+    end)
+  end)
+
+  it('emits TermRequest events', function()
+    local text = 'Hello from OSC 52'
+    local encoded = exec_lua('return vim.base64.encode(...)', text)
+    local expected = string.format('\027]52;;%s', encoded)
+
+    exec_lua([[
+      vim.g.termrequest_sequence = nil
+      vim.api.nvim_create_autocmd('TermRequest', {
+        callback = function(ev)
+          vim.g.termrequest_sequence = ev.data.sequence
+        end,
+      })
+    ]])
+
+    local term = exec_lua(function()
+      _G.input_data = ''
+      return vim.api.nvim_open_term(0, {
+        on_input = function(_, _, _, data)
+          _G.input_data = _G.input_data .. data
+        end,
+      })
+    end)
+    api.nvim_chan_send(term, string.format('%s\027\\', expected))
+
+    retry(nil, 1000, function()
+      eq(text, exec_lua([[ return vim.g.clipboard_data ]]))
+      eq(expected, eval('g:termrequest_sequence'))
+    end)
+
+    -- Clipboard query is forwarded to TermRequest, and Nvim answers it with an empty clipboard (for
+    -- security).
+    api.nvim_chan_send(term, '\027]52;c;?\027\\')
+    retry(nil, 1000, function()
+      eq('\027]52;c;?', eval('g:termrequest_sequence'))
+      eq('\027]52;c;\027\\', exec_lua('return _G.input_data'))
+    end)
+  end)
+
+  -- Each query gets a reply that names the selections that it names, in its order and each once,
+  -- as xterm does, or "s0" when it names none, as a write does then (#631). Upstream answers "c"
+  -- for a single other name, and nothing for several. Data other than "?" gets no reply.
+  it('answers a query with an empty clipboard that names its selections #807', function()
+    local term = exec_lua(function()
+      _G.input_data = ''
+      return vim.api.nvim_open_term(0, {
+        on_input = function(_, _, _, data)
+          _G.input_data = _G.input_data .. data
+        end,
+      })
+    end)
+    local function reply(...)
+      exec_lua('_G.input_data = ""')
+      for _, part in ipairs({ ... }) do
+        api.nvim_chan_send(term, part)
+      end
+      -- DSR's reply shows that the emulator has handled everything before it.
+      api.nvim_chan_send(term, '\027[5n')
+      local got
+      retry(nil, 1000, function()
+        got = exec_lua('return _G.input_data')
+        eq('\027[0n', got:sub(-4))
+      end)
+      return got:sub(1, -5)
+    end
+    eq('\027]52;c;\007', reply('\027]52;c;?\007'))
+    eq('\027]52;p;\027\\', reply('\027]52;p;?\027\\'))
+    eq('\027]52;q;\007', reply('\027]52;q;?\007'))
+    eq('\027]52;pc;\007', reply('\027]52;pc;?\007'))
+    eq('\027]52;cp;\007', reply('\027]52;cpc;?\007'))
+    eq('\027]52;s0;\007', reply('\027]52;;?\007'))
+    eq('\027]52;s0;\007', reply('\027]52;x;?\007'))
+    eq('\027]52;cp;\027\\', reply('\027]52;c', 'p;', '?', '\027\\'))
+    eq('', reply('\027]52;c;?x\007'))
+    eq('', reply('\027]52;c;??\007'))
+    eq('', reply('\027]52;c;?', 'aA==\007'))
+    eq('', reply('\027]52;?\007'))
+    -- None of them wrote to the clipboard.
+    eq(0, fn.exists('g:clipboard_data'))
   end)
 
   it('does not write for a query or a request without data, even split #628', function()

@@ -492,7 +492,6 @@ static VTERM_SCREEN_CALLBACKS: VTermScreenCallbacks = VTermScreenCallbacks {
 
 static VTERM_SELECTION_CALLBACKS: VTermSelectionCallbacks = VTermSelectionCallbacks {
     set: Some(term_selection_set),
-    query: None,
 };
 
 static VTERM_FALLBACKS: VTermStateFallbacks = VTermStateFallbacks {

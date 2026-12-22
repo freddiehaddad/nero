@@ -164,7 +164,6 @@ pub type VTermSelectionSetFn =
 
 pub struct VTermSelectionCallbacks {
     pub set: Option<VTermSelectionSetFn>,
-    pub query: Option<fn(mask: VTermSelectionMask, user: Option<&mut TermId>) -> i32>,
 }
 
 #[inline]
@@ -706,6 +705,7 @@ fn vterm_state_new(vt: &mut VTerm) -> Box<VTermStateFull> {
         selection: VTermStateSelection {
             callbacks: None,
             buffer: Vec::new(),
+            names: Vec::new(),
         },
         semantic_prompt: SemanticPromptString::default(),
         semantic_cursor: SemanticCursor::default(),
@@ -3335,6 +3335,32 @@ const fn unbase64_tail(tail: u32) -> (u32, i32, i32) {
     )
 }
 
+/// Adds the selection `name`, whose bit in the mask is `bit`, to those that the OSC 52 string
+/// names, unless it named it before.
+fn add_selection(state: &mut VTermStateFull, name: u8, bit: u16) {
+    let mask = tmp_selection_mask(state);
+    if mask & bit == 0 {
+        set_tmp_selection_mask(state, mask | bit);
+        state.selection.names.push(name);
+    }
+}
+
+/// Answers an OSC 52 query, as Neovim master does, with an empty clipboard: the clipboard's
+/// contents are never sent, as any program in the terminal could read them. The reply names the
+/// selections as xterm does, in the order the query gave them and each once, and is ended as the
+/// query was (#807).
+fn answer_selection_query(state: &mut VTermStateFull, terminator: VTermTerminator) {
+    let mut reply = b"\x1b]52;".to_vec();
+    reply.extend_from_slice(&state.selection.names);
+    reply.push(b';');
+    reply.extend_from_slice(if terminator == VTERM_TERMINATOR_BEL {
+        b"\x07"
+    } else {
+        b"\x1b\\"
+    });
+    vterm_push_output_bytes_slice(state.vt(), &reply);
+}
+
 fn osc_selection(state: &mut VTermStateFull, frag: VTermStringFragment) {
     let mut frag_bytes = frag.as_bytes();
     let frag_initial = frag.initial();
@@ -3345,35 +3371,22 @@ fn osc_selection(state: &mut VTermStateFull, frag: VTermStringFragment) {
         set_tmp_selection_state(state, SELECTION_INITIAL);
         // A string cut off by ESC never ended, so it may have left a group behind.
         set_tmp_selection_recvpartial(state, 0);
+        state.selection.names.clear();
     }
 
     while tmp_selection_state(state) == 0 && !frag_bytes.is_empty() {
-        match frag_bytes[0] {
-            b'c' => {
-                let m = tmp_selection_mask(state) | VTERM_SELECTION_CLIPBOARD;
-                set_tmp_selection_mask(state, m);
-            }
-            b'p' => {
-                let m = tmp_selection_mask(state) | VTERM_SELECTION_PRIMARY;
-                set_tmp_selection_mask(state, m);
-            }
-            b'q' => {
-                let m = tmp_selection_mask(state) | VTERM_SELECTION_SECONDARY;
-                set_tmp_selection_mask(state, m);
-            }
-            b's' => {
-                let m = tmp_selection_mask(state) | VTERM_SELECTION_SELECT;
-                set_tmp_selection_mask(state, m);
-            }
-            b'0'..=b'7' => {
-                let bit = VTERM_SELECTION_CUT0 << (frag_bytes[0] - b'0');
-                let m = tmp_selection_mask(state) | bit;
-                set_tmp_selection_mask(state, m);
-            }
+        let name = frag_bytes[0];
+        match name {
+            b'c' => add_selection(state, name, VTERM_SELECTION_CLIPBOARD),
+            b'p' => add_selection(state, name, VTERM_SELECTION_PRIMARY),
+            b'q' => add_selection(state, name, VTERM_SELECTION_SECONDARY),
+            b's' => add_selection(state, name, VTERM_SELECTION_SELECT),
+            b'0'..=b'7' => add_selection(state, name, VTERM_SELECTION_CUT0 << (name - b'0')),
             b';' => {
                 set_tmp_selection_state(state, SELECTION_SELECTED);
                 if tmp_selection_mask(state) == 0 {
                     set_tmp_selection_mask(state, VTERM_SELECTION_SELECT | VTERM_SELECTION_CUT0);
+                    state.selection.names.extend_from_slice(b"s0");
                 }
             }
             _ => {}
@@ -3385,6 +3398,10 @@ fn osc_selection(state: &mut VTermStateFull, frag: VTermStringFragment) {
     let sel_callbacks = state.selection.callbacks;
 
     if frag_bytes.is_empty() {
+        if frag_final && tmp_selection_state(state) == SELECTION_QUERY {
+            answer_selection_query(state, frag.terminator);
+            return;
+        }
         // Only data that has begun can end here. A query or a missing data field writes nothing
         // (#628), and neither does invalid data (#629).
         if frag_final
@@ -3420,6 +3437,7 @@ fn osc_selection(state: &mut VTermStateFull, frag: VTermStringFragment) {
     if tmp_selection_state(state) == SELECTION_SELECTED {
         if frag_bytes[0] == b'?' {
             set_tmp_selection_state(state, SELECTION_QUERY);
+            frag_bytes = &frag_bytes[1..];
         } else {
             set_tmp_selection_state(state, SELECTION_SET_INITIAL);
             set_tmp_selection_recvpartial(state, 0);
@@ -3427,13 +3445,12 @@ fn osc_selection(state: &mut VTermStateFull, frag: VTermStringFragment) {
     }
 
     if tmp_selection_state(state) == SELECTION_QUERY {
-        if let Some(sel_cbs) = sel_callbacks
-            && let Some(query_cb) = sel_cbs.query
-        {
-            let _ = query_cb(
-                i32::from(tmp_selection_mask(state)),
-                state.term_opt().as_mut(),
-            );
+        // Only the data `?` is a query, as in xterm (#807). Data that goes on after it is not valid
+        // base64, so it writes nothing either (#629).
+        if !frag_bytes.is_empty() {
+            set_tmp_selection_state(state, SELECTION_INVALID);
+        } else if frag_final {
+            answer_selection_query(state, frag.terminator);
         }
         return;
     }

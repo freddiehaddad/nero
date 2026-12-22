@@ -55,6 +55,9 @@ pub struct VTermStateTmp {
 pub struct VTermStateSelection {
     pub callbacks: Option<&'static crate::vterm::state::VTermSelectionCallbacks>,
     pub buffer: Vec<u8>,
+    /// The selections that the current OSC 52 string names, in the order given and each once, as
+    /// a query's reply names them (#807).
+    pub names: Vec<u8>,
 }
 
 /// How `CSI = flags ; mode u` combines its flags with the current Kitty keyboard flags.
