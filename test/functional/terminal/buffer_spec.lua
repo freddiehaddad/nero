@@ -6139,6 +6139,66 @@ describe('terminal resize', function()
     end
   end)
 
+  -- A resize re-wraps lines with autowrap (DECAWM) off as with it on, so it cuts no text: a line
+  -- printed with autowrap off wraps onto the next row when the terminal narrows, as in Neovim
+  -- 0.13.0, and lines printed before autowrap was turned off keep their text (#685). Neovim master
+  -- cuts every line, history included, to the new width while autowrap is off (see MAINTAIN.md).
+  it('re-wraps lines with autowrap off #685', function()
+    local d = {} --- @type string[]
+    for i = 1, 9 do
+      d[i] = tostring(i):rep(70)
+    end
+    for _, case in ipairs({
+      -- Printed with autowrap off.
+      {
+        '\027[?7l' .. d[1] .. '\r\n' .. d[2],
+        { d[1], d[2], '', '', '', '' },
+        { d[1]:sub(1, 60), d[1]:sub(61), d[2]:sub(1, 60), d[2]:sub(61), '', '' },
+      },
+      -- Printed with autowrap on, with lines 1 to 3 in history, then autowrap turned off. Lines 4
+      -- to 6 go into history at 60 columns and come back at 80.
+      {
+        table.concat(d, '\r\n') .. '\027[?7l',
+        d,
+        {
+          d[1],
+          d[2],
+          d[3],
+          d[4],
+          d[5],
+          d[6],
+          d[7]:sub(1, 60),
+          d[7]:sub(61),
+          d[8]:sub(1, 60),
+          d[8]:sub(61),
+          d[9]:sub(1, 60),
+          d[9]:sub(61),
+        },
+      },
+    }) do
+      clear()
+      command('resize 6')
+      local chan = api.nvim_open_term(0, {})
+      api.nvim_chan_send(chan, case[1])
+      for _, step in ipairs({
+        { nil, case[2] },
+        { 'set columns=60', case[3] },
+        { 'set columns=80', case[2] },
+      }) do
+        if step[1] then
+          command(step[1])
+        end
+        retry(nil, nil, function()
+          local got = api.nvim_buf_get_lines(0, 0, -1, false)
+          for i, line in ipairs(got) do
+            got[i] = line:gsub('%s+$', '')
+          end
+          eq(step[2], got, step[1] or 'printed')
+        end)
+      end
+    end
+  end)
+
   -- A cursor whose row a resize moves into history, or off the top of the alternate screen, goes
   -- to the top-left, as in libghostty-vt. A pending wrap there becomes a move one column right.
   it('moves a cursor whose row goes into history to the top-left #733', function()
