@@ -36,6 +36,8 @@ pub enum VTermEncoding {
     Utf8,
     UsAscii,
     DecDrawing,
+    /// The United Kingdom set, `ESC ( A`: ASCII with `#` as `£` (#834).
+    British,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -91,9 +93,9 @@ const DEC_DRAWING_CHARS: [u32; 128] = {
 };
 
 impl VTermEncoding {
-    /// The character that this set shows for the code point `cp`. Only the line-drawing set
-    /// changes any, the ones from `` ` `` to `~`; other code points, non-ASCII ones among them,
-    /// show as they are, as in libghostty-vt (#831).
+    /// The character that this set shows for the code point `cp`. The line-drawing set changes
+    /// the ones from `` ` `` to `~`, and the United Kingdom set `#`; other code points, non-ASCII
+    /// ones among them, show as they are, as in libghostty-vt (#831, #834).
     #[inline]
     pub fn translate(self, cp: u32) -> u32 {
         match self {
@@ -103,6 +105,7 @@ impl VTermEncoding {
                     mapped => mapped,
                 }
             }
+            VTermEncoding::British if cp == 0x23 => 0xA3,
             _ => cp,
         }
     }
@@ -217,37 +220,35 @@ impl VTermEncodingInstance {
                     *pos = i;
                 }
             }
-            VTermEncoding::UsAscii => {
-                if *pos >= bytelen {
-                    return;
-                }
-                let is_gr = bytes[*pos] & 0x80;
-                while *pos < bytelen && *cpi < cplen {
-                    let c = bytes[*pos] ^ is_gr;
-                    if !(0x20..0x7f).contains(&c) {
-                        return;
-                    }
-                    cp[*cpi as usize] = u32::from(c);
-                    *cpi += 1;
-                    *pos += 1;
-                }
-            }
-            VTermEncoding::DecDrawing => {
-                if *pos >= bytelen {
-                    return;
-                }
-                let is_gr = bytes[*pos] & 0x80;
-                while *pos < bytelen && *cpi < cplen {
-                    let c = bytes[*pos] ^ is_gr;
-                    if !(0x20..0x7f).contains(&c) {
-                        return;
-                    }
-                    cp[*cpi as usize] = VTermEncoding::DecDrawing.translate(u32::from(c));
-                    *cpi += 1;
-                    *pos += 1;
-                }
+            set @ (VTermEncoding::UsAscii | VTermEncoding::DecDrawing | VTermEncoding::British) => {
+                decode_94(set, cp, cpi, bytes, pos);
             }
         }
+    }
+}
+
+/// Decodes the bytes of a 94-character set, US ASCII, DEC's line drawing or the United Kingdom
+/// set, from GL or GR as the first byte is, up to the first byte that the set doesn't have. Only
+/// non-UTF-8 mode, which the libvterm unit tests use, decodes these sets: in UTF-8 mode
+/// `on_text()` decodes UTF-8 and maps the characters through the set (#831). Out of line, so that
+/// this code takes none of the UTF-8 decoder's registers (#834).
+#[cold]
+#[inline(never)]
+fn decode_94(set: VTermEncoding, cp: &mut [u32], cpi: &mut i32, bytes: &[u8], pos: &mut usize) {
+    let cplen = cp.len() as i32;
+    let bytelen = bytes.len();
+    if *pos >= bytelen {
+        return;
+    }
+    let is_gr = bytes[*pos] & 0x80;
+    while *pos < bytelen && *cpi < cplen {
+        let c = bytes[*pos] ^ is_gr;
+        if !(0x20..0x7f).contains(&c) {
+            return;
+        }
+        cp[*cpi as usize] = set.translate(u32::from(c));
+        *cpi += 1;
+        *pos += 1;
     }
 }
 
@@ -259,6 +260,7 @@ pub fn vterm_lookup_encoding(
     match (enc_type, designation) {
         (VTermEncodingType::EncUtf8, b'u') => Some(VTermEncoding::Utf8),
         (VTermEncodingType::EncSingle94, b'0') => Some(VTermEncoding::DecDrawing),
+        (VTermEncodingType::EncSingle94, b'A') => Some(VTermEncoding::British),
         (VTermEncodingType::EncSingle94, b'B') => Some(VTermEncoding::UsAscii),
         _ => None,
     }

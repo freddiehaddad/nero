@@ -4507,6 +4507,13 @@ mod tests {
         push(b"\x1b+0", vt);
         push(b"\xe1", vt);
         expect(b"putglyph 2592 1 0,1");
+        // The United Kingdom set shows # as £, also through GR (#834).
+        reset(Some(state), None);
+        push(b"\x1b(A#a", vt);
+        expect(b"putglyph a3 1 0,0\nputglyph 61 1 0,1");
+        reset(Some(state), None);
+        push(b"\x1b)A\x1b~\xa3", vt);
+        expect(b"putglyph a3 1 0,0");
         vterm_set_utf8(vt, 1);
         reset(Some(state), None);
         push(b"\x1b(B", vt);
@@ -4538,6 +4545,16 @@ mod tests {
         reset(Some(state), None);
         push(b"\x1b(0xyz\x1b(B", vt);
         expect(b"putglyph 2502 1 0,0\nputglyph 2264 1 0,1\nputglyph 2265 1 0,2");
+        // The United Kingdom set shows # as £ and every other character as it is, also after a
+        // non-ASCII one and by a single shift (#834).
+        reset(Some(state), None);
+        push(b"\x1b(A#a\xc3\xa9#\x1b(B#", vt);
+        expect(
+            b"putglyph a3 1 0,0\nputglyph 61 1 0,1\nputglyph e9 1 0,2\nputglyph a3 1 0,3\nputglyph 23 1 0,4",
+        );
+        reset(Some(state), None);
+        push(b"\x1b*A\x1bN##", vt);
+        expect(b"putglyph a3 1 0,0\nputglyph 23 1 0,1");
         vterm_free(vt);
     }
 

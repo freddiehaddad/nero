@@ -1884,6 +1884,32 @@ describe(':terminal buffer', function()
     end)
   end)
 
+  -- The VT100's United Kingdom set shows `#` as `£` and every other character as it is. As in
+  -- master, any of the four slots can hold it, until another set replaces it (#834).
+  it('shows # as £ in the United Kingdom set #834', function()
+    local chan = api.nvim_open_term(0, {})
+    local cases = {
+      { '\27(A#aé#\27(B#', '£aé£#' },
+      { '\27)A#\14#\15#', '#£#' }, -- G1, shifted in by SO
+      { '\27*A\27N##', '£#' }, -- G2, by a single shift
+      { '\27+A\27O##', '£#' }, -- G3, by a single shift
+      { '\27(A\27(0#q', '#─' }, -- replaced by line drawing
+      { '\27(A\0277\27(B\0278#', '£' }, -- restored by DECRC
+    }
+    local expected = {}
+    for i, c in ipairs(cases) do
+      api.nvim_chan_send(chan, ('\27[%d;1H'):format(i) .. c[1] .. '\27(B\27)B\27*B\27+B')
+      expected[i] = c[2]
+    end
+    -- The set's # in a write of its own.
+    api.nvim_chan_send(chan, ('\27[%d;1H\27(A#'):format(#cases + 1))
+    api.nvim_chan_send(chan, '#\27(B')
+    expected[#cases + 1] = '££'
+    retry(nil, nil, function()
+      eq(expected, api.nvim_buf_get_lines(0, 0, #expected, false))
+    end)
+  end)
+
   it("handles bell respecting 'belloff' and 'visualbell'", function()
     local screen = Screen.new(50, 7)
     local chan = api.nvim_open_term(0, {})
