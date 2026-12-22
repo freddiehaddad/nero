@@ -3090,6 +3090,59 @@ describe('terminal saved cursor', function()
     eq('\027[4;6R', take_input())
   end)
 
+  -- In origin mode, a CSI sequence moves the cursor only as it defines, as in libghostty-vt and
+  -- xterm: a cursor that DECRC restored outside the margins stays there until a sequence moves it,
+  -- and the sequences that set a position put it within the margins. VPB and HPB, the inverses of
+  -- VPR and HPR, put it within the margins too (#572), where upstream treats them as CUU and CUB,
+  -- and CHT right of the right margin goes to the next tab stop, as HT does (#564), where upstream
+  -- leaves the cursor in place.
+  it('moves a cursor outside the margins only as each sequence defines #748', function()
+    local rows = 'r1\r\nr2\r\nr3\r\nr4\r\nr5\r\nr6'
+    -- DECRC restores the cursor above, below, left or right of the margins.
+    local above = rows .. '\027[2;3r\027[?6h\0277\027[5;6r\0278'
+    local below = rows .. '\027[4;5r\027[?6h\027[2;1H\0277\027[1;2r\0278'
+    local left = rows .. '\027[?69h\027[1;9s\027[?6h\027[3;2H\0277\027[4;8s\0278'
+    local right = rows .. '\027[?69h\027[1;9s\027[?6h\027[3;8H\0277\027[2;4s\0278'
+    expect_lines({
+      { above .. '\027[mZ', { 'r1', 'Z2', 'r3', 'r4', 'r5', 'r6' } },
+      { above .. '\027[KZ', { 'r1', 'Z', 'r3', 'r4', 'r5', 'r6' } },
+      { above .. '\027[AZ', { 'Z1', 'r2', 'r3', 'r4', 'r5', 'r6' } },
+      { above .. '\027[BZ', { 'r1', 'r2', 'Z3', 'r4', 'r5', 'r6' } },
+      { above .. '\027[CZ', { 'r1', 'rZ', 'r3', 'r4', 'r5', 'r6' } },
+      { above .. '\027[EZ', { 'r1', 'r2', 'Z3', 'r4', 'r5', 'r6' } },
+      { above .. '\027[FZ', { 'Z1', 'r2', 'r3', 'r4', 'r5', 'r6' } },
+      { above .. '\027[IZ', { 'r1', 'r2      Z', 'r3', 'r4', 'r5', 'r6' } },
+      { above .. 'x\027[2bZ', { 'r1', 'xxxZ', 'r3', 'r4', 'r5', 'r6' } },
+      { above .. '\027[@Z', { 'r1', 'Zr2', 'r3', 'r4', 'r5', 'r6' } },
+      { above .. '\027[PZ', { 'r1', 'Z', 'r3', 'r4', 'r5', 'r6' } },
+      { above .. '\027[LZ', { 'r1', 'Z2', 'r3', 'r4', 'r5', 'r6' } },
+      { above .. '\027[SZ', { 'r1', 'Z2', 'r3', 'r4', 'r6', '' } },
+      { above .. '\027[JZ', { 'r1', 'Z', '', '', '', '' } },
+      { above .. '\027[2eZ', { 'r1', 'r2', 'r3', 'r4', 'r5', 'Z6' } },
+      { above .. '\027[kZ', { 'r1', 'r2', 'r3', 'r4', 'Z5', 'r6' } },
+      { above .. '\027[jZ', { 'r1', 'r2', 'r3', 'r4', 'Z5', 'r6' } },
+      { below .. '\027[mZ', { 'r1', 'r2', 'r3', 'r4', 'Z5', 'r6' } },
+      { below .. '\027[AZ', { 'r1', 'r2', 'r3', 'Z4', 'r5', 'r6' } },
+      { below .. '\027[BZ', { 'r1', 'r2', 'r3', 'r4', 'r5', 'Z6' } },
+      { below .. '\027[SZ', { 'r1', 'r2', '', 'r3', 'r4', 'Z5', 'r6' } },
+      { below .. '\027[kZ', { 'r1', 'Z2', 'r3', 'r4', 'r5', 'r6' } },
+      { left .. '\027[mZ', { 'r1', 'r2', 'rZ', 'r4', 'r5', 'r6' } },
+      { left .. '\027[DZ', { 'r1', 'r2', 'Z3', 'r4', 'r5', 'r6' } },
+      { left .. '\027[CZ', { 'r1', 'r2', 'r3Z', 'r4', 'r5', 'r6' } },
+      { left .. '\027[3GZ', { 'r1', 'r2', 'r3   Z', 'r4', 'r5', 'r6' } },
+      { left .. '\027[2aZ', { 'r1', 'r2', 'r3   Z', 'r4', 'r5', 'r6' } },
+      { left .. '\027[ZZ', { 'r1', 'r2', 'rZ', 'r4', 'r5', 'r6' } },
+      { left .. '\027[jZ', { 'r1', 'r2', 'r3 Z', 'r4', 'r5', 'r6' } },
+      { right .. '\027[mZ', { 'r1', 'r2', 'r3     Z', 'r4', 'r5', 'r6' } },
+      { right .. '\027[CZ', { 'r1', 'r2', 'r3      Z', 'r4', 'r5', 'r6' } },
+      { right .. '\027[DZ', { 'r1', 'r2', 'r3    Z', 'r4', 'r5', 'r6' } },
+      { right .. '\027[AZ', { 'r1', 'r2     Z', 'r3', 'r4', 'r5', 'r6' } },
+      { right .. 'x\027[2bZ', { 'r1', 'r2', 'r3     xxxZ', 'r4', 'r5', 'r6' } },
+      { right .. '\027[jZ', { 'r1', 'r2', 'r3 Z', 'r4', 'r5', 'r6' } },
+      { right .. '\027[IZ', { 'r1', 'r2', 'r3      Z', 'r4', 'r5', 'r6' } },
+    })
+  end)
+
   -- VPB and HPB are the inverses of VPR and HPR, as ECMA-48 pairs them: outside origin mode they
   -- move past the top and left margins, and HPB doesn't wrap back to the row above with reverse
   -- wraparound. Upstream treats them as CUU and CUB, which stop at the margins and wrap back; the

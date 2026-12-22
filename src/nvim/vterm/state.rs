@@ -386,6 +386,41 @@ fn cursor_down_limit(state: &VTermStateFull) -> i32 {
     }
 }
 
+/// The cursor's position as CUP takes it: 1-based, and in origin mode relative to the top and left
+/// margins, with a cursor above or left of them in row or column 1, as libghostty-vt's
+/// `cursorPosForSet` gives it. CPR and DECXCPR report it (#801).
+#[inline]
+fn cursor_pos_for_set(state: &VTermStateFull) -> (i32, i32) {
+    if (state.mode & MODE_ORIGIN) != 0 {
+        (
+            (state.pos.row - state.scrollregion_top).max(0) + 1,
+            (state.pos.col - scrollregion_left(state)).max(0) + 1,
+        )
+    } else {
+        (state.pos.row + 1, state.pos.col + 1)
+    }
+}
+
+/// Moves the cursor to the 1-based `row` and `col`, where 0 is 1, as CUP does, and ends a pending
+/// wrap, as libghostty-vt's `setCursorPos` does: in origin mode both are relative to the top and
+/// left margins and stop at the bottom and right margins, and otherwise they stop at the screen's
+/// edges (#748).
+fn set_cursor_pos(state: &mut VTermStateFull, row: i32, col: i32) {
+    let (top, left, bottom, right) = if (state.mode & MODE_ORIGIN) != 0 {
+        (
+            state.scrollregion_top,
+            scrollregion_left(state),
+            scrollregion_bottom(state),
+            scrollregion_right(state),
+        )
+    } else {
+        (0, 0, state.rows, state.cols)
+    };
+    state.pos.row = row.max(1).saturating_add(top).min(bottom) - 1;
+    state.pos.col = col.max(1).saturating_add(left).min(right) - 1;
+    state.at_phantom = 0;
+}
+
 #[inline]
 fn set_mode_bit(mode: &mut u32, bit: u32, val: bool) {
     if val {
@@ -1071,6 +1106,13 @@ fn forward_index(state: &mut VTermStateFull) {
 
 fn tab(state: &mut VTermStateFull, mut count: i32, direction: i32) {
     let right_limit = cursor_right_limit(state);
+    // In origin mode, CBT stops at the left margin, as libghostty-vt's `horizontalTabBack` does
+    // (#748).
+    let left_limit = if (state.mode & MODE_ORIGIN) != 0 {
+        scrollregion_left(state)
+    } else {
+        0
+    };
     while count > 0 {
         if direction > 0 {
             if state.pos.col >= right_limit - 1 {
@@ -1078,7 +1120,7 @@ fn tab(state: &mut VTermStateFull, mut count: i32, direction: i32) {
             }
             state.pos.col += 1;
         } else if direction < 0 {
-            if state.pos.col < 1 {
+            if state.pos.col <= left_limit {
                 return;
             }
             state.pos.col -= 1;
@@ -2374,42 +2416,24 @@ fn on_csi_with_colon(
     1
 }
 
-/// What `on_csi()` does after each sequence that it handles: it keeps the cursor within the screen,
-/// or the margins in origin mode, and reports a move.
+/// What `on_csi()` does after each sequence that it handles: it keeps the cursor within the screen
+/// and reports a move. Unlike libvterm, it doesn't move the cursor into the margins in origin mode;
+/// each sequence keeps to them as it defines, as in libghostty-vt and xterm (#748).
 #[inline(always)]
 fn end_csi(state: &mut VTermStateFull, oldpos: &VTermPos, cancel_phantom: i32) {
-    if (state.mode & MODE_ORIGIN) != 0 {
-        let min_row = state.scrollregion_top;
-        let max_row = scrollregion_bottom(state) - 1;
-        let min_col = scrollregion_left(state);
-        let max_col = scrollregion_right(state) - 1;
-        if state.pos.row < min_row {
-            state.pos.row = min_row;
-        }
-        if state.pos.row > max_row {
-            state.pos.row = max_row;
-        }
-        if state.pos.col < min_col {
-            state.pos.col = min_col;
-        }
-        if state.pos.col > max_col {
-            state.pos.col = max_col;
-        }
-    } else {
-        let max_row = state.rows - 1;
-        if state.pos.row < 0 {
-            state.pos.row = 0;
-        }
-        if state.pos.row > max_row {
-            state.pos.row = max_row;
-        }
-        let max_col = thisrowwidth(state) - 1;
-        if state.pos.col < 0 {
-            state.pos.col = 0;
-        }
-        if state.pos.col > max_col {
-            state.pos.col = max_col;
-        }
+    let max_row = state.rows - 1;
+    if state.pos.row < 0 {
+        state.pos.row = 0;
+    }
+    if state.pos.row > max_row {
+        state.pos.row = max_row;
+    }
+    let max_col = thisrowwidth(state) - 1;
+    if state.pos.col < 0 {
+        state.pos.col = 0;
+    }
+    if state.pos.col > max_col {
+        state.pos.col = max_col;
     }
 
     updatecursor(state, oldpos, cancel_phantom);
@@ -2567,13 +2591,10 @@ fn on_csi(
         }
         0x47 => {
             // CHA - ECMA-48 8.3.9. In origin mode the column is relative to the left margin, as
-            // for CUP, as in xterm and libghostty-vt (#800).
-            let val = csi_arg_or(first_arg, 1);
-            state.pos.col = val - 1;
-            if (state.mode & MODE_ORIGIN) != 0 {
-                state.pos.col += scrollregion_left(state);
-            }
-            state.at_phantom = 0;
+            // for CUP, as in xterm and libghostty-vt (#800), and the row stays within the top and
+            // bottom margins, as in libghostty-vt's `setCursorCol` (#748).
+            let (row, _) = cursor_pos_for_set(state);
+            set_cursor_pos(state, row, csi_arg_or(first_arg, 1));
         }
         0x48 => {
             // CUP - ECMA-48 8.3.21
@@ -2583,13 +2604,7 @@ fn on_csi(
             } else {
                 csi_arg(args[1])
             };
-            state.pos.row = row - 1;
-            state.pos.col = col - 1;
-            if (state.mode & MODE_ORIGIN) != 0 {
-                state.pos.row += state.scrollregion_top;
-                state.pos.col += scrollregion_left(state);
-            }
-            state.at_phantom = 0;
+            set_cursor_pos(state, row, col);
         }
         0x49 => {
             // CHT - ECMA-48 8.3.10
@@ -2659,8 +2674,7 @@ fn on_csi(
                 2 => {
                     // At a shell prompt, the screen first goes into history, as libghostty-vt
                     // does so that Ctrl-L keeps the output above the prompt (#690).
-                    let scrolled = at_prompt(state);
-                    if scrolled {
+                    if at_prompt(state) {
                         scroll_clear(state);
                     }
                     let rect = VTermRect {
@@ -2677,11 +2691,6 @@ fn on_csi(
                         clear_prompt_marks(state, 0, state.rows);
                     }
                     state.at_phantom = 0;
-                    if scrolled {
-                        // The cursor stays where the scroll moved it, as after `CSI 22 J`.
-                        updatecursor(state, &oldpos, cancel_phantom);
-                        return 1;
-                    }
                 }
                 3 => {
                     if let Some(callbacks) = state.callbacks
@@ -2691,13 +2700,9 @@ fn on_csi(
                         return 1;
                     }
                 }
-                22 => {
-                    // libghostty-vt's `cursorReload` can leave the cursor above the scroll region
-                    // in origin mode, so the clamp below doesn't run.
-                    scroll_clear(state);
-                    updatecursor(state, &oldpos, cancel_phantom);
-                    return 1;
-                }
+                // libghostty-vt's `cursorReload` can leave the cursor above the scroll region in
+                // origin mode, where it stays, as after ED 2 at a prompt (#748).
+                22 => scroll_clear(state),
                 _ => {}
             }
         }
@@ -2840,25 +2845,22 @@ fn on_csi(
             state.at_phantom = 0;
         }
         0x5a => {
-            // CBT - ECMA-48 8.3.7
+            // CBT - ECMA-48 8.3.7. In origin mode it stops at the left margin (#748).
             let count = csi_arg_count(first_arg);
             tab(state, count, -1);
         }
         0x60 => {
             // HPA - ECMA-48 8.3.57. In origin mode the column is relative to the left margin, as
-            // for CHA (#800).
-            let col = csi_arg_or(first_arg, 1);
-            state.pos.col = col - 1;
-            if (state.mode & MODE_ORIGIN) != 0 {
-                state.pos.col += scrollregion_left(state);
-            }
-            state.at_phantom = 0;
+            // for CHA (#800), and the row stays within the top and bottom margins (#748).
+            let (row, _) = cursor_pos_for_set(state);
+            set_cursor_pos(state, row, csi_arg_or(first_arg, 1));
         }
         0x61 => {
-            // HPR - ECMA-48 8.3.59
-            let count = csi_arg_count(first_arg);
-            state.pos.col += count;
-            state.at_phantom = 0;
+            // HPR - ECMA-48 8.3.59. It stops at the screen's right edge, and in origin mode at the
+            // right margin, with the row within the top and bottom margins, as libghostty-vt's
+            // `cursorColRelative` does (#748).
+            let (row, col) = cursor_pos_for_set(state);
+            set_cursor_pos(state, row, col.saturating_add(csi_arg_count(first_arg)));
         }
         0x62 => {
             // REP - ECMA-48 8.3.103
@@ -2910,19 +2912,18 @@ fn on_csi(
             vterm_push_output_ctrl_bytes(state.vt(), C1_CSI, b">0;100;0c");
         }
         0x64 => {
-            // VPA - ECMA-48 8.3.158
-            let row = csi_arg_or(first_arg, 1);
-            state.pos.row = row - 1;
-            if (state.mode & MODE_ORIGIN) != 0 {
-                state.pos.row += state.scrollregion_top;
-            }
-            state.at_phantom = 0;
+            // VPA - ECMA-48 8.3.158. In origin mode the row is relative to the top margin and the
+            // column stays within the left and right margins, as in libghostty-vt's
+            // `setCursorRow` (#748).
+            let (_, col) = cursor_pos_for_set(state);
+            set_cursor_pos(state, csi_arg_or(first_arg, 1), col);
         }
         0x65 => {
-            // VPR - ECMA-48 8.3.160
-            let count = csi_arg_count(first_arg);
-            state.pos.row += count;
-            state.at_phantom = 0;
+            // VPR - ECMA-48 8.3.160. It stops at the screen's bottom edge, and in origin mode at the
+            // bottom margin, with the column within the left and right margins, as libghostty-vt's
+            // `cursorRowRelative` does (#748).
+            let (row, col) = cursor_pos_for_set(state);
+            set_cursor_pos(state, row.saturating_add(csi_arg_count(first_arg)), col);
         }
         0x66 => {
             // HVP - ECMA-48 8.3.63
@@ -2932,13 +2933,7 @@ fn on_csi(
             } else {
                 csi_arg(args[1])
             };
-            state.pos.row = row - 1;
-            state.pos.col = col - 1;
-            if (state.mode & MODE_ORIGIN) != 0 {
-                state.pos.row += state.scrollregion_top;
-                state.pos.col += scrollregion_left(state);
-            }
-            state.at_phantom = 0;
+            set_cursor_pos(state, row, col);
         }
         0x67 => {
             // TBC - ECMA-48 8.3.154
@@ -2974,17 +2969,16 @@ fn on_csi(
             // HPB - ECMA-48 8.3.58
             // VPB and HPB are the inverses of VPR and HPR, as ECMA-48 pairs them: outside origin
             // mode they move past the top and left margins, and HPB doesn't wrap back to the row
-            // above with reverse wraparound. libghostty-vt treats them as CUU and CUB; the
-            // maintainer kept Nero's behavior (#572).
-            let count = csi_arg_count(first_arg);
-            state.pos.col -= count;
-            state.at_phantom = 0;
+            // above with reverse wraparound; in origin mode they stop at the margins, with the
+            // other coordinate within them, as VPR and HPR do (#748). libghostty-vt treats them as
+            // CUU and CUB; the maintainer kept Nero's behavior (#572).
+            let (row, col) = cursor_pos_for_set(state);
+            set_cursor_pos(state, row, col.saturating_sub(csi_arg_count(first_arg)));
         }
         0x6b => {
             // VPB - ECMA-48 8.3.159, the inverse of VPR (#572)
-            let count = csi_arg_count(first_arg);
-            state.pos.row -= count;
-            state.at_phantom = 0;
+            let (row, col) = cursor_pos_for_set(state);
+            set_cursor_pos(state, row.saturating_sub(csi_arg_count(first_arg)), col);
         }
         0x6c => {
             // RM - ECMA-48 8.3.106, which resets each mode in its list (#777)
@@ -3044,12 +3038,8 @@ fn on_csi(
                     // margins, as CUP takes it, and a cursor above or left of them is in row or
                     // column 1, as in libghostty-vt's `cursorReportPos`; xterm also counts from the
                     // margins (#801).
-                    let (mut row, mut col) = (state.pos.row, state.pos.col);
-                    if (state.mode & MODE_ORIGIN) != 0 {
-                        row = (row - state.scrollregion_top).max(0);
-                        col = (col - scrollregion_left(state)).max(0);
-                    }
-                    let s = format!("{qmark}{};{}R", row + 1, col + 1);
+                    let (row, col) = cursor_pos_for_set(state);
+                    let s = format!("{qmark}{row};{col}R");
                     vterm_push_output_ctrl_bytes(state.vt(), C1_CSI, s.as_bytes());
                 }
                 996 => {

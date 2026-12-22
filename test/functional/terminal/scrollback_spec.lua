@@ -1089,6 +1089,39 @@ describe(':terminal CSI 22 J', function()
     end
   end)
 
+  -- In origin mode, the cursor stays above the scroll region, where CSI 22 J put it, until a
+  -- sequence moves it, as in libghostty-vt: no sequence moves it into the margins unless it
+  -- defines that (#748).
+  it('leaves the cursor above the scroll region in origin mode #748', function()
+    local base = 'out1\r\nout2\r\np$\027[2;4r\027[?6h\027[22J'
+    --- The lines with `text` on screen row `row`.
+    local function at(row, text)
+      local ls = { 'out1', 'out2', 'p$', '', '', '', '', '', '' }
+      ls[3 + row] = text
+      return ls
+    end
+    for _, case in ipairs({
+      { 'Z', at(1, 'Z') },
+      { '\027[KZ', at(1, 'Z') },
+      { '\027[mZ', at(1, 'Z') },
+      { '\027[AZ', at(1, 'Z') },
+      { '\027[3CZ', at(1, '   Z') },
+      { '\027[BZ', at(2, 'Z') },
+      { '\027[1;1HZ', at(2, 'Z') },
+      { '\nZ', at(2, 'Z') },
+      { '\027[9BZ', at(4, 'Z') },
+      { '\027MZ', at(1, 'Z') },
+    }) do
+      clear()
+      command('resize 6')
+      local term = api.nvim_open_term(0, {})
+      api.nvim_chan_send(term, base .. case[1])
+      retry(nil, nil, function()
+        eq(case[2], lines(), vim.inspect(case[1]))
+      end)
+    end
+  end)
+
   it('discards the rows of the alternate screen #688', function()
     for _, case in ipairs({
       { '', { '', '', '', '', '', '' } },

@@ -2362,6 +2362,88 @@ mod tests {
     }
 
     #[test]
+    fn spec_11state_movecursor_origin_outside() {
+        // In origin mode, a CSI sequence moves the cursor only as it defines, as in libghostty-vt
+        // and xterm: a cursor that DECRC restored outside the margins stays there until a
+        // sequence moves it, and the sequences that set a position keep it within the margins
+        // (#748). VPB and HPB, the inverses of VPR and HPR, keep it within them too (#572), and CHT
+        // right of the right margin goes to the next tab stop, as HT does (#564).
+        const ABOVE: &[u8] = b"\x1b[2;3r\x1b[?6h\x1b7\x1b[5;6r\x1b8";
+        const BELOW: &[u8] = b"\x1b[4;5r\x1b[?6h\x1b[2;1H\x1b7\x1b[1;2r\x1b8";
+        const LEFT: &[u8] = b"\x1b[?69h\x1b[1;9s\x1b[?6h\x1b[3;2H\x1b7\x1b[4;8s\x1b8";
+        const RIGHT: &[u8] = b"\x1b[?69h\x1b[1;9s\x1b[?6h\x1b[3;8H\x1b7\x1b[2;4s\x1b8";
+
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let run = |setup: &[u8], seq: &[u8]| {
+            clear_test_output();
+            let vt = init();
+            let _ = wantstate(vt, StateOpts::default());
+            push(setup, vt);
+            push(seq, vt);
+            let mut pos = VTermPos { row: 0, col: 0 };
+            TEST_VT.with_borrow(|vt| {
+                vterm_state_get_cursorpos(vt.as_ref().unwrap().state_ref(), &mut pos);
+            });
+            vterm_free(vt);
+            (pos.row, pos.col)
+        };
+        for (setup, seq, pos) in [
+            // Rows 4-5 are the region, and the cursor is on row 1.
+            (ABOVE, b"".as_slice(), (1, 0)),
+            (ABOVE, b"\x1b[m", (1, 0)),
+            (ABOVE, b"\x1b[K", (1, 0)),
+            (ABOVE, b"\x1b[A", (0, 0)),
+            (ABOVE, b"\x1b[B", (2, 0)),
+            (ABOVE, b"\x1b[C", (1, 1)),
+            (ABOVE, b"\x1b[E", (2, 0)),
+            (ABOVE, b"\x1b[F", (0, 0)),
+            (ABOVE, b"\x1b[I", (1, 8)),
+            (ABOVE, b"\x1b[H", (4, 0)),
+            (ABOVE, b"\x1b[9;9H", (5, 8)),
+            (ABOVE, b"\x1b[9;9f", (5, 8)),
+            (ABOVE, b"\x1b[2d", (5, 0)),
+            (ABOVE, b"\x1b[3G", (4, 2)),
+            (ABOVE, b"\x1b[3`", (4, 2)),
+            (ABOVE, b"\x1b[2e", (5, 0)),
+            (ABOVE, b"\x1b[2a", (4, 2)),
+            (ABOVE, b"\x1b[k", (4, 0)),
+            (ABOVE, b"\x1b[j", (4, 0)),
+            // Rows 0-1 are the region, and the cursor is on row 4.
+            (BELOW, b"\x1b[m", (4, 0)),
+            (BELOW, b"\x1b[A", (3, 0)),
+            (BELOW, b"\x1b[B", (5, 0)),
+            (BELOW, b"\x1b[2e", (1, 0)),
+            (BELOW, b"\x1b[k", (1, 0)),
+            // Columns 3-7 are the margins, and the cursor is in column 1 of row 2.
+            (LEFT, b"\x1b[m", (2, 1)),
+            (LEFT, b"\x1b[D", (2, 0)),
+            (LEFT, b"\x1b[C", (2, 2)),
+            (LEFT, b"\x1b[3G", (2, 5)),
+            (LEFT, b"\x1b[2a", (2, 5)),
+            (LEFT, b"\x1b[2d", (1, 3)),
+            (LEFT, b"\x1b[2e", (4, 3)),
+            (LEFT, b"\x1b[j", (2, 3)),
+            (LEFT, b"\x1b[Z", (2, 1)),
+            // Columns 1-3 are the margins, and the cursor is in column 7 of row 2.
+            (RIGHT, b"\x1b[m", (2, 7)),
+            (RIGHT, b"\x1b[C", (2, 8)),
+            (RIGHT, b"\x1b[D", (2, 6)),
+            (RIGHT, b"\x1b[3G", (2, 3)),
+            (RIGHT, b"\x1b[2d", (1, 3)),
+            (RIGHT, b"\x1b[2e", (4, 3)),
+            (RIGHT, b"\x1b[j", (2, 3)),
+            (RIGHT, b"\x1b[I", (2, 8)),
+            (RIGHT, b"\x1b[Z", (2, 1)),
+        ] {
+            let name = String::from_utf8_lossy(seq);
+            assert_eq!(run(setup, seq), pos, "{}", name.escape_debug());
+        }
+        // A double-width row holds half the columns in origin mode too.
+        assert_eq!(run(b"\x1b#6\x1b[?6h", b"\x1b[1;80H"), (0, 39));
+        assert_eq!(run(b"\x1b#6\x1b[?6h\x1b[2;80H", b"\x1b[d"), (0, 39));
+    }
+
+    #[test]
     fn spec_11state_movecursor_reverse_wrap() {
         // With autowrap set, BS and CUB continue at the end of the row above with reverse
         // wraparound (45) if that row wrapped, and with extended reverse wraparound (1045) whether
@@ -5713,8 +5795,9 @@ mod tests {
     }
 
     /// XTMODKEYS with a modifier mask ends as other CSI sequences do (#775): like `CSI > 4 ; 2 m`,
-    /// it puts a cursor that DECRC restored below the scroll region in origin mode back within it,
-    /// and logs the move. Not a libghostty-vt test.
+    /// it leaves a cursor that DECRC restored below the scroll region in origin mode where it is,
+    /// as no CSI sequence moves the cursor beyond what it defines (#748), and logs no move. Not a
+    /// libghostty-vt test.
     #[test]
     fn modify_other_keys_mask_ends_sequence() {
         // The cursor is saved on row 5, the top of the region in origin mode, and restored there
@@ -5742,8 +5825,8 @@ mod tests {
             (log, pos.row, pos.col)
         };
         let plain = run(b"\x1b[>4;2m");
-        assert_eq!(plain.1, 2);
-        assert_ne!(plain, run(b""));
+        assert_eq!(plain, (String::new(), 4, 0));
+        assert_eq!(run(b""), plain);
         assert_eq!(run(b"\x1b[>4;2:1m"), plain);
     }
 
