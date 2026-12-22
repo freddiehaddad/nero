@@ -58,6 +58,8 @@ cargo xtask benchmark --release
 cargo xtask benchmark --nvim-bin /path/to/upstream/build/bin/nvim
 ```
 
+The functional tests run in the build directory's `Xtest_xdg` (the build directory is `nvim-build` in the Cargo target directory, or the one given with `--build-dir`). Five `vim.fs.root()` tests in `test/functional/lua/fs_spec.lua` expect to find the checkout's `Cargo.toml` above that directory and above the `nero` binary, as Neovim's expect its source directory above its build directory. They fail when `CARGO_TARGET_DIR` or `--build-dir` puts the build directory outside the checkout.
+
 ### Functional test sharding
 
 `TEST_SHARD=N/M` selects one of `M` disjoint partitions of the sorted functional test groups, using one-based shard numbers. For example, set `TEST_SHARD=1/3` and run `cargo xtask functionaltest --release`; repeat with `2/3` and `3/3` to cover the full suite. Without the variable, the command still runs every group.

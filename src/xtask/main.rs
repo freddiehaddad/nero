@@ -135,6 +135,28 @@ fn build_cargo_bins(root: &Path, release: bool, prefer_lua: bool) -> PathBuf {
     cargo_target_dir(root).join(profile)
 }
 
+/// Loads the parser named by `$XTASK_VIMDOC_PARSER` for vimdoc. An error in `--cmd` doesn't stop
+/// startup, so this exits instead.
+const LOAD_VIMDOC_PARSER: &str = "lua local ok, loaded, err = pcall(vim.treesitter.language.add, \
+     'vimdoc', { path = vim.env.XTASK_VIMDOC_PARSER }) \
+     if not (ok and loaded) then io.stderr:write(tostring(ok and err or loaded), '\\n') os.exit(1) end";
+
+/// The vimdoc parser staged with the build. A build without bundled dependencies
+/// (`USE_BUNDLED=0`) may have none and use an installed one.
+fn staged_vimdoc_parser(build_dir: &Path) -> Option<PathBuf> {
+    let ext = if cfg!(target_os = "windows") {
+        "dll"
+    } else {
+        "so"
+    };
+    let parser = build_dir
+        .join("lib")
+        .join("nvim")
+        .join("parser")
+        .join(format!("vimdoc.{ext}"));
+    parser.is_file().then_some(parser)
+}
+
 fn stage_build_dir(root: &Path, profile_dir: &Path, build_dir: &Path) -> PathBuf {
     let deps_prefix = default_deps_prefix(root);
     let bin_dir = build_dir.join("bin");
@@ -2039,7 +2061,15 @@ fn main() -> ExitCode {
                 let mut cmd = Command::new(&nvim_bin);
                 cmd.current_dir(&root)
                     .env("VIMRUNTIME", &runtime_dir)
-                    .args(["-u", "NONE", "-l"])
+                    .args(["-u", "NONE"]);
+                // gen_help_html.lua uses the first vimdoc parser on 'runtimepath', and puts only
+                // the checkout's target/nvim-build before it. With the build elsewhere, another
+                // installed parser can come first and report errors the build's parser doesn't.
+                if let Some(parser) = staged_vimdoc_parser(&build_dir) {
+                    cmd.env("XTASK_VIMDOC_PARSER", parser)
+                        .args(["--cmd", LOAD_VIMDOC_PARSER]);
+                }
+                cmd.arg("-l")
                     .arg(&preload)
                     .arg(&root)
                     .arg(root.join("src").join("gen").join("gen_help_html.lua"));
