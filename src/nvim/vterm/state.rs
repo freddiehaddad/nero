@@ -5,8 +5,8 @@
 use crate::api::ui::MAX_SCHAR_SIZE;
 use crate::grid::{Schar, schar_from_ascii, schar_from_bytes, schar_get_adv, schar_get_ascii};
 use crate::mbyte::{
-    utf_char2slice, utf_cluster_cells, utf_iscomposing, utf_iscomposing_legacy, utf_ptr2len_len,
-    utf_slice2char,
+    utf_char2slice, utf_cluster_info_len, utf_iscomposing, utf_iscomposing_legacy,
+    utf_ptr2_str_char_info_len, utf_ptr2len_len, utf_slice2char,
 };
 use crate::regexp::GRAPHEME_STATE_INIT;
 use crate::terminal::TermId;
@@ -1392,7 +1392,9 @@ fn on_text(bytes: &[u8], state: Option<&mut VTermStateFull>) -> i32 {
             }
         }
 
-        let width = utf_cluster_cells(&state.grapheme_buf[..grapheme_len]);
+        let mut scratch = grapheme_len as i32;
+        let ci = utf_ptr2_str_char_info_len(&state.grapheme_buf, scratch);
+        let width = utf_cluster_info_len(ci, &mut scratch).cells;
 
         let written = make_room(state, width, recombine, &mut right_limit);
         if written {

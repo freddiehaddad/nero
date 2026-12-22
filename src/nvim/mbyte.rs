@@ -914,7 +914,7 @@ use crate::keycodes::{K_SPECIAL, KE_FILLER, KS_SPECIAL};
 use crate::regexp::{GRAPHEME_STATE_INIT, NUMBUFLEN};
 use crate::viml::parser::parser::CONV_NONE;
 
-#[inline]
+#[inline(always)]
 const fn utf_is_trail_byte(byte: u8) -> bool {
     (byte & 0xC0) == 0x80
 }
@@ -1051,7 +1051,7 @@ impl AsMbyteSlice for &crate::option_vars::RcCStr {
     }
 }
 
-#[inline]
+#[inline(always)]
 pub fn utf_ptr2_char_info(bytes: impl AsMbyteSlice) -> CharInfo {
     bytes.with_char_bytes(|bytes| {
         let b0 = bytes.first().copied().unwrap_or(0);
@@ -1074,7 +1074,7 @@ pub fn utf_slice2_str_char_info(ptr: &[u8]) -> StrCharInfo<'_> {
     }
 }
 
-#[inline]
+#[inline(always)]
 pub fn utf_ptr2_char_info_len(bytes: &[u8], size: i32) -> CharInfo {
     assert!(size >= 0);
     if size == 0 {
@@ -1092,7 +1092,7 @@ pub fn utf_ptr2_char_info_len(bytes: &[u8], size: i32) -> CharInfo {
     utf_slice2_char_info(slice)
 }
 
-#[inline]
+#[inline(always)]
 pub fn utf_slice2_char_info(bytes: &[u8]) -> CharInfo {
     let Some(&first) = bytes.first() else {
         return CharInfo { value: -1, len: 1 };
@@ -1216,7 +1216,7 @@ pub fn utf_slice2len(bytes: &[u8]) -> usize {
     }
 }
 
-#[inline]
+#[inline(always)]
 pub fn utf_ptr2_str_char_info_len(bytes: &[u8], size: i32) -> StrCharInfo<'_> {
     let n = (size.max(0) as usize).min(bytes.len());
     let ptr = &bytes[..n];
@@ -1226,7 +1226,7 @@ pub fn utf_ptr2_str_char_info_len(bytes: &[u8], size: i32) -> StrCharInfo<'_> {
     }
 }
 
-#[inline]
+#[inline(always)]
 pub fn utf_cluster_info(cur: StrCharInfo<'_>) -> ClusterInfo<'_> {
     if cur.is_empty() {
         return ClusterInfo {
@@ -1256,7 +1256,10 @@ pub fn utf_cluster_info(cur: StrCharInfo<'_>) -> ClusterInfo<'_> {
     utf_cluster_info_impl(cur, &mut scratch)
 }
 
-#[inline]
+// Always inlined, like the other `#[inline(always)]` UTF-8 fast paths here, as upstream's
+// FUNC_ATTR_ALWAYS_INLINE: left to the compiler, unrelated changes moved this call in and out of
+// the terminal's `on_text()` (#816).
+#[inline(always)]
 pub fn utf_cluster_info_len<'a>(cur: StrCharInfo<'a>, size: &mut i32) -> ClusterInfo<'a> {
     *size -= cur.chr.len;
     let adv = (cur.chr.len.max(0) as usize).min(cur.ptr.len());
