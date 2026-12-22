@@ -1552,6 +1552,24 @@ describe(':terminal buffer', function()
     end)
   end)
 
+  -- The decoder still gives code points that take 5 or 6 bytes (#820). One joins a cluster that
+  -- ends in a Prepend character, so it must fit in the cell's text, or it is dropped (#828).
+  it('keeps a cluster within a cell when a 5- or 6-byte form joins it #828', function()
+    local chan = api.nvim_open_term(0, {})
+    local reph, sign = '\224\181\142', '\216\128' -- U+0D4E and U+0600, Prepend characters
+    local six, five = '\253\191\191\191\191\191', '\251\191\191\191\191'
+    api.nvim_chan_send(chan, reph .. sign:rep(12) .. six .. 'x\r\n') -- 27 bytes
+    api.nvim_chan_send(chan, sign:rep(13) .. six .. 'x\r\n') -- 26 bytes
+    api.nvim_chan_send(chan, reph .. sign:rep(12) .. five .. 'x\r\n') -- 27 bytes
+    retry(nil, nil, function()
+      eq(
+        { reph .. sign:rep(12) .. 'x', sign:rep(13) .. 'x', reph .. sign:rep(12) .. 'x' },
+        api.nvim_buf_get_lines(0, 0, 3, false)
+      )
+    end)
+    assert_alive()
+  end)
+
   it('handles extended grapheme clusters', function()
     local screen = Screen.new(50, 7)
     feed 'i'

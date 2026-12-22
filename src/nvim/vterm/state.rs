@@ -5,7 +5,7 @@
 use crate::api::ui::MAX_SCHAR_SIZE;
 use crate::grid::{Schar, schar_from_ascii, schar_from_bytes, schar_get_adv, schar_get_ascii};
 use crate::mbyte::{
-    utf_char2slice, utf_cluster_info_len, utf_iscomposing, utf_iscomposing_legacy,
+    utf_char2len, utf_char2slice, utf_cluster_info_len, utf_iscomposing, utf_iscomposing_legacy,
     utf_ptr2_str_char_info_len, utf_ptr2len_len, utf_slice2char,
 };
 use crate::regexp::GRAPHEME_STATE_INIT;
@@ -1374,7 +1374,13 @@ fn on_text(bytes: &[u8], state: Option<&mut VTermStateFull>) -> i32 {
     let mut right_limit = cursor_right_limit(state);
     while i < npoints as usize {
         loop {
-            if grapheme_len < state.grapheme_buf.len() - 4 {
+            // A character joins the cluster only if it fits in a cell's text: the decoder still
+            // gives code points that take 5 or 6 bytes (#828). Up to 25 bytes, any character fits.
+            if grapheme_len <= MAX_SCHAR_SIZE - 7
+                || (grapheme_len < state.grapheme_buf.len() - 4
+                    && grapheme_len + (utf_char2len(codepoints[i] as i32) as usize)
+                        < MAX_SCHAR_SIZE)
+            {
                 grapheme_len += utf_char2slice(
                     codepoints[i] as i32,
                     &mut state.grapheme_buf[grapheme_len..],
