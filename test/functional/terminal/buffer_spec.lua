@@ -2805,6 +2805,38 @@ describe('terminal input', function()
     end)
   end)
 
+  -- DECRQSS answers DECSCA and DECSLRM, which the VT510 manual lists among its settings. DECSCA
+  -- reports an unprotected pen as 0, its default, as xterm does, and DECSLRM reports the margins
+  -- whether or not DECLRMM is set. Upstream answers `DCS 0 $ r ST` for DECSCA, and for DECSLRM
+  -- while DECLRMM is reset (#769).
+  it('answers DECRQSS for DECSCA and DECSLRM #769', function()
+    --- Sends `data` and DSR, and returns the replies before DSR's.
+    local function replies(data)
+      api.nvim_chan_send(chan, data .. '\027[5n')
+      local got
+      retry(nil, nil, function()
+        got = exec_lua('return _G.input_data')
+        eq('\027[0n', got:sub(-4))
+      end)
+      exec_lua('_G.input_data = ""')
+      return got:sub(1, -5)
+    end
+
+    local decsca = '\027P$q"q\027\\'
+    local decslrm = '\027P$qs\027\\'
+    for _, case in ipairs({
+      { decsca, '\027P1$r0"q\027\\' },
+      { '\027[1"q' .. decsca, '\027P1$r1"q\027\\' },
+      { '\027[2"q' .. decsca, '\027P1$r0"q\027\\' },
+      { '\027[1"q\027["q' .. decsca, '\027P1$r0"q\027\\' },
+      { decslrm, '\027P1$r1;80s\027\\' },
+      { '\027[?69h\027[5;10s' .. decslrm, '\027P1$r5;10s\027\\' },
+      { '\027[?69l' .. decslrm, '\027P1$r1;80s\027\\' },
+    }) do
+      eq(case[2], replies(case[1]), vim.inspect(case[1]))
+    end
+  end)
+
   it('unknown special keys are not sent', function()
     feed('aaa<Help>bbb')
     eq('aaabbb', exec_lua([[return _G.input_data]]))

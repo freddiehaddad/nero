@@ -2979,7 +2979,13 @@ mod tests {
         cursor(4, 4, state);
         push(b"\x1b[2\"q", vt);
         push(b"\x1bP$q\"q\x1b\\", vt);
-        expect_output(b"\x1bP1$r2\"q\x1b\\");
+        expect_output(b"\x1bP1$r0\"q\x1b\\");
+        push(b"\x1b[1\"q", vt);
+        push(b"\x1bP$q\"q\x1b\\", vt);
+        expect_output(b"\x1bP1$r1\"q\x1b\\");
+        push(b"\x1b[\"q", vt);
+        push(b"\x1bP$q\"q\x1b\\", vt);
+        expect_output(b"\x1bP1$r0\"q\x1b\\");
         let _ = state;
         let state = wantstate(
             vt,
@@ -5441,6 +5447,9 @@ mod tests {
         expect_output(b"\x1bP1$r5;10s\x1b\\");
         // Resetting DECLRMM restores full-width margins.
         push(b"\x1b[?69l\x1b[?69h\x1bP$qs\x1b\\", vt);
+        expect_output(b"\x1bP1$r1;80s\x1b\\");
+        // DECRQSS reports the margins while DECLRMM is reset too, as xterm does (#769).
+        push(b"\x1b[5;10s\x1b[?69l\x1bP$qs\x1b\\", vt);
         expect_output(b"\x1bP1$r1;80s\x1b\\");
         vterm_free(vt);
         clear_test_output();

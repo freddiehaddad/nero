@@ -3843,8 +3843,10 @@ fn request_status_string(state: &mut VTermStateFull, frag: VTermStringFragment) 
             vterm_push_output_str_bytes(state.vt(), C1_DCS, true, s.as_bytes());
         }
         KEY_QT_Q => {
-            // Query DECSCA
-            let reply: i32 = if state.protected_cell != 0 { 1 } else { 2 };
+            // Query DECSCA. An unprotected pen is 0, the default that the VT510 manual lists
+            // first and xterm reports; libvterm reported 2, which the manual makes the same
+            // (#769).
+            let reply: i32 = if state.protected_cell != 0 { 1 } else { 0 };
             let s = format!("1$r{reply}\"q");
             vterm_push_output_str_bytes(state.vt(), C1_DCS, true, s.as_bytes());
         }
