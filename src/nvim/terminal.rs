@@ -667,12 +667,12 @@ fn parse_osc8(str_: &[u8]) -> Option<i32> {
     Some(hl_add_url(0, url_cstr))
 }
 
+/// Collects an OSC string for `TermRequest`, and an OSC 8 string's hyperlink. Every string is
+/// collected from its start, as upstream does, and reported if a handler exists when it ends: a
+/// handler created while a request arrives gets all of it, not part of it or an earlier request
+/// joined to it (#817).
 fn on_osc(command: i32, frag: VTermStringFragment, term_id: Option<&mut TermId>) -> i32 {
     let term_id = *term_id.unwrap();
-
-    if command != 8 && !has_event(EVENT_TERMREQUEST) {
-        return 1;
-    }
 
     with_term_mut(term_id, |term| {
         if frag.initial() {
@@ -703,11 +703,9 @@ fn on_osc(command: i32, frag: VTermStringFragment, term_id: Option<&mut TermId>)
     1
 }
 
+/// Collects a DCS string for `TermRequest`, from its start, like `on_osc()` (#817).
 fn on_dcs(_command: &[u8], frag: VTermStringFragment, term_id: Option<&mut TermId>) -> i32 {
     let term_id = *term_id.unwrap();
-    if !has_event(EVENT_TERMREQUEST) {
-        return 1;
-    }
 
     with_term_mut(term_id, |term| {
         if frag.initial() {
@@ -719,18 +717,17 @@ fn on_dcs(_command: &[u8], frag: VTermStringFragment, term_id: Option<&mut TermI
         term.termrequest_buffer.extend_from_slice(frag.received());
         if frag.final_() {
             term.termrequest_terminator = frag.terminator;
-            schedule_termrequest(term);
+            if has_event(EVENT_TERMREQUEST) {
+                schedule_termrequest(term);
+            }
         }
     });
     1
 }
 
+/// Collects an APC string for `TermRequest`, from its start, like `on_osc()` (#817).
 fn on_apc(frag: VTermStringFragment, term_id: Option<&mut TermId>) -> i32 {
     let term_id = *term_id.unwrap();
-
-    if !has_event(EVENT_TERMREQUEST) {
-        return 1;
-    }
 
     with_term_mut(term_id, |term| {
         if frag.initial() {
@@ -740,7 +737,9 @@ fn on_apc(frag: VTermStringFragment, term_id: Option<&mut TermId>) -> i32 {
         term.termrequest_buffer.extend_from_slice(frag.received());
         if frag.final_() {
             term.termrequest_terminator = frag.terminator;
-            schedule_termrequest(term);
+            if has_event(EVENT_TERMREQUEST) {
+                schedule_termrequest(term);
+            }
         }
     });
     1

@@ -829,6 +829,23 @@ describe(':terminal buffer', function()
       eq(termbuf, eval('g:termbuf'))
     end)
 
+    it('emits event if autocommand is created before sequence terminates', function()
+      command('autocmd! nvim.terminal TermRequest')
+      local term = api.nvim_open_term(0, {})
+      api.nvim_chan_send(term, '\027]777;part')
+
+      exec_lua([[
+        vim.api.nvim_create_autocmd('TermRequest', {
+          callback = function(ev)
+            _G.termrequest_sequence = ev.data.sequence
+          end,
+        })
+      ]])
+      api.nvim_chan_send(term, 'ial\027\\')
+
+      eq('\027]777;partial', exec_lua('return _G.termrequest_sequence'))
+    end)
+
     it('emits events for APC', function()
       local term = api.nvim_open_term(0, {})
 
@@ -838,6 +855,45 @@ describe(':terminal buffer', function()
       local expected = '\027_Gfile://host' .. parent
       api.nvim_chan_send(term, string.format('%s\027\\', expected))
       eq(expected, eval('v:termrequest'))
+    end)
+
+    -- A handler created while a request arrives gets the whole request, not the part after it
+    -- was created joined to the last request a handler got; DCS and APC requests too (#817).
+    it('reports a whole request to a handler created while it arrives #817', function()
+      command('autocmd! nvim.terminal TermRequest')
+      local term = api.nvim_open_term(0, {})
+      exec_lua(function()
+        _G.requests = {}
+        _G.add_handler = function()
+          return vim.api.nvim_create_autocmd('TermRequest', {
+            callback = function(ev)
+              table.insert(_G.requests, ev.data.sequence)
+            end,
+          })
+        end
+      end)
+      --- Sends `before`, creates a handler, sends `after`, and deletes the handler once it has
+      --- reported the request.
+      local function send(before, after)
+        local count = #exec_lua('return _G.requests')
+        if before ~= '' then
+          api.nvim_chan_send(term, before)
+        end
+        local id = exec_lua('return _G.add_handler()')
+        api.nvim_chan_send(term, after)
+        retry(nil, nil, function()
+          eq(count + 1, #exec_lua('return _G.requests'))
+        end)
+        api.nvim_del_autocmd(id)
+      end
+      send('', '\027]777;first\027\\')
+      send('\027]777;sec', 'ond\027\\')
+      send('\027P1zab', 'cd\027\\')
+      send('\027_Gpart', 'ial\027\\')
+      eq(
+        { '\027]777;first', '\027]777;second', '\027P1zabcd', '\027_Gpartial' },
+        exec_lua('return _G.requests')
+      )
     end)
 
     it('reports an OSC sequence as the program sent it #540', function()
