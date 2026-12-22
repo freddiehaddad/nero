@@ -187,7 +187,7 @@ pub struct VTermStateFull {
     pub prompt_redraw: crate::vterm::screen::PromptRedraw,
     pub key_encoding_stacks: [VTermKeyEncodingStack; 2],
     /// The modifyOtherKeys state (`CSI > 4 ; Pv m`). libghostty-vt keeps only its
-    /// `modify_other_keys_2` flag; Nero also keeps state 1 (#657).
+    /// `modify_other_keys_2` flag; Nero also keeps states 1 (#657) and 3 (#787).
     pub modify_other_keys: ModifyOtherKeys,
     /// Whether the terminal may be visible, which the embedder sets. It belongs to the views of
     /// the terminal, so resets keep it, as libghostty-vt's `flags.visible` (#645).

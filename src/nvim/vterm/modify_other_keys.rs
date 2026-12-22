@@ -105,9 +105,10 @@ impl KeyData {
 /// The modifyOtherKeys settings of a key event.
 struct Xterm<'a> {
     opts: &'a Options,
-    /// The modifyOtherKeys state, 1 or 2.
+    /// The modifyOtherKeys state, 1, 2 or 3.
     mok: u8,
-    /// The least modifier parameter that sends an escape sequence (`work.min_mod`).
+    /// The least modifier parameter that sends an escape sequence (`work.min_mod`): 0 in state 3,
+    /// where keys without modifiers send one too, else 1.
     min_mod: u16,
 }
 
@@ -213,7 +214,7 @@ impl Xterm<'_> {
                 }
                 _ => true,
             },
-            _ => match kd.keysym {
+            2 => match kd.keysym {
                 Keysym::BackSpace => self.masked_param(state, CONTROL_MASK) != 0,
                 Keysym::Delete => self.param(state) != 0,
                 Keysym::Escape | Keysym::Return | Keysym::Tab => modify_parm != 0,
@@ -223,6 +224,7 @@ impl Xterm<'_> {
                         || self.masked_param(state, SHIFT_MASK) != 0
                 }
             },
+            _ => true,
         }
     }
 }
@@ -311,11 +313,12 @@ pub(super) fn encode(out: &mut Vec<u8>, event: &KeyEvent<'_>, opts: &Options) ->
         ModifyOtherKeys::Unset => return false,
         ModifyOtherKeys::One => 1,
         ModifyOtherKeys::Two => 2,
+        ModifyOtherKeys::Three => 3,
     };
     let x = Xterm {
         opts,
         mok,
-        min_mod: 1,
+        min_mod: u16::from(mok < 3),
     };
     let evt_state = x_state(event.mods);
 
@@ -594,10 +597,13 @@ mod tests {
         ("ctrl+alt+Tab", ModifyOtherKeys::One, "\x1b\x1b[27;5;9~"),
         ("alt+Return", ModifyOtherKeys::One, "\x1b\r"),
         ("alt+Return", ModifyOtherKeys::Two, "\x1b[27;3;13~"),
+        ("alt+Return", ModifyOtherKeys::Three, "\x1b[27;3;13~"),
         ("alt+shift+Return", ModifyOtherKeys::One, "\x1b\x1b[27;2;13~"),
         ("alt+shift+Return", ModifyOtherKeys::Two, "\x1b[27;4;13~"),
+        ("alt+shift+Return", ModifyOtherKeys::Three, "\x1b[27;4;13~"),
         ("ctrl+alt+Return", ModifyOtherKeys::One, "\x1b\x1b[27;5;13~"),
         ("ctrl+alt+Return", ModifyOtherKeys::Two, "\x1b[27;7;13~"),
+        ("ctrl+alt+Return", ModifyOtherKeys::Three, "\x1b[27;7;13~"),
     ];
 
     /// The key event of an xdotool key name as X11 reports it: Shift selects the shifted
@@ -674,9 +680,9 @@ mod tests {
 
     #[test]
     fn keys_like_xterm() {
-        use ModifyOtherKeys::{One, Two};
-        for &(name, one, two, _) in XTERM {
-            for (state, xterm) in [(One, one), (Two, two)] {
+        use ModifyOtherKeys::{One, Three, Two};
+        for &(name, one, two, three) in XTERM {
+            for (state, xterm) in [(One, one), (Two, two), (Three, three)] {
                 let want = NERO
                     .iter()
                     .find(|&&(key, s, _)| key == name && s == state)
@@ -685,8 +691,13 @@ mod tests {
             }
         }
         for &(name, state, nero) in NERO {
-            let &(_, one, two, _) = XTERM.iter().find(|row| row.0 == name).unwrap();
-            assert_ne!(nero, if state == One { one } else { two }, "{name}");
+            let &(_, one, two, three) = XTERM.iter().find(|row| row.0 == name).unwrap();
+            let xterm = match state {
+                One => one,
+                Two => two,
+                _ => three,
+            };
+            assert_ne!(nero, xterm, "{name} {state:?}");
         }
     }
 
@@ -748,6 +759,12 @@ mod tests {
         };
         assert_eq!(enc("shift+BackSpace", two), "\x1b[27;2;8~");
         assert_eq!(enc("ctrl+shift+BackSpace", two), "\x1b[27;6;127~");
+        let three = Options {
+            backarrow_key_mode: true,
+            ..mok(ModifyOtherKeys::Three)
+        };
+        assert_eq!(enc("BackSpace", three), "\x1b[27;1;8~");
+        assert_eq!(enc("ctrl+BackSpace", three), "\x1b[27;5;127~");
     }
 
     // A character outside ASCII is its codepoint, which X11 doesn't translate with Ctrl.
@@ -779,7 +796,11 @@ mod tests {
     #[test]
     fn other_text_unchanged() {
         let unset = mok(ModifyOtherKeys::Unset);
-        for state in [ModifyOtherKeys::One, ModifyOtherKeys::Two] {
+        for state in [
+            ModifyOtherKeys::One,
+            ModifyOtherKeys::Two,
+            ModifyOtherKeys::Three,
+        ] {
             for (text, mods) in [("e\u{301}", Mods::CTRL), ("\x01", Mods::CTRL)] {
                 assert_eq!(
                     enc_text(text, mods, mok(state)),

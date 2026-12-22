@@ -2492,6 +2492,46 @@ describe('terminal input', function()
     eq('\r', input('\027[>4;1n', '<S-CR>'))
   end)
 
+  -- modifyOtherKeys 3 (xterm patch 398) sends ordinary keys without modifiers as `CSI 27`
+  -- sequences too. Upstream resets modifyOtherKeys for `CSI > 4;3 m` (#787).
+  it('sends keys without modifiers as CSI 27 sequences in modifyOtherKeys 3 #787', function()
+    --- Sends `data` and DSR, and returns the replies before DSR's.
+    local function send(data)
+      api.nvim_chan_send(chan, data .. '\027[5n')
+      local got
+      retry(nil, nil, function()
+        got = exec_lua('return _G.input_data')
+        eq('\027[0n', got:sub(-4))
+      end)
+      exec_lua('_G.input_data = ""')
+      return got:sub(1, -5)
+    end
+    local function input(keys)
+      feed(keys)
+      return exec_lua(function()
+        local data = _G.input_data
+        _G.input_data = ''
+        return data
+      end)
+    end
+
+    eq('\027[>4;3m\027P1$r>4;3m\027\\', send('\027[>4;3m\027[?4m\027P$q>4m\027\\'))
+    eq(
+      table.concat({
+        '\027[27;1;97~\027[27;5;97~\027[27;3;97~\027[27;1;97~\027[27;1;32~',
+        '\027[27;1;13~\027[27;1;9~\027[27;2;9~\027[27;1;27~\027[27;1;127~\027[27;5;8~',
+      }),
+      input('a<C-a><M-a><D-a><Space><CR><Tab><S-Tab><Esc><BS><C-BS>')
+    )
+    -- Keys that aren't ordinary keep their sequences.
+    eq('\027[A\027[1;2A\027[3~', input('<Up><S-Up><Del>'))
+    -- xterm's manual defines states 0 to 3, and xterm 414 ignores a larger value.
+    eq('\027[>4;3m', send('\027[>4;4m\027[?4m'))
+    eq('\027[27;1;97~', input('a'))
+    eq('\027[>4;0m', send('\027[>4;0m\027[?4m'))
+    eq('a\r', input('a<CR>'))
+  end)
+
   -- Upstream sends CR alone (#543). As in xterm and the Ghostty app, every CR that a key sends
   -- becomes CR LF while LNM is on; pasted text is unchanged.
   it('sends CR LF for each CR of a key while LNM is on', function()

@@ -5368,7 +5368,12 @@ mod tests {
                 ("mok >4;2m >5m", b"\x1b[>4;2m\x1b[>5m", [2, 2, 2, 1, 1, 2], 2, 0),
                 ("mok >4;2m >3m", b"\x1b[>4;2m\x1b[>3m", [2, 2, 2, 1, 1, 2], 2, 0),
                 ("mok >4;2m >4n", b"\x1b[>4;2m\x1b[>4n", [2, 2, 2, 1, 1, 2], 0, 0),
-                ("mok >4;3m", b"\x1b[>4;3m", [2, 2, 2, 1, 1, 2], 0, 0),
+                // Differences from libghostty-vt (#787): it resets modifyOtherKeys for any value
+                // but 2, where Nero sets state 3 and, as xterm 414, ignores a value above 3.
+                ("mok >4;3m", b"\x1b[>4;3m", [2, 2, 2, 1, 1, 2], 3, 0),
+                ("mok >4;2m >4;4m", b"\x1b[>4;2m\x1b[>4;4m", [2, 2, 2, 1, 1, 2], 2, 0),
+                ("mok >4;3m >4;65535m", b"\x1b[>4;3m\x1b[>4;65535m", [2, 2, 2, 1, 1, 2], 3, 0),
+                ("mok >4;3m >4;0m", b"\x1b[>4;3m\x1b[>4;0m", [2, 2, 2, 1, 1, 2], 0, 0),
                 ("mok >4:2m", b"\x1b[>4:2m", [2, 2, 2, 1, 1, 2], 0, 0),
                 ("mok >4;2m >4;1:2m", b"\x1b[>4;2m\x1b[>4;1:2m", [2, 2, 2, 1, 1, 2], 2, 0),
                 // Differences from libghostty-vt (#786): a request to set or disable another
@@ -5504,8 +5509,13 @@ mod tests {
                 "{name}: options"
             );
             assert_eq!(
-                opts.modify_other_keys == ModifyOtherKeys::Two,
-                mok == 2,
+                opts.modify_other_keys,
+                match mok {
+                    0 => ModifyOtherKeys::Unset,
+                    1 => ModifyOtherKeys::One,
+                    2 => ModifyOtherKeys::Two,
+                    _ => ModifyOtherKeys::Three,
+                },
                 "{name}: options"
             );
             assert_eq!(opts.kitty_flags, kitty, "{name}: options");
@@ -5520,11 +5530,11 @@ mod tests {
         }
     }
 
-    /// The modifyOtherKeys state that the key encoder gets, which keeps state 1 apart from no
-    /// request (#657); the reports above cannot tell them apart. Not a libghostty-vt test.
+    /// The modifyOtherKeys state that the key encoder gets, which keeps states 1 (#657) and 3
+    /// (#787) apart from no request. Not a libghostty-vt test.
     #[test]
     fn modify_other_keys_request_state() {
-        use ModifyOtherKeys::{One, Two, Unset};
+        use ModifyOtherKeys::{One, Three, Two, Unset};
         #[rustfmt::skip]
         const CASES: &[(&[u8], ModifyOtherKeys)] = &[
             (b"", Unset),
@@ -5538,7 +5548,12 @@ mod tests {
             (b"\x1b[>4;1m\x1b[>1m", One),
             (b"\x1b[>4;1m\x1b[>0;2m", One),
             (b"\x1b[>4;1m\x1b[>2;1m", One),
-            (b"\x1b[>4;1m\x1b[>4;3m", Unset),
+            (b"\x1b[>4;1m\x1b[>4;3m", Three),
+            (b"\x1b[>4;3m\x1b[>4;2m", Two),
+            (b"\x1b[>4;3m\x1b[>4m", Unset),
+            (b"\x1b[>4;3m\x1b[>4n", Unset),
+            (b"\x1b[>4;1m\x1b[>4;4m", One),
+            (b"\x1b[>4;4m", Unset),
             (b"\x1b[>4;1m\x1b[>4;0m", Unset),
             (b"\x1b[>4;1m\x1b[>4n", Unset),
             (b"\x1b[>4;1m\x1b[>4;1n", Unset),

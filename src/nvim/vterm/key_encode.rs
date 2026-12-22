@@ -133,6 +133,8 @@ pub(crate) enum ModifyOtherKeys {
     One,
     /// State 2.
     Two,
+    /// State 3 (xterm patch 398): keys without modifiers also send escape sequences (#787).
+    Three,
 }
 
 /// The terminal state that affects key encoding (`Options.fromTerminal`).

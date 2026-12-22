@@ -2300,12 +2300,15 @@ fn set_key_encoding_flags(state: &mut VTermStateFull, params: &[u16]) {
 /// libghostty-vt resets it for resources 0 to 2 (#786). `CSI > m` resets every resource, as
 /// xterm's documentation specifies. Parameters after the second are ignored, as in xterm;
 /// libghostty-vt ignores the sequence (#749). libghostty-vt encodes state 1 as the default; Nero
-/// keeps it apart from the default (#657).
+/// keeps it apart from the default (#657). xterm's manual defines states 0 to 3, and xterm 414
+/// leaves the state unchanged for a larger value; libghostty-vt resets it for any value but 2
+/// (#787).
 fn set_modify_key_format(state: &mut VTermStateFull, params: &[u16]) {
     state.modify_other_keys = match &params[..params.len().min(2)] {
         [4, 1] => ModifyOtherKeys::One,
         [4, 2] => ModifyOtherKeys::Two,
-        [] | [4] | [4, _] => ModifyOtherKeys::Unset,
+        [4, 3] => ModifyOtherKeys::Three,
+        [] | [4] | [4, 0] => ModifyOtherKeys::Unset,
         _ => return,
     };
 }
@@ -2319,6 +2322,7 @@ fn modify_other_keys_report(state: &VTermStateFull) -> &'static [u8] {
         ModifyOtherKeys::Unset => b">4;0m",
         ModifyOtherKeys::One => b">4;1m",
         ModifyOtherKeys::Two => b">4;2m",
+        ModifyOtherKeys::Three => b">4;3m",
     }
 }
 
