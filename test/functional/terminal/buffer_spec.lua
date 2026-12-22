@@ -5100,6 +5100,20 @@ describe('terminal saved cursor', function()
     })
   end)
 
+  -- As in xterm and Ghostty's documentation of these controls, a count of 0 acts as 1 for DCH,
+  -- IL, DL, SU and SD. Neovim master ignores them (see MAINTAIN.md).
+  it('acts on a count of 0 as on a count of 1 #684', function()
+    local text = 'abcdef\r\nghijkl\r\nmnopqr\027[2;2H'
+    expect_lines({
+      { text .. '\027[0P', { 'abcdef', 'gijkl', 'mnopqr' } },
+      { text .. '\027[0L', { 'abcdef', '', 'ghijkl', 'mnopqr' } },
+      { text .. '\027[0M', { 'abcdef', 'mnopqr', '' } },
+      -- In a region below the first row, so that the scrolled row stays on the screen.
+      { text .. '\027[2r\027[0S', { 'abcdef', 'mnopqr', '' } },
+      { text .. '\027[0T', { '', 'abcdef', 'ghijkl', 'mnopqr' } },
+    })
+  end)
+
   -- As DEC STD 070 lists and xterm and libghostty-vt do, LF, VT, FF, IND and NEL end a pending
   -- wrap also when the cursor stays on its row, so the next character overwrites the last column.
   -- So does RI, also when it scrolls the region at its top margin, as in DEC STD 070 and xterm.
