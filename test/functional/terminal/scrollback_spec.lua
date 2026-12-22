@@ -1203,13 +1203,18 @@ describe("'scrollback' option", function()
   it('set to 0 behaves as the maximum in a terminal buffer', function()
     local screen
     if is_os('win') then
+      command([[let $PROMPT='$$']])
       screen = tt.setup_screen(nil, { 'cmd.exe' }, 30)
     else
+      command('let $PS1 = "$"')
       screen = tt.setup_screen(nil, { 'sh' }, 30)
     end
 
     api.nvim_set_option_value('scrollback', 0, {})
     eq(1000000, api.nvim_get_option_value('scrollback', {}))
+    -- Wait for the prompt: a command sent before it is echoed first, and its output then
+    -- follows the prompt on the same line.
+    screen:expect { any = '%$' }
     feed_data(('%s REP 31 line%s'):format(testprg('shell-test'), is_os('win') and '\r' or '\n'))
     screen:expect { any = '30: line                      ' }
     retry(nil, nil, function()
