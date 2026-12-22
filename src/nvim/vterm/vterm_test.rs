@@ -6038,6 +6038,36 @@ mod tests {
     }
 
     #[test]
+    fn spec_26state_query_cpr_origin() {
+        // In origin mode, CPR and DECXCPR report the position relative to the top and left
+        // margins, as CUP takes it, and a cursor above or left of them in row or column 1, as
+        // libghostty-vt's `cursorReportPos` does; xterm also counts from the margins (#801).
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let _state = wantstate(vt, StateOpts::default());
+        // Margins at rows 1-2 and columns 1-2, where the cursor is saved, then at rows 4-9 and
+        // columns 9-39.
+        push(b"\x1b[?69h\x1b[2;3r\x1b[2;3s\x1b[?6h\x1b7", vt);
+        push(b"\x1b[5;10r\x1b[10;40s\x1b[2;3H\x1b[6n", vt);
+        expect_output(b"\x1b[2;3R");
+        push(b"\x1b[?6n", vt);
+        expect_output(b"\x1b[?2;3R");
+        push(b"\x1b[99;99H\x1b[6n", vt);
+        expect_output(b"\x1b[6;31R");
+        // DECRC restores the cursor above and left of the margins.
+        push(b"\x1b8\x1b[6n", vt);
+        expect_output(b"\x1b[1;1R");
+        // Outside origin mode, the position is on the screen, whatever the margins.
+        push(b"\x1b[?6l\x1b[6;12H\x1b[6n", vt);
+        expect_output(b"\x1b[6;12R");
+        // While DECLRMM is reset, the left margin is the screen's edge.
+        push(b"\x1b[?6h\x1b[?69l\x1b[2;3H\x1b[6n", vt);
+        expect_output(b"\x1b[2;3R");
+        vterm_free(vt);
+    }
+
+    #[test]
     fn spec_27state_reset() {
         let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_test_output();

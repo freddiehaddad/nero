@@ -3078,6 +3078,18 @@ describe('terminal saved cursor', function()
     })
   end)
 
+  -- In origin mode, CPR and DECXCPR report the position relative to the top and left margins, as
+  -- CUP takes it, as in xterm and libghostty-vt.
+  it('reports the position within the margins in origin mode #801', function()
+    open_term()
+    send(margins .. '\027[2;5r\027[?6h\027[2;3H\027[6n\027[?6n')
+    eq('\027[2;3R\027[?2;3R', take_input())
+    send('\027[?6l\027[2;3H\027[6n\027[?6n')
+    eq('\027[2;3R\027[?2;3R', take_input())
+    send('\027[?6h\027[9;99H\027[6n')
+    eq('\027[4;6R', take_input())
+  end)
+
   -- VPB and HPB are the inverses of VPR and HPR, as ECMA-48 pairs them: outside origin mode they
   -- move past the top and left margins, and HPB doesn't wrap back to the row above with reverse
   -- wraparound. Upstream treats them as CUU and CUB, which stop at the margins and wrap back; the

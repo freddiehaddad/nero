@@ -3040,7 +3040,16 @@ fn on_csi(
                     vterm_push_output_ctrl_bytes(state.vt(), C1_CSI, s.as_bytes());
                 }
                 6 => {
-                    let s = format!("{qmark}{};{}R", state.pos.row + 1, state.pos.col + 1);
+                    // CPR and DECXCPR. In origin mode the position is relative to the top and left
+                    // margins, as CUP takes it, and a cursor above or left of them is in row or
+                    // column 1, as in libghostty-vt's `cursorReportPos`; xterm also counts from the
+                    // margins (#801).
+                    let (mut row, mut col) = (state.pos.row, state.pos.col);
+                    if (state.mode & MODE_ORIGIN) != 0 {
+                        row = (row - state.scrollregion_top).max(0);
+                        col = (col - scrollregion_left(state)).max(0);
+                    }
+                    let s = format!("{qmark}{};{}R", row + 1, col + 1);
                     vterm_push_output_ctrl_bytes(state.vt(), C1_CSI, s.as_bytes());
                 }
                 996 => {
