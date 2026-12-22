@@ -143,102 +143,30 @@ pub struct VTermStateCallbacks {
     pub full_reset: Option<fn(user: Option<&mut VTermScreen>) -> i32>,
 }
 
-#[derive(Clone, Copy)]
-struct VTermRGB {
-    red: u8,
-    green: u8,
-    blue: u8,
-}
-
-const ANSI_COLORS: [VTermRGB; 16] = [
-    VTermRGB {
-        red: 0,
-        green: 0,
-        blue: 0,
-    },
-    VTermRGB {
-        red: 224,
-        green: 0,
-        blue: 0,
-    },
-    VTermRGB {
-        red: 0,
-        green: 224,
-        blue: 0,
-    },
-    VTermRGB {
-        red: 224,
-        green: 224,
-        blue: 0,
-    },
-    VTermRGB {
-        red: 0,
-        green: 0,
-        blue: 224,
-    },
-    VTermRGB {
-        red: 224,
-        green: 0,
-        blue: 224,
-    },
-    VTermRGB {
-        red: 0,
-        green: 224,
-        blue: 224,
-    },
-    VTermRGB {
-        red: 224,
-        green: 224,
-        blue: 224,
-    },
-    VTermRGB {
-        red: 128,
-        green: 128,
-        blue: 128,
-    },
-    VTermRGB {
-        red: 255,
-        green: 64,
-        blue: 64,
-    },
-    VTermRGB {
-        red: 64,
-        green: 255,
-        blue: 64,
-    },
-    VTermRGB {
-        red: 255,
-        green: 255,
-        blue: 64,
-    },
-    VTermRGB {
-        red: 64,
-        green: 64,
-        blue: 255,
-    },
-    VTermRGB {
-        red: 255,
-        green: 64,
-        blue: 255,
-    },
-    VTermRGB {
-        red: 64,
-        green: 255,
-        blue: 255,
-    },
-    VTermRGB {
-        red: 255,
-        green: 255,
-        blue: 255,
-    },
+/// Colors 0 to 15, libghostty-vt's defaults (`Name.default` in `src/terminal/color.zig`), as
+/// upstream. No specification gives them, and `g:terminal_color_N` overrides them (#774).
+const ANSI_COLORS: [[u8; 3]; 16] = [
+    [0x1d, 0x1f, 0x21],
+    [0xcc, 0x66, 0x66],
+    [0xb5, 0xbd, 0x68],
+    [0xf0, 0xc6, 0x74],
+    [0x81, 0xa2, 0xbe],
+    [0xb2, 0x94, 0xbb],
+    [0x8a, 0xbe, 0xb7],
+    [0xc5, 0xc8, 0xc6],
+    [0x66, 0x66, 0x66],
+    [0xd5, 0x4e, 0x53],
+    [0xb9, 0xca, 0x4a],
+    [0xe7, 0xc5, 0x47],
+    [0x7a, 0xa6, 0xda],
+    [0xc3, 0x97, 0xd8],
+    [0x70, 0xc0, 0xb1],
+    [0xea, 0xea, 0xea],
 ];
 
-const RAMP6: [u8; 6] = [0x00, 0x33, 0x66, 0x99, 0xCC, 0xFF];
-
-const RAMP24: [u8; 24] = [
-    0x00, 0x0B, 0x16, 0x21, 0x2C, 0x37, 0x42, 0x4D, 0x58, 0x63, 0x6E, 0x79, 0x85, 0x90, 0x9B, 0xA6,
-    0xB1, 0xBC, 0xC7, 0xD2, 0xDD, 0xE8, 0xF3, 0xFF,
-];
+/// The levels of the 6×6×6 color cube, colors 16 to 231: xterm's, which programs that use 256
+/// colors are written for, and libghostty-vt's (#774).
+const CUBE_LEVELS: [u8; 6] = [0, 95, 135, 175, 215, 255];
 
 /// The 256-color palette (#561), as libghostty-vt's `DynamicPalette`: `current` is what cells are
 /// drawn with, and `default` what OSC 104, DECSTR and RIS restore. `g:terminal_color_N` changes
@@ -256,15 +184,17 @@ impl Default for VTermPalette {
         let mut default = [[0; 3]; 256];
         for (i, entry) in default.iter_mut().enumerate() {
             *entry = match i {
-                0..16 => {
-                    let c = ANSI_COLORS[i];
-                    [c.red, c.green, c.blue]
-                }
+                0..16 => ANSI_COLORS[i],
                 16..232 => {
                     let i = i - 16;
-                    [RAMP6[i / 36], RAMP6[(i / 6) % 6], RAMP6[i % 6]]
+                    [
+                        CUBE_LEVELS[i / 36],
+                        CUBE_LEVELS[(i / 6) % 6],
+                        CUBE_LEVELS[i % 6],
+                    ]
                 }
-                _ => [RAMP24[i - 232]; 3],
+                // The 24 grays from 8 to 238, as in xterm and libghostty-vt.
+                _ => [8 + 10 * (i - 232) as u8; 3],
             };
         }
         Self {

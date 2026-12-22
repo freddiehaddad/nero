@@ -3051,15 +3051,15 @@ describe('TUI', function()
         { bold = true },
       },
       [3] = { { bold = true }, { bold = true } },
-      [4] = { { fg_indexed = true, foreground = tonumber('0xe0e000') }, { foreground = 3 } },
+      [4] = { { fg_indexed = true, foreground = tonumber('0xf0c674') }, { foreground = 3 } },
       [5] = { { foreground = tonumber('0xff8000') }, {} },
       [6] = {
         {
           fg_indexed = true,
           bg_indexed = true,
           bold = true,
-          background = tonumber('0x66ff99'),
-          foreground = Screen.colors.Black,
+          background = tonumber('0x87ffaf'),
+          foreground = tonumber('0x1d1f21'),
         },
         { bold = true, background = 121, foreground = 0 },
       },
@@ -3067,15 +3067,15 @@ describe('TUI', function()
         {
           fg_indexed = true,
           bg_indexed = true,
-          background = tonumber('0x66ff99'),
-          foreground = Screen.colors.Black,
+          background = tonumber('0x87ffaf'),
+          foreground = tonumber('0x1d1f21'),
         },
         { background = 121, foreground = 0 },
       },
       [8] = {
         {
           bg_indexed = true,
-          background = tonumber('0x66ff99'),
+          background = tonumber('0x87ffaf'),
         },
         { background = 121 },
       },
@@ -3762,7 +3762,7 @@ describe('TUI', function()
   it('resize at startup #17285 #15044 #11330', function()
     local screen = Screen.new(50, 10)
     screen:add_extra_attr_ids({
-      [100] = { foreground = tonumber('0x4040ff'), fg_indexed = true },
+      [100] = { foreground = tonumber('0x7aa6da'), fg_indexed = true },
       [101] = { foreground = Screen.colors.Gray100, background = Screen.colors.DarkGreen },
     })
     fn.jobstart({

@@ -176,7 +176,7 @@ deletes other |default-autocmds| TermClose functionality): >vim
     :autocmd! nvim.terminal TermClose
 <
 
-TERMINAL COLORS ~
+TERMINAL COLORS                                              *terminal-colors*
 
 The `{g,b}:terminal_color_x` variables control the terminal color palette,
 where `x` is the color index between 0 and 15 inclusive.  The variables are

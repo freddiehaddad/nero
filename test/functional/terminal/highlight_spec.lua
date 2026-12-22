@@ -144,13 +144,13 @@ it(':terminal highlight has lower precedence than editor #9964', function()
   screen:set_default_attr_ids({
     -- "Normal" highlight emitted by the child nvim process.
     N_child = {
-      foreground = tonumber('0x4040ff'),
-      background = tonumber('0xffff40'),
+      foreground = tonumber('0x7aa6da'),
+      background = tonumber('0xe7c547'),
       fg_indexed = true,
       bg_indexed = true,
     },
     N_child_blank = {
-      background = tonumber('0xffff40'),
+      background = tonumber('0xe7c547'),
       bg_indexed = true,
     },
     -- "Search" highlight in the parent nvim process.
@@ -158,7 +158,7 @@ it(':terminal highlight has lower precedence than editor #9964', function()
     -- "Question" highlight in the parent nvim process.
     -- note: bg is indexed as it comes from the (cterm) child, while fg isn't as it comes from (rgb) parent
     Q = {
-      background = tonumber('0xffff40'),
+      background = tonumber('0xe7c547'),
       bold = true,
       foreground = Screen.colors.SeaGreen4,
       bg_indexed = true,
@@ -211,12 +211,12 @@ it(':terminal erased cells have only the background color #529', function()
   local screen = Screen.new(20, 3, { rgb = true })
   screen:add_extra_attr_ids({
     [100] = {
-      foreground = tonumber('0x0000e0'),
-      background = tonumber('0xe0e000'),
+      foreground = tonumber('0x81a2be'),
+      background = tonumber('0xf0c674'),
       fg_indexed = true,
       bg_indexed = true,
     },
-    [101] = { background = tonumber('0xe0e000'), bg_indexed = true },
+    [101] = { background = tonumber('0xf0c674'), bg_indexed = true },
   })
   local chan = api.nvim_open_term(0, {})
   -- Erased cells drop the foreground; spaces written by the program keep it.
@@ -453,7 +453,7 @@ describe(':terminal highlight forwarding', function()
     screen:set_rgb_cterm(true)
     screen:set_default_attr_ids({
       [1] = { { bold = true }, { bold = true } },
-      [2] = { { fg_indexed = true, foreground = tonumber('0xe0e000') }, { foreground = 3 } },
+      [2] = { { fg_indexed = true, foreground = tonumber('0xf0c674') }, { foreground = 3 } },
       [3] = { { foreground = tonumber('0xff8000') }, {} },
       [4] = { { undercurl = true, special = tonumber('0xf08f68') }, { undercurl = true } },
       [5] = { { undercurl = true }, { undercurl = true } },
@@ -615,9 +615,9 @@ describe(':terminal palette', function()
     screen = Screen.new(50, 7)
     screen:set_rgb_cterm(true)
     screen:set_default_attr_ids({
-      [1] = { { fg_indexed = true, foreground = tonumber('0xe00000') }, { foreground = 1 } },
+      [1] = { { fg_indexed = true, foreground = tonumber('0xcc6666') }, { foreground = 1 } },
       [2] = { { foreground = tonumber('0x123456') }, { foreground = 1 } },
-      [3] = { { bg_indexed = true, background = tonumber('0x0000e0') }, { background = 4 } },
+      [3] = { { bg_indexed = true, background = tonumber('0x81a2be') }, { background = 4 } },
       [4] = { { background = tonumber('0x654321') }, { background = 4 } },
     })
   end)
@@ -713,7 +713,7 @@ describe(':terminal palette', function()
     api.nvim_chan_send(chan, '\027]4;1;?;4;?\007\027]4;1;#123456\007\027]4;1;?\027\\')
     retry(nil, nil, function()
       eq(
-        '\027]4;1;rgb:e0e0/0000/0000\007\027]4;4;rgb:0000/0000/e0e0\007'
+        '\027]4;1;rgb:cccc/6666/6666\007\027]4;4;rgb:8181/a2a2/bebe\007'
           .. '\027]4;1;rgb:1212/3434/5656\027\\',
         exec_lua('return _G.input')
       )
@@ -734,7 +734,7 @@ describe(':terminal palette', function()
       eq(
         '\027]4;1;rgb:f0f0/f0f0/f0f0\007\027]4;2;rgb:8080/8080/8080\007'
           .. '\027]4;3;rgb:1212/3434/5656\007\027]4;4;rgb:8080/4040/ffff\007'
-          .. '\027]4;5;rgb:e0e0/0000/e0e0\007\027]4;6;rgb:0000/e0e0/e0e0\007',
+          .. '\027]4;5;rgb:b2b2/9494/bbbb\007\027]4;6;rgb:8a8a/bebe/b7b7\007',
         exec_lua('return _G.input')
       )
     end)

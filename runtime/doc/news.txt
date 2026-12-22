@@ -165,6 +165,9 @@ CHANGED FEATURES                                                 *news-changed*
 
 These existing features changed their behavior.
 
+• |:terminal| uses libghostty's default palette (ANSI colors), and colors
+  16–255 now match xterm's. This affects RGB UIs ('termguicolors'); set
+  `g:terminal_color_x` to override. |terminal-colors|
 • |:terminal| programs that reset the cursor style (DECSCUSR 0) get the "t:"
   cursor specified by 'guicursor' instead of a blinking block.
 

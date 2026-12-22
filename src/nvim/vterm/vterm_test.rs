@@ -5014,7 +5014,7 @@ mod tests {
         // A color set to the color it has, a query, and a reset of a color at its default
         // change nothing.
         push(b"\x1b]4;1;red;2;?\x07\x1b]104;3\x07", vt);
-        expect_output(b"\x1b]4;2;rgb:0000/e0e0/0000\x07");
+        expect_output(b"\x1b]4;2;rgb:b5b5/bdbd/6868\x07");
         push(b"\x1b]104\x07", vt);
         expect(b"settermprop 12 true");
         push(b"\x1b]104\x07", vt);
@@ -5026,6 +5026,51 @@ mod tests {
         expect(b"settermprop 1 true\nsettermprop 2 true\nsettermprop 7 1");
         push(b"\x1b]4;1;red\x07\x1bc", vt);
         expect(b"settermprop 12 true\nsettermprop 12 true\nsettermprop 1 true\nsettermprop 2 true\nsettermprop 7 1");
+        vterm_free(vt);
+    }
+
+    #[test]
+    fn spec_18state_default_palette() {
+        // The default palette is upstream's: libghostty-vt's colors 0 to 15, and xterm's color
+        // cube and grays, as OSC 4 reports them in Neovim master (#774).
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let _state = wantstate(vt, StateOpts::default());
+        for (index, rgb) in [
+            (0, "1d1f21"),
+            (1, "cc6666"),
+            (2, "b5bd68"),
+            (3, "f0c674"),
+            (4, "81a2be"),
+            (5, "b294bb"),
+            (6, "8abeb7"),
+            (7, "c5c8c6"),
+            (8, "666666"),
+            (9, "d54e53"),
+            (10, "b9ca4a"),
+            (11, "e7c547"),
+            (12, "7aa6da"),
+            (13, "c397d8"),
+            (14, "70c0b1"),
+            (15, "eaeaea"),
+            (16, "000000"),
+            (17, "00005f"),
+            (21, "0000ff"),
+            (52, "5f0000"),
+            (100, "878700"),
+            (196, "ff0000"),
+            (231, "ffffff"),
+            (232, "080808"),
+            (233, "121212"),
+            (244, "808080"),
+            (254, "e4e4e4"),
+            (255, "eeeeee"),
+        ] {
+            let (r, g, b) = (&rgb[0..2], &rgb[2..4], &rgb[4..6]);
+            push(format!("\x1b]4;{index};?\x07").as_bytes(), vt);
+            expect_output(format!("\x1b]4;{index};rgb:{r}{r}/{g}{g}/{b}{b}\x07").as_bytes());
+        }
         vterm_free(vt);
     }
 
@@ -7258,7 +7303,7 @@ mod tests {
         );
         screen_row(0, b"           b", screen, 80);
         screen_row(1, b"aaaaaaaaa", screen, 80);
-        let red_blank = b"{} width=1 attrs={} fg=rgb(240,240,240) bg=rgb(224,0,0)";
+        let red_blank = b"{} width=1 attrs={} fg=rgb(240,240,240) bg=rgb(204,102,102)";
         screen_cell(0, 10, red_blank, screen);
         screen_cell(1, 9, red_blank, screen);
         // DECDWL erasing the second half of the row.
@@ -7718,14 +7763,14 @@ mod tests {
         screen_cell(
             0,
             6,
-            b"{47} width=1 attrs={} fg=rgb(224,0,0) bg=rgb(0,0,0)",
+            b"{47} width=1 attrs={} fg=rgb(204,102,102) bg=rgb(0,0,0)",
             screen,
         );
         push(b"\x1b[42mH\x1b[m", vt);
         screen_cell(
             0,
             7,
-            b"{48} width=1 attrs={} fg=rgb(240,240,240) bg=rgb(0,224,0)",
+            b"{48} width=1 attrs={} fg=rgb(240,240,240) bg=rgb(181,189,104)",
             screen,
         );
         // Nero draws neither superscript nor subscript, so SGR 73 and 74 are ignored (#773).
@@ -7829,20 +7874,20 @@ mod tests {
         screen_cell(
             0,
             0,
-            b"{} width=1 attrs={} fg=rgb(224,224,0) bg=rgb(0,0,224)",
+            b"{} width=1 attrs={} fg=rgb(240,198,116) bg=rgb(129,162,190)",
             screen,
         );
         screen_cell(
             0,
             79,
-            b"{} width=1 attrs={} fg=rgb(224,224,0) bg=rgb(0,0,224)",
+            b"{} width=1 attrs={} fg=rgb(240,198,116) bg=rgb(129,162,190)",
             screen,
         );
         push(b"R\x1b[?5h", vt);
         screen_cell(
             0,
             0,
-            b"{52} width=1 attrs={} fg=rgb(224,224,0) bg=rgb(0,0,224)",
+            b"{52} width=1 attrs={} fg=rgb(240,198,116) bg=rgb(129,162,190)",
             screen,
         );
         screen_cell(
@@ -7857,7 +7902,7 @@ mod tests {
         screen_cell(
             0,
             0,
-            b"{52} width=1 attrs={R} fg=rgb(224,224,0) bg=rgb(0,0,224)",
+            b"{52} width=1 attrs={R} fg=rgb(240,198,116) bg=rgb(129,162,190)",
             screen,
         );
         screen_cell(
@@ -7886,7 +7931,7 @@ mod tests {
         screen_cell(
             0,
             3,
-            b"{44} width=1 attrs={} fg=rgb(224,0,0) bg=rgb(0,0,0)",
+            b"{44} width=1 attrs={} fg=rgb(204,102,102) bg=rgb(0,0,0)",
             screen,
         );
         vterm_free(vt);
@@ -7918,9 +7963,9 @@ mod tests {
         };
 
         push(b"\x1b[31mA\x1b[38;5;196mB\x1b[38;5;244mC\x1b[m", vt);
-        fg(0, b"rgb(224,0,0)");
+        fg(0, b"rgb(204,102,102)");
         fg(1, b"rgb(255,0,0)");
-        fg(2, b"rgb(133,133,133)");
+        fg(2, b"rgb(128,128,128)");
         push(b"\x1b]4;1;rgb:12/34/56;196;#010203;244;yellow\x1b\\", vt);
         expect_nothing();
         fg(0, b"rgb(18,52,86)");
@@ -7929,7 +7974,7 @@ mod tests {
 
         // The replies to the queries of a string go out together, ended as the string was.
         push(b"\x1b]4;1;?;2;?\x07", vt);
-        expect_output(b"\x1b]4;1;rgb:1212/3434/5656\x07\x1b]4;2;rgb:0000/e0e0/0000\x07");
+        expect_output(b"\x1b]4;1;rgb:1212/3434/5656\x07\x1b]4;2;rgb:b5b5/bdbd/6868\x07");
         push(b"\x1b]4;2;red;2;?\x1b\\", vt);
         expect_output(b"\x1b]4;2;rgb:ffff/0000/0000\x1b\\");
         // Special colors (256 to 260) do nothing, and the list goes on after them.
@@ -7941,13 +7986,13 @@ mod tests {
 
         // OSC 104 restores a color, or every color without a valid index.
         push(b"\x1b]104;1\x07", vt);
-        fg(0, b"rgb(224,0,0)");
+        fg(0, b"rgb(204,102,102)");
         fg(1, b"rgb(1,2,3)");
         push(b"\x1b]104\x07", vt);
         fg(1, b"rgb(255,0,0)");
-        fg(2, b"rgb(133,133,133)");
+        fg(2, b"rgb(128,128,128)");
         push(b"\x1b]4;2;?;3;?\x07", vt);
-        expect_output(b"\x1b]4;2;rgb:0000/e0e0/0000\x07\x1b]4;3;rgb:e0e0/e0e0/0000\x07");
+        expect_output(b"\x1b]4;2;rgb:b5b5/bdbd/6868\x07\x1b]4;3;rgb:f0f0/c6c6/7474\x07");
 
         // A string can arrive in pieces.
         push(b"\x1b]4;1;rgb:ab/", vt);
@@ -7986,7 +8031,7 @@ mod tests {
 
         // DECSTR and RIS undo OSC 4.
         push(b"\x1b]4;1;red\x07\x1b[!p", vt);
-        fg(0, b"rgb(224,0,0)");
+        fg(0, b"rgb(204,102,102)");
 
         // `g:terminal_color_N` sets the default, which OSC 104, DECSTR and RIS restore. It
         // doesn't replace a color that OSC 4 set.
@@ -8096,7 +8141,7 @@ mod tests {
             b"\x1b[1;2;3;4;5;7;8;9;53;58:5:2;38;2;10;20;30;42m\x1b#8",
             vt,
         );
-        let plain = b"width=1 attrs={} fg=rgb(10,20,30) bg=rgb(0,224,0)";
+        let plain = b"width=1 attrs={} fg=rgb(10,20,30) bg=rgb(181,189,104)";
         screen_cell(0, 0, &[b"{45} ".as_slice(), plain].concat(), screen);
         push(b"Z", vt);
         screen_cell(0, 0, &[b"{5a} ".as_slice(), plain].concat(), screen);
@@ -8627,7 +8672,7 @@ mod tests {
         let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_test_output();
         let blank: &[u8] = b"{} width=1 attrs={} fg=rgb(240,240,240) bg=rgb(0,0,0)";
-        let blue: &[u8] = b"{} width=1 attrs={} fg=rgb(240,240,240) bg=rgb(0,0,224)";
+        let blue: &[u8] = b"{} width=1 attrs={} fg=rgb(240,240,240) bg=rgb(129,162,190)";
         let cells = |row: i32, cols: std::ops::Range<i32>, want: &[u8], screen: TestVt| {
             for col in cols {
                 screen_cell(row, col, want, screen);
@@ -9079,7 +9124,7 @@ mod tests {
         }
 
         let blank: &[u8] = b"{} width=1 attrs={} fg=rgb(240,240,240) bg=rgb(0,0,0)";
-        let blue: &[u8] = b"{} width=1 attrs={} fg=rgb(240,240,240) bg=rgb(0,0,224)";
+        let blue: &[u8] = b"{} width=1 attrs={} fg=rgb(240,240,240) bg=rgb(129,162,190)";
         let screen = wantscreen(vt, quiet());
         resize(5, 10, vt);
         reset(Some(state), Some(screen));
@@ -9092,7 +9137,7 @@ mod tests {
         screen_cell(
             0,
             0,
-            b"{5a} width=1 attrs={} fg=rgb(240,240,240) bg=rgb(0,0,224)",
+            b"{5a} width=1 attrs={} fg=rgb(240,240,240) bg=rgb(129,162,190)",
             screen,
         );
         screen_cell(0, 9, blue, screen);
@@ -9502,7 +9547,7 @@ mod tests {
         let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_test_output();
         let blank: &[u8] = b"{} width=1 attrs={} fg=rgb(240,240,240) bg=rgb(0,0,0)";
-        let blue: &[u8] = b"{} width=1 attrs={} fg=rgb(240,240,240) bg=rgb(0,0,224)";
+        let blue: &[u8] = b"{} width=1 attrs={} fg=rgb(240,240,240) bg=rgb(129,162,190)";
         let cells = |row: i32, cols: std::ops::Range<i32>, want: &[u8], screen: TestVt| {
             for col in cols {
                 screen_cell(row, col, want, screen);
