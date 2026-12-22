@@ -3177,6 +3177,56 @@ describe('terminal saved cursor', function()
     end
   end)
 
+  -- As libghostty-vt's `resize` does, a resize that changes the number of rows or columns resets
+  -- the scroll region and the left and right margins to the whole screen. Origin mode and DECLRMM
+  -- stay set.
+  it('resets the scroll region and margins on a resize #751', function()
+    local fill = 'r1\r\nr2\r\nr3\r\nr4\r\nr5'
+    for _, case in ipairs({
+      { '\027[2;4r', 'resize 6', '\027[6;1H\nZ', { 'r1', 'r2', 'r3', 'r4', 'r5', '', 'Z' } },
+      { '\027[2;4r', 'resize 4', '\027[4;1H\nZ', { 'r1', 'r2', 'r3', 'r4', 'r5', 'Z' } },
+      { '\027[2;4r', 'set columns=100', '\027[5;1H\nZ', { 'r1', 'r2', 'r3', 'r4', 'r5', 'Z' } },
+      { '\027[?6h\027[2;4r', 'resize 6', '\027[1;1HZ', { 'Z1', 'r2', 'r3', 'r4', 'r5', '' } },
+      {
+        '\027[?69h\027[1;5s',
+        'set columns=100',
+        '\027[1;1Habcdefgh',
+        { 'abcdefgh', 'r2', 'r3', 'r4', 'r5' },
+      },
+      {
+        '\027[?69h\027[1;5s',
+        'resize 6',
+        '\027[1;1Habcdefgh',
+        { 'abcdefgh', 'r2', 'r3', 'r4', 'r5', '' },
+      },
+    }) do
+      clear()
+      command('resize 5')
+      local term = exec_lua(function()
+        _G.input_data = ''
+        return vim.api.nvim_open_term(0, {
+          on_input = function(_, _, _, data)
+            _G.input_data = _G.input_data .. data
+          end,
+        })
+      end)
+      -- Mode 2048 reports each new size once the terminal has it.
+      api.nvim_chan_send(term, fill .. case[1] .. '\027[?2048h')
+      retry(nil, nil, function()
+        neq('', exec_lua('return _G.input_data'))
+      end)
+      exec_lua('_G.input_data = ""')
+      command(case[2])
+      retry(nil, nil, function()
+        neq('', exec_lua('return _G.input_data'))
+      end)
+      api.nvim_chan_send(term, case[3])
+      retry(nil, nil, function()
+        eq(case[4], api.nvim_buf_get_lines(0, 0, -1, false), vim.inspect(case))
+      end)
+    end
+  end)
+
   -- As libghostty-vt's `decaln` does, DECALN resets the scroll region, the left and right margins
   -- and origin mode, moves the cursor home, which ends a pending wrap, and ends each row's soft
   -- wrap. It writes the `E`s unprotected, without a hyperlink, and with only the colors of the

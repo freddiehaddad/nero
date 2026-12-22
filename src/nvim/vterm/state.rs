@@ -3926,14 +3926,18 @@ fn resize_grid(state: &mut VTermStateFull, rows: i32, cols: i32) {
     }
 
     let old_rows = state_ref.rows;
+    let old_cols = state_ref.cols;
     state_ref.rows = rows;
     state_ref.cols = cols;
 
-    if state_ref.scrollregion_bottom > -1 && state_ref.scrollregion_bottom > state_ref.rows {
-        state_ref.scrollregion_bottom = state_ref.rows;
-    }
-    if state_ref.scrollregion_right > -1 && state_ref.scrollregion_right > state_ref.cols {
-        state_ref.scrollregion_right = state_ref.cols;
+    // A change of size resets the scroll region and the left and right margins to the whole screen,
+    // for both screens, as libghostty-vt's `resize` and xterm's `ScreenResize` do (#751). Origin
+    // mode and DECLRMM stay, as in libghostty-vt.
+    if rows != old_rows || cols != old_cols {
+        state_ref.scrollregion_top = 0;
+        state_ref.scrollregion_bottom = -1;
+        state_ref.scrollregion_left = 0;
+        state_ref.scrollregion_right = -1;
     }
 
     if let Some(callbacks) = state_ref.callbacks

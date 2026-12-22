@@ -4587,6 +4587,70 @@ mod tests {
     }
 
     #[test]
+    fn spec_16state_resize_resets_margins() {
+        // A change of size resets the scroll region and the left and right margins to the whole
+        // screen, for both screens, and keeps origin mode, DECLRMM and the cursor, as
+        // libghostty-vt's `resize` does (#751).
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let state = wantstate(vt, StateOpts::default());
+        let mode = |num: u16, reply: u8| {
+            push(format!("\x1b[?{num}$p").as_bytes(), vt);
+            expect_output(format!("\x1b[?{num};{reply}$y").as_bytes());
+        };
+        // Margins at rows 5-10 and columns 5-40 in origin mode, where CUP is relative to them and
+        // stays within them.
+        const MARGINS: &[u8] = b"\x1b[?69h\x1b[5;10r\x1b[5;40s\x1b[?6h";
+        push(MARGINS, vt);
+        push(b"\x1b[H", vt);
+        cursor(4, 4, state);
+
+        // A resize to the same size keeps them.
+        resize(25, 80, vt);
+        push(b"\x1b[999;999H", vt);
+        cursor(9, 39, state);
+
+        // A change of height resets them.
+        push(b"\x1b[3;3H", vt);
+        resize(30, 80, vt);
+        cursor(6, 6, state);
+        mode(6, 1);
+        mode(69, 1);
+        push(b"\x1b[H", vt);
+        cursor(0, 0, state);
+        push(b"\x1b[999;999H", vt);
+        cursor(29, 79, state);
+
+        // So does a change of width.
+        push(MARGINS, vt);
+        resize(30, 100, vt);
+        push(b"\x1b[999;999H", vt);
+        cursor(29, 99, state);
+
+        // And on the alternate screen, for both screens.
+        push(b"\x1b[?1049h", vt);
+        push(MARGINS, vt);
+        resize(25, 100, vt);
+        push(b"\x1b[999;999H", vt);
+        cursor(24, 99, state);
+        push(b"\x1b[?1049l\x1b[999;999H", vt);
+        cursor(24, 99, state);
+
+        // In 132-column mode, a change of the embedder's width leaves the terminal's size, and so
+        // the margins; a change of height resets them.
+        push(b"\x1b[?40h\x1b[?3h", vt);
+        push(MARGINS, vt);
+        resize(25, 90, vt);
+        push(b"\x1b[999;999H", vt);
+        cursor(9, 39, state);
+        resize(26, 90, vt);
+        push(b"\x1b[999;999H", vt);
+        cursor(25, 131, state);
+        vterm_free(vt);
+    }
+
+    #[test]
     fn spec_16state_resize_inband_report() {
         // Setting mode 2048 reports the size at once, also when it is already set. The embedder
         // reports each resize with `vterm_state_report_size`, which sends nothing while the mode is
