@@ -6497,6 +6497,57 @@ describe('terminal resize', function()
     end
   end)
 
+  -- A re-wrap keeps the empty line below a line whose last row is empty, such as a row that a shell
+  -- erased when a long command line got shorter: a resize changes where lines break, not which
+  -- lines exist. libghostty-vt loses one empty line there: its `reflowRow` skips the empty row
+  -- before it adds the line break that ends the line, so the next empty line's break stands in
+  -- for it (#761).
+  it('keeps the empty line after a re-wrapped line whose last row is empty #761', function()
+    local function xs(count)
+      return ('x'):rep(count)
+    end
+    for _, case in ipairs({
+      { { 40 }, { 'T' .. xs(39), xs(40), '', 'cZ', '', '' } },
+      { { 40, 80 }, { 'T' .. xs(79), '', 'cZ', '', '', '' } },
+    }) do
+      clear()
+      command('set laststatus=0')
+      command('resize 6')
+      local chan = exec_lua(function()
+        _G.input = {}
+        return vim.api.nvim_open_term(0, {
+          on_input = function(_, _, _, data)
+            table.insert(_G.input, data)
+          end,
+        })
+      end)
+      api.nvim_chan_send(chan, xs(81) .. '\r\027[K\027[4;1Hc')
+      poke_eventloop()
+      for _, cols in ipairs(case[1]) do
+        command('set columns=' .. cols)
+        -- Wait until the terminal has the new width: the cursor stops at the right edge.
+        retry(nil, nil, function()
+          exec_lua('_G.input = {}')
+          api.nvim_chan_send(chan, '\0277\027[1;999H\027[6n\0278')
+          poke_eventloop()
+          eq(
+            ('\027[1;%dR'):format(cols),
+            table.concat(exec_lua('return _G.input')),
+            'columns=' .. cols
+          )
+        end)
+      end
+      api.nvim_chan_send(chan, 'Z\027[1;1HT')
+      retry(nil, nil, function()
+        local got = api.nvim_buf_get_lines(0, 0, -1, false)
+        for i, line in ipairs(got) do
+          got[i] = line:gsub('%s+$', '')
+        end
+        eq(case[2], got, table.concat(case[1], ','))
+      end)
+    end
+  end)
+
   -- A cursor whose row a resize moves into history, or off the top of the alternate screen, goes
   -- to the top-left, as in libghostty-vt. A pending wrap there becomes a move one column right.
   it('moves a cursor whose row goes into history to the top-left #733', function()
