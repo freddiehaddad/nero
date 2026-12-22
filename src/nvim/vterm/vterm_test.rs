@@ -8095,6 +8095,9 @@ mod tests {
         expect(b"sb_pushline 80 =\nsb_pushline 80 =\nsb_pushline 80 =\nsb_pushline 80 =\nsb_pushline 80 =");
         cursor(0, 0, state);
         reset(Some(state), Some(screen));
+        // A taller screen takes lines back from history only with the cursor on the bottom row;
+        // otherwise it adds blank rows at the bottom, as libghostty-vt's `resizeWithoutReflow`
+        // does (#760).
         let _ = screen;
         let screen = wantscreen(vt, ScreenOpts::default());
         resize(25, 80, vt);
@@ -8115,11 +8118,35 @@ mod tests {
             },
         );
         resize(30, 80, vt);
+        expect_nothing();
+        screen_row(0, b"Line 1", screen, 80);
+        screen_row(24, b"Bottom", screen, 80);
+        screen_row(29, b"", screen, 80);
+        cursor(14, 0, state);
+        reset(Some(state), Some(screen));
+        let _ = screen;
+        let screen = wantscreen(vt, ScreenOpts::default());
+        resize(25, 80, vt);
+        push(b"Line 1\x1b[25HBottom", vt);
+        cursor(24, 6, state);
+        let _ = screen;
+        let screen = wantscreen(
+            vt,
+            ScreenOpts {
+                a: false,
+                b: true,
+                c: false,
+                m: false,
+                p: false,
+                r: false,
+            },
+        );
+        resize(30, 80, vt);
         expect(b"sb_popline 80\nsb_popline 80\nsb_popline 80\nsb_popline 80\nsb_popline 80");
         screen_row(0, b"ABCDE", screen, 80);
         screen_row(5, b"Line 1", screen, 80);
         screen_row(29, b"Bottom", screen, 80);
-        cursor(19, 0, state);
+        cursor(29, 6, state);
         let _ = screen;
         let screen = wantscreen(vt, ScreenOpts::default());
         reset(Some(state), Some(screen));
@@ -9298,7 +9325,8 @@ mod tests {
         vterm_free(vt);
 
         // The columns past the old width of the lines that a taller and wider screen takes back
-        // from history, which the test's callback returns as `ABCDE`.
+        // from history, which the test's callback returns as `ABCDE`. The cursor is on the bottom
+        // row, so the screen takes them back (#760).
         let vt = init();
         resize(5, 10, vt);
         let state = wantstate(vt, StateOpts::default());
@@ -9310,7 +9338,7 @@ mod tests {
             },
         );
         reset(Some(state), Some(screen));
-        push(b"abc", vt);
+        push(b"\x1b[5Habc", vt);
         push(pen, vt);
         let screen = wantscreen(
             vt,
@@ -9327,7 +9355,7 @@ mod tests {
             screen_row(row, b"ABCDE", screen, vt.cols());
         }
         cells(0..3, 10..15, screen);
-        screen_row(3, b"abc", screen, vt.cols());
+        screen_row(7, b"abc", screen, vt.cols());
         cells(3..8, 10..15, screen);
         vterm_free(vt);
     }
@@ -10113,15 +10141,16 @@ mod tests {
         screen_row(1, b"X", screen, vt.cols());
         vterm_free(vt);
 
-        // At width 1 a wide character becomes a blank (#593). The cursor is on `X`, so `Y`'s line
-        // has no blank after it to wrap (#654) and three rows are free.
+        // At width 1 a wide character becomes a blank (#593). The cursor is at the start of `Y`'s
+        // row, the bottom row, so the screen takes lines back from history (#760), `Y`'s line has
+        // no blank after it to wrap (#654), and three rows are free.
         let vt = init();
         VT_TEST_STATE.with_borrow_mut(|st| st.sb_keep = true);
         resize(2, 10, vt);
         let state = wantstate(vt, StateOpts::default());
         let screen = wantscreen(vt, history());
         reset(Some(state), Some(screen));
-        push(b"a\xe6\xbc\xa2b\r\nX\r\nY\x1b[H", vt);
+        push(b"a\xe6\xbc\xa2b\r\nX\r\nY\r", vt);
         clear_test_output();
         resize(5, 1, vt);
         expect(b"sb_popline 1");

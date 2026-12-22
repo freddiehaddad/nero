@@ -6321,6 +6321,119 @@ describe('terminal resize', function()
     end
   end)
 
+  -- A taller window gives a cursor above the bottom row blank rows below it and takes nothing back
+  -- from history, as libghostty-vt's `resizeWithoutReflow` adds rows with `grow()` unless the
+  -- cursor is on the bottom row. It decides by the cursor's row before the resize, also when the
+  -- width changes; the new rows add to the rows below the cursor that a width change keeps (#753).
+  it('adds the rows of a taller window below a cursor above the bottom row #760', function()
+    local abc = 'a\r\nb\r\nc\r\nd\r\ne'
+    local x70 = ('x'):rep(70)
+    local prompt = '$ ' .. ('x'):rep(100)
+    local hist = 'h1\r\nh2\r\nh3\r\nh4\r\nh5\r\nh6\027[H\027[2J'
+    local kept = { 'a', 'b', 'c', 'd', 'e', '', '', '' }
+    for _, case in ipairs({
+      { 3, abc .. '\027[1;1H', { { cmd = 'resize 6', dsr = '\027[1;1R', want = kept } } },
+      { 3, abc .. '\027[2;1H', { { cmd = 'resize 6', dsr = '\027[2;1R', want = kept } } },
+      {
+        3,
+        abc .. '\027[1;1H',
+        { { cmd = 'resize 4', dsr = '\027[1;1R', want = { 'a', 'b', 'c', 'd', 'e', '' } } },
+      },
+      -- On the bottom row, the cursor takes lines back from history.
+      {
+        3,
+        abc,
+        { { cmd = 'resize 6', dsr = '\027[5;2R', want = { 'a', 'b', 'c', 'd', 'e', '' } } },
+      },
+      -- The saved cursor stays with its row.
+      {
+        3,
+        abc .. '\027[3;2H\0277\027[1;1H',
+        {
+          { cmd = 'resize 6', dsr = '\027[1;1R', want = kept },
+          { send = '\0278', dsr = '\027[3;2R' },
+        },
+      },
+      -- The primary screen while the alternate screen is shown, by its own cursor.
+      {
+        3,
+        abc .. '\027[1;1H\027[?1049h',
+        { { cmd = 'resize 6' }, { send = '\027[?1049l', dsr = '\027[1;1R', want = kept } },
+      },
+      -- Wider and taller at once, and narrower and taller, with the cursor on a command line
+      -- after Ctrl-L.
+      {
+        4,
+        hist .. prompt .. '\027[1;3H',
+        {
+          {
+            ui = { 120, 7 },
+            dsr = '\027[1;3R',
+            want = { 'h1', 'h2', prompt, '', '', '', '', '' },
+          },
+        },
+      },
+      {
+        4,
+        hist .. '$ ' .. x70 .. '\027[1;3H',
+        {
+          {
+            ui = { 40, 7 },
+            dsr = '\027[1;3R',
+            want = { 'h1', 'h2', ('$ ' .. x70):sub(1, 40), ('$ ' .. x70):sub(41), '', '', '', '' },
+          },
+        },
+      },
+    }) do
+      clear()
+      command('set laststatus=0')
+      local screen
+      if case[3][1].ui then
+        screen = Screen.new(80, case[1] + 1)
+      else
+        command('resize ' .. case[1])
+      end
+      local chan = exec_lua(function()
+        _G.input = {}
+        return vim.api.nvim_open_term(0, {
+          on_input = function(_, _, _, data)
+            table.insert(_G.input, data)
+          end,
+        })
+      end)
+      api.nvim_chan_send(chan, case[2])
+      poke_eventloop()
+      for _, step in ipairs(case[3]) do
+        local what = step.cmd or step.send or ('%dx%d'):format(step.ui[1], step.ui[2])
+        if step.cmd then
+          command(step.cmd)
+        elseif step.ui then
+          screen:try_resize(step.ui[1], step.ui[2])
+        else
+          api.nvim_chan_send(chan, step.send)
+        end
+        if step.dsr then
+          -- Ask again until the reply comes after the resize.
+          retry(nil, nil, function()
+            exec_lua('_G.input = {}')
+            api.nvim_chan_send(chan, '\027[6n')
+            poke_eventloop()
+            eq(step.dsr, table.concat(exec_lua('return _G.input')), what)
+          end)
+        end
+        if step.want then
+          retry(nil, nil, function()
+            local got = api.nvim_buf_get_lines(0, 0, -1, false)
+            for i, line in ipairs(got) do
+              got[i] = line:gsub('%s+$', '')
+            end
+            eq(step.want, got, what)
+          end)
+        end
+      end
+    end
+  end)
+
   -- A cursor whose row a resize moves into history, or off the top of the alternate screen, goes
   -- to the top-left, as in libghostty-vt. A pending wrap there becomes a move one column right.
   it('moves a cursor whose row goes into history to the top-left #733', function()

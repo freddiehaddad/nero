@@ -2211,7 +2211,17 @@ fn resize_buffer(
     // the screen's own rows, as `resizeCols` describes them; it also counts the history rows that
     // its re-wrap brings onto the screen, which can leave part of a history line above the cursor
     // (#845).
-    if reflowing
+    // When the screen gets taller and the cursor wasn't on its bottom row, the new rows also go
+    // below the cursor, as `resizeWithoutReflow` adds them with `grow()` rather than take lines
+    // back from history. It decides by the cursor's row before the resize, whether the width
+    // changes before the height or after it (#760).
+    let grown = if new_rows > old_rows && old_cursor.row < old_rows - 1 {
+        new_rows - old_rows
+    } else {
+        0
+    };
+    if bufidx == BUFIDX_PRIMARY
+        && (reflowing || grown > 0)
         && new_row >= 0
         && new_cursor.row > new_row
         && (0..old_rows).contains(&old_cursor.row)
@@ -2219,12 +2229,17 @@ fn resize_buffer(
         let wraps = |infos: &[VTermLineInfo]| {
             infos.iter().filter(|info| info.continuation()).count() as i32
         };
-        let wraps_before = statefields.lineinfos[bufidx]
-            .get(..=old_cursor.row as usize)
-            .map_or(0, wraps);
-        let wraps_after =
-            wraps(&new_lineinfo_vec[(new_row + 1) as usize..=new_cursor.row as usize]);
-        let keep_below = old_rows - 1 - old_cursor.row - (wraps_after - wraps_before).max(0);
+        let added_wraps = if reflowing {
+            let wraps_before = statefields.lineinfos[bufidx]
+                .get(..=old_cursor.row as usize)
+                .map_or(0, wraps);
+            let wraps_after =
+                wraps(&new_lineinfo_vec[(new_row + 1) as usize..=new_cursor.row as usize]);
+            (wraps_after - wraps_before).max(0)
+        } else {
+            0
+        };
+        let keep_below = old_rows - 1 - old_cursor.row + grown - added_wraps;
         let lift = (keep_below - (new_rows - 1 - new_cursor.row)).clamp(0, new_row + 1);
         if lift > 0 {
             let cols = new_cols as usize;
