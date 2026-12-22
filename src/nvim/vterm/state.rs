@@ -11,7 +11,8 @@ use crate::mbyte::{
 use crate::regexp::GRAPHEME_STATE_INIT;
 use crate::terminal::TermId;
 use crate::vterm::color::{
-    MAX_PALETTE_STRING_LEN, PaletteRequest, parse_osc4, parse_osc104, query_reply,
+    DynamicRequest, MAX_PALETTE_STRING_LEN, PaletteRequest, dynamic_query_reply, parse_osc_dynamic,
+    parse_osc_dynamic_reset, parse_osc4, parse_osc104, query_reply,
 };
 use crate::vterm::encoding::{VTermEncodingType, vterm_lookup_encoding};
 use crate::vterm::key_encode;
@@ -693,6 +694,7 @@ fn vterm_state_new(vt: &mut VTerm) -> Box<VTermStateFull> {
         default_bg: Default::default(),
         palette: Default::default(),
         palette_string: Vec::new(),
+        dynamic_colors: Default::default(),
         bold_is_highbright: 0,
         protected_cell: 0,
         default_cursor_shape: VTERM_PROP_CURSORSHAPE_BLOCK,
@@ -3522,39 +3524,44 @@ fn osc_selection(state: &mut VTermStateFull, frag: VTermStringFragment) {
     }
 }
 
+/// Collects an OSC 4, 10 to 19, 104 or 110 to 119 string, which libghostty-vt applies once it has
+/// all of it. Returns the text after the final fragment, or `None` before it, and for a string
+/// longer than `MAX_PALETTE_STRING_LEN`, which is ignored.
+fn color_string<'a>(
+    state: &mut VTermStateFull,
+    frag: &VTermStringFragment<'a>,
+) -> Option<std::borrow::Cow<'a, [u8]>> {
+    if frag.initial() && frag.final_() {
+        let text = frag.as_bytes();
+        return (text.len() <= MAX_PALETTE_STRING_LEN).then_some(std::borrow::Cow::Borrowed(text));
+    }
+    if frag.initial() {
+        state.palette_string.clear();
+    }
+    let room = (MAX_PALETTE_STRING_LEN + 1).saturating_sub(state.palette_string.len());
+    let bytes = frag.as_bytes();
+    state
+        .palette_string
+        .extend_from_slice(&bytes[..bytes.len().min(room)]);
+    if !frag.final_() {
+        return None;
+    }
+    let text = std::mem::take(&mut state.palette_string);
+    (text.len() <= MAX_PALETTE_STRING_LEN).then_some(std::borrow::Cow::Owned(text))
+}
+
 /// Applies OSC 4 (set or query palette colors) or OSC 104 (reset them) once the whole string has
 /// arrived, as libghostty-vt does (#561). A string longer than `MAX_PALETTE_STRING_LEN` is
 /// ignored. The replies to the queries go out together, in order, ended as the string was.
 fn osc_palette(state: &mut VTermStateFull, command: i32, frag: VTermStringFragment) {
-    let whole = frag.initial() && frag.final_();
-    if !whole {
-        if frag.initial() {
-            state.palette_string.clear();
-        }
-        let room = (MAX_PALETTE_STRING_LEN + 1).saturating_sub(state.palette_string.len());
-        let bytes = frag.as_bytes();
-        state
-            .palette_string
-            .extend_from_slice(&bytes[..bytes.len().min(room)]);
-        if !frag.final_() {
-            return;
-        }
-    }
-    let text = if whole {
-        frag.as_bytes()
-    } else {
-        &state.palette_string[..]
+    let Some(text) = color_string(state, &frag) else {
+        return;
     };
-    let requests = if text.len() > MAX_PALETTE_STRING_LEN {
-        Vec::new()
-    } else if command == 4 {
-        parse_osc4(text)
+    let requests = if command == 4 {
+        parse_osc4(&text)
     } else {
-        parse_osc104(text)
+        parse_osc104(&text)
     };
-    if !whole {
-        state.palette_string = Vec::new();
-    }
 
     let bel = frag.terminator == VTERM_TERMINATOR_BEL;
     let mut replies = Vec::new();
@@ -3575,6 +3582,53 @@ fn osc_palette(state: &mut VTermStateFull, command: i32, frag: VTermStringFragme
     if !replies.is_empty() {
         vterm_push_output_bytes_slice(state.vt(), &replies);
     }
+}
+
+/// Applies OSC 10 to 19 (set or query dynamic colors) or OSC 110 to 119 (restore their defaults)
+/// once the whole string has arrived, as libghostty-vt does (#770). Only the foreground (10),
+/// background (11) and cursor (12) colors have an effect. A string longer than
+/// `MAX_PALETTE_STRING_LEN` is ignored. The replies to the queries go out together, in order,
+/// ended as the string was.
+fn osc_dynamic_color(state: &mut VTermStateFull, command: i32, frag: VTermStringFragment) {
+    let Some(text) = color_string(state, &frag) else {
+        return;
+    };
+    if command >= 110 {
+        if let Some(color) = parse_osc_dynamic_reset(command, &text) {
+            state.dynamic_colors.reset(color);
+        }
+        return;
+    }
+
+    let bel = frag.terminator == VTERM_TERMINATOR_BEL;
+    let mut replies = Vec::new();
+    for request in parse_osc_dynamic(command, &text) {
+        match request {
+            DynamicRequest::Set(color, rgb) => state.dynamic_colors.set(color, rgb),
+            DynamicRequest::Query(color) => {
+                if let Some(rgb) = state.dynamic_colors.get(color) {
+                    replies.extend(dynamic_query_reply(color, rgb, bel));
+                }
+            }
+        }
+    }
+    if !replies.is_empty() {
+        vterm_push_output_bytes_slice(state.vt(), &replies);
+    }
+}
+
+/// Sets the default foreground, background and cursor colors that OSC 10, 11 and 12 report until
+/// the program sets its own, as upstream's `terminal_update_colors` sets them in libghostty-vt.
+/// Without a cursor color, the cursor is reported in the foreground color (#770).
+pub fn vterm_state_set_default_dynamic_colors(
+    state: &mut VTermStateFull,
+    fg: [u8; 3],
+    bg: [u8; 3],
+    cursor: Option<[u8; 3]>,
+) {
+    state
+        .dynamic_colors
+        .set_defaults([Some(fg), Some(bg), cursor]);
 }
 
 /// The most bytes of an OSC 133 string after `133;` that libghostty-vt's OSC parser keeps
@@ -3769,6 +3823,7 @@ fn on_osc(command: i32, frag: VTermStringFragment, state: Option<&mut VTermState
             osc_selection(state, frag);
         }
         4 | 104 => osc_palette(state, command, frag),
+        10..=19 | 110..=119 => osc_dynamic_color(state, command, frag),
         133 => osc_semantic_prompt(state, frag),
         _ => {}
     }

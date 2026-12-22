@@ -58,9 +58,10 @@ use crate::globals::*;
 use crate::grid::schar_get_bytes;
 use crate::highlight::HlAttrs;
 use crate::highlight::{
-    HL_BG_INDEXED, HL_FG_INDEXED, hl_add_url, hl_combine_attr, hl_get_term_attr,
+    HL_BG_INDEXED, HL_FG_INDEXED, RgbValue, hl_add_url, hl_combine_attr, hl_get_term_attr,
+    syn_attr2entry,
 };
-use crate::highlight_group::name_to_color;
+use crate::highlight_group::{name_to_color, syn_id2attr};
 use crate::input::{K_PASTE_START, map_execute_lua, merge_modifiers, paste_repeat, requeue_key};
 use crate::input_cmdatom::{Cmdarg, atom_term_enter};
 use crate::keycodes::{
@@ -122,7 +123,8 @@ use crate::vterm::state::{
     VTermSelectionCallbacks, VTermSelectionMask, VTermStateFallbacks, vterm_obtain_state,
     vterm_state_alternate_scroll_key, vterm_state_focus_in, vterm_state_focus_out,
     vterm_state_key_encode_options, vterm_state_mouse_modes, vterm_state_newline_mode,
-    vterm_state_report_size, vterm_state_set_default_cursor, vterm_state_set_selection_callbacks,
+    vterm_state_report_size, vterm_state_set_default_cursor,
+    vterm_state_set_default_dynamic_colors, vterm_state_set_selection_callbacks,
     vterm_state_set_visible, vterm_state_win32_input_mode,
 };
 use crate::vterm::vterm::{
@@ -130,6 +132,7 @@ use crate::vterm::vterm::{
     vterm_set_utf8,
 };
 use crate::window::{WinInfoInfo, Winopt, may_trigger_win_scrolled_resized, win_valid};
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::ffi::CStr;
 
@@ -915,6 +918,9 @@ pub fn terminal_alloc(buf: &FileBuf, mut opts: TerminalOptions) -> TermId {
         state.visible = visible;
     }
     VTERMS.with(|vts| vts.borrow_mut()[idx] = Some(vt));
+    // The new terminal gets the colors that the others have, after they are brought up to date.
+    DEFAULT_COLORS.set(None);
+    terminal_update_colors_all();
 
     if (buf.b_ml.ml_flags.get() & ML_EMPTY) == 0 {
         let line_count = buf.b_ml.ml_line_count.get();
@@ -1005,6 +1011,8 @@ pub fn terminal_open(term_id: TermId, buf: &FileBuf) {
             }
         }
     }
+    // TermOpen may have changed the default colors.
+    terminal_update_colors_all();
 }
 
 pub fn terminal_close(term_id: TermId, status: i32) {
@@ -2969,6 +2977,70 @@ pub fn terminal_update_default_cursor_all() {
             vterm_state_set_default_cursor(vterm_obtain_state(vt), shape, blink);
         });
         with_term_mut(term_id, |term| invalidate_terminal(term_id, term, -1, -1));
+    }
+}
+
+/// The default foreground, background and cursor colors of the terminals.
+type DefaultColors = ([u8; 3], [u8; 3], Option<[u8; 3]>);
+
+thread_local! {
+    /// The default colors as last computed, which every terminal has.
+    static DEFAULT_COLORS: Cell<Option<DefaultColors>> = const { Cell::new(None) };
+}
+
+/// The default colors that OSC 10, 11 and 12 report, as upstream's `terminal_update_colors`
+/// computes them: the foreground and background are `Normal`'s with 'termguicolors', otherwise
+/// white on black, or black on white when 'background' is "light"; the cursor color is the
+/// background of the group of the 'guicursor' `t:` entry, unless it is reversed, fully blended or
+/// has none (#770).
+fn terminal_default_colors() -> DefaultColors {
+    let rgb = |color: RgbValue| [(color >> 16) as u8, (color >> 8) as u8, color as u8];
+    let dark = opt_vars().p_bg.first_byte() == b'd';
+    let tgc = opt_vars().p_tgc.get();
+    let normal_fg = crate::drawscreen::screen_state().normal_fg.get();
+    let normal_bg = crate::drawscreen::screen_state().normal_bg.get();
+    let fg = match (tgc && normal_fg >= 0, dark) {
+        (true, _) => normal_fg,
+        (false, true) => 0xffffff,
+        (false, false) => 0x000000,
+    };
+    let bg = match (tgc && normal_bg >= 0, dark) {
+        (true, _) => normal_bg,
+        (false, true) => 0x000000,
+        (false, false) => 0xffffff,
+    };
+    let id = shape_table_entry(SHAPE_IDX_TERM).id;
+    let cursor = (!opt_vars().p_guicursor.is_empty() && id != 0)
+        .then(|| syn_attr2entry(syn_id2attr(id)))
+        .filter(|attrs| {
+            attrs.hl_blend != 100
+                && (attrs.rgb_ae_attr & HL_INVERSE) == 0
+                && attrs.rgb_bg_color >= 0
+        })
+        .map(|attrs| rgb(attrs.rgb_bg_color));
+    (rgb(fg), rgb(bg), cursor)
+}
+
+/// Gives every terminal the default colors that OSC 10, 11 and 12 report, if they changed, when a
+/// terminal opens or 'background', 'guicursor', 'termguicolors', `Normal` or the group of the
+/// 'guicursor' `t:` entry changes, as upstream (#770).
+pub fn terminal_update_colors_all() {
+    if !for_all_buffers_ptr().any(|buf| buf.terminal.get().opt().is_some()) {
+        return;
+    }
+    let colors = terminal_default_colors();
+    if DEFAULT_COLORS.get() == Some(colors) {
+        return;
+    }
+    DEFAULT_COLORS.set(Some(colors));
+    let (fg, bg, cursor) = colors;
+    for buf in for_all_buffers_ptr() {
+        let Some(term_id) = buf.terminal.get().opt() else {
+            continue;
+        };
+        with_vterm_mut(term_id, |vt| {
+            vterm_state_set_default_dynamic_colors(vterm_obtain_state(vt), fg, bg, cursor);
+        });
     }
 }
 

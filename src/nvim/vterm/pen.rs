@@ -1,6 +1,7 @@
 //! VTerm pen and SGR color/attribute handling (`src/nvim/vterm/pen.c`).
 #![forbid(unsafe_code)]
 
+use crate::vterm::color::DynamicColor;
 use crate::vterm::keyboard::{VTermColor, VTermPen, VTermStateFull};
 use crate::vterm::mouse::VTermPos;
 use crate::vterm::parser::VTermStringFragment;
@@ -256,6 +257,45 @@ impl VTermPalette {
         if self.changed[word] & (1 << bit) == 0 {
             self.current[usize::from(index)] = rgb;
         }
+    }
+}
+
+/// xterm's dynamic colors (#770), as libghostty-vt's `DynamicRGB`: for the foreground, background
+/// and cursor, the default that the editor gives and the color that the program set with OSC 10,
+/// 11 or 12, which applies until OSC 110, 111 or 112. RIS and DECSTR keep both, as in xterm and
+/// libghostty-vt. The colors only answer queries: cells in the default colors are drawn with the
+/// editor's, as upstream draws them.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DynamicColors {
+    default: [Option<[u8; 3]>; 3],
+    set: [Option<[u8; 3]>; 3],
+}
+
+impl DynamicColors {
+    /// The color that an OSC 10, 11 or 12 query reports: the program's, otherwise the default.
+    /// Without either, the cursor is reported in the foreground color, as libghostty-vt's
+    /// `colorForXterm` reports it.
+    pub fn get(&self, color: DynamicColor) -> Option<[u8; 3]> {
+        let own = self.set[color as usize].or(self.default[color as usize]);
+        match color {
+            DynamicColor::Cursor => own.or_else(|| self.get(DynamicColor::Foreground)),
+            _ => own,
+        }
+    }
+
+    /// Sets the color as the program does with OSC 10, 11 or 12.
+    pub fn set(&mut self, color: DynamicColor, rgb: [u8; 3]) {
+        self.set[color as usize] = Some(rgb);
+    }
+
+    /// Restores the default, as OSC 110, 111 or 112 does.
+    pub fn reset(&mut self, color: DynamicColor) {
+        self.set[color as usize] = None;
+    }
+
+    /// Sets the defaults, which the editor takes from its colors; `None` has no default.
+    pub fn set_defaults(&mut self, defaults: [Option<[u8; 3]>; 3]) {
+        self.default = defaults;
     }
 }
 

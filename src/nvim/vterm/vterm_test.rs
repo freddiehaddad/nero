@@ -5074,6 +5074,97 @@ mod tests {
         vterm_free(vt);
     }
 
+    /// OSC 10, 11 and 12 report, set and, with OSC 110, 111 and 112, restore the default
+    /// foreground, background and cursor colors that the editor gives, as libghostty-vt does in
+    /// Neovim master (#770).
+    #[test]
+    fn spec_18state_dynamic_colors() {
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let _state = wantstate(vt, StateOpts::default());
+        let set_defaults = |fg: [u8; 3], bg: [u8; 3], cursor: Option<[u8; 3]>| {
+            TEST_VT.with_borrow_mut(|vt| {
+                let state = vt.as_mut().unwrap().state_mut();
+                crate::vterm::state::vterm_state_set_default_dynamic_colors(state, fg, bg, cursor);
+            });
+        };
+
+        // Without colors from the editor, nothing is reported.
+        push(b"\x1b]10;?\x07\x1b]11;?\x07\x1b]12;?\x07", vt);
+        expect_nothing();
+
+        // Without a cursor color, the cursor is reported in the foreground color. Each reply is
+        // ended as its query was.
+        set_defaults([0x10, 0x20, 0x30], [0x40, 0x50, 0x60], None);
+        push(b"\x1b]10;?\x1b\\", vt);
+        expect_output(b"\x1b]10;rgb:1010/2020/3030\x1b\\");
+        push(b"\x1b]11;?\x1b\\", vt);
+        expect_output(b"\x1b]11;rgb:4040/5050/6060\x1b\\");
+        push(b"\x1b]12;?\x07", vt);
+        expect_output(b"\x1b]12;rgb:1010/2020/3030\x07");
+        set_defaults(
+            [0x10, 0x20, 0x30],
+            [0x40, 0x50, 0x60],
+            Some([0xab, 0xcd, 0xef]),
+        );
+        push(b"\x1b]12;?\x07", vt);
+        expect_output(b"\x1b]12;rgb:abab/cdcd/efef\x07");
+
+        // Each value applies to the next color; the replies of a string go out together. OSC 13
+        // to 19 have no effect, and the list ends after OSC 19 and at an invalid value.
+        push(b"\x1b]10;?;?;?;?\x1b\\", vt);
+        expect_output(
+            b"\x1b]10;rgb:1010/2020/3030\x1b\\\x1b]11;rgb:4040/5050/6060\x1b\\\x1b]12;rgb:abab/cdcd/efef\x1b\\",
+        );
+        push(b"\x1b]11;;?\x07", vt);
+        expect_output(b"\x1b]11;rgb:4040/5050/6060\x07");
+        push(b"\x1b]10;bogus;?\x07\x1b]19;?;?\x07\x1b]13;?;red\x07", vt);
+        expect_nothing();
+
+        // The program's colors are reported until OSC 110, 111 or 112 restores the defaults,
+        // which can change in the meantime. RIS and DECSTR keep them.
+        push(b"\x1b]10;#112233;rgb:44/55/66;red\x07\x1bc\x1b[!p", vt);
+        expect_nothing();
+        set_defaults([1, 2, 3], [4, 5, 6], None);
+        push(b"\x1b]10;?;?;?\x07", vt);
+        expect_output(
+            b"\x1b]10;rgb:1111/2222/3333\x07\x1b]11;rgb:4444/5555/6666\x07\x1b]12;rgb:ffff/0000/0000\x07",
+        );
+        push(b"\x1b]112\x07", vt);
+        expect_nothing();
+        push(b"\x1b]12;?\x07", vt);
+        expect_output(b"\x1b]12;rgb:1111/2222/3333\x07");
+        // Text after the number restores nothing.
+        push(b"\x1b]110;x\x07\x1b]110;?\x07", vt);
+        expect_nothing();
+        push(b"\x1b]10;?\x07", vt);
+        expect_output(b"\x1b]10;rgb:1111/2222/3333\x07");
+        push(b"\x1b]110;\x07\x1b]111\x07", vt);
+        expect_nothing();
+        push(b"\x1b]10;?;?;?\x07", vt);
+        expect_output(
+            b"\x1b]10;rgb:0101/0202/0303\x07\x1b]11;rgb:0404/0505/0606\x07\x1b]12;rgb:0101/0202/0303\x07",
+        );
+
+        // A string can arrive in pieces, and one longer than libghostty-vt's 2048-byte capture
+        // is ignored.
+        push(b"\x1b]11;#0a", vt);
+        push(b"0b0c\x07", vt);
+        expect_nothing();
+        push(b"\x1b]11;?\x07", vt);
+        expect_output(b"\x1b]11;rgb:0a0a/0b0b/0c0c\x07");
+        let mut osc = b"\x1b]11;".to_vec();
+        osc.resize(osc.len() + 2048 - 1, b';');
+        osc.extend_from_slice(b"?\x07");
+        push(&osc, vt);
+        expect_output(b"\x1b]11;rgb:0a0a/0b0b/0c0c\x07");
+        osc.insert(5, b';');
+        push(&osc, vt);
+        expect_nothing();
+        vterm_free(vt);
+    }
+
     #[test]
     fn state_default_cursor() {
         let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());

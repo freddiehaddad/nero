@@ -1,4 +1,5 @@
-//! OSC 4 and OSC 104, which set, query and reset palette colors (#561). Their lists are parsed as
+//! OSC 4 and OSC 104, which set, query and reset palette colors (#561), and OSC 10 to 19 and 110
+//! to 119, which do the same for xterm's dynamic colors (#770). Their lists are parsed as
 //! libghostty-vt 1.1.0 parses them (`osc/parsers/color.zig`), and a color specification as
 //! XParseColor reads it.
 #![forbid(unsafe_code)]
@@ -7,8 +8,9 @@ use std::cmp::Ordering;
 
 use super::x11_colors::X11_COLORS;
 
-/// The longest OSC 4 or OSC 104 string that is applied, without its command number. A longer one
-/// is ignored, as libghostty-vt's parser ignores one that overflows its fixed capture (`MAX_BUF`).
+/// The longest OSC 4, 10 to 19, 104 or 110 to 119 string that is applied, without its command
+/// number. A longer one is ignored, as libghostty-vt's parser ignores one that overflows its fixed
+/// capture (`MAX_BUF`).
 pub(crate) const MAX_PALETTE_STRING_LEN: usize = 2048;
 
 /// A request in an OSC 4 or OSC 104 string.
@@ -107,10 +109,15 @@ pub(crate) fn parse_osc104(body: &[u8]) -> Vec<PaletteRequest> {
 }
 
 /// The reply to an OSC 4 query, in xterm's form, ended as the query was.
-pub(crate) fn query_reply(index: u8, [r, g, b]: [u8; 3], bel: bool) -> Vec<u8> {
+pub(crate) fn query_reply(index: u8, rgb: [u8; 3], bel: bool) -> Vec<u8> {
+    color_reply(&format!("4;{index}"), rgb, bel)
+}
+
+/// `OSC prefix;rgb:rrrr/gggg/bbbb`, xterm's form of a color report, ended with BEL or ST.
+fn color_reply(prefix: &str, [r, g, b]: [u8; 3], bel: bool) -> Vec<u8> {
     let wide = |c: u8| u16::from(c) * 257;
     let mut reply = format!(
-        "\x1b]4;{index};rgb:{:04x}/{:04x}/{:04x}",
+        "\x1b]{prefix};rgb:{:04x}/{:04x}/{:04x}",
         wide(r),
         wide(g),
         wide(b)
@@ -118,6 +125,71 @@ pub(crate) fn query_reply(index: u8, [r, g, b]: [u8; 3], bel: bool) -> Vec<u8> {
     .into_bytes();
     reply.extend_from_slice(if bel { b"\x07" } else { b"\x1b\\" });
     reply
+}
+
+/// The dynamic colors that the terminal has: the default foreground (OSC 10) and background
+/// (OSC 11), and the cursor color (OSC 12). xterm's other dynamic colors, OSC 13 to 19, have no
+/// effect, as in libghostty-vt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DynamicColor {
+    Foreground = 0,
+    Background = 1,
+    Cursor = 2,
+}
+
+impl DynamicColor {
+    /// The dynamic color that OSC `number` names, for 10 to 19.
+    const fn from_number(number: i32) -> Option<Self> {
+        match number {
+            10 => Some(Self::Foreground),
+            11 => Some(Self::Background),
+            12 => Some(Self::Cursor),
+            _ => None,
+        }
+    }
+}
+
+/// A request in an OSC 10 to 19 string.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DynamicRequest {
+    /// A color specification.
+    Set(DynamicColor, [u8; 3]),
+    /// `?`, answered with the color.
+    Query(DynamicColor),
+}
+
+/// Parses the text of OSC `command`, from 10 to 19, after `command;`. As in xterm and
+/// libghostty-vt, each value applies to the next color, starting at `command`: OSC 10 `?;?`
+/// queries the foreground, then the background. The list stops after OSC 19's value and at the
+/// first value that is neither `?` nor a valid specification.
+pub(crate) fn parse_osc_dynamic(command: i32, body: &[u8]) -> Vec<DynamicRequest> {
+    let mut requests = Vec::new();
+    for (number, field) in (command..=19).zip(fields(body)) {
+        let color = DynamicColor::from_number(number);
+        if field == b"?" {
+            requests.extend(color.map(DynamicRequest::Query));
+            continue;
+        }
+        let Some(rgb) = parse_color_spec(field) else {
+            break;
+        };
+        requests.extend(color.map(|color| DynamicRequest::Set(color, rgb)));
+    }
+    requests
+}
+
+/// The color that OSC `command`, from 110 to 119, restores to its default. As in xterm and
+/// libghostty-vt, nothing is restored if any text follows the number.
+pub(crate) fn parse_osc_dynamic_reset(command: i32, body: &[u8]) -> Option<DynamicColor> {
+    if fields(body).next().is_some() {
+        return None;
+    }
+    DynamicColor::from_number(command - 100)
+}
+
+/// The reply to an OSC 10, 11 or 12 query, in xterm's form, ended as the query was.
+pub(crate) fn dynamic_query_reply(color: DynamicColor, rgb: [u8; 3], bel: bool) -> Vec<u8> {
+    color_reply(&(10 + color as i32).to_string(), rgb, bel)
 }
 
 /// Leaves out spaces and tabs at both ends.
@@ -376,5 +448,73 @@ mod tests {
             query_reply(255, [0xff, 0, 0x0a], true),
             b"\x1b]4;255;rgb:ffff/0000/0a0a\x07"
         );
+        assert_eq!(
+            dynamic_query_reply(DynamicColor::Background, [0x12, 0x34, 0x56], false),
+            b"\x1b]11;rgb:1212/3434/5656\x1b\\"
+        );
+        assert_eq!(
+            dynamic_query_reply(DynamicColor::Cursor, [0xff, 0, 0x0a], true),
+            b"\x1b]12;rgb:ffff/0000/0a0a\x07"
+        );
+    }
+
+    #[test]
+    fn osc_dynamic_lists() {
+        use DynamicColor::{Background, Cursor, Foreground};
+        use DynamicRequest::{Query, Set};
+        let cases: &[(i32, &[u8], &[DynamicRequest])] = &[
+            (10, b"?", &[Query(Foreground)]),
+            (11, b"red", &[Set(Background, [255, 0, 0])]),
+            (
+                10,
+                b"?;?;?;?",
+                &[Query(Foreground), Query(Background), Query(Cursor)],
+            ),
+            (
+                11,
+                b"?;#010203",
+                &[Query(Background), Set(Cursor, [1, 2, 3])],
+            ),
+            (10, b";;?", &[Query(Foreground)]),
+            (10, b"bogus;?", &[]),
+            (10, b"?;bogus;?", &[Query(Foreground)]),
+            (12, b"?;red;?;?;?;?;?;?", &[Query(Cursor)]),
+            (12, b"?;bogus;?", &[Query(Cursor)]),
+            (13, b"?;red", &[]),
+            (19, b"?", &[]),
+            (10, b"", &[]),
+            (10, b" ?", &[]),
+        ];
+        for &(command, body, requests) in cases {
+            assert_eq!(
+                parse_osc_dynamic(command, body),
+                requests,
+                "{command};{}",
+                body.escape_ascii()
+            );
+        }
+    }
+
+    #[test]
+    fn osc_dynamic_resets() {
+        let cases: &[(i32, &[u8], Option<DynamicColor>)] = &[
+            (110, b"", Some(DynamicColor::Foreground)),
+            (111, b"", Some(DynamicColor::Background)),
+            (112, b"", Some(DynamicColor::Cursor)),
+            (112, b";", Some(DynamicColor::Cursor)),
+            (110, b"x", None),
+            (110, b"?", None),
+            (110, b" ", None),
+            (113, b"", None),
+            (119, b"", None),
+        ];
+        for &(command, body, color) in cases {
+            assert_eq!(
+                parse_osc_dynamic_reset(command, body),
+                color,
+                "{command};{}",
+                body.escape_ascii()
+            );
+        }
     }
 }

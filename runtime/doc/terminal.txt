@@ -190,6 +190,16 @@ color index is just forwarded.
 Editor highlighting (|syntax-highlighting|, |highlight-groups|, etc.) has
 higher precedence: it is applied after terminal colors are resolved.
 
+Programs can ask for the default foreground, background and cursor colors
+with OSC 10, 11 and 12. The foreground and background are the colors of
+|hl-Normal| if 'termguicolors' is set, otherwise (or if Normal has none)
+white on black, or black on white if 'background' is "light". The cursor
+color is the background color of the highlight group of the "t:" entry in
+'guicursor', or the foreground color if there is no such group, or it has no
+background color, or it is reversed or fully blended. Programs can change the
+colors that are reported with OSC 10, 11 and 12, and restore them with
+OSC 110, 111 and 112; this doesn't change how the terminal is drawn.
+
 ------------------------------------------------------------------------------
 EVENTS                                                        *terminal-events*
 

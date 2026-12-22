@@ -1255,18 +1255,18 @@ describe(':terminal buffer', function()
         })
         vim.api.nvim_create_autocmd('TermRequest', {
           callback = function(ev)
-            if ev.data.sequence == '\027]11;?' then
-              table.insert(_G.input, '\027]11;rgb:0000/0000/0000\027\\')
+            if ev.data.sequence == '\027]777;?' then
+              table.insert(_G.input, '\027]777;ok\027\\')
             end
           end
         })
         return term
       ]])
-      api.nvim_chan_send(term, '\027]11;?\007\027[5n\027]11;?\007\027[5n')
+      api.nvim_chan_send(term, '\027]777;?\007\027[5n\027]777;?\007\027[5n')
       eq({
-        '\027]11;rgb:0000/0000/0000\027\\',
+        '\027]777;ok\027\\',
         '\027[0n',
-        '\027]11;rgb:0000/0000/0000\027\\',
+        '\027]777;ok\027\\',
         '\027[0n',
       }, exec_lua('return _G.input'))
     end)
@@ -2868,6 +2868,133 @@ describe('terminal input', function()
     }) do
       eq(case[2], replies(case[1]), vim.inspect(case[1]))
     end
+  end)
+
+  describe('OSC 10, 11 and 12 #770', function()
+    --- Sends `data` and DSR to the terminal of channel `term`, by default `chan`'s, and returns the
+    --- replies before DSR's.
+    local function replies(data, term)
+      api.nvim_chan_send(term or chan, data .. '\027[5n')
+      local got
+      retry(nil, nil, function()
+        got = exec_lua('return _G.input_data')
+        eq('\027[0n', got:sub(-4))
+      end)
+      exec_lua('_G.input_data = ""')
+      return got:sub(1, -5)
+    end
+
+    --- The replies to OSC 10, 11 and 12 queries that report `fg`, `bg` and `cursor`, each a
+    --- color in `rrggbb` form.
+    local function colors(fg, bg, cursor)
+      local function rgb(c)
+        return ('rgb:%s/%s/%s'):format(c:sub(1, 2):rep(2), c:sub(3, 4):rep(2), c:sub(5, 6):rep(2))
+      end
+      return ('\027]10;%s\027\\\027]11;%s\027\\\027]12;%s\007'):format(
+        rgb(fg),
+        rgb(bg),
+        rgb(cursor)
+      )
+    end
+    local query = '\027]10;?\027\\\027]11;?\027\\\027]12;?\007'
+
+    -- The editor's colors, as in Neovim master: Normal's with 'termguicolors', otherwise black on
+    -- white with 'background' light (the tests' default) or white on black, and the cursor in the
+    -- background color of the group of the 'guicursor' t: entry, or in the foreground color
+    -- without one.
+    it("report the editor's colors", function()
+      eq(colors('000000', 'ffffff', '000000'), replies(query))
+      command('set background=dark')
+      eq(colors('ffffff', '000000', 'ffffff'), replies(query))
+      command('set termguicolors')
+      command('highlight Normal guifg=#102030 guibg=#405060')
+      eq(colors('102030', '405060', '102030'), replies(query))
+      command('highlight TermCursor gui=NONE guibg=#abcdef')
+      eq(colors('102030', '405060', 'abcdef'), replies(query))
+      command('highlight TermCursor blend=100')
+      eq(colors('102030', '405060', '102030'), replies(query))
+      command('highlight TermCursor blend=0 gui=reverse')
+      eq(colors('102030', '405060', '102030'), replies(query))
+      command('highlight TermCursor gui=NONE')
+      command('set guicursor=')
+      eq(colors('102030', '405060', '102030'), replies(query))
+      command('set guicursor=n:block,t:ver25-Foo')
+      command('highlight Foo guibg=#fedcba')
+      eq(colors('102030', '405060', 'fedcba'), replies(query))
+      command('set guicursor&')
+      eq(colors('102030', '405060', 'abcdef'), replies(query))
+      command('set notermguicolors')
+      eq(colors('ffffff', '000000', 'abcdef'), replies(query))
+      -- 'background' decides them then, also with a color scheme loaded, which :set background
+      -- loads again instead of setting the default groups: this one sets neither Normal nor the
+      -- cursor's group.
+      exec_lua(function()
+        local dir = vim.fn.tempname()
+        vim.fn.mkdir(dir .. '/colors', 'p')
+        vim.fn.writefile({ "let g:colors_name = 'Xbg'" }, dir .. '/colors/Xbg.vim')
+        vim.opt.runtimepath:prepend(dir)
+      end)
+      command('colorscheme Xbg')
+      command('set background=light')
+      eq(colors('000000', 'ffffff', 'abcdef'), replies(query))
+      command('set background=dark')
+      eq(colors('ffffff', '000000', 'abcdef'), replies(query))
+      command('set termguicolors')
+      api.nvim_set_hl(0, 'Normal', { fg = '#0a0b0c', bg = '#0d0e0f' })
+      eq(colors('0a0b0c', '0d0e0f', 'abcdef'), replies(query))
+      command('highlight clear')
+      eq(colors('e0e2ea', '14161b', 'e0e2ea'), replies(query))
+    end)
+
+    -- A program's colors are reported, also after RIS and DECSTR, until OSC 110, 111 or 112, and
+    -- each value of a list applies to the next color, as in Neovim master.
+    it("report the program's colors", function()
+      eq('', replies('\027]10;#112233\027\\\027]12;rgb:44/55/66\007'))
+      eq(colors('112233', 'ffffff', '445566'), replies(query))
+      eq('', replies('\027c\027[!p'))
+      eq(colors('112233', 'ffffff', '445566'), replies(query))
+      eq('', replies('\027]112\027\\'))
+      eq(colors('112233', 'ffffff', '112233'), replies(query))
+      command('set background=dark')
+      eq(colors('112233', '000000', '112233'), replies(query))
+      eq('', replies('\027]110\027\\'))
+      eq(colors('ffffff', '000000', 'ffffff'), replies(query))
+      eq(
+        '\027]11;rgb:0000/0000/0000\007\027]12;rgb:ffff/0000/0000\007',
+        replies('\027]11;?;red\007\027]12;?\007')
+      )
+      eq('\027]10;rgb:ffff/ffff/ffff\027\\', replies('\027]10;?;bogus;?\027\\'))
+    end)
+
+    -- A new terminal reports the colors, also those that TermOpen sets, as in Neovim master.
+    it('report the colors in a new terminal, also those that TermOpen sets', function()
+      local function open_term()
+        return exec_lua(function()
+          return vim.api.nvim_open_term(vim.api.nvim_create_buf(true, false), {
+            on_input = function(_, _, _, data)
+              _G.input_data = _G.input_data .. data
+            end,
+          })
+        end)
+      end
+      eq(colors('000000', 'ffffff', '000000'), replies(query, open_term()))
+      command('highlight Foo gui=NONE guibg=#fedcba')
+      command('autocmd TermOpen * ++once highlight! link TermCursor Foo')
+      eq(colors('000000', 'ffffff', 'fedcba'), replies(query, open_term()))
+      -- Also a highlight namespace that TermOpen makes active, which no highlight change reports
+      -- (#806).
+      exec_lua(function()
+        local ns = vim.api.nvim_create_namespace('termopen')
+        vim.api.nvim_set_hl(ns, 'TermCursor', { bg = '#123456' })
+        vim.api.nvim_create_autocmd('TermOpen', {
+          once = true,
+          callback = function()
+            vim.api.nvim_set_hl_ns(ns)
+          end,
+        })
+      end)
+      eq(colors('000000', 'ffffff', '123456'), replies(query, open_term()))
+    end)
   end)
 
   it('unknown special keys are not sent', function()
