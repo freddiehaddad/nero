@@ -741,6 +741,55 @@ describe(':terminal palette', function()
     end)
   end)
 
+  -- A string that sets every color, which xterm and kitty accept, is applied (#815). Neovim
+  -- master ignores a color string with more than 2048 bytes after its number.
+  it('applies a string that sets every color #815', function()
+    open_term()
+    -- OSC 4 in `rgb:` form: 4,241 bytes of sets.
+    local osc4 = {}
+    for i = 0, 255 do
+      table.insert(osc4, ('%d;rgb:%02x/00/00'):format(i, i))
+    end
+    -- OSC 21 with every key, `rgbi:` components of 17 significant digits with an exponent, and
+    -- alpha values: 21,359 bytes of sets, the longest form measured in #815.
+    local function rgbi(r, g, b)
+      return ('rgbi:%.16e/%.16e/%.16e'):format(r / 255, g / 255, b / 255)
+    end
+    local osc21 = {}
+    for i = 0, 255 do
+      table.insert(osc21, ('%d=%s'):format(i, rgbi(0, i, 0)))
+    end
+    for _, key in ipairs({
+      'foreground',
+      'background',
+      'selection_background',
+      'selection_foreground',
+      'cursor',
+      'cursor_text',
+      'visual_bell',
+    }) do
+      table.insert(osc21, key .. '=' .. rgbi(1, 2, 3))
+    end
+    for i = 1, 7 do
+      table.insert(osc21, ('transparent_background_color%d=%s@%.16e'):format(i, rgbi(1, 2, 3), 0.5))
+    end
+    api.nvim_chan_send(
+      chan,
+      '\027]4;'
+        .. table.concat(osc4, ';')
+        .. ';1;?;255;?\007\027]21;'
+        .. table.concat(osc21, ';')
+        .. ';1=?;255=?;foreground=?\007'
+    )
+    retry(nil, nil, function()
+      eq(
+        '\027]4;1;rgb:0101/0000/0000\007\027]4;255;rgb:ffff/0000/0000\007'
+          .. '\027]21;1=rgb:00/01/00;255=rgb:00/ff/00;foreground=rgb:01/02/03\007',
+        exec_lua('return _G.input')
+      )
+    end)
+  end)
+
   -- As in xterm; upstream reads `#fff` as ffffff, `rgb:8000/8000/8000` as 7f7f7f and
   -- `rgbi:0.5/0.25/1` as 7f3fff, accepts `123456`, and rejects `RGB:12/34/56`.
   it('reads a color specification as XParseColor does', function()

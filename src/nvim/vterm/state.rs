@@ -3642,7 +3642,7 @@ fn osc_dynamic_color(state: &mut VTermStateFull, command: i32, frag: VTermString
 /// kitty's specification defines them. A query of a color that the terminal doesn't have reports
 /// no value, and an unknown key is reported as `unknown`. The answers go out in one reply, in
 /// order, ended as the string was; there is none without them. A string longer than
-/// `MAX_PALETTE_STRING_LEN` is ignored, as libghostty-vt ignores it.
+/// `MAX_PALETTE_STRING_LEN` is ignored.
 fn osc_kitty_color(state: &mut VTermStateFull, frag: VTermStringFragment) {
     let Some(text) = color_string(state, &frag) else {
         return;

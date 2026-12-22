@@ -9,10 +9,14 @@ use std::cmp::Ordering;
 
 use super::x11_colors::X11_COLORS;
 
-/// The longest OSC 4, 10 to 19, 21, 104 or 110 to 119 string that is applied, without its command
-/// number. A longer one is ignored, as libghostty-vt's parser ignores one that overflows its fixed
-/// capture (`MAX_BUF`).
-pub(crate) const MAX_PALETTE_STRING_LEN: usize = 2048;
+/// The most bytes after the command number and `;` of an OSC 4, 10 to 19, 21, 104 or 110 to 119
+/// string that is applied; a longer one is ignored, so that a program can't make the terminal
+/// collect unbounded text. 256 KiB is kitty's limit for an escape code (`MAX_ESCAPE_CODE_LENGTH`),
+/// twelve times the longest string measured that sets every color: OSC 21 with `rgbi:`
+/// components of 17 significant digits, 21,338 bytes (#815). libghostty-vt ignores a string over
+/// 2048 bytes (`MAX_BUF`), and xterm a control string over 20,000, or 600,000 when built with
+/// sixel or ReGIS graphics.
+pub(crate) const MAX_PALETTE_STRING_LEN: usize = 256 * 1024;
 
 /// A request in an OSC 4 or OSC 104 string.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -978,6 +978,7 @@ pub fn vterm_state_set_bold_highbright(state: &mut VTermStateFull, bold_is_highb
 mod tests {
     use super::*;
     use crate::mbyte::{utf_slice2char, utf_slice2len};
+    use crate::vterm::color::MAX_PALETTE_STRING_LEN;
     use crate::vterm::encoding::{VTermEncodingType, vterm_lookup_encoding};
     use crate::vterm::key_encode::ModifyOtherKeys;
     use crate::vterm::keyboard::VTermEncodingInstance;
@@ -5139,15 +5140,15 @@ mod tests {
             b"\x1b]10;rgb:0101/0202/0303\x07\x1b]11;rgb:0404/0505/0606\x07\x1b]12;rgb:0101/0202/0303\x07",
         );
 
-        // A string can arrive in pieces, and one longer than libghostty-vt's 2048-byte capture
-        // is ignored.
+        // A string can arrive in pieces, and one longer than `MAX_PALETTE_STRING_LEN` is
+        // ignored.
         push(b"\x1b]11;#0a", vt);
         push(b"0b0c\x07", vt);
         expect_nothing();
         push(b"\x1b]11;?\x07", vt);
         expect_output(b"\x1b]11;rgb:0a0a/0b0b/0c0c\x07");
         let mut osc = b"\x1b]11;".to_vec();
-        osc.resize(osc.len() + 2048 - 1, b';');
+        osc.resize(osc.len() + MAX_PALETTE_STRING_LEN - 1, b';');
         osc.extend_from_slice(b"?\x07");
         push(&osc, vt);
         expect_output(b"\x1b]11;rgb:0a0a/0b0b/0c0c\x07");
@@ -5274,13 +5275,13 @@ mod tests {
         );
         expect_nothing();
 
-        // A string can arrive in pieces, and one longer than libghostty-vt's 2048-byte capture
-        // is ignored.
+        // A string can arrive in pieces, and one longer than `MAX_PALETTE_STRING_LEN` is
+        // ignored.
         push(b"\x1b]21;fore", vt);
         push(b"ground=?\x07", vt);
         expect_output(b"\x1b]21;foreground=rgb:10/20/30\x07");
         let mut osc = b"\x1b]21;".to_vec();
-        osc.resize(osc.len() + 2048 - b"1=?".len(), b';');
+        osc.resize(osc.len() + MAX_PALETTE_STRING_LEN - b"1=?".len(), b';');
         osc.extend_from_slice(b"1=?\x07");
         push(&osc, vt);
         expect_output(b"\x1b]21;1=rgb:cc/66/66\x07");
@@ -8319,7 +8320,7 @@ mod tests {
         push(b"\x1b]4;1;rgb:ab/", vt);
         push(b"cd/ef\x1b\\", vt);
         fg(0, b"rgb(171,205,239)");
-        // A string longer than libghostty-vt's 2048-byte capture is ignored.
+        // A string longer than `MAX_PALETTE_STRING_LEN` is ignored.
         let long_osc = |len: usize, spec: &[u8]| {
             let mut osc = b"\x1b]4;1;".to_vec();
             osc.resize(osc.len() + len - b"1;".len() - spec.len(), b' ');
@@ -8327,18 +8328,28 @@ mod tests {
             osc.extend_from_slice(b"\x1b\\");
             osc
         };
-        push(&long_osc(2048, b"red"), vt);
+        push(&long_osc(MAX_PALETTE_STRING_LEN, b"red"), vt);
         fg(0, b"rgb(255,0,0)");
-        push(&long_osc(2049, b"blue"), vt);
+        push(&long_osc(MAX_PALETTE_STRING_LEN + 1, b"blue"), vt);
         fg(0, b"rgb(255,0,0)");
-        let osc = long_osc(2049, b"blue");
+        let osc = long_osc(MAX_PALETTE_STRING_LEN + 1, b"blue");
         push(&osc[..1000], vt);
         push(&osc[1000..], vt);
         fg(0, b"rgb(255,0,0)");
-        let osc = long_osc(2048, b"blue");
+        let osc = long_osc(MAX_PALETTE_STRING_LEN, b"blue");
         push(&osc[..1000], vt);
         push(&osc[1000..], vt);
         fg(0, b"rgb(0,0,255)");
+        // A string that sets and queries the whole palette, which xterm and kitty accept, is
+        // applied (#815): this one has 4,251 bytes after `4;`.
+        let mut osc = b"\x1b]4;".to_vec();
+        for i in 0..=255 {
+            osc.extend_from_slice(format!("{i};rgb:{i:02x}/00/00;").as_bytes());
+        }
+        osc.extend_from_slice(b"1;?;255;?\x07");
+        push(&osc, vt);
+        expect_output(b"\x1b]4;1;rgb:0101/0000/0000\x07\x1b]4;255;rgb:ffff/0000/0000\x07");
+        push(b"\x1b]104\x07\x1b]4;1;blue\x07", vt);
         // A string that CAN or ESC cancels changes nothing, and the next string doesn't keep its
         // text.
         push(b"\x1b]4;1;re\x1b[m", vt);
