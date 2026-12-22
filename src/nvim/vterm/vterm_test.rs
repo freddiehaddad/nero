@@ -24,7 +24,7 @@ use crate::vterm::screen::{
     VTermLineInfo, VTermScreen, VTermScreenCell,
 };
 use crate::vterm::state::{
-    VTERM_PROP_CURSORBLINK, VTERM_PROP_CURSORSHAPE, VTERM_PROP_CURSORVISIBLE,
+    TEXT_CODEPOINTS, VTERM_PROP_CURSORBLINK, VTERM_PROP_CURSORSHAPE, VTERM_PROP_CURSORVISIBLE,
     VTERM_PROP_FOCUSREPORT, VTERM_PROP_ICONNAME, VTERM_PROP_PALETTE, VTERM_PROP_SYNCOUTPUT,
     VTERM_PROP_THEMEUPDATES, VTERM_PROP_TITLE, VTermSelectionMask,
 };
@@ -7639,6 +7639,49 @@ mod tests {
         push(b"ab\x1b[G\x1b[@\x1b[3G\xcc\x81", vt);
         push(b"\x1b[bZ", vt);
         screen_row(0, b" a\xcc\x81bZ", screen, 80);
+        vterm_free(vt);
+    }
+
+    #[test]
+    fn spec_61screen_long_run() {
+        // A run of text longer than one `on_text()` call decodes prints as it would in shorter
+        // writes: a cluster that the end of a call cuts stays in one cell (#837).
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let screen = wantscreen(vt, ScreenOpts::default());
+        reset(None, Some(screen));
+        // The first call ends between an e and its accent, the second within an emoji's ZWJ
+        // sequence.
+        let n = TEXT_CODEPOINTS;
+        let text = format!(
+            "{}e\u{301}{}\u{1f3f3}\u{fe0f}\u{200d}\u{1f308}Z",
+            "a".repeat(n - 1),
+            "b".repeat(n - 3),
+        );
+        push(text.as_bytes(), vt);
+        let at = |col: usize| ((col / 80) as i32, (col % 80) as i32);
+        let (row, col) = at(n - 1);
+        screen_cell(
+            row,
+            col,
+            b"{65,301} width=1 attrs={} fg=rgb(240,240,240) bg=rgb(0,0,0)",
+            screen,
+        );
+        let (row, col) = at(2 * n - 3);
+        screen_cell(
+            row,
+            col,
+            b"{1f3f3,fe0f,200d,1f308} width=2 attrs={} fg=rgb(240,240,240) bg=rgb(0,0,0)",
+            screen,
+        );
+        let (row, col) = at(2 * n - 1);
+        screen_cell(
+            row,
+            col,
+            b"{5a} width=1 attrs={} fg=rgb(240,240,240) bg=rgb(0,0,0)",
+            screen,
+        );
         vterm_free(vt);
     }
 

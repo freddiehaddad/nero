@@ -1339,11 +1339,17 @@ pub(crate) fn vterm_state_end_utf8_sequence(state: &mut VTermStateFull) {
     }
 }
 
+/// The most characters that one `on_text()` call decodes. Safe Rust clears the array on every
+/// call, so it holds a quarter of libvterm's 4 KiB `tmpbuffer`, which was allocated once: clearing
+/// 4 KiB for each run of text slowed output with short runs, as between color changes, by about
+/// 5%. A longer run takes more calls, each continuing the cluster that the last one cut (#837).
+pub(crate) const TEXT_CODEPOINTS: usize = 256;
+
 fn on_text(bytes: &[u8], state: Option<&mut VTermStateFull>) -> i32 {
     let state = state.unwrap();
     let oldpos = state.pos;
 
-    let mut codepoints = [0u32; 1024];
+    let mut codepoints = [0u32; TEXT_CODEPOINTS];
     let maxpoints = codepoints.len();
 
     let mut npoints: i32 = 0;
