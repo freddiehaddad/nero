@@ -3,6 +3,28 @@
 
 const UNICODE_INVALID: u32 = 0xFFFD;
 
+/// For a lead byte from `C2` to `F4`: the continuation bytes that its sequence takes, the bits of
+/// the code point that it holds, and the range of the next byte (the Unicode Standard's Table
+/// 3-7, #820).
+#[inline(always)]
+fn sequence_start(c: u8) -> (u8, u8, u8, u8) {
+    match c {
+        0xc2..=0xdf => (1, c & 0x1f, 0x80, 0xbf),
+        0xe0..=0xef => (
+            2,
+            c & 0x0f,
+            if c == 0xe0 { 0xa0 } else { 0x80 },
+            if c == 0xed { 0x9f } else { 0xbf },
+        ),
+        _ => (
+            3,
+            c & 0x07,
+            if c == 0xf0 { 0x90 } else { 0x80 },
+            if c == 0xf4 { 0x8f } else { 0xbf },
+        ),
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VTermEncodingType {
     EncUtf8 = 0,
@@ -19,9 +41,15 @@ pub enum VTermEncoding {
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct VTermEncodingInstance {
     pub enc: Option<VTermEncoding>,
-    bytes_remaining: i32,
-    bytes_total: i32,
-    this_cp: i32,
+    /// The continuation bytes that a UTF-8 sequence still needs when a write ends within it. The
+    /// decoder reads a sequence within a write at once, without this state.
+    bytes_remaining: u8,
+    /// The range of the sequence's next byte. Table 3-7 of the Unicode Standard narrows it after
+    /// `E0`, `ED`, `F0` and `F4`, so an overlong form, a surrogate or a code point above U+10FFFF
+    /// is ill-formed from its first byte that doesn't fit (#820).
+    next_min: u8,
+    next_max: u8,
+    this_cp: u32,
 }
 
 const DEC_DRAWING_CHARS: [u32; 128] = {
@@ -65,8 +93,24 @@ impl VTermEncodingInstance {
     pub fn init(&mut self, enc: VTermEncoding) {
         self.enc = Some(enc);
         self.bytes_remaining = 0;
-        self.bytes_total = 0;
+        self.next_min = 0;
+        self.next_max = 0;
         self.this_cp = 0;
+    }
+
+    /// Whether a UTF-8 sequence has started and not ended.
+    #[inline]
+    pub fn in_sequence(&self) -> bool {
+        self.bytes_remaining != 0
+    }
+
+    /// Ends a UTF-8 sequence that a control character cuts short, and returns whether there was
+    /// one: it is ill-formed, one U+FFFD (#820).
+    #[inline]
+    pub fn end_sequence(&mut self) -> bool {
+        let ended = self.bytes_remaining != 0;
+        self.bytes_remaining = 0;
+        ended
     }
 
     pub fn decode(&mut self, cp: &mut [u32], cpi: &mut i32, bytes: &[u8], pos: &mut usize) {
@@ -78,101 +122,79 @@ impl VTermEncodingInstance {
 
         match enc {
             VTermEncoding::Utf8 => {
-                while *pos < bytelen && *cpi < cplen {
-                    let c = bytes[*pos];
-
-                    if c < 0x20 || c == 0x7f {
+                // Only the sequences of the Unicode Standard's Table 3-7 are well-formed. Each
+                // maximal subpart of ill-formed input becomes one U+FFFD (section 3.9), as in
+                // libghostty-vt: a byte that can't continue a sequence ends it, and is then
+                // decoded itself (#820). Noncharacters, U+FFFE and U+FFFF among them, are
+                // well-formed, so they're kept (Unicode Corrigendum #9, #818).
+                //
+                // A sequence that an earlier write left unfinished takes this write's first bytes.
+                while self.bytes_remaining != 0 && *cpi < cplen {
+                    let Some(&c) = bytes.get(*pos) else {
                         return;
-                    } else if (0x20..0x7f).contains(&c) {
-                        if self.bytes_remaining != 0 {
-                            cp[*cpi as usize] = UNICODE_INVALID;
-                            *cpi += 1;
-                        }
-                        if *cpi < cplen {
-                            cp[*cpi as usize] = u32::from(c);
-                            *cpi += 1;
-                        }
+                    };
+                    if !(self.next_min..=self.next_max).contains(&c) {
                         self.bytes_remaining = 0;
-                    } else if (0x80..0xc0).contains(&c) {
-                        if self.bytes_remaining == 0 {
-                            cp[*cpi as usize] = UNICODE_INVALID;
-                            *cpi += 1;
-                            *pos += 1;
-                            continue;
-                        }
-
-                        self.this_cp = (self.this_cp << 6) | i32::from(c & 0x3f);
-                        self.bytes_remaining -= 1;
-
-                        if self.bytes_remaining == 0 {
-                            match self.bytes_total {
-                                2 if self.this_cp < 0x0080 => self.this_cp = UNICODE_INVALID as i32,
-                                3 if self.this_cp < 0x0800 => self.this_cp = UNICODE_INVALID as i32,
-                                4 if self.this_cp < 0x10000 => {
-                                    self.this_cp = UNICODE_INVALID as i32
-                                }
-                                5 if self.this_cp < 0x200000 => {
-                                    self.this_cp = UNICODE_INVALID as i32
-                                }
-                                6 if self.this_cp < 0x4000000 => {
-                                    self.this_cp = UNICODE_INVALID as i32
-                                }
-                                _ => {}
-                            }
-                            // Noncharacters, U+FFFE and U+FFFF among them, are well-formed, so
-                            // they're kept (Unicode Corrigendum #9, #818).
-                            if (0xD800..=0xDFFF).contains(&self.this_cp) {
-                                self.this_cp = UNICODE_INVALID as i32;
-                            }
-                            cp[*cpi as usize] = self.this_cp as u32;
-                            *cpi += 1;
-                        }
-                    } else if (0xc0..0xe0).contains(&c) {
-                        if self.bytes_remaining != 0 {
-                            cp[*cpi as usize] = UNICODE_INVALID;
-                            *cpi += 1;
-                        }
-                        self.this_cp = i32::from(c & 0x1f);
-                        self.bytes_total = 2;
-                        self.bytes_remaining = 1;
-                    } else if (0xe0..0xf0).contains(&c) {
-                        if self.bytes_remaining != 0 {
-                            cp[*cpi as usize] = UNICODE_INVALID;
-                            *cpi += 1;
-                        }
-                        self.this_cp = i32::from(c & 0x0f);
-                        self.bytes_total = 3;
-                        self.bytes_remaining = 2;
-                    } else if (0xf0..0xf8).contains(&c) {
-                        if self.bytes_remaining != 0 {
-                            cp[*cpi as usize] = UNICODE_INVALID;
-                            *cpi += 1;
-                        }
-                        self.this_cp = i32::from(c & 0x07);
-                        self.bytes_total = 4;
-                        self.bytes_remaining = 3;
-                    } else if (0xf8..0xfc).contains(&c) {
-                        if self.bytes_remaining != 0 {
-                            cp[*cpi as usize] = UNICODE_INVALID;
-                            *cpi += 1;
-                        }
-                        self.this_cp = i32::from(c & 0x03);
-                        self.bytes_total = 5;
-                        self.bytes_remaining = 4;
-                    } else if (0xfc..0xfe).contains(&c) {
-                        if self.bytes_remaining != 0 {
-                            cp[*cpi as usize] = UNICODE_INVALID;
-                            *cpi += 1;
-                        }
-                        self.this_cp = i32::from(c & 0x01);
-                        self.bytes_total = 6;
-                        self.bytes_remaining = 5;
-                    } else {
                         cp[*cpi as usize] = UNICODE_INVALID;
                         *cpi += 1;
+                        break;
                     }
-
+                    self.this_cp = (self.this_cp << 6) | u32::from(c & 0x3f);
+                    self.bytes_remaining -= 1;
+                    self.next_min = 0x80;
+                    self.next_max = 0xbf;
                     *pos += 1;
+                    if self.bytes_remaining == 0 {
+                        cp[*cpi as usize] = self.this_cp;
+                        *cpi += 1;
+                    }
+                }
+
+                while *pos < bytelen && *cpi < cplen {
+                    let c = bytes[*pos];
+                    if c < 0x80 {
+                        if c < 0x20 || c == 0x7f {
+                            return;
+                        }
+                        cp[*cpi as usize] = u32::from(c);
+                        *cpi += 1;
+                        *pos += 1;
+                        continue;
+                    }
+                    if !(0xc2..=0xf4).contains(&c) {
+                        // A continuation byte, C0 and C1 (overlong), F5 to FF.
+                        cp[*cpi as usize] = UNICODE_INVALID;
+                        *cpi += 1;
+                        *pos += 1;
+                        continue;
+                    }
+                    let (remaining, bits, mut next_min, mut next_max) = sequence_start(c);
+                    let mut this_cp = u32::from(bits);
+                    let mut i = *pos + 1;
+                    let end = i + usize::from(remaining);
+                    while i < end {
+                        let Some(&b) = bytes.get(i) else {
+                            // The write ends within the sequence; the next one continues it.
+                            self.this_cp = this_cp;
+                            self.bytes_remaining = (end - i) as u8;
+                            self.next_min = next_min;
+                            self.next_max = next_max;
+                            *pos = i;
+                            return;
+                        };
+                        if !(next_min..=next_max).contains(&b) {
+                            break;
+                        }
+                        this_cp = (this_cp << 6) | u32::from(b & 0x3f);
+                        next_min = 0x80;
+                        next_max = 0xbf;
+                        i += 1;
+                    }
+                    // The bytes before `i` are a whole sequence, or the maximal subpart that the
+                    // byte at `i` ends.
+                    cp[*cpi as usize] = if i == end { this_cp } else { UNICODE_INVALID };
+                    *cpi += 1;
+                    *pos = i;
                 }
             }
             VTermEncoding::UsAscii => {
@@ -258,5 +280,62 @@ mod tests {
         dec_inst.decode(&mut dec_cp, &mut dec_cpi, dec_in, &mut dec_pos);
         assert_eq!(dec_cpi, 2);
         assert_eq!(&dec_cp[..2], &[0x41, 0x2500]);
+    }
+
+    /// The decoder replaces each maximal subpart of ill-formed input with one U+FFFD, as the
+    /// standard library's lossy conversion does, whether a write holds the input whole or one
+    /// byte of it (#820).
+    #[test]
+    fn utf8_decodes_as_lossy_conversion_whole_and_split() {
+        let utf8 = vterm_lookup_encoding(VTermEncodingType::EncUtf8, b'u').unwrap();
+        let decode = |bytes: &[u8], write_len: usize| {
+            let mut inst = VTermEncodingInstance::default();
+            inst.init(utf8);
+            let mut out = Vec::new();
+            for write in bytes.chunks(write_len) {
+                let mut cp = [0u32; 16];
+                let mut cpi: i32 = 0;
+                let mut pos: usize = 0;
+                inst.decode(&mut cp, &mut cpi, write, &mut pos);
+                assert_eq!(pos, write.len());
+                out.extend_from_slice(&cp[..cpi as usize]);
+            }
+            out
+        };
+        let check = |input: &[u8]| {
+            // A final ASCII byte ends a sequence left unfinished.
+            let bytes = [input, b"Z"].concat();
+            let want: Vec<u32> = String::from_utf8_lossy(&bytes)
+                .chars()
+                .map(u32::from)
+                .collect();
+            assert_eq!(decode(&bytes, bytes.len()), want, "{input:02x?} whole");
+            assert_eq!(decode(&bytes, 1), want, "{input:02x?} split");
+        };
+        let text: Vec<u8> = (0x20..=0xff).filter(|&b| b != 0x7f).collect();
+        let edges = [
+            0x41, 0x80, 0x8f, 0x90, 0x9f, 0xa0, 0xbf, 0xc0, 0xc2, 0xe0, 0xed, 0xf0, 0xf4, 0xff,
+        ];
+        for &a in &text {
+            for &b in &text {
+                check(&[a, b]);
+            }
+        }
+        for a in 0xc0..=0xff {
+            for &b in &text {
+                for &c in &edges {
+                    check(&[a, b, c]);
+                }
+            }
+        }
+        for a in 0xe0..=0xf7 {
+            for &b in &edges {
+                for &c in &edges {
+                    for &d in &edges {
+                        check(&[a, b, c, d]);
+                    }
+                }
+            }
+        }
     }
 }

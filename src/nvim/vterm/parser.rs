@@ -3,6 +3,7 @@
 
 use crate::vterm::keyboard::VTermStateFull;
 use crate::vterm::mouse::{CSI_ARGS_MAX, CSI_LEADER_MAX, INTERMED_MAX, VTerm};
+use crate::vterm::state::vterm_state_end_utf8_sequence;
 
 pub type VTermTerminator = i32;
 
@@ -158,6 +159,7 @@ fn is_string_control(vt: &VTerm, c: u8) -> bool {
 }
 
 fn do_control(vt: &mut VTerm, control: u8) {
+    end_utf8_sequence(vt);
     if let Some(callbacks) = vt.parser.callbacks
         && let Some(cb) = callbacks.control
     {
@@ -165,7 +167,22 @@ fn do_control(vt: &mut VTerm, control: u8) {
     }
 }
 
+/// Prints U+FFFD for a UTF-8 sequence that an earlier write left unfinished, before a control
+/// character, an escape sequence or a string takes effect (#820); the decoder ends one that a
+/// control cuts short within a write itself. The bytes the parser handles without passing them on
+/// (ESC, CAN, SUB, and NUL and DEL unless they are passed on) don't move the cursor or change the
+/// pen, so the U+FFFD is where libghostty-vt prints it: where the sequence was.
+#[inline]
+fn end_utf8_sequence(vt: &mut VTerm) {
+    if let Some(state) = vt.state_mut_opt()
+        && state.encoding_utf8.in_sequence()
+    {
+        vterm_state_end_utf8_sequence(state);
+    }
+}
+
 fn do_csi(vt: &mut VTerm, command: u8) {
+    end_utf8_sequence(vt);
     if let Some(callbacks) = vt.parser.callbacks
         && let Some(cb) = callbacks.csi
     {
@@ -180,6 +197,7 @@ fn do_csi(vt: &mut VTerm, command: u8) {
 }
 
 fn do_escape(vt: &mut VTerm, command: u8) {
+    end_utf8_sequence(vt);
     let mut seq = [0u8; INTERMED_MAX + 1];
     let len = vt.parser.intermedlen as usize;
     seq[..len].copy_from_slice(&vt.parser.intermed[..len]);
@@ -200,6 +218,7 @@ fn string_fragment(
     final_: bool,
     terminator: VTermTerminator,
 ) {
+    end_utf8_sequence(vt);
     let frag = VTermStringFragment::new(
         &received[..text_len],
         vt.parser.string_initial,
@@ -661,6 +680,14 @@ pub fn vterm_input_write(vt: &mut VTerm, bytes: &[u8]) -> usize {
                             && let Some(cb) = callbacks.text
                         {
                             eaten = cb(&bytes[pos..], vt.state_mut_opt()) as usize;
+                            // After a single shift there is room for one character, which can be
+                            // the U+FFFD of a sequence that the run's first byte ended. That byte
+                            // is then decoded on its own, as libghostty-vt does after a U+FFFD,
+                            // rather than skipped (#820). The single shift is used, and no
+                            // sequence is pending, so this decodes at least one byte.
+                            if eaten == 0 {
+                                eaten = cb(&bytes[pos..], vt.state_mut_opt()) as usize;
+                            }
                         }
 
                         if eaten == 0 {

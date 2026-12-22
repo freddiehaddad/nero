@@ -1581,20 +1581,22 @@ describe(':terminal buffer', function()
     end)
   end)
 
-  -- The decoder still gives code points that take 5 or 6 bytes (#820). One joins a cluster that
-  -- ends in a Prepend character, so it must fit in the cell's text, or it is dropped (#828).
-  it('keeps a cluster within a cell when a 5- or 6-byte form joins it #828', function()
+  -- A 5- or 6-byte form after a cluster that ends in a Prepend character joined the cluster and
+  -- overflowed the cell's text (#828). Each of its bytes is U+FFFD (#820), as in master.
+  it('shows a 5- or 6-byte form after a long cluster as U+FFFD #828', function()
     local chan = api.nvim_open_term(0, {})
     local reph, sign = '\224\181\142', '\216\128' -- U+0D4E and U+0600, Prepend characters
     local six, five = '\253\191\191\191\191\191', '\251\191\191\191\191'
+    local fffd = '\239\191\189'
     api.nvim_chan_send(chan, reph .. sign:rep(12) .. six .. 'x\r\n') -- 27 bytes
     api.nvim_chan_send(chan, sign:rep(13) .. six .. 'x\r\n') -- 26 bytes
     api.nvim_chan_send(chan, reph .. sign:rep(12) .. five .. 'x\r\n') -- 27 bytes
     retry(nil, nil, function()
-      eq(
-        { reph .. sign:rep(12) .. 'x', sign:rep(13) .. 'x', reph .. sign:rep(12) .. 'x' },
-        api.nvim_buf_get_lines(0, 0, 3, false)
-      )
+      eq({
+        reph .. sign:rep(12) .. fffd:rep(6) .. 'x',
+        sign:rep(13) .. fffd:rep(6) .. 'x',
+        reph .. sign:rep(12) .. fffd:rep(5) .. 'x',
+      }, api.nvim_buf_get_lines(0, 0, 3, false))
     end)
     assert_alive()
   end)
@@ -1753,6 +1755,84 @@ describe(':terminal buffer', function()
       {5:-- TERMINAL --}                                    |
     ]])
     eq('\239\191\191', api.nvim_get_current_line())
+  end)
+
+  -- Only the sequences of the Unicode Standard's Table 3-7 are well-formed, and each maximal
+  -- subpart of ill-formed input is one U+FFFD (section 3.9), as in master (#820).
+  it('decodes UTF-8 as the Unicode Standard defines it #820', function()
+    local chan = api.nvim_open_term(0, {})
+    local function r(n)
+      return ('\239\191\189'):rep(n)
+    end
+    local cases = {
+      { '\244\144\128\128', r(4) }, -- U+110000
+      { '\245\128\128\128', r(4) },
+      { '\247\191\191\191', r(4) },
+      { '\248\136\128\128\128', r(5) },
+      { '\252\132\128\128\128\128', r(6) },
+      { '\237\160\128', r(3) }, -- a surrogate
+      { '\237\160\128\237\176\128', r(6) }, -- a surrogate pair
+      { '\192\175', r(2) }, -- overlong
+      { '\224\128\175', r(3) }, -- overlong
+      { '\224\128A', r(2) .. 'A' },
+      { '\244\144A', r(2) .. 'A' },
+      { '\226\130', r(1) }, -- cut short
+      { '\194A', r(1) .. 'A' },
+      { '\240\144A', r(1) .. 'A' },
+      { '\128\254', r(2) },
+      { '\244\143\191\191', '\244\143\191\191' }, -- U+10FFFF
+    }
+    local expected = {}
+    for i, c in ipairs(cases) do
+      api.nvim_chan_send(chan, ('\27[%d;1Hx%sy'):format(i, c[1]))
+      expected[i] = 'x' .. c[2] .. 'y'
+    end
+    retry(nil, nil, function()
+      eq(expected, api.nvim_buf_get_lines(0, 0, #cases, false))
+    end)
+  end)
+
+  -- A control character ends a sequence that it cuts short, so its U+FFFD is printed before the
+  -- control takes effect, also when the control arrives in a later write (#820).
+  it('prints U+FFFD before a control that cuts a sequence short #820', function()
+    local chan = api.nvim_open_term(0, {})
+    local fffd = '\239\191\189'
+    api.nvim_chan_send(chan, '\27[1;1Hx\226\130\r\ny')
+    api.nvim_chan_send(chan, '\27[3;1Hx\226\130')
+    api.nvim_chan_send(chan, '\r\ny')
+    api.nvim_chan_send(chan, '\27[5;1Hx\194\ty')
+    api.nvim_chan_send(chan, '\27[6;1Hx\226\130\27[Dy')
+    api.nvim_chan_send(chan, '\27[7;1Hx\226')
+    api.nvim_chan_send(chan, '\130\172y') -- a sequence split across writes
+    retry(nil, nil, function()
+      eq({
+        'x' .. fffd,
+        'y',
+        'x' .. fffd,
+        'y',
+        'x' .. fffd .. '      ' .. 'y',
+        'xy',
+        'x€y',
+      }, api.nvim_buf_get_lines(0, 0, 7, false))
+    end)
+  end)
+
+  -- A single shift leaves room for one character. When that is the U+FFFD of a sequence that
+  -- the previous write left unfinished, the byte that ends the sequence is still printed (#820).
+  it('keeps the byte that ends a sequence after a single shift #820', function()
+    local chan = api.nvim_open_term(0, {})
+    local fffd = '\239\191\189'
+    api.nvim_chan_send(chan, '\27[1;1Hx\27N\194')
+    api.nvim_chan_send(chan, 'Ay')
+    api.nvim_chan_send(chan, '\27[2;1Hx\27O\226\130')
+    api.nvim_chan_send(chan, 'Ay')
+    api.nvim_chan_send(chan, '\27[3;1Hx\27N\226\130Ay')
+    retry(nil, nil, function()
+      eq(
+        { 'x' .. fffd .. 'Ay', 'x' .. fffd .. 'Ay', 'x' .. fffd .. 'Ay' },
+        api.nvim_buf_get_lines(0, 0, 3, false)
+      )
+    end)
   end)
 
   it("handles bell respecting 'belloff' and 'visualbell'", function()

@@ -1329,6 +1329,16 @@ fn remembered_cluster_to_extend(state: &VTermStateFull, c: u32) -> Option<(i32, 
     ))
 }
 
+/// Prints U+FFFD for a UTF-8 sequence that a control character cuts short, before the control
+/// takes effect. libghostty-vt's decoder replaces the sequence and then handles the byte that
+/// ended it, so the U+FFFD is where the sequence was: before a line feed, a tab or an escape
+/// sequence, not after it (#820).
+pub(crate) fn vterm_state_end_utf8_sequence(state: &mut VTermStateFull) {
+    if state.encoding_utf8.end_sequence() {
+        on_text("\u{FFFD}".as_bytes(), Some(state));
+    }
+}
+
 fn on_text(bytes: &[u8], state: Option<&mut VTermStateFull>) -> i32 {
     let state = state.unwrap();
     let oldpos = state.pos;
@@ -1393,11 +1403,11 @@ fn on_text(bytes: &[u8], state: Option<&mut VTermStateFull>) -> i32 {
     while i < npoints as usize {
         loop {
             // A character joins the cluster if it fits in a cell's text, MAX_SCHAR_SIZE - 1
-            // bytes, whatever its length (#819); the decoder still gives code points that take 5
-            // or 6 bytes (#828). Once one doesn't fit, the rest of the cluster is dropped, so the
-            // cell keeps its start, as upstream's `cell_text()` describes its cut of
-            // libghostty-vt's text. Up to 25 bytes, any character fits, and the cluster can't
-            // have been cut.
+            // bytes, whatever its length (#819). Once one doesn't fit, the rest of the cluster is
+            // dropped, so the cell keeps its start, as upstream's `cell_text()` describes its cut
+            // of libghostty-vt's text. Up to 25 bytes even a 6-byte form fits, and the cluster
+            // can't have been cut. The decoder gives at most 4 bytes (#820), but the cell's text
+            // stays within its buffer without relying on that (#828).
             if grapheme_len <= MAX_SCHAR_SIZE - 7
                 || (!truncated
                     && grapheme_len + (utf_char2len(codepoints[i] as i32) as usize)

@@ -1972,7 +1972,12 @@ mod tests {
         encin(b"\xe0\xa0\x80\xef\xbf\xbd", &mut encoding);
         expect(b"encout 800,fffd");
         encin(b"\xf0\x90\x80\x80\xf7\xbf\xbf\xbf", &mut encoding);
-        expect(b"encout 10000,1fffff");
+        // Above U+10FFFF, each byte is ill-formed (#820).
+        expect(b"encout 10000,fffd,fffd,fffd,fffd");
+        encin(b"\xf4\x90\x80\x80\xf8\x88\x80\x80\x80", &mut encoding);
+        expect(b"encout fffd,fffd,fffd,fffd,fffd,fffd,fffd,fffd,fffd");
+        encin(b"\xfc\x84\x80\x80\x80\x80\xfe\xff", &mut encoding);
+        expect(b"encout fffd,fffd,fffd,fffd,fffd,fffd,fffd,fffd");
         encin(b"\xc2!", &mut encoding);
         expect(b"encout fffd,21");
         encin(b"\xe0!\xe0\xa0!", &mut encoding);
@@ -1988,14 +1993,19 @@ mod tests {
             &mut encoding,
         );
         expect(b"encout fffd,90,fffd,90,fffd,90");
+        // Overlong forms and surrogates: one U+FFFD for each maximal subpart, here each byte,
+        // as the Unicode Standard's section 3.9 describes and libghostty-vt does (#820).
         encin(b"\xc0\x80\xc1\xbf", &mut encoding);
-        expect(b"encout fffd,fffd");
+        expect(b"encout fffd,fffd,fffd,fffd");
         encin(b"\xe0\x80\x80\xe0\x9f\xbf", &mut encoding);
-        expect(b"encout fffd,fffd");
+        expect(b"encout fffd,fffd,fffd,fffd,fffd,fffd");
         encin(b"\xf0\x80\x80\x80\xf0\x8f\xbf\xbf", &mut encoding);
-        expect(b"encout fffd,fffd");
+        expect(b"encout fffd,fffd,fffd,fffd,fffd,fffd,fffd,fffd");
         encin(b"\xed\xa0\x80\xed\xbf\xbf", &mut encoding);
-        expect(b"encout fffd,fffd");
+        expect(b"encout fffd,fffd,fffd,fffd,fffd,fffd");
+        // A sequence whose second byte is right but whose third isn't is one maximal subpart.
+        encin(b"\xe0\xa0A\xf4\x8fA\xed\x9fA", &mut encoding);
+        expect(b"encout fffd,41,fffd,41,fffd,41");
         // Noncharacters are well-formed, so they're kept (#818).
         encin(
             b"\xef\xbf\xbe\xef\xbf\xbf\xef\xb7\x90\xf0\x9f\xbf\xbf\xf4\x8f\xbf\xbf",
@@ -2049,6 +2059,22 @@ mod tests {
         push(b"\xc3", vt);
         push(b"\x81", vt);
         expect(b"putglyph c1 1 0,0");
+        // A control ends a sequence it cuts short: U+FFFD is printed before the control acts,
+        // also when the control comes in a later write (#820).
+        reset(Some(state), None);
+        push(b"x\xe2\x82\r\ny", vt);
+        expect(b"putglyph 78 1 0,0\nputglyph fffd 1 0,1\nputglyph 79 1 1,0");
+        reset(Some(state), None);
+        push(b"x\xe2\x82", vt);
+        expect(b"putglyph 78 1 0,0");
+        push(b"\x1b[Dy", vt);
+        expect(b"putglyph fffd 1 0,1\nputglyph 79 1 0,1");
+        // After a single shift, a byte that ends the previous write's sequence is printed after
+        // the U+FFFD, not skipped (#820).
+        reset(Some(state), None);
+        push(b"\x1bN\xc2", vt);
+        push(b"Ay", vt);
+        expect(b"putglyph fffd 1 0,0\nputglyph 41 1 0,1\nputglyph 79 1 0,2");
         reset(Some(state), None);
         push(b"\xef\xbc\x90 ", vt);
         expect(b"putglyph ff10 2 0,0\nputglyph 20 1 0,2");
