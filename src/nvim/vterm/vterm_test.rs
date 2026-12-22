@@ -4517,6 +4517,23 @@ mod tests {
         expect(b"putglyph 41 1 0,0\nputglyph 42 1 0,1");
         push(b"\x88D", vt);
         expect(b"putglyph 108 1 0,2\nputglyph 44 1 0,3");
+        // In UTF-8 mode, the set in effect maps each character it covers, also after a non-ASCII
+        // one, and a single shift applies to one character, whatever its bytes (#831).
+        reset(Some(state), None);
+        push(b"\x1b(0\xc3\xa9q\xe6\x97\xa5q", vt);
+        expect(b"putglyph e9 1 0,0\nputglyph 2500 1 0,1\nputglyph 65e5 2 0,2\nputglyph 2500 1 0,4");
+        reset(Some(state), None);
+        push(b"\x1b)0\x0e\xc3\xa9q\x0fq", vt);
+        expect(b"putglyph e9 1 0,0\nputglyph 2500 1 0,1\nputglyph 71 1 0,2");
+        reset(Some(state), None);
+        push(b"\x1b*0\x1bN\xc3\xa9q\x1bNq", vt);
+        expect(b"putglyph e9 1 0,0\nputglyph 71 1 0,1\nputglyph 2500 1 0,2");
+        reset(Some(state), None);
+        push(b"\x1b(0x\xe2\x82", vt);
+        push(b"qq", vt);
+        expect(
+            b"putglyph 2502 1 0,0\nputglyph fffd 1 0,1\nputglyph 2500 1 0,2\nputglyph 2500 1 0,3",
+        );
         vterm_free(vt);
     }
 

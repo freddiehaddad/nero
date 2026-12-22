@@ -15,7 +15,7 @@ use crate::vterm::color::{
     PaletteRequest, dynamic_query_reply, parse_osc_dynamic, parse_osc_dynamic_reset, parse_osc4,
     parse_osc21, parse_osc104, push_kitty_color, push_kitty_unknown, query_reply,
 };
-use crate::vterm::encoding::{VTermEncodingType, vterm_lookup_encoding};
+use crate::vterm::encoding::{VTermEncoding, VTermEncodingType, vterm_lookup_encoding};
 use crate::vterm::key_encode;
 use crate::vterm::key_encode::ModifyOtherKeys;
 use crate::vterm::keyboard::{
@@ -1350,22 +1350,43 @@ fn on_text(bytes: &[u8], state: Option<&mut VTermStateFull>) -> i32 {
     let mut eaten: usize = 0;
 
     let cp_limit = if state.gsingle_set != 0 { 1 } else { maxpoints };
-    let utf8_enc = state.encoding_utf8.enc;
-    let is_utf8_mode = (state.vt_mode() & VT_MODE_UTF8) != 0;
-    let enc_idx = if state.gsingle_set != 0 {
-        Some(state.gsingle_set as usize)
-    } else if (bytes.get(eaten).copied().unwrap_or(0) & 0x80) == 0 {
-        Some(state.gl_set as usize)
-    } else if is_utf8_mode {
-        None
+    if (state.vt_mode() & VT_MODE_UTF8) != 0 {
+        // In UTF-8 mode every byte is UTF-8. The set in effect, a single shift's or GL's, then
+        // maps the characters it covers, whatever text comes before them, as in libghostty-vt.
+        // A decoder chosen for the whole run by its first byte left the ASCII after a non-ASCII
+        // character unmapped, and gave a non-ASCII character's bytes to a single shift's set
+        // (#831).
+        let set = if state.gsingle_set != 0 {
+            state.gsingle_set
+        } else {
+            state.gl_set
+        };
+        let set = state.encoding[set as usize].enc;
+        state
+            .encoding_utf8
+            .decode(&mut codepoints[..cp_limit], &mut npoints, bytes, &mut eaten);
+        if let Some(set) = set
+            && !matches!(set, VTermEncoding::Utf8 | VTermEncoding::UsAscii)
+        {
+            for cp in &mut codepoints[..npoints as usize] {
+                *cp = set.translate(*cp);
+            }
+        }
     } else {
-        Some(state.gr_set as usize)
-    };
-    let encoding = match enc_idx {
-        Some(idx) if state.encoding[idx].enc != utf8_enc => &mut state.encoding[idx],
-        _ => &mut state.encoding_utf8,
-    };
-    encoding.decode(&mut codepoints[..cp_limit], &mut npoints, bytes, &mut eaten);
+        let enc_idx = if state.gsingle_set != 0 {
+            state.gsingle_set
+        } else if (bytes.first().copied().unwrap_or(0) & 0x80) == 0 {
+            state.gl_set
+        } else {
+            state.gr_set
+        } as usize;
+        let encoding = if state.encoding[enc_idx].enc != state.encoding_utf8.enc {
+            &mut state.encoding[enc_idx]
+        } else {
+            &mut state.encoding_utf8
+        };
+        encoding.decode(&mut codepoints[..cp_limit], &mut npoints, bytes, &mut eaten);
+    }
 
     if npoints == 0 {
         return eaten as i32;

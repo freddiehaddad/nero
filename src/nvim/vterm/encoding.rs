@@ -88,6 +88,24 @@ const DEC_DRAWING_CHARS: [u32; 128] = {
     chars
 };
 
+impl VTermEncoding {
+    /// The character that this set shows for the code point `cp`. Only the line-drawing set
+    /// changes any, the ones from `` ` `` to `~`; other code points, non-ASCII ones among them,
+    /// show as they are, as in libghostty-vt (#831).
+    #[inline]
+    pub fn translate(self, cp: u32) -> u32 {
+        match self {
+            VTermEncoding::DecDrawing if (0x20..0x7f).contains(&cp) => {
+                match DEC_DRAWING_CHARS[cp as usize] {
+                    0 => cp,
+                    mapped => mapped,
+                }
+            }
+            _ => cp,
+        }
+    }
+}
+
 impl VTermEncodingInstance {
     #[inline]
     pub fn init(&mut self, enc: VTermEncoding) {
@@ -222,8 +240,7 @@ impl VTermEncodingInstance {
                     if !(0x20..0x7f).contains(&c) {
                         return;
                     }
-                    let mapped = DEC_DRAWING_CHARS[c as usize];
-                    cp[*cpi as usize] = if mapped != 0 { mapped } else { u32::from(c) };
+                    cp[*cpi as usize] = VTermEncoding::DecDrawing.translate(u32::from(c));
                     *cpi += 1;
                     *pos += 1;
                 }

@@ -1835,6 +1835,35 @@ describe(':terminal buffer', function()
     end)
   end)
 
+  -- The character set in effect maps each character it covers, whatever text comes before it,
+  -- and a single shift applies to one character, also a non-ASCII one, as in master (#831).
+  it('maps line drawing after non-ASCII text #831', function()
+    local chan = api.nvim_open_term(0, {})
+    local fffd = '\239\191\189'
+    local cases = {
+      { '\27(0éq', 'é─' },
+      { '\27(0qéq', '─é─' },
+      { '\27(0q€q', '─€─' },
+      { '\27)0\14éq\15', 'é─' }, -- G1, shifted in by SO
+      { '\27*0\27Néq', 'éq' }, -- the single shift maps only é
+      { '\27(0日q', '日─' },
+      { '\27(0a\204\129q', '▒\204\129─' }, -- a combining mark between them
+      { '\27(0\240\144qq', fffd .. '──' }, -- a sequence that q cuts short
+    }
+    local expected = {}
+    for i, c in ipairs(cases) do
+      api.nvim_chan_send(chan, ('\27[%d;1H'):format(i) .. c[1] .. '\27(B\27)B\27*B')
+      expected[i] = c[2]
+    end
+    -- A sequence cut short at the end of a write, then line drawing.
+    api.nvim_chan_send(chan, ('\27[%d;1H\27(0x\226\130'):format(#cases + 1))
+    api.nvim_chan_send(chan, 'qq\27(B')
+    expected[#cases + 1] = '│' .. fffd .. '──'
+    retry(nil, nil, function()
+      eq(expected, api.nvim_buf_get_lines(0, 0, #expected, false))
+    end)
+  end)
+
   it("handles bell respecting 'belloff' and 'visualbell'", function()
     local screen = Screen.new(50, 7)
     local chan = api.nvim_open_term(0, {})
