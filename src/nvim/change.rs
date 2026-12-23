@@ -2083,6 +2083,11 @@ pub fn get_leader_len(
             break;
         }
     }
+    if result == 0
+        && let Some(flags_out) = flags
+    {
+        *flags_out = None;
+    }
     result as i32
 }
 
