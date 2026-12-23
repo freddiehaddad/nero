@@ -12,10 +12,10 @@ use crate::mbyte::{
 use crate::regexp::GRAPHEME_STATE_INIT;
 use crate::terminal::TermId;
 use crate::utf8proc::{
-    UTF8PROC_BOUNDCLASS_PREPEND, UTF8PROC_BOUNDCLASS_T, UTF8PROC_BOUNDCLASS_V,
-    UTF8PROC_CATEGORY_CC, UTF8PROC_CATEGORY_CS, UTF8PROC_CATEGORY_ME, UTF8PROC_CATEGORY_MN,
-    UTF8PROC_CATEGORY_ZL, UTF8PROC_CATEGORY_ZP, grapheme_break_stateful_to, utf8proc_get_property,
-    utf8proc_property_t,
+    UTF8PROC_BOUNDCLASS_OTHER, UTF8PROC_BOUNDCLASS_PREPEND, UTF8PROC_BOUNDCLASS_T,
+    UTF8PROC_BOUNDCLASS_V, UTF8PROC_CATEGORY_CC, UTF8PROC_CATEGORY_CS, UTF8PROC_CATEGORY_ME,
+    UTF8PROC_CATEGORY_MN, UTF8PROC_CATEGORY_ZL, UTF8PROC_CATEGORY_ZP, grapheme_break_stateful_to,
+    utf8proc_get_property, utf8proc_property_t,
 };
 use crate::vterm::color::{
     DynamicColor, DynamicRequest, KittyField, KittyKey, KittyValue, MAX_PALETTE_STRING_LEN,
@@ -1169,6 +1169,18 @@ fn set_lineinfo(state: &mut VTermStateFull, row: i32, force: i32, dwl: i32, dhl:
     }
 }
 
+/// Whether `c` is a printable ASCII character, which takes one column and starts a cluster of its
+/// own when another follows it.
+#[inline(always)]
+fn is_printable_ascii(c: u32) -> bool {
+    (0x20..0x7f).contains(&c)
+}
+
+/// The grapheme-break state after a printable ASCII character, whatever came before it: the
+/// character's boundary class is Other and it has no Indic conjunct break property, and
+/// `grapheme_break_extended` keeps exactly those in the state.
+const PRINTABLE_ASCII_GRAPHEME_STATE: i32 = UTF8PROC_BOUNDCLASS_OTHER as i32;
+
 /// Whether `c`, whose properties `prop` gives, takes no column of its own, as libghostty-vt's
 /// widths (uucode's `wcwidth`) measure it: a control, a surrogate, a line or paragraph separator,
 /// a default ignorable character other than the soft hyphen, a combining mark (Mn, Me) or a Hangul
@@ -1495,6 +1507,28 @@ fn on_text(bytes: &[u8], state: Option<&mut VTermStateFull>) -> i32 {
     let mut right_limit = cursor_right_limit(state);
     let codepoints = &codepoints[..npoints as usize];
     while i < codepoints.len() {
+        // A printable ASCII character before another one is a cluster of its own, one column
+        // wide, which the general path below finds by looking up both characters' properties and
+        // measuring the cluster: their boundary class, Other, allows a break between them, and
+        // `ascii2cells()` gives the character one cell. Writing it directly skips that work. The
+        // last character of the run takes the general path, which records the cluster that REP
+        // repeats and that the next run's combining characters may join.
+        if grapheme_len == 0
+            && is_printable_ascii(codepoints[i])
+            && codepoints
+                .get(i + 1)
+                .is_some_and(|&c| is_printable_ascii(c))
+        {
+            if make_room(state, 1, false, &mut right_limit) {
+                putglyph(state, schar_from_ascii(codepoints[i] as u8), 1, state.pos);
+            }
+            // The general path leaves the state after the next character, where its cluster
+            // starts.
+            grapheme_state = PRINTABLE_ASCII_GRAPHEME_STATE;
+            i += 1;
+            advance_cursor(state, 1, right_limit);
+            continue;
+        }
         let mut last;
         loop {
             // A character joins the cluster if it fits in a cell's text, MAX_SCHAR_SIZE - 1
@@ -4860,6 +4894,62 @@ pub fn vterm_state_set_selection_callbacks(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn printable_ascii_before_printable_ascii_is_a_one_column_cluster() {
+        // on_text() writes a printable ASCII character that another one follows without the
+        // general path. These are the general path's own answers for it: whatever came before,
+        // the next character starts a new cluster and leaves PRINTABLE_ASCII_GRAPHEME_STATE, and
+        // the character takes one column and is stored as itself.
+        let before = [
+            None,
+            Some('x'),
+            Some('\u{0301}'),
+            Some('\u{200D}'),
+            Some('\u{1F600}'),
+            Some('\u{1F1E6}'),
+            Some('\u{0915}'),
+            Some('\u{094D}'),
+            Some('\u{1100}'),
+            Some('\u{0600}'),
+            Some('\u{0644}'),
+        ];
+        for a in 0x20u32..0x7f {
+            let text = [a as u8];
+            let mut size = 1;
+            let cells =
+                utf_cluster_info_len(utf_ptr2_str_char_info_len(&text, size), &mut size).cells;
+            assert_eq!(cells, 1, "width of {a:#x}");
+            assert_eq!(schar_from_bytes(&text), schar_from_ascii(a as u8));
+            for prev in before {
+                let mut gstate = GRAPHEME_STATE_INIT;
+                if let Some(prev) = prev {
+                    grapheme_break_stateful_to(
+                        prev as i32,
+                        utf8proc_get_property(a as i32),
+                        &mut gstate,
+                    );
+                    assert_eq!(
+                        gstate, PRINTABLE_ASCII_GRAPHEME_STATE,
+                        "{prev:?} then {a:#x}"
+                    );
+                }
+                for b in 0x20u32..0x7f {
+                    let mut next = gstate;
+                    let mut i = 0;
+                    assert!(
+                        !continues_cluster(&[b], &mut i, a, &mut next),
+                        "{a:#x} {b:#x}"
+                    );
+                    assert_eq!(i, 0);
+                    assert_eq!(
+                        next, PRINTABLE_ASCII_GRAPHEME_STATE,
+                        "{prev:?} {a:#x} {b:#x}"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn unbase64one_and_csi_arg_helpers_work() {
