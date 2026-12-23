@@ -4,8 +4,8 @@
 
 use crate::api::extmark::nvim_create_namespace;
 use crate::api::private::helpers::{
-    api_error, api_free_string, boolean_obj, copy_object, cstr_as_obj, cstr_as_string, cstr_to_obj,
-    dict_obj, integer_obj, luaref_obj, nil_obj, put_c, string_obj,
+    SID_API_CLIENT, api_error, api_free_string, boolean_obj, copy_object, cstr_as_obj,
+    cstr_as_string, cstr_to_obj, dict_obj, integer_obj, luaref_obj, nil_obj, put_c, string_obj,
 };
 use crate::api::private::validate::{Dict, Error, ErrorType, NvimString, Object, ObjectType};
 use crate::autocmd::{
@@ -8505,7 +8505,11 @@ fn option_info_dict(opt: &Vimoption, opt_flags: i32, buf: &FileBuf, win: &WinInf
     put_c(
         &mut dict,
         c"last_set_chan",
-        integer_obj(script_ctx.sc_chan as i64),
+        integer_obj(if script_ctx.sc_sid == SID_API_CLIENT {
+            script_ctx.sc_chan as i64
+        } else {
+            0
+        }),
     );
 
     put_c(

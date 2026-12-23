@@ -380,6 +380,12 @@ pub fn sourcing_lnum() -> Linenr {
     EXESTACK.with(|c| c.borrow().last().map_or(0, |e| e.es_lnum))
 }
 
+/// Type of the current execution context.
+#[inline]
+pub fn sourcing_type() -> Etype {
+    EXESTACK.with(|c| c.borrow().last().map_or(ETYPE_TOP, |e| e.es_type))
+}
+
 #[inline]
 pub fn set_sourcing_lnum(lnum: Linenr) {
     EXESTACK.with(|c| c.borrow_mut().last_mut().unwrap().es_lnum = lnum);
@@ -2741,7 +2747,10 @@ fn do_source_ext(
         }
         debug_assert_eq!(has_si, str_opt.is_none());
 
-        if str_opt.is_none() || !script_is_lua(exc_state().current_sctx.get().sc_sid) {
+        // Don't change sc_sid to SID_STR when sourcing a string from Lua or a non-UI RPC client, as
+        // keeping the current sc_sid allows more useful :verbose messages and undotree() "source".
+        let cur_sid = exc_state().current_sctx.get().sc_sid;
+        if str_opt.is_none() || !(script_is_lua(cur_sid) || cur_sid == SID_API_CLIENT) {
             {
                 let mut v = exc_state().current_sctx.get();
                 v.sc_sid = sid;

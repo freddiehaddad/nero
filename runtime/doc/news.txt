@@ -181,8 +181,6 @@ These existing features changed their behavior.
   |terminal-colors|
 • |:verbose| shows "Last set from API client" for settings and definitions
   invoked by non-UI |RPC|, e.g. by |nvim_command()| or |nvim_exec_lua()|.
-• |:emenu| from a non-UI |RPC| client runs modeless, ignoring Insert and
-  Cmdline mode, like in a script.
 
 ==============================================================================
 REMOVED FEATURES                                                 *news-removed*

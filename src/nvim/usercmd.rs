@@ -1695,14 +1695,27 @@ pub fn do_ucmd(eap: &mut Exarg, preview: bool) -> i32 {
             })
         };
 
-    if preview {
-        debug_assert!(uc_preview_luaref > 0);
-        return nlua_do_ucmd(&uc_name, uc_preview_luaref, uc_argt, uc_def, eap, true);
+    let save_current_sctx = exc_state().current_sctx.get();
+    let restore_current_sctx = (uc_argt & EX_KEEPSCRIPT) == 0;
+    if restore_current_sctx {
+        let mut v = save_current_sctx;
+        v.sc_sid = uc_script_ctx.sc_sid;
+        v.sc_chan = uc_script_ctx.sc_chan;
+        exc_state().current_sctx.set(v);
     }
 
-    if uc_luaref > 0 {
-        nlua_do_ucmd(&uc_name, uc_luaref, uc_argt, uc_def, eap, false);
-        return 0;
+    if preview || uc_luaref > 0 {
+        debug_assert!(!preview || uc_preview_luaref > 0);
+        let luaref = if preview {
+            uc_preview_luaref
+        } else {
+            uc_luaref
+        };
+        let ret = nlua_do_ucmd(&uc_name, luaref, uc_argt, uc_def, eap, preview);
+        if restore_current_sctx {
+            exc_state().current_sctx.set(save_current_sctx);
+        }
+        return if preview { ret } else { 0 };
     }
 
     let rep_bytes = uc_rep;
@@ -1757,17 +1770,6 @@ pub fn do_ucmd(eap: &mut Exarg, preview: bool) -> i32 {
     buf_vec.extend_from_slice(rem);
     buf_vec.push(0);
 
-    let mut save_current_sctx = exc_state().current_sctx.get();
-    let mut restore_current_sctx = false;
-    if (uc_argt & EX_KEEPSCRIPT) == 0 {
-        restore_current_sctx = true;
-        save_current_sctx = exc_state().current_sctx.get();
-        {
-            let mut v = exc_state().current_sctx.get();
-            v.sc_sid = uc_script_ctx.sc_sid;
-            exc_state().current_sctx.set(v);
-        }
-    }
     do_cmdline(
         Some(&buf_vec),
         eap.ea_getline.clone(),

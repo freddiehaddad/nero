@@ -4,8 +4,8 @@
 use crate::api::command::is_user_cmdidx;
 use crate::api::extmark::ns_initialized;
 use crate::api::private::helpers::{
-    HlMessageChunk, OBJECT_NIL, TryState, api_error, api_free_array, api_set_sctx, error_set,
-    try_enter, try_leave,
+    HlMessageChunk, OBJECT_NIL, SID_LUA, TryState, api_error, api_free_array, api_set_sctx,
+    error_set, try_enter, try_leave,
 };
 use crate::api::private::validate::{Array, Error, ErrorType, NvimString, Object, error_bytes};
 use crate::change::inserted_bytes;
@@ -1944,7 +1944,16 @@ pub fn ex_luado(eap: &mut Exarg) {
 }
 
 pub fn ex_luafile(eap: &mut Exarg) {
+    let save_current_sctx = exc_state().current_sctx.get();
+    if !script_is_lua(save_current_sctx.sc_sid) {
+        // Treat the file (not the caller) as SID.
+        let mut sctx = save_current_sctx;
+        sctx.sc_sid = SID_LUA;
+        sctx.sc_lnum = 0;
+        exc_state().current_sctx.set(sctx);
+    }
     let _ = nlua_exec_file(eap.arg.as_cstr());
+    exc_state().current_sctx.set(save_current_sctx);
 }
 
 pub fn nlua_exec_file(path: &CStr) -> bool {

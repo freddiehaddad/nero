@@ -7,7 +7,7 @@ use crate::api::private::helpers::{
     OBJECT_NIL, api_error, api_free_dict, api_free_object, api_set_sctx, cstr_as_string,
 };
 use crate::api::private::validate::{Array, Dict, Error, ErrorType, Object};
-use crate::api::ui::{remote_ui_attached, remote_ui_disconnect, remote_ui_flush_if_incomplete};
+use crate::api::ui::{remote_ui_disconnect, remote_ui_flush_if_incomplete};
 use crate::channel::{
     CallbackReader, InternalState, K_CHANNEL_PART_RPC_CONST, K_CHANNEL_STREAM_PROC,
     K_CHANNEL_STREAM_SOCKET, K_CHANNEL_STREAM_STDIO, channel_close, channel_decref, channel_event,
@@ -89,6 +89,8 @@ pub struct ChannelCallFrame {
     pub returned: std::cell::Cell<bool>,
     pub errored: std::cell::Cell<bool>,
     pub result: crate::api::private::validate::CloneCell<Object>,
+    /// Script context of the caller.
+    pub sctx: crate::runtime::Sctx,
 }
 
 pub struct RequestEvent {
@@ -365,6 +367,7 @@ pub fn rpc_send_call(
         returned: std::cell::Cell::new(false),
         errored: std::cell::Cell::new(false),
         result: crate::api::private::validate::CloneCell::new(OBJECT_NIL),
+        sctx: exc_state().current_sctx.get(),
     });
     rpc.call_stack.borrow_mut().push(frame.clone());
     let ev_ptr = channel.events;
@@ -710,8 +713,20 @@ pub fn request_event(mut e: RequestEvent) {
         let fn_call = handler.r#fn.unwrap();
         let args = std::mem::take(&mut e.args);
         let save_current_sctx = exc_state().current_sctx.get();
-        // UI is "the user", not a "client". E.g. nvim_paste().
-        if !remote_ui_attached(e.channel.id) {
+        // Serves our rpcrequest() (a notification can't), use the caller's SID.
+        let caller_sctx = if e.r#type == MessageType::MessageTypeRequest {
+            e.channel
+                .rpc
+                .call_stack
+                .borrow()
+                .last()
+                .map(|frame| frame.sctx)
+        } else {
+            None
+        };
+        if let Some(sctx) = caller_sctx {
+            exc_state().current_sctx.set(sctx);
+        } else {
             api_set_sctx(e.channel.id);
         }
         let mut call_res = fn_call(e.channel.id, args);
@@ -1134,12 +1149,14 @@ mod tests {
             returned: std::cell::Cell::new(false),
             errored: std::cell::Cell::new(false),
             result: crate::api::private::validate::CloneCell::new(OBJECT_NIL),
+            sctx: crate::runtime::Sctx::new(),
         });
         let f2 = std::rc::Rc::new(ChannelCallFrame {
             request_id: 20,
             returned: std::cell::Cell::new(false),
             errored: std::cell::Cell::new(false),
             result: crate::api::private::validate::CloneCell::new(OBJECT_NIL),
+            sctx: crate::runtime::Sctx::new(),
         });
         rpc.call_stack.borrow_mut().push(f1.clone());
         rpc.call_stack.borrow_mut().push(f2.clone());

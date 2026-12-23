@@ -3,6 +3,7 @@
 
 use std::ffi::CString;
 
+use crate::api::private::helpers::SID_API_CLIENT;
 use crate::autocmd::{EVENT_MENUPOPUP, HLF_8, apply_autocmds};
 use crate::charset::{CTRL_V_CONST, ascii_isdigit, ascii_iswhite, getdigits_int};
 use crate::cursor::{CursorPos, check_cursor, gchar_cursor};
@@ -29,6 +30,7 @@ use crate::message::{
 use crate::option_vars::*;
 use crate::os::env::ExpandCtx;
 use crate::popupmenu::pum_show_popupmenu;
+use crate::runtime::{ETYPE_TOP, sourcing_type};
 use crate::state::{
     MODE_ASKMORE, MODE_CMDLINE, MODE_HITRETURN, MODE_INSERT, MODE_LANGMAP, MODE_NORMAL,
     MODE_TERMINAL, MODE_VISUAL, get_real_state, may_trigger_modechanged,
@@ -1574,6 +1576,9 @@ pub fn show_popupmenu() {
 /// Execute `menu` (`execute_menu`).
 pub fn execute_menu(eap: &Exarg, menu: &Vimmenu, mode_idx: i32) {
     let mut idx = mode_idx;
+    // Selected by the user or a bare non-UI RPC request, not by a script (also from `nvim_exec2()`).
+    let sid = exc_state().current_sctx.get().sc_sid;
+    let by_user = sid == 0 || (sid == SID_API_CLIENT && sourcing_type() == ETYPE_TOP);
 
     if idx < 0 {
         if (edit_state().state_global.get() & MODE_TERMINAL) != 0 {
@@ -1584,7 +1589,7 @@ pub fn execute_menu(eap: &Exarg, menu: &Vimmenu, mode_idx: i32) {
             idx = MENU_INDEX_VISUAL;
         } else if ((edit_state().state_global.get() & MODE_INSERT) != 0
             || edit_state().restart_edit.get() != 0)
-            && exc_state().current_sctx.get().sc_sid == 0
+            && by_user
         {
             idx = MENU_INDEX_INSERT;
         } else if eap.addr_count != 0 {
@@ -1633,7 +1638,7 @@ pub fn execute_menu(eap: &Exarg, menu: &Vimmenu, mode_idx: i32) {
     if let Some(ref cmd_str) = menu.strings[u_idx]
         && (menu.modes & (1 << idx)) != 0
     {
-        if exc_state().current_sctx.get().sc_sid != 0 {
+        if !by_user {
             let mut save_state = SaveState::new();
             input_state()
                 .ex_normal_busy

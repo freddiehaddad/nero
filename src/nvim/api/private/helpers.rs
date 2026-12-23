@@ -7,6 +7,7 @@ use crate::api::private::validate::{
     Array, Dict, Error, ErrorType, KeyValuePair, NvimString, Object, ObjectType, api_err_exp,
 };
 use crate::api::tabpage::{Buffer, Tabpage, Window};
+use crate::api::ui::remote_ui_attached;
 use crate::buffer::FileBuf;
 use crate::cursor::{Colnr, CursorPos, Linenr};
 use crate::eval::typval::{
@@ -1220,13 +1221,24 @@ pub fn api_set_sctx(channel_id: u64) -> Sctx {
             if !script_is_lua(sctx.sc_sid) && sctx.sc_sid != SID_API_CLIENT {
                 sctx.sc_sid = SID_LUA;
             }
-        } else {
+        } else if !remote_ui_attached(channel_id) {
+            // UI is "the user", not a "client".
             sctx.sc_sid = SID_API_CLIENT;
             sctx.sc_chan = channel_id;
         }
         current_sctx.set(sctx);
     }
     old_current_sctx
+}
+
+/// Gets the channel of the non-UI RPC client whose code is running, or 0.
+pub fn api_client_chan() -> u64 {
+    let sctx = exc_state().current_sctx.get();
+    if sctx.sc_sid == SID_API_CLIENT {
+        sctx.sc_chan
+    } else {
+        0
+    }
 }
 
 struct ApiMetadataState {

@@ -403,9 +403,21 @@ pub fn multiqueue_move_events(dest: MultiQueue, src: MultiQueue) {
 /// Process all events in `this` (`multiqueue_process_events`).
 pub fn multiqueue_process_events(this: MultiQueue) {
     while !multiqueue_empty(this) {
-        let event = multiqueue_remove(this);
-        event.dispatch();
+        event_call(multiqueue_remove(this));
     }
+}
+
+/// Invokes the event handler in the top-level script context: an event (callback, RPC request)
+/// does not run on behalf of the code that is waiting, e.g. in `vim.wait()` or `:sleep`.
+pub fn event_call(event: Event) {
+    if matches!(event, Event::None) {
+        return;
+    }
+    let _top_level_sctx = crate::globals::ScopedCellValueGuard::new(
+        &crate::ex_eval::exc_state().current_sctx,
+        crate::runtime::Sctx::new(),
+    );
+    event.dispatch();
 }
 
 /// Cancel queued events, including shared oneshot payloads held by other queues.

@@ -7,11 +7,11 @@ use crate::api::buffer::{
 use crate::api::deprecated::{KeyDictEmpty, buffer_del_line, buffer_get_line, buffer_set_line};
 use crate::api::private::converter::vim_to_object;
 use crate::api::private::helpers::{
-    ArrayBuilder, HlMessageChunk, TryState, add_c, api_error, api_metadata, array_obj, boolean_obj,
-    buffer_obj, copy_array, copy_dict, copy_object, copy_string, dict_get_value, dict_obj,
-    dict_set_var, find_buffer_by_handle, find_window_by_handle, get_default_stl_hl, integer_obj,
-    nil_obj, parse_hl_msg, put_c, set_mark, static_cstr_as_string, string_obj, string_to_array,
-    tabpage_obj, try_enter, try_leave, window_obj,
+    ArrayBuilder, HlMessageChunk, TryState, add_c, api_client_chan, api_error, api_metadata,
+    array_obj, boolean_obj, buffer_obj, copy_array, copy_dict, copy_object, copy_string,
+    dict_get_value, dict_obj, dict_set_var, find_buffer_by_handle, find_window_by_handle,
+    get_default_stl_hl, integer_obj, nil_obj, parse_hl_msg, put_c, set_mark, static_cstr_as_string,
+    string_obj, string_to_array, tabpage_obj, try_enter, try_leave, window_obj,
 };
 use crate::api::private::validate::{
     Array, Dict, Error, ErrorType, KeyValuePair, NvimString, Object, api_err_exp, api_err_invalid,
@@ -2024,6 +2024,9 @@ pub fn nvim_chan_set(
 ) -> Result<(), Error> {
     if chan == 0 && !is_internal_call(channel_id) {
         chan = channel_id as Integer;
+    } else if chan == 0 {
+        // Lua/Vimscript code sent by a non-UI RPC client.
+        chan = api_client_chan() as Integer;
     }
     let channel = find_channel(chan as u64);
     validate_int(channel.is_some(), c"chan", chan)?;
@@ -2108,6 +2111,9 @@ pub fn nvim_get_chan_info(channel_id: u64, mut chan: Integer) -> Result<Dict, Er
     if chan == 0 && !is_internal_call(channel_id) {
         assert!(channel_id <= (i64::MAX as u64));
         chan = channel_id as Integer;
+    } else if chan == 0 {
+        // Lua/Vimscript code sent by a non-UI RPC client.
+        chan = api_client_chan() as Integer;
     }
     Ok(channel_info(chan as u64))
 }

@@ -9,12 +9,8 @@ local eq, eval = t.eq, n.eval
 local fn = n.fn
 
 describe(':emenu', function()
-  local screen
-
   before_each(function()
     clear()
-    -- Without a UI, :emenu runs raw (like script), ignoring Insert/Cmdline mode. #32622
-    screen = Screen.new()
     command('nnoremenu Test.Test inormal<ESC>')
     command('inoremenu Test.Test insert')
     command('vnoremenu Test.Test x')
@@ -32,12 +28,45 @@ describe(':emenu', function()
   it('executes correct bindings in normal mode', function()
     command('emenu Test.Test')
     expect('normal')
+
+    -- Script sent by the client (nvim_exec2) executes the entry like :normal, not via typeahead.
+    command('nnoremenu Test.Var :let g:menu = 1<CR>')
+    n.exec('emenu Test.Var\nlet g:seen = get(g:, "menu", 0)')
+    eq(1, eval('g:seen'))
+
+    -- Typeahead: an entry that ends in Insert mode leaves the user there.
+    command('nnoremenu Test.Open ofoo')
+    command('emenu Test.Open')
+    t.retry(nil, nil, function()
+      eq('i', n.api.nvim_get_mode().mode)
+    end)
   end)
 
   it('executes correct bindings in insert mode', function()
     feed('i')
     command('emenu Test.Test')
     expect('insert')
+    -- Script (here Lua) runs the Normal mode entry.
+    command('nnoremenu Test.Var :let g:menu = 1<CR>')
+    feed('<Esc>:lua vim.keymap.set("i", "<F2>", function() vim.cmd.emenu("Test.Var") end)<CR>')
+    feed('a<F2>')
+    eq(1, eval('g:menu'))
+  end)
+
+  it('executes correct bindings in terminal mode', function()
+    command('tlnoremenu Test.Test term')
+    n.exec_lua(function()
+      vim.api.nvim_open_term(0, {
+        on_input = function(_, _, _, data)
+          vim.g.input = (vim.g.input or '') .. data
+        end,
+      })
+    end)
+    feed('i')
+    command('emenu Test.Test')
+    t.retry(nil, nil, function()
+      eq('term', eval('g:input'))
+    end)
   end)
 
   it('executes correct bindings in visual mode', function()
@@ -65,7 +94,7 @@ describe(':emenu', function()
   end)
 
   it('from a script updates the mouse for the restored mode, like :normal', function()
-    screen:try_resize(30, 4)
+    local screen = Screen.new(30, 4)
     n.exec([[
       " From a script, :emenu runs the Normal-mode entry, also in Insert mode.
       func Emenu()

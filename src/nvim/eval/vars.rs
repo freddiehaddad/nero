@@ -2,8 +2,8 @@
 #![forbid(unsafe_code)]
 
 use crate::api::private::helpers::{
-    DI_FLAGS_FIX, DI_FLAGS_LOCK, DI_FLAGS_RO, SID_LUA, cstr_to_string, nil_obj, string_obj,
-    tv_dict_is_watched,
+    DI_FLAGS_FIX, DI_FLAGS_LOCK, DI_FLAGS_RO, SID_API_CLIENT, SID_LUA, cstr_to_string, nil_obj,
+    string_obj, tv_dict_is_watched,
 };
 use crate::api::private::validate::{Object, ObjectType};
 use crate::buffer::{DO_NOT_FREE_CNT, FileBuf, VAR_FIXED, VAR_SCOPE};
@@ -67,7 +67,9 @@ use crate::os::env::{
     vim_unsetenv_ext,
 };
 use crate::register::{K_GREG_EXPR_SRC, get_reg_contents_str, write_reg_contents};
-use crate::runtime::{Scriptvar, new_script_item, script_autoload, script_item_vars};
+use crate::runtime::{
+    ETYPE_TOP, Scriptvar, new_script_item, script_autoload, script_item_vars, sourcing_type,
+};
 use crate::search::set_search_direction;
 use crate::strings::{concat_str, gettext};
 use crate::version::{highest_patch, min_vim_version};
@@ -2776,14 +2778,20 @@ fn find_var_ht_dict<'a>(
         b'v' => dict_ptr = get_vimvar_dict(),
         b'a' => dict_ptr = get_funccal_args_dict().unwrap_or(crate::eval::typval::DictId::NULL),
         b'l' => dict_ptr = get_funccal_local_dict().unwrap_or(crate::eval::typval::DictId::NULL),
-        b's' if (exc_state().current_sctx.get().sc_sid > 0
-            || exc_state().current_sctx.get().sc_sid == SID_STR
-            || exc_state().current_sctx.get().sc_sid == SID_LUA)
-            && exc_state().current_sctx.get().sc_sid <= crate::runtime::script_items_len() =>
+        b's' if {
+            let sid = exc_state().current_sctx.get().sc_sid;
+            (sid > 0
+                || sid == SID_STR
+                || sid == SID_LUA
+                // Not a bare request: nvim_eval().
+                || (sid == SID_API_CLIENT && sourcing_type() != ETYPE_TOP))
+                && sid <= crate::runtime::script_items_len()
+        } =>
         {
             let mut sctx = exc_state().current_sctx.get();
             nlua_set_sctx(&mut sctx);
-            if sctx.sc_sid == SID_STR || sctx.sc_sid == SID_LUA {
+            if sctx.sc_sid < 0 {
+                // Create SID if s: scope is accessed from Lua, non-UI RPC or anon Vimscript.
                 new_script_item(None, &mut sctx.sc_sid);
             }
             exc_state().current_sctx.set(sctx);

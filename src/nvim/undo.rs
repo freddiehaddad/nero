@@ -2,7 +2,7 @@
 
 //! Multi-level undo facility (`src/nvim/undo.c`).
 
-use crate::api::private::helpers::SID_API_CLIENT;
+use crate::api::private::helpers::api_client_chan;
 use crate::api::private::validate::NvimString;
 use crate::autocmd::{HLF_T, block_autocmds, unblock_autocmds};
 use crate::buffer::{
@@ -459,16 +459,6 @@ fn zero_fmark_additional_data(fmarks: &mut [Fmark; NMARKS]) {
     }
 }
 
-/// Gets the non-UI RPC channel that is making the current change, or 0.
-fn u_rpc_chan() -> u64 {
-    let sctx = exc_state().current_sctx.get();
-    if sctx.sc_sid == SID_API_CLIENT {
-        sctx.sc_chan
-    } else {
-        0
-    }
-}
-
 /// Common code for various ways to save text before a change.
 pub fn u_savecommon(buf: &FileBuf, top: Linenr, bot: Linenr, newbot: Linenr, reload: bool) -> bool {
     if !reload && prepare_edit(buf, bot - 1).is_err() {
@@ -549,7 +539,7 @@ fn save_undo_entry(buf: &FileBuf, top: Linenr, bot: Linenr, newbot: Linenr, relo
         } else {
             -1
         };
-        let uh_chan = u_rpc_chan();
+        let uh_chan = api_client_chan();
         let uh_flags = (if buf.b_changed.get() != 0 {
             UH_CHANGED
         } else {
@@ -597,7 +587,7 @@ fn save_undo_entry(buf: &FileBuf, top: Linenr, bot: Linenr, newbot: Linenr, relo
         }
 
         if let Some(newhead) = buf.b_u_newhead.get() {
-            let chan = u_rpc_chan();
+            let chan = api_client_chan();
             with_uhp_mut(buf, newhead, |h| {
                 if chan != h.uh_chan {
                     h.uh_chan = 0; // Changes are not all from one client.

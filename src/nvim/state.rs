@@ -9,7 +9,7 @@ use crate::drawscreen::{K_OPT_VE_FLAG_BLOCK, setcursor, update_screen};
 use crate::eval::typval::{tv_dict_add_str, tv_dict_set_keys_readonly};
 use crate::eval::{get_v_event, restore_v_event};
 use crate::event::r#loop::main_loop_events;
-use crate::event::multiqueue::{multiqueue_empty, multiqueue_get};
+use crate::event::multiqueue::{event_call, multiqueue_empty, multiqueue_get};
 use crate::ex_getln::{K_EVENT, cmdline_overstrike, get_cmdline_info};
 use crate::globals::*;
 use crate::input::{
@@ -178,7 +178,7 @@ pub fn state_enter<S: EditorState>(s: &mut S) {
 
 pub fn state_handle_k_event(prompt: bool) {
     loop {
-        multiqueue_get(main_loop_events()).dispatch();
+        event_call(multiqueue_get(main_loop_events()));
 
         if multiqueue_empty(main_loop_events()) || input_state().got_int.get() {
             return;
