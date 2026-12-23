@@ -1077,6 +1077,11 @@ pub fn extmark_splice_impl(
     if old_row > 0 || old_col > 0 {
         let end_row = start_row + old_row;
         let end_col = (if old_row != 0 { 0 } else { start_col }) + old_col;
+        // A deletion gets an undo header even when it saves no marks;
+        // `extmark_splice_delete()` gets it for one that does.
+        if undo != K_EXTMARK_UNDO {
+            u_force_get_undo_header(buf);
+        }
         extmark_splice_delete(
             buf, start_row, start_col, end_row, end_col, None, false, undo,
         );
@@ -1815,6 +1820,8 @@ mod tests {
     #[test]
     fn tracked_positions_follow_extmarks() {
         let buf = FileBuf::new_rc();
+        // No undo: a deletion would save the cursor of a window that doesn't exist.
+        buf.b_p_ul.set(-1);
         let points = grid_points();
         buf.with_marktree_mut(|mt| {
             for (i, (pos, gravity)) in points.iter().enumerate() {
@@ -1927,5 +1934,16 @@ mod tests {
         assert_eq!(tracker.positions(&buf), None);
         assert_eq!(tracker.rows(&buf), None);
         assert_eq!(other_tracker.positions(&other), Some([pos]));
+    }
+
+    #[test]
+    fn deletion_without_extmark_undo_gets_an_undo_header() {
+        let _editor = crate::main_init::test_editor();
+        let buf = crate::globals::curbuf();
+        assert_eq!(buf.b_u_newhead.get(), None);
+        splice(&buf, (0, 0), (0, 0), (0, 1));
+        assert_eq!(buf.b_u_newhead.get(), None, "an insertion saves no undo");
+        splice(&buf, (0, 0), (0, 1), (0, 0));
+        assert!(buf.b_u_newhead.get().is_some());
     }
 }

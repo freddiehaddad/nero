@@ -1205,6 +1205,18 @@ describe('API/extmarks', function()
     check_undo_redo(ns, marks[1], 1, 2, 1, 0)
   end)
 
+  it('a deletion without extmark undo gets an undo header #865', function()
+    -- Updating the quickfix buffer deletes its lines without saving extmark undo.
+    fn.setqflist({ { text = 'a' }, { text = 'b' } })
+    command('copen')
+    local qfbuf = fn.getqflist({ qfbufnr = 0 }).qfbufnr
+    eq(0, fn.undotree(qfbuf).seq_last)
+    fn.setqflist({ { text = 'c' } })
+    local tree = fn.undotree(qfbuf)
+    eq(1, tree.seq_last)
+    eq(1, #tree.entries)
+  end)
+
   it('namespaces work properly', function()
     local rv = set_extmark(ns, marks[1], positions[1][1], positions[1][2])
     eq(1, rv)
