@@ -27,6 +27,7 @@ use crate::buffer::resettitle;
 use crate::context::{CONTEXT_INIT, K_CTX_COUNT, ctx_free, ctx_load, ctx_save};
 use crate::cursor_shape::{cursor_get_mode_idx, mode_style_array, shape_table_entry};
 use crate::drawscreen::{DEFAULT_GRID_HANDLE, conceal_check_cursor_line, screen_resize};
+use crate::event::r#loop::UV_MAXHOSTNAMESIZE;
 use crate::event::multiqueue::{Event, multiqueue_free, multiqueue_put_event};
 use crate::ex_getln::cmdline_ui_flush;
 use crate::fileio::with_fnames_dir;
@@ -43,6 +44,7 @@ use crate::message::{
 use crate::msgpack_rpc::packer::{Integer, ObjHandle};
 use crate::option::{K_OPT_CMDHEIGHT, set_option_value, ui_refresh_options};
 use crate::option_vars::*;
+use crate::os::env::os_uv_gethostname;
 use crate::os::time::{os_hrtime, os_sleep};
 use crate::strings::gettext;
 use crate::ui_compositor::{
@@ -689,7 +691,9 @@ pub fn ui_flush() {
         })
     });
     if let Some(cwd) = changed_cwd {
-        ui_call_chdir(cstr_as_string(Some(&cwd)));
+        let mut host_buf = [0u8; UV_MAXHOSTNAMESIZE];
+        let host = os_uv_gethostname(&mut host_buf);
+        ui_call_chdir(cstr_as_string(Some(&cwd)), NvimString::from_bytes(host));
     }
 
     let cursor_obscured = ui_cursor_is_behind_floatwin();
@@ -1186,19 +1190,23 @@ pub fn ui_call_option_set(name: NvimString, value: Object) {
     });
 }
 
-pub fn ui_call_chdir(path: NvimString) {
-    ui_call_loop!(true, c"chdir", |ui| remote_ui_chdir(ui, path.clone()));
+pub fn ui_call_chdir(path: NvimString, host: NvimString) {
+    ui_call_loop!(true, c"chdir", |ui| {
+        remote_ui_chdir(ui, path.clone(), host.clone())
+    });
 }
 
 #[allow(unsafe_code)]
 #[unsafe(export_name = "ui_call_chdir")]
-pub unsafe extern "C" fn ui_call_chdir_ffi(path: CAbiString) {
-    let s = if path.data.is_null() {
-        NvimString::new()
-    } else {
-        NvimString::from_bytes(unsafe { std::slice::from_raw_parts(path.data, path.size) })
+pub unsafe extern "C" fn ui_call_chdir_ffi(path: CAbiString, host: CAbiString) {
+    let to_string = |s: CAbiString| {
+        if s.data.is_null() {
+            NvimString::new()
+        } else {
+            NvimString::from_bytes(unsafe { std::slice::from_raw_parts(s.data, s.size) })
+        }
     };
-    ui_call_chdir(s);
+    ui_call_chdir(to_string(path), to_string(host));
 }
 
 pub fn ui_call_ui_send(content: NvimString) {

@@ -1452,9 +1452,9 @@ pub fn remote_ui_option_set(ui: &mut RemoteUI, name: NvimString, value: Object) 
     push_call(ui, c"option_set", args);
 }
 
-pub fn remote_ui_chdir(ui: &mut RemoteUI, path: NvimString) {
-    let mut items = [string_obj(path)];
-    let args = Array::from_slice(&mut items[..1]);
+pub fn remote_ui_chdir(ui: &mut RemoteUI, path: NvimString, host: NvimString) {
+    let mut items = [string_obj(path), string_obj(host)];
+    let args = Array::from_slice(&mut items[..2]);
     push_call(ui, c"chdir", args);
 }
 

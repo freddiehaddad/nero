@@ -3583,7 +3583,7 @@ static API_UI_EVENTS: [ApiUiEventMeta; 69] = [
     api_ui_ev("set_icon", 3, &[("String", "icon")]),
     api_ui_ev("screenshot", 7, &[("String", "path")]),
     api_ui_ev("option_set", 4, &[("String", "name"), ("Object", "value")]),
-    api_ui_ev("chdir", 12, &[("String", "path")]),
+    api_ui_ev("chdir", 12, &[("String", "path"), ("String", "host")]),
     api_ui_ev("ui_send", 14, &[("String", "content")]),
     api_ui_ev("update_fg", 3, &[("Integer", "fg")]),
     api_ui_ev("update_bg", 3, &[("Integer", "bg")]),

@@ -5,8 +5,12 @@
 
 use crate::api::private::dispatch::key_dict_highlight_get_field as highlight_get_field_cb;
 use crate::api::private::helpers::{
-    api_dict_to_keydict, api_error, api_free_array, api_metadata, boolean_obj, copy_array,
-    cstr_as_obj, cstr_as_string, integer_obj,
+    api_dict_to_keydict, api_error, api_free_array, api_metadata, api_typename, boolean_obj,
+    copy_array, cstr_as_obj, cstr_as_string, integer_obj,
+};
+use crate::api::private::validate::ObjectType::{
+    self, ObjectTypeArray, ObjectTypeBoolean, ObjectTypeDict, ObjectTypeInteger, ObjectTypeNil,
+    ObjectTypeString,
 };
 use crate::api::private::validate::{
     Array, Dict, Error, ErrorType, KeyValuePair, NvimString, Object,
@@ -373,6 +377,54 @@ pub fn ui_client_dict2hlattrs(d: Dict, rgb: bool) -> HlAttrs {
     attrs
 }
 
+/// Logs why the args of UI event `name` don't match `types` (upstream's `ui_client_check_args()`).
+/// `ObjectTypeNil` accepts any type.
+fn ui_client_log_invalid_args(name: &CStr, args: &Array, types: &[ObjectType]) {
+    if args.size < types.len() {
+        logmsg!(
+            LOGLVL_ERR,
+            None,
+            Some(c"ui_client_log_invalid_args"),
+            line!() as i32,
+            true,
+            c"Invalid UI event: '%s' expected %zu args, got %zu",
+            name,
+            types.len(),
+            args.size,
+        );
+        return;
+    }
+    let mismatch = types
+        .iter()
+        .zip(args.as_slice())
+        .enumerate()
+        .find(|(_, (ty, arg))| **ty != ObjectTypeNil && arg.obj_type() != **ty);
+    if let Some((i, (ty, arg))) = mismatch {
+        logmsg!(
+            LOGLVL_ERR,
+            None,
+            Some(c"ui_client_log_invalid_args"),
+            line!() as i32,
+            true,
+            c"Invalid UI event: '%s' arg %zu: expected %s, got %s",
+            name,
+            i + 1,
+            api_typename(*ty),
+            api_typename(arg.obj_type()),
+        );
+    } else {
+        logmsg!(
+            LOGLVL_ERR,
+            None,
+            Some(c"ui_client_log_invalid_args"),
+            line!() as i32,
+            true,
+            c"Invalid UI event: '%s'",
+            name,
+        );
+    }
+}
+
 pub fn ui_client_event_grid_resize(args: Array) {
     let [
         Object::Integer(grid),
@@ -381,14 +433,7 @@ pub fn ui_client_event_grid_resize(args: Array) {
         ..,
     ] = args.as_slice()
     else {
-        logmsg!(
-            LOGLVL_ERR,
-            None,
-            Some(c"ui_client_event_grid_resize"),
-            266,
-            true,
-            c"Invalid UI event: 'grid_resize' wrong type",
-        );
+        ui_client_log_invalid_args(c"grid_resize", &args, &[ObjectTypeInteger; 3]);
         return;
     };
     let (grid, width, height) = (*grid, *width, *height);
@@ -471,14 +516,7 @@ pub fn ui_client_event_raw_line(g: &GridLineEvent) {
 
 pub fn ui_client_event_connect(args: Array) {
     let [Object::String(s), ..] = args.as_slice() else {
-        logmsg!(
-            LOGLVL_ERR,
-            None,
-            Some(c"ui_client_event_connect"),
-            281,
-            true,
-            c"Error handling UI event 'connect'",
-        );
+        ui_client_log_invalid_args(c"connect", &args, &[ObjectTypeString]);
         return;
     };
     let bytes = if s.size == 0 || s.data.is_null() {
@@ -510,7 +548,7 @@ pub fn channel_connect_event(server_addr: std::ffi::CString) {
             Some(c"channel_connect_event"),
             302,
             true,
-            c"Cannot connect to server %s: %s",
+            c"Cannot connect to server %.100s: %s",
             &server_addr,
             err_cstr,
         );
@@ -541,7 +579,7 @@ pub fn channel_connect_event(server_addr: std::ffi::CString) {
         Some(c"channel_connect_event"),
         312,
         true,
-        c"Connected to server %s on channel %lld",
+        c"Connected to server %.100s on channel %lld",
         &server_addr,
         chan as i64,
     );
@@ -585,31 +623,28 @@ pub fn ui_client_attach_to_restarted_server(error_restart: bool) {
         UIC_STATE.with(|s| s.restart_args_after_crash_exit.set(ARRAY_INIT));
     };
 
-    let [Object::String(first_arg), ..] = args.as_slice() else {
-        logmsg!(
-            LOGLVL_ERR,
-            None,
-            Some(c"ui_client_attach_to_restarted_server"),
-            362,
-            true,
-            c"Error handling ui event 'restart'",
-        );
-        cleanup();
-        return;
-    };
-    let chan_id = if start_server {
-        let Some(Object::Array(cmdargs)) = args.as_slice().get(1) else {
-            logmsg!(
-                LOGLVL_ERR,
-                None,
-                Some(c"ui_client_attach_to_restarted_server"),
-                370,
-                true,
-                c"Error handling ui event 'restart'",
-            );
+    let (first_arg, cmdargs) = match args.as_slice() {
+        [Object::String(first_arg), Object::Array(cmdargs), ..] if start_server => {
+            (first_arg, Some(cmdargs))
+        }
+        [Object::String(first_arg), ..] if !start_server => (first_arg, None),
+        _ => {
+            if start_server {
+                ui_client_log_invalid_args(
+                    c"_set_restart_on_crash_exit",
+                    &args,
+                    &[ObjectTypeString, ObjectTypeArray],
+                );
+            } else {
+                // "restart" requires only the first.
+                ui_client_log_invalid_args(c"restart", &args, &[ObjectTypeString]);
+            }
             cleanup();
             return;
-        };
+        }
+    };
+    let chan_id = if let Some(cmdargs) = cmdargs {
+        // Restart after server crash.
         let mut argv: Vec<CString> = Vec::with_capacity(cmdargs.size);
         for item in cmdargs.as_slice() {
             if let Object::String(value) = item {
@@ -632,7 +667,7 @@ pub fn ui_client_attach_to_restarted_server(error_restart: bool) {
                 Some(c"ui_client_attach_to_restarted_server"),
                 391,
                 true,
-                c"cannot connect to server %s: %s",
+                c"cannot connect to server %.100s: %s",
                 first_arg,
                 err_cstr,
             );
@@ -664,7 +699,7 @@ pub fn ui_client_attach_to_restarted_server(error_restart: bool) {
         Some(c"ui_client_attach_to_restarted_server"),
         406,
         true,
-        c"restarted server address=%s id=%lld",
+        c"restarted server address=%.100s id=%lld",
         first_arg,
         chan_id as i64,
     );
@@ -678,14 +713,7 @@ pub fn ui_client_set_error_exit(status: i32, message: String) {
 
 pub fn ui_client_event_error_exit(args: Array) {
     let [Object::Integer(status), ..] = args.as_slice() else {
-        logmsg!(
-            LOGLVL_ERR,
-            None,
-            Some(c"ui_client_event_error_exit"),
-            419,
-            true,
-            c"Error handling ui event 'error_exit'",
-        );
+        ui_client_log_invalid_args(c"error_exit", &args, &[ObjectTypeInteger]);
         return;
     };
     screen_state().ui_client_error_exit.set(*status as i32);
@@ -720,21 +748,13 @@ pub struct UIClientHandler {
     pub r#fn: Option<fn(args: Array)>,
 }
 
-fn log_ui_event_err(func_name: &std::ffi::CStr, ev_name: &std::ffi::CStr) {
-    logmsg!(
-        LOGLVL_ERR,
-        None,
-        Some(func_name),
-        0,
-        true,
-        c"Error handling ui event '%s'",
-        ev_name,
-    );
-}
-
 pub fn ui_client_event_mode_info_set(args: Array) {
     let [Object::Boolean(enabled), Object::Array(info), ..] = args.as_slice() else {
-        log_ui_event_err(c"ui_client_event_mode_info_set", c"mode_info_set");
+        ui_client_log_invalid_args(
+            c"mode_info_set",
+            &args,
+            &[ObjectTypeBoolean, ObjectTypeArray],
+        );
         return;
     };
     with_tui_mut(|tui| tui_mode_info_set(tui, *enabled, info.clone()));
@@ -762,7 +782,11 @@ pub fn ui_client_event_mouse_off(_args: Array) {
 
 pub fn ui_client_event_mode_change(args: Array) {
     let [Object::String(mode), Object::Integer(index), ..] = args.as_slice() else {
-        log_ui_event_err(c"ui_client_event_mode_change", c"mode_change");
+        ui_client_log_invalid_args(
+            c"mode_change",
+            &args,
+            &[ObjectTypeString, ObjectTypeInteger],
+        );
         return;
     };
     with_tui_mut(|tui| tui_mode_change(tui, mode.clone(), *index));
@@ -786,7 +810,7 @@ pub fn ui_client_event_suspend(_args: Array) {
 
 pub fn ui_client_event_set_title(args: Array) {
     let [Object::String(title), ..] = args.as_slice() else {
-        log_ui_event_err(c"ui_client_event_set_title", c"set_title");
+        ui_client_log_invalid_args(c"set_title", &args, &[ObjectTypeString]);
         return;
     };
     with_tui_mut(|tui| tui_set_title(tui, title.clone()));
@@ -794,7 +818,7 @@ pub fn ui_client_event_set_title(args: Array) {
 
 pub fn ui_client_event_set_icon(args: Array) {
     let [Object::String(icon), ..] = args.as_slice() else {
-        log_ui_event_err(c"ui_client_event_set_icon", c"set_icon");
+        ui_client_log_invalid_args(c"set_icon", &args, &[ObjectTypeString]);
         return;
     };
     with_tui_mut(|tui| tui_set_icon(tui, icon.clone()));
@@ -804,14 +828,7 @@ pub fn ui_client_event_set_icon(args: Array) {
 /// `path`, so the server can't make the UI write local files (`dev-ui-security`).
 pub fn ui_client_event_screenshot(args: Array) {
     let [Object::String(path), ..] = args.as_slice() else {
-        logmsg!(
-            LOGLVL_ERR,
-            None,
-            Some(c"ui_client_event_screenshot"),
-            0,
-            true,
-            c"Error handling UI event 'screenshot'",
-        );
+        ui_client_log_invalid_args(c"screenshot", &args, &[ObjectTypeString]);
         return;
     };
     let mut data = with_tui_mut(tui_screenshot);
@@ -837,23 +854,23 @@ pub fn ui_client_event_screenshot(args: Array) {
 
 pub fn ui_client_event_option_set(args: Array) {
     let [Object::String(name), value, ..] = args.as_slice() else {
-        log_ui_event_err(c"ui_client_event_option_set", c"option_set");
+        ui_client_log_invalid_args(c"option_set", &args, &[ObjectTypeString, ObjectTypeNil]);
         return;
     };
     with_tui_mut(|tui| tui_option_set(tui, name.clone(), value.clone()));
 }
 
 pub fn ui_client_event_chdir(args: Array) {
-    let [Object::String(path), ..] = args.as_slice() else {
-        log_ui_event_err(c"ui_client_event_chdir", c"chdir");
+    let [Object::String(path), Object::String(host), ..] = args.as_slice() else {
+        ui_client_log_invalid_args(c"chdir", &args, &[ObjectTypeString, ObjectTypeString]);
         return;
     };
-    with_tui_mut(|tui| tui_chdir(tui, path.clone()));
+    with_tui_mut(|tui| tui_chdir(tui, path.clone(), host.clone()));
 }
 
 pub fn ui_client_event_ui_send(args: Array) {
     let [Object::String(content), ..] = args.as_slice() else {
-        log_ui_event_err(c"ui_client_event_ui_send", c"ui_send");
+        ui_client_log_invalid_args(c"ui_send", &args, &[ObjectTypeString]);
         return;
     };
     with_tui_mut(|tui| tui_ui_send(tui, content.clone()));
@@ -869,7 +886,7 @@ pub fn ui_client_event_default_colors_set(args: Array) {
         ..,
     ] = args.as_slice()
     else {
-        log_ui_event_err(c"ui_client_event_default_colors_set", c"default_colors_set");
+        ui_client_log_invalid_args(c"default_colors_set", &args, &[ObjectTypeInteger; 5]);
         return;
     };
     with_tui_mut(|tui| {
@@ -886,7 +903,16 @@ pub fn ui_client_event_hl_attr_define(args: Array) {
         ..,
     ] = args.as_slice()
     else {
-        log_ui_event_err(c"ui_client_event_hl_attr_define", c"hl_attr_define");
+        ui_client_log_invalid_args(
+            c"hl_attr_define",
+            &args,
+            &[
+                ObjectTypeInteger,
+                ObjectTypeDict,
+                ObjectTypeDict,
+                ObjectTypeArray,
+            ],
+        );
         return;
     };
     let rgb = ui_client_dict2hlattrs(rgb.clone(), true);
@@ -896,7 +922,7 @@ pub fn ui_client_event_hl_attr_define(args: Array) {
 
 pub fn ui_client_event_grid_clear(args: Array) {
     let [Object::Integer(grid), ..] = args.as_slice() else {
-        log_ui_event_err(c"ui_client_event_grid_clear", c"grid_clear");
+        ui_client_log_invalid_args(c"grid_clear", &args, &[ObjectTypeInteger]);
         return;
     };
     with_tui_mut(|tui| tui_grid_clear(tui, *grid));
@@ -910,7 +936,7 @@ pub fn ui_client_event_grid_cursor_goto(args: Array) {
         ..,
     ] = args.as_slice()
     else {
-        log_ui_event_err(c"ui_client_event_grid_cursor_goto", c"grid_cursor_goto");
+        ui_client_log_invalid_args(c"grid_cursor_goto", &args, &[ObjectTypeInteger; 3]);
         return;
     };
     with_tui_mut(|tui| tui_grid_cursor_goto(tui, *grid, *row, *col));
@@ -928,7 +954,7 @@ pub fn ui_client_event_grid_scroll(args: Array) {
         ..,
     ] = args.as_slice()
     else {
-        log_ui_event_err(c"ui_client_event_grid_scroll", c"grid_scroll");
+        ui_client_log_invalid_args(c"grid_scroll", &args, &[ObjectTypeInteger; 7]);
         return;
     };
     with_tui_mut(|tui| {

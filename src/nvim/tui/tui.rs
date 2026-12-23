@@ -11,8 +11,8 @@ use crate::cursor_shape::{
     CursorShape, Cursorentry, SHAPE_IDX_COUNT, SHAPE_IDX_N, shape_table_entry,
 };
 use crate::event::r#loop::{
-    Loop, VolatileBool, loop_poll_events, loop_purge, loop_queues, loop_size, uv_sleep_safe,
-    uv_strerror,
+    Loop, UV_MAXHOSTNAMESIZE, VolatileBool, loop_poll_events, loop_purge, loop_queues, loop_size,
+    uv_sleep_safe, uv_strerror,
 };
 use crate::event::multiqueue::{multiqueue_empty, multiqueue_process_events};
 use crate::event::signal::{SignalTarget, SignalWatcher};
@@ -30,7 +30,7 @@ use crate::msgpack_rpc::channel::rpc_send_event;
 use crate::option::OptInt;
 #[cfg(windows)]
 use crate::os::env::os_setenv;
-use crate::os::env::{os_env_exists, os_getenv_cstr};
+use crate::os::env::{os_env_exists, os_getenv_cstr, os_uv_gethostname};
 #[cfg(not(windows))]
 use crate::os::fs::UV_EINTR;
 use crate::os::fs::os_chdir;
@@ -1614,7 +1614,7 @@ fn tui_cursor_decode_shape(shape_str: NvimString) -> CursorShape {
                     Some(c"tui_cursor_decode_shape"),
                     1268,
                     true,
-                    c"Unknown shape value '%s'",
+                    c"Unknown shape value '%.100s'",
                     shape_str,
                 );
             }
@@ -2192,7 +2192,12 @@ pub fn tui_option_set(tui: &mut TUIData, name: NvimString, value: Object) {
     }
 }
 
-pub fn tui_chdir(_tui: &mut TUIData, path: NvimString) {
+/// Sets CWD of the TUI. Some programs (tmux) look at CWD of the foreground process. #21771
+pub fn tui_chdir(_tui: &mut TUIData, path: NvimString, host: NvimString) {
+    let mut local_host = [0u8; UV_MAXHOSTNAMESIZE];
+    if host.as_bytes() != os_uv_gethostname(&mut local_host) {
+        return; // Path is on another machine.
+    }
     let err = os_chdir(path.as_cstr());
     if err != 0 && min_log_level() <= LOGLVL_ERR {
         logmsg!(
@@ -2201,7 +2206,7 @@ pub fn tui_chdir(_tui: &mut TUIData, path: NvimString) {
             Some(c"tui_chdir"),
             1777,
             true,
-            c"Failed to chdir to %s: %s",
+            c"Failed to chdir to %.100s: %s",
             path,
             uv_strerror(err),
         );

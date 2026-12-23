@@ -56,8 +56,8 @@ std::thread_local! {
 use crate::version::{default_vim_dir, default_vimruntime_dir};
 
 use crate::event::r#loop::{
-    uv_env_item_t, uv_os_environ, uv_os_free_environ, uv_os_getenv, uv_os_homedir, uv_os_setenv,
-    uv_os_unsetenv,
+    UV_MAXHOSTNAMESIZE, uv_env_item_t, uv_os_environ, uv_os_free_environ, uv_os_getenv,
+    uv_os_gethostname, uv_os_homedir, uv_os_setenv, uv_os_unsetenv,
 };
 
 unsafe extern "C" {
@@ -363,6 +363,17 @@ pub fn os_homedir() -> Option<std::ffi::CString> {
         emsg(c"os_homedir failed: homedir not initialized");
     }
     hd
+}
+
+/// Gets the hostname of the current machine with `uv_os_gethostname()`, like `hostname()`.
+/// Returns the hostname stored in `buf`, or an empty slice on failure.
+pub(crate) fn os_uv_gethostname(buf: &mut [u8; UV_MAXHOSTNAMESIZE]) -> &[u8] {
+    let mut len = buf.len();
+    // SAFETY: libuv writes at most `len` bytes to `buf`.
+    if unsafe { uv_os_gethostname(buf.as_mut_ptr().cast(), &mut len) } != 0 {
+        len = 0;
+    }
+    &buf[..len]
 }
 
 fn os_uv_homedir() -> Option<std::ffi::CString> {

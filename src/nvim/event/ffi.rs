@@ -13,6 +13,14 @@ pub(crate) const UV_EBUSY: i32 = -4082;
 #[cfg(not(windows))]
 pub(crate) const UV_EBUSY: i32 = -16;
 
+/// libuv's `UV_MAXHOSTNAMESIZE`: `MAXHOSTNAMELEN + 1` where defined, else 256.
+#[cfg(windows)]
+pub(crate) const UV_MAXHOSTNAMESIZE: usize = 256;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) const UV_MAXHOSTNAMESIZE: usize = 65;
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
+pub(crate) const UV_MAXHOSTNAMESIZE: usize = 257;
+
 pub(crate) const NS_PER_SEC: u64 = 1_000_000_000;
 
 #[allow(non_camel_case_types)]
@@ -343,6 +351,7 @@ unsafe extern "C" {
     pub fn uv_os_setenv(name: *const std::ffi::c_char, value: *const std::ffi::c_char) -> i32;
     pub fn uv_os_unsetenv(name: *const std::ffi::c_char) -> i32;
     pub fn uv_os_homedir(buffer: *mut std::ffi::c_char, size: &mut usize) -> i32;
+    pub fn uv_os_gethostname(buffer: *mut std::ffi::c_char, size: &mut usize) -> i32;
     pub fn uv_random(
         loop_: *mut c_void,
         req: *mut c_void,
