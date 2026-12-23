@@ -908,7 +908,6 @@ pub fn unpack_keydict<T: crate::api::private::validate::KeyDict>(
                 return false;
             }
             let a = field.field_mut::<StringArray>(retval);
-            a.reserve(len as usize);
             for _ in 0..(len as usize) {
                 let item = unpack_string(buf);
                 if item.data.is_null() {

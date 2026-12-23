@@ -356,6 +356,15 @@ describe('ShaDa error handling', function()
     )
   end)
 
+  it('fails on register item with huge rc array length', function()
+    -- The array32 header declares 0xffffffff items, but only one follows.
+    wshada('\005\000\016\130\162rX\192\162rc\221\255\255\255\255\196\001a')
+    eq(
+      'Vim(rshada):E575: Error while reading ShaDa file: register entry at position 0 has rc array with non-binary value',
+      t.pcall_err(nvim_command, sdrcmd())
+    )
+  end)
+
   it('fails on register item without rc array', function()
     wshada('\005\000\009\129\162rX\146\196\001a\192')
     eq(
