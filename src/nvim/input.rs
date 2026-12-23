@@ -3450,7 +3450,8 @@ pub fn getcmdkeycmd(promptc: i32, _indent: i32, _do_concat: bool) -> Option<std:
         None
     } else {
         let out = bytes_to_cstring(&line);
-        if promptc == b':' as i32 {
+        if promptc == b':' as i32 && (edit_state().state_global.get() & MODE_CMDLINE) == 0 {
+            // Executing (do_cmdline()), not discarding (vim.on_key()): capture the payload.
             atom_cmdline_set(K_COMMAND, out.as_bytes());
         }
         Some(out)
