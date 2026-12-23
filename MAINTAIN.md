@@ -17,14 +17,15 @@ Syncing with Upstream (`neovim/neovim`)
 
 This repository tracks upstream [`neovim/neovim`](https://github.com/neovim/neovim) to stay 100% feature-, runtime-, and bugfix-compatible. Compatibility means upstream's intended behavior: the upstream bugs Nero fixes are listed in [Intentional differences from upstream](#4-intentional-differences-from-upstream).
 
-* **Last synced upstream commit**: `f6ee388dae` (`master`)
-* **Ported ahead of the next sync**: `0ff6688afd` (neovim/neovim#43335, a security fix: a server can't make the UI client write files; [#710](https://github.com/freddiehaddad/nero/issues/710)). `git log` from the marker lists it; skip it, and delete this entry once the marker passes it ([#709](https://github.com/freddiehaddad/nero/issues/709)).
-* **Deferred upstream commits**: the libvterm to libghostty-vt `:terminal` migration is not ported yet ([#519](https://github.com/freddiehaddad/nero/issues/519)). Port these with it; `git log` from the marker does not list them. All were deferred by the `8a7d6a827f..37e2ee4b26` sync; record later deferrals here and in #519:
+* **Last synced upstream commit**: `27b9b65f1c` (`master`)
+* **Deferred upstream commits**: the libvterm to libghostty-vt `:terminal` migration is not ported yet ([#519](https://github.com/freddiehaddad/nero/issues/519)). Port these with it; `git log` from the marker does not list them. The `8a7d6a827f..37e2ee4b26` sync deferred the first five; the `f6ee388dae..27b9b65f1c` sync deferred the next two ([#709](https://github.com/freddiehaddad/nero/issues/709)). Record later deferrals here and in #519:
   * neovim/neovim#43184 (`c6486bec6d`): `ca06828e94`, `bfaf60e5a9`, `35fe5de41d`, `275016ee7a`, `0828fb2061`, `2c4b5ae31e`, `e2a8b98b26`, `0fd7924fbd`
   * neovim/neovim#43212 (`dfaf02f128`): `d1773d627b`, `46f29475d9`, `393c765080`, `dc8d80626b`, `a91807ef09`
   * neovim/neovim#43215 (`839b903409`): `9b43dd8875`
   * neovim/neovim#43223 (`8edad81445`): `14257b2ff6`, `eda869f87c`
   * neovim/neovim#43225: `37e2ee4b26`
+  * neovim/neovim#43262: `daf0e1a723`, which exits on libghostty-vt's out-of-memory result; Nero's emulator has no such result
+  * neovim/neovim#43341: the `terminal.c` part of `3158566f26`, which fixes the cursor's column on the second cell of a wide character in `cursor_virtcol()` from `35fe5de41d`; its `cursor_spec.lua` change is ported
   * Already ported, so skip these parts:
     * the `did_set_scrollback()` change in `275016ee7a`, which applies a raised `'scrollback'` at once ([#521](https://github.com/freddiehaddad/nero/issues/521)).
     * the background-only highlight of cells without text in `35fe5de41d`, with the test expectations for those cells and the `testterm.lua` ConPTY helper (`strip_blank_attrs()`) from `0828fb2061` and `e2a8b98b26` ([#529](https://github.com/freddiehaddad/nero/issues/529)). In `tui_spec.lua`, the Windows branch of "has no black flicker when clearing regions" keeps Nero's expectation.
@@ -50,7 +51,7 @@ Ensure the `upstream` remote points to `https://github.com/neovim/neovim.git`:
 ```bash
 git remote add upstream https://github.com/neovim/neovim.git 2>/dev/null || true
 git fetch upstream master
-git log --oneline f6ee388dae..upstream/master
+git log --oneline 27b9b65f1c..upstream/master
 ```
 
 ### 2. Mapping upstream files to this repository
