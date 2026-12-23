@@ -84,11 +84,11 @@ struct VTermTestState {
     want_screen_scrollback: bool,
     want_screen_damage: bool,
     state_pen: StatePenRecord,
-    /// While set, `screen_sb_pushline` keeps each line and its prompt mark in `sb_lines` and
-    /// `screen_sb_popline` takes the newest back, as a terminal's history does, instead of
-    /// returning `ABCDE`.
+    /// While set, `screen_sb_pushline` keeps each line, its prompt mark and whether it continues
+    /// the row above it in `sb_lines`, and `screen_sb_popline` takes the newest back, as a
+    /// terminal's history does, instead of returning `ABCDE`.
     sb_keep: bool,
-    sb_lines: Vec<(Vec<VTermScreenCell>, PromptMark)>,
+    sb_lines: Vec<(Vec<VTermScreenCell>, PromptMark, bool)>,
 }
 
 impl VTermTestState {
@@ -573,6 +573,7 @@ pub fn screen_damage(rect: VTermRect, _user: Option<&mut TermId>) -> i32 {
 pub fn screen_sb_pushline(
     cells: &[VTermScreenCell],
     mark: PromptMark,
+    continuation: bool,
     _user: Option<&mut TermId>,
 ) -> i32 {
     if !VT_TEST_STATE.with_borrow(|st| st.want_screen_scrollback) {
@@ -598,7 +599,7 @@ pub fn screen_sb_pushline(
     append_test_output(&out);
     VT_TEST_STATE.with_borrow_mut(|st| {
         if st.sb_keep {
-            st.sb_lines.push((cells.to_vec(), mark));
+            st.sb_lines.push((cells.to_vec(), mark, continuation));
         }
     });
     1
@@ -622,7 +623,7 @@ pub fn screen_sb_popline(
     if !want {
         return 0;
     }
-    let (line, line_mark) = match kept_line {
+    let (line, line_mark, continuation) = match kept_line {
         Some(Some(line)) => line,
         Some(None) => return 0,
         None => (
@@ -635,6 +636,7 @@ pub fn screen_sb_popline(
                 })
                 .collect(),
             PromptMark::None,
+            false,
         ),
     };
     let kept = keep(&line);
@@ -645,7 +647,8 @@ pub fn screen_sb_popline(
     if kept > 0 {
         VT_TEST_STATE.with_borrow_mut(|st| {
             if st.sb_keep {
-                st.sb_lines.push((line[..kept].to_vec(), line_mark));
+                st.sb_lines
+                    .push((line[..kept].to_vec(), line_mark, continuation));
             }
         });
         let _ = writeln!(out, "sb_popline {cols} keep {kept}");
@@ -672,32 +675,46 @@ pub fn screen_full_reset(_user: Option<&mut TermId>) -> i32 {
     0
 }
 
-/// Gives the prompt marks of the kept history, the newest first.
-pub fn screen_sb_marks(each: &mut dyn FnMut(PromptMark) -> bool, _user: Option<&mut TermId>) {
-    let marks: Vec<PromptMark> = VT_TEST_STATE.with_borrow(|st| {
+/// Gives the prompt marks of the kept history and whether each row continues the one above it, the
+/// newest first.
+pub fn screen_sb_marks(each: &mut dyn FnMut(PromptMark, bool) -> bool, _user: Option<&mut TermId>) {
+    let rows: Vec<(PromptMark, bool)> = VT_TEST_STATE.with_borrow(|st| {
         if st.sb_keep {
-            st.sb_lines.iter().rev().map(|(_, mark)| *mark).collect()
+            st.sb_lines
+                .iter()
+                .rev()
+                .map(|&(_, mark, continuation)| (mark, continuation))
+                .collect()
         } else {
             Vec::new()
         }
     });
-    for mark in marks {
-        if !each(mark) {
+    for (mark, continuation) in rows {
+        if !each(mark, continuation) {
             break;
         }
     }
 }
 
-/// Prints `sb_blank` and the number of rows, and clears the newest kept rows of history.
-pub fn screen_sb_blank(rows: usize, blank: &VTermScreenCell, _user: Option<&mut TermId>) {
+/// Prints `sb_blank` and the number of rows, and clears the newest kept rows of history, which
+/// with `own_lines` become lines of their own.
+pub fn screen_sb_blank(
+    rows: usize,
+    blank: &VTermScreenCell,
+    own_lines: bool,
+    _user: Option<&mut TermId>,
+) {
     if !VT_TEST_STATE.with_borrow(|st| st.want_screen_scrollback) {
         return;
     }
     append_test_output(format!("sb_blank {rows}\n").as_bytes());
     VT_TEST_STATE.with_borrow_mut(|st| {
         if st.sb_keep {
-            for (cells, _) in st.sb_lines.iter_mut().rev().take(rows) {
+            for (cells, _, continuation) in st.sb_lines.iter_mut().rev().take(rows) {
                 cells.fill(*blank);
+                if own_lines {
+                    *continuation = false;
+                }
             }
         }
     });
@@ -10526,7 +10543,11 @@ mod tests {
                 damagemerge(merge, screen);
                 let screen = wantscreen(vt, pushes());
                 push(input.as_bytes(), vt);
-                expect(pushed);
+                if pushed.is_empty() {
+                    expect_nothing();
+                } else {
+                    expect(pushed);
+                }
                 screen
             };
             // A line feed at the bottom, and SU by the screen's height or more.
@@ -10547,6 +10568,36 @@ mod tests {
                 b"sb_pushline 10 prompt = 70 24 20 61 62 63 64 65 66 67",
             );
             prompt_marks(&[co, no, no], state);
+
+            // Each row also keeps whether it continues the row above it, as libghostty-vt's
+            // history rows keep their wraps (#765): with line feeds at the bottom, with SU by the
+            // screen's height, and with a resize that pushes rows at the old width or the rows
+            // of a line above the new screen at the new width.
+            let long = format!("{a}p$ {b}abcdefghijklmnopqrstuvwxyz0123");
+            let r0 = "sb_pushline 10 prompt = 70 24 20 61 62 63 64 65 66 67";
+            let r1 = "sb_pushline 10 continuation = 68 69 6a 6b 6c 6d 6e 6f 70 71";
+            let r2 = "sb_pushline 10 continuation = 72 73 74 75 76 77 78 79 7a 30";
+            let r3 = "sb_pushline 10 continuation = 31 32 33";
+            run(2, &long, format!("{r0}\n{r1}").as_bytes());
+            history_continuations(&[false, true]);
+            run(
+                4,
+                &format!("{long}\x1b[4S"),
+                format!("{r0}\n{r1}\n{r2}\n{r3}").as_bytes(),
+            );
+            history_continuations(&[false, true, true, true]);
+            run(4, &long, b"");
+            resize(2, 10, vt);
+            expect(format!("{r0}\n{r1}").as_bytes());
+            history_continuations(&[false, true]);
+            run(4, &long, b"");
+            resize(4, 5, vt);
+            expect(
+                b"sb_pushline 5 prompt = 70 24 20 61 62\n\
+                  sb_pushline 5 continuation = 63 64 65 66 67\n\
+                  sb_pushline 5 continuation = 68 69 6a 6b 6c",
+            );
+            history_continuations(&[false, true, true]);
 
             // Taller: the line comes back with its mark. Narrower: its rows after the first
             // continue it.
@@ -11036,7 +11087,7 @@ mod tests {
         let got: Vec<(Vec<Schar>, PromptMark)> = VT_TEST_STATE.with_borrow(|st| {
             st.sb_lines
                 .iter()
-                .map(|(cells, mark)| {
+                .map(|(cells, mark, _)| {
                     let mut text: Vec<Schar> = cells.iter().map(|cell| cell.schar).collect();
                     while text.last() == Some(&0) {
                         text.pop();
@@ -11050,6 +11101,14 @@ mod tests {
             .map(|(text, mark)| (text.bytes().map(Schar::from).collect(), *mark))
             .collect();
         assert_eq!(got, want);
+    }
+
+    /// Asserts whether each row of the kept history continues the row above it, the oldest row
+    /// first.
+    fn history_continuations(expected: &[bool]) {
+        let got: Vec<bool> =
+            VT_TEST_STATE.with_borrow(|st| st.sb_lines.iter().map(|line| line.2).collect());
+        assert_eq!(got, expected);
     }
 
     #[test]
@@ -11564,15 +11623,16 @@ mod tests {
         prompt_marks(&[no, pr, co, co], state);
 
         // With `redraw=last`, the line goes back into history through the rows the cursor's row
-        // continues. History doesn't record whether its rows continue the ones above them, so the
-        // line goes back only to the newest row there; libghostty-vt would also clear
-        // `p$ abcdefg` in the second case (#765).
+        // continues, while each is marked and continues the one above it, as libghostty-vt's
+        // history rows keep their wraps (#765). A re-wrap makes each of them a line of its own.
         let input = format!("o1\r\n{al}p$ {b}abcdefghijklmnopqrs");
         redraw_case(state, (2, 10), &input, (2, 20), b"sb_blank 1", "", (1, 2));
         history(&[("o1", no), ("", pr)]);
+        history_continuations(&[false, false]);
         let input = format!("o1\r\n{al}p$ {b}abcdefghijklmnopqrstuvwxyz0AB");
-        redraw_case(state, (2, 10), &input, (2, 20), b"sb_blank 1", "", (1, 2));
-        history(&[("o1", no), ("p$ abcdefg", pr), ("", co)]);
+        redraw_case(state, (2, 10), &input, (2, 20), b"sb_blank 2", "", (1, 2));
+        history(&[("o1", no), ("", pr), ("", co)]);
+        history_continuations(&[false, false, false]);
         // When the newest row of history holds output that wrapped onto the prompt's row, the line
         // doesn't go into history.
         let wrapped = format!(
@@ -11583,6 +11643,18 @@ mod tests {
         );
         redraw_case(state, (1, 10), &wrapped, (1, 20), b"", "", (0, 6));
         history(&[("$ run", pr), ("wwwwwwwwww", no)]);
+        // Nor does it go past such a row deeper in history, as libghostty-vt's
+        // `promptRedrawStart` stops at a row without a mark (#765).
+        let deep = format!(
+            "{al}$ {b}run{}\r\n{}\r{}p$ {b}{}",
+            osc("C"),
+            "w".repeat(15),
+            osc("P"),
+            "x".repeat(20)
+        );
+        redraw_case(state, (1, 10), &deep, (1, 20), b"sb_blank 2", "", (0, 3));
+        history(&[("$ run", pr), ("wwwwwwwwww", no), ("", pr), ("", co)]);
+        history_continuations(&[false, false, false, false]);
         // The rows of the line that have no mark stay, here a command's output that wrapped onto
         // the cursor's row; only the prompt's row in history is cleared.
         let output = format!("{al}$ {b}cmd{}{}{b}", osc("C"), "x".repeat(12));
@@ -11596,6 +11668,39 @@ mod tests {
             (0, 7),
         );
         history(&[("", pr)]);
+        // A row that continues a cleared row starts a line of its own, as the re-wrap makes it on
+        // the screen, also when the resize moves it into history, as libghostty-vt's
+        // `reflowBlankRow` ends the line at a blanked row. Here it is output that wrapped onto the
+        // prompt's row, below the cursor that the shell moved back up.
+        let after = format!("{al}p$ {b}aaaaaaa{}o\r\nx\r\ny{b}\x1b[H", osc("C"));
+        redraw_case(
+            state,
+            (4, 10),
+            &after,
+            (2, 5),
+            b"sb_pushline 10 prompt =\nsb_pushline 10 = 6f",
+            "x\ny",
+            (0, 0),
+        );
+        history(&[("", pr), ("o", no)]);
+        history_continuations(&[false, false]);
+        // So does the screen's first row when the newest rows of history are cleared.
+        let first = format!(
+            "{al}$ {b}cmd{}{}\r\nyy\r\nzz{b}\x1b[1;8H",
+            osc("C"),
+            "x".repeat(12)
+        );
+        redraw_case(
+            state,
+            (3, 10),
+            &first,
+            (2, 20),
+            b"sb_blank 1\nsb_pushline 10 = 78 78 78 78 78 78 78",
+            "yy\nzz",
+            (0, 0),
+        );
+        history(&[("", pr), ("xxxxxxx", no)]);
+        history_continuations(&[false, false]);
         // Without a re-wrap, only the cursor's row; a greater height takes back the newest row of
         // history, which the prompt continues but the cleared row doesn't include.
         redraw_case(

@@ -680,7 +680,7 @@ fn vterm_state_new(vt: &mut VTerm) -> Box<VTermStateFull> {
             vec![VTermLineInfo::default(); rows as usize],
             vec![VTermLineInfo::default(); rows as usize],
         ])),
-        scrolled_marks: Default::default(),
+        scrolled_lineinfo: Default::default(),
         mouse_tracking: MouseTracking::None,
         mouse_format: MouseFormat::X10,
         saved_modes: SavedModes::default(),
@@ -759,21 +759,18 @@ fn scroll(state: &mut VTermStateFull, rect: VTermRect, mut downward: i32, mut ri
     if rect.start_col == 0 && rect.end_col == state.cols && rightward == 0 {
         let height = (rect.end_row - rect.start_row - downward.abs()) as usize;
         // Rows that a scroll at the top of the main screen moves off it go into history with their
-        // prompt marks, as libghostty-vt's history rows keep theirs. The screen pushes them after
-        // the line info below has moved (#756).
-        let scrolled_marks =
+        // prompt marks, as libghostty-vt's history rows keep theirs, and their wraps, as its rows
+        // keep them in history. The screen pushes them after the line info below has moved (#756,
+        // #765).
+        let scrolled_lineinfo =
             (downward > 0 && rect.start_row == 0 && state.bufidx() == BUFIDX_PRIMARY)
-                .then_some(&state.scrolled_marks);
+                .then_some(&state.scrolled_lineinfo);
         state.with_lineinfo_mut(|lineinfo| {
             if downward > 0 {
-                if let Some(scrolled_marks) = scrolled_marks {
-                    let mut marks = scrolled_marks.borrow_mut();
-                    marks.clear();
-                    marks.extend(
-                        lineinfo[..downward as usize]
-                            .iter()
-                            .map(|info| info.prompt_mark()),
-                    );
+                if let Some(scrolled_lineinfo) = scrolled_lineinfo {
+                    let mut scrolled = scrolled_lineinfo.borrow_mut();
+                    scrolled.clear();
+                    scrolled.extend_from_slice(&lineinfo[..downward as usize]);
                 }
                 let src_start = (rect.start_row + downward) as usize;
                 let dst_start = rect.start_row as usize;

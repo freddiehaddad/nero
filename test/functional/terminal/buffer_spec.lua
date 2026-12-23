@@ -4838,6 +4838,27 @@ describe('terminal saved cursor', function()
     end)
   end)
 
+  -- With `redraw=last`, a resize clears every row of the cursor's line that is in history, as
+  -- libghostty-vt follows the line's wraps up through history (#765).
+  it('clears all the rows in history of the line that a shell redraws #765', function()
+    clear()
+    command('resize 2')
+    local term = open_term_with_input()
+    local c77, d80, e80 = ('c'):rep(77), ('d'):rep(80), ('e'):rep(80)
+    api.nvim_chan_send(
+      term,
+      'o1\r\n' .. osc133('A;redraw=last') .. 'p$ ' .. B .. c77 .. d80 .. e80 .. 'fff'
+    )
+    retry(nil, nil, function()
+      eq({ 'o1', 'p$ ' .. c77, d80, e80, 'fff' }, trimmed_lines())
+    end)
+    resize_to(term, 'set columns=60', { 'o1' })
+    api.nvim_chan_send(term, 'Z')
+    retry(nil, nil, function()
+      eq({ 'o1', '', '', '', '   Z' }, trimmed_lines())
+    end)
+  end)
+
   -- Rows that output pushes into history drop the oldest rows from a full history. After a resize
   -- that cleared the prompt, `out1` and `out2` go first, then the cleared row `p1`. Output that
   -- comes before the refresh that resizes the terminal comes before the resize, as in upstream,

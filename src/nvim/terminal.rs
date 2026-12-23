@@ -298,10 +298,12 @@ impl Default for TermPending {
     }
 }
 
-/// A row of history, with the OSC 133 prompt mark that it takes back onto the screen (#756).
+/// A row of history, with the OSC 133 prompt mark that it takes back onto the screen (#756), and
+/// whether it continues the row above it (#765).
 struct SbRow {
     cells: Vec<VTermScreenCell>,
     mark: PromptMark,
+    continuation: bool,
 }
 
 pub struct Terminal {
@@ -2407,7 +2409,12 @@ fn term_theme(dark: &mut bool, _data: Option<&mut TermId>) -> i32 {
     1
 }
 
-fn term_sb_push(cells: &[VTermScreenCell], mark: PromptMark, term_id: Option<&mut TermId>) -> i32 {
+fn term_sb_push(
+    cells: &[VTermScreenCell],
+    mark: PromptMark,
+    continuation: bool,
+    term_id: Option<&mut TermId>,
+) -> i32 {
     let term_id = *term_id.unwrap();
     with_term_mut(term_id, |term| {
         // The row leaves the screen, into history or, without it, out of the terminal.
@@ -2434,7 +2441,11 @@ fn term_sb_push(cells: &[VTermScreenCell], mark: PromptMark, term_id: Option<&mu
 
         sbrow.clear();
         sbrow.extend_from_slice(cells);
-        term.sb_buffer.push_front(SbRow { cells: sbrow, mark });
+        term.sb_buffer.push_front(SbRow {
+            cells: sbrow,
+            mark,
+            continuation,
+        });
 
         if term.sb_pending < term.sb_size as i32 {
             term.sb_pending += 1;
@@ -2527,25 +2538,33 @@ fn term_full_reset(term_id: Option<&mut TermId>) -> i32 {
     })
 }
 
-fn term_sb_marks(each: &mut dyn FnMut(PromptMark) -> bool, term_id: Option<&mut TermId>) {
+fn term_sb_marks(each: &mut dyn FnMut(PromptMark, bool) -> bool, term_id: Option<&mut TermId>) {
     let term_id = *term_id.unwrap();
     with_term(term_id, |term| {
         for row in &term.sb_buffer {
-            if !each(row.mark) {
+            if !each(row.mark, row.continuation) {
                 break;
             }
         }
     });
 }
 
-/// Clears the newest `rows` rows of history; the next refresh rewrites those that the buffer
-/// already has (#691).
-fn term_sb_blank(rows: usize, blank: &VTermScreenCell, term_id: Option<&mut TermId>) {
+/// Clears the newest `rows` rows of history, and with `own_lines` makes each a line of its own;
+/// the next refresh rewrites those that the buffer already has (#691, #765).
+fn term_sb_blank(
+    rows: usize,
+    blank: &VTermScreenCell,
+    own_lines: bool,
+    term_id: Option<&mut TermId>,
+) {
     let term_id = *term_id.unwrap();
     with_term_mut(term_id, |term| {
         let rows = rows.min(term.sb_buffer.len());
         for row in term.sb_buffer.iter_mut().take(rows) {
             row.cells.fill(*blank);
+            if own_lines {
+                row.continuation = false;
+            }
         }
         let in_buffer = rows.saturating_sub(term.sb_pending as usize);
         if in_buffer > 0 {
