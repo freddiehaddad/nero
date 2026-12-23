@@ -1065,6 +1065,7 @@ mod tests {
         erase: Some(state_erase),
         initpen: None,
         setpenattr: Some(state_setpenattr),
+        setpen: None,
         settermprop: Some(state_settermprop),
         bell: None,
         resize: None,

@@ -121,6 +121,8 @@ pub type VTermMoveRectFn<T = VTermScreen> =
 pub type VTermEraseFn = fn(rect: VTermRect, selective: i32, user: Option<&mut VTermScreen>) -> i32;
 pub type VTermSetPenAttrFn =
     fn(attr: VTermAttr, val: &mut VTermValue<'_>, user: Option<&mut VTermScreen>) -> i32;
+/// Takes every attribute of `pen` at once, as `setpenattr` called for each one would (#894).
+pub type VTermSetPenFn = fn(pen: &VTermPen, user: Option<&mut VTermScreen>);
 pub type VTermSetTermPropFn<T = VTermScreen> =
     fn(prop: VTermProp, val: &mut VTermValue<'_>, user: Option<&mut T>) -> i32;
 pub type VTermStateResizeFn =
@@ -142,6 +144,9 @@ pub struct VTermStateCallbacks {
     pub erase: Option<VTermEraseFn>,
     pub initpen: Option<fn(user: Option<&mut VTermScreen>) -> i32>,
     pub setpenattr: Option<VTermSetPenAttrFn>,
+    /// Optional: without it, a reset or restore of the pen reports each attribute with
+    /// `setpenattr`.
+    pub setpen: Option<VTermSetPenFn>,
     pub settermprop: Option<VTermSetTermPropFn>,
     pub bell: Option<fn(user: Option<&mut VTermScreen>) -> i32>,
     pub resize: Option<VTermStateResizeFn>,
@@ -708,43 +713,40 @@ pub fn vterm_state_newpen(state: &mut VTermStateFull) {
 
 pub fn vterm_state_resetpen(state: &mut VTermStateFull) {
     state.pen.set_bold(0);
-    setpenattr_bool(state, VTERM_ATTR_BOLD, 0);
     state.pen.set_underline(0);
-    setpenattr_int(state, VTERM_ATTR_UNDERLINE, 0);
     state.pen.set_italic(0);
-    setpenattr_bool(state, VTERM_ATTR_ITALIC, 0);
     state.pen.set_blink(0);
-    setpenattr_bool(state, VTERM_ATTR_BLINK, 0);
     state.pen.set_reverse(0);
-    setpenattr_bool(state, VTERM_ATTR_REVERSE, 0);
     state.pen.set_conceal(0);
-    setpenattr_bool(state, VTERM_ATTR_CONCEAL, 0);
     state.pen.set_strike(0);
-    setpenattr_bool(state, VTERM_ATTR_STRIKE, 0);
     state.pen.set_font(0);
-    setpenattr_int(state, VTERM_ATTR_FONT, 0);
     state.pen.set_small(0);
-    setpenattr_bool(state, VTERM_ATTR_SMALL, 0);
     state.pen.set_baseline(0);
-    setpenattr_int(state, VTERM_ATTR_BASELINE, 0);
     state.pen.set_dim(0);
-    setpenattr_bool(state, VTERM_ATTR_DIM, 0);
     state.pen.set_overline(0);
-    setpenattr_bool(state, VTERM_ATTR_OVERLINE, 0);
-
     state.pen.fg = state.default_fg;
-    setpenattr_col(state, VTERM_ATTR_FOREGROUND, state.default_fg);
     state.pen.bg = state.default_bg;
-    setpenattr_col(state, VTERM_ATTR_BACKGROUND, state.default_bg);
-    set_pen_ul_color(state, VTERM_NO_UNDERLINE_COLOR);
-
+    state.pen.set_ul_color(None);
     state.pen.uri = 0;
-    setpenattr_int(state, VTERM_ATTR_URI, 0);
+    report_pen(state);
 }
 
 /// Selects `pen` and reports each of its attributes, as DECRC does.
 pub fn vterm_state_restorepen(state: &mut VTermStateFull, pen: VTermPen) {
     state.pen = pen;
+    report_pen(state);
+}
+
+/// Reports every attribute of the pen to the screen: at once with `setpen`, or one at a time with
+/// `setpenattr` (#894).
+fn report_pen(state: &mut VTermStateFull) {
+    if let Some(callbacks) = state.callbacks
+        && let Some(cb) = callbacks.setpen
+    {
+        let pen = state.pen;
+        cb(&pen, state.screen_opt());
+        return;
+    }
 
     setpenattr_bool(state, VTERM_ATTR_BOLD, state.pen.bold() as i32);
     setpenattr_int(state, VTERM_ATTR_UNDERLINE, state.pen.underline() as i32);

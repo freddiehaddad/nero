@@ -2,7 +2,7 @@
 #![forbid(unsafe_code)]
 
 use crate::terminal::TermId;
-use crate::vterm::keyboard::{BUFIDX_ALTSCREEN, BUFIDX_PRIMARY, VTermColor};
+use crate::vterm::keyboard::{BUFIDX_ALTSCREEN, BUFIDX_PRIMARY, VTermColor, VTermPen};
 use crate::vterm::mouse::{VTerm, VTermOutput, VTermPos};
 use crate::vterm::pen::{
     VTERM_ATTR_BACKGROUND, VTERM_ATTR_BASELINE, VTERM_ATTR_BLINK, VTERM_ATTR_BOLD,
@@ -1635,6 +1635,27 @@ fn setpenattr(attr: VTermAttr, val: &mut VTermValue, screen: Option<&mut VTermSc
     }
 }
 
+/// Takes every attribute of the state's pen `pen` at once, as `setpenattr` does one (#894).
+fn setpen(pen: &VTermPen, screen: Option<&mut VTermScreen>) {
+    let p = &mut screen.unwrap().pen;
+    p.set_bold(pen.bold());
+    p.set_underline(pen.underline());
+    p.set_italic(pen.italic());
+    p.set_blink(pen.blink());
+    p.set_reverse(pen.reverse());
+    p.set_conceal(pen.conceal());
+    p.set_strike(pen.strike());
+    p.set_font(pen.font());
+    p.set_small(pen.small());
+    p.set_baseline(pen.baseline());
+    p.set_dim(pen.dim());
+    p.set_overline(pen.overline());
+    p.fg = pen.fg;
+    p.bg = pen.bg;
+    p.set_ul_color(pen.ul_color());
+    p.uri = u16::try_from(pen.uri).unwrap_or(0);
+}
+
 fn settermprop(prop: VTermProp, val: &mut VTermValue, screen: Option<&mut VTermScreen>) -> i32 {
     let screen = screen.unwrap();
     match prop {
@@ -3134,6 +3155,7 @@ static STATE_CBS: VTermStateCallbacks = VTermStateCallbacks {
     erase: Some(erase),
     initpen: None,
     setpenattr: Some(setpenattr),
+    setpen: Some(setpen),
     settermprop: Some(settermprop),
     bell: Some(bell),
     resize: Some(resize),
@@ -3390,6 +3412,60 @@ pub fn rect_intersects(a: &VTermRect, b: &VTermRect) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The screen's state callbacks without `setpen`, so that a reset or restore of the pen
+    /// reports each attribute with `setpenattr`.
+    static PER_ATTRIBUTE_CBS: VTermStateCallbacks = VTermStateCallbacks {
+        putglyph: Some(putglyph),
+        put_ascii: Some(put_ascii),
+        movecursor: Some(movecursor),
+        scrollrect: Some(scrollrect),
+        moverect: None,
+        erase: Some(erase),
+        initpen: None,
+        setpenattr: Some(setpenattr),
+        setpen: None,
+        settermprop: Some(settermprop),
+        bell: Some(bell),
+        resize: Some(resize),
+        theme: Some(theme),
+        setlineinfo: Some(setlineinfo),
+        sb_clear: Some(sb_clear),
+        full_reset: Some(full_reset),
+    };
+
+    #[test]
+    fn setpen_matches_setpenattr() {
+        let mut fast = crate::vterm::vterm::vterm_new(4, 20);
+        let mut slow = crate::vterm::vterm::vterm_new(4, 20);
+        vterm_obtain_screen(&mut fast);
+        vterm_obtain_screen(&mut slow);
+        slow.state.as_deref_mut().unwrap().callbacks = Some(&PER_ATTRIBUTE_CBS);
+        // Each line sets attributes, then resets (SGR 0, DECSTR, RIS) or restores (DECRC) the pen.
+        let input: [&[u8]; 9] = [
+            b"\x1b[1;2;3;4;5;7;8;9;53mA\x1b[mB",
+            b"\x1b[4:3;38;5;123;48;2;10;20;30;58;5;200mC\x1b[0mD",
+            b"\x1b[21;31;42;58;2;1;2;3m\x1b7\x1b[m\x1b[1;35mE\x1b8F",
+            b"\x1b[4:5;2;97;104m\x1b7\x1b[59;24;22m\x1b8G",
+            b"\x1b[38;2;0;0;0;48;5;0m\x1b[mH",
+            b"\x1b[9;53;58;5;1m\x1b[!pI",
+            b"\x1b[m\x1b7\x1b[1;3;4:4;58;2;9;8;7m\x1b8J",
+            b"\x1b[7;8;38;5;9mK\x1bcL",
+            b"\x1b[3;4;58;5;3m\x1b7\x1b[m\x1b8\x1b[24mM",
+        ];
+        for bytes in input {
+            crate::vterm::parser::vterm_input_write(&mut fast, bytes);
+            crate::vterm::parser::vterm_input_write(&mut slow, bytes);
+            assert!(fast.screen_mut().pen == slow.screen_mut().pen, "{bytes:?}");
+        }
+        let (fast, slow) = (fast.screen_mut(), slow.screen_mut());
+        for (a, b) in fast.buffers.iter().zip(&slow.buffers) {
+            assert_eq!(a.cells.len(), b.cells.len());
+            for (i, (x, y)) in a.cells.iter().zip(&b.cells).enumerate() {
+                assert!(x.schar == y.schar && x.pen == y.pen, "cell {i}");
+            }
+        }
+    }
 
     #[test]
     fn rect_operations_expand_clip_and_check_overlap() {
