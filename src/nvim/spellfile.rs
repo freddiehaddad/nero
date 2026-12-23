@@ -1447,10 +1447,37 @@ fn spell_read_tree(
     if idx < 0 {
         return idx;
     }
-    if idx != len {
+    if idx != len || !tree_node_refs_valid(bytsp, idxsp) {
         return SP_FORMERROR;
     }
     0
+}
+
+/// Return true if every child index in the tree, including shared references
+/// read as BY_INDEX, points to the start of a node.  Nodes are stored one after
+/// the other, so their starts are found by stepping over the sibling counts.
+fn tree_node_refs_valid(byts: &[u8], idxs: &[Idx]) -> bool {
+    let len = byts.len();
+    let mut is_node = vec![false; len];
+    let mut i = 0;
+    while i < len {
+        is_node[i] = true;
+        i += byts[i] as usize + 1;
+    }
+
+    let mut i = 0;
+    while i < len {
+        let siblings = byts[i] as usize;
+        for j in i + 1..=i + siblings {
+            if byts[j] != 0
+                && !usize::try_from(idxs[j]).is_ok_and(|child| child < len && is_node[child])
+            {
+                return false;
+            }
+        }
+        i += siblings + 1;
+    }
+    true
 }
 
 fn read_tree_node(
