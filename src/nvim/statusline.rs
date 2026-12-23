@@ -1021,7 +1021,7 @@ pub fn draw_tabline() {
         }
 
         let tabwidth = (if tabcount > 0 {
-            (screen_state().columns_global.get() - 1 + tabcount / 2) / tabcount
+            (screen_state().columns_global.get() - 1) / tabcount
         } else {
             0
         })
