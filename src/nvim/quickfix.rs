@@ -655,6 +655,9 @@ thread_local! {
     static QF_LAST_BUFNAME: std::cell::RefCell<Option<std::ffi::CString>> = const {
         std::cell::RefCell::new(None)
     };
+    static QF_LAST_FULLNAME: std::cell::RefCell<Option<QfFullnameCache>> = const {
+        std::cell::RefCell::new(None)
+    };
     static QF_DELQ: std::cell::RefCell<Vec<QfInfoId>> = const {
         std::cell::RefCell::new(Vec::new())
     };
@@ -675,6 +678,40 @@ thread_local! {
 #[inline]
 fn ql_info() -> std::rc::Rc<QfInfo> {
     QL_INFO.with(std::rc::Rc::clone)
+}
+
+/// Getting the full name of a file can be slow, remember it for the next entry.
+/// Cleared when adding entries starts, since a relative name depends on the
+/// current directory.
+struct QfFullnameCache {
+    fname: std::ffi::CString,
+    fullname: Option<std::rc::Rc<CStr>>,
+}
+
+fn qf_clear_fullname_cache() {
+    QF_LAST_FULLNAME.with(|cell| *cell.borrow_mut() = None);
+}
+
+/// Return the full name of `fname`, reusing the one of the previous entry when
+/// the name is the same.
+fn qf_cached_fullname(fname: &CStr) -> Option<std::rc::Rc<CStr>> {
+    let cached = QF_LAST_FULLNAME.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .filter(|cache| cache.fname.as_c_str() == fname)
+            .map(|cache| cache.fullname.clone())
+    });
+    if let Some(fullname) = cached {
+        return fullname;
+    }
+    let fullname = fix_fname(Some(fname.to_bytes())).map(std::rc::Rc::<CStr>::from);
+    QF_LAST_FULLNAME.with(|cell| {
+        *cell.borrow_mut() = Some(QfFullnameCache {
+            fname: fname.to_owned(),
+            fullname: fullname.clone(),
+        });
+    });
+    fullname
 }
 
 #[inline]
@@ -1459,6 +1496,7 @@ fn qf_init_ext(
     let mut retval: i32 = -1;
 
     QF_LAST_BUFNAME.with(|cell| *cell.borrow_mut() = None);
+    qf_clear_fullname_cache();
 
     if !qf_setup_state(
         &mut state,
@@ -2150,17 +2188,17 @@ fn qf_add_entry(
         qfp.qf_fnum = qf_get_fnum(qfl_rc, dir, fname);
         buflist_findnr_opt(qfp.qf_fnum)
     };
-    let fullname = fname.and_then(|f| fix_fname(Some(f.to_bytes())));
+    let fullname = fname.and_then(qf_cached_fullname);
     qfp.qf_fname = None;
     if let Some(buf) = buf
         && buf.b_ffname.get().is_some()
         && let Some(ref full) = fullname
         && !path_equal(
-            full.as_bytes(),
+            full.to_bytes(),
             buf.ffname_cstr().to_bytes(),
             PathCmp::Literal,
         )
-        && let Some(p) = path_try_shorten_fname(Some(full.as_bytes()))
+        && let Some(p) = path_try_shorten_fname(Some(full.to_bytes()))
     {
         qfp.qf_fname = Some(crate::memory::bytes_to_cstring(p));
     }
@@ -5569,6 +5607,9 @@ fn vgr_process_files(
                 smsg!(0, gettext(c"Cannot open file \"%s\""), fname_cstr);
             }
         } else {
+            // Autocommands may have added entries from another directory.
+            qf_clear_fullname_cache();
+
             let found_match = vgr_match_buflines(
                 &qf_get_curlist(qi),
                 fname,
@@ -6479,6 +6520,8 @@ fn qf_add_entries(
     let mut retval = QfStatus::Ok;
     let mut valid_entry = false;
 
+    qf_clear_fullname_cache();
+
     let mut old_count: usize = 0;
 
     let mut prev_fnum: i32 = 0;
@@ -7335,6 +7378,7 @@ pub fn ex_helpgrep(eap: &mut Exarg) {
     let qi = &*qi_rc;
 
     incr_quickfix_busy();
+    qf_clear_fullname_cache();
 
     let lang_owned = if eap.arg.is_null() {
         None
