@@ -1861,7 +1861,12 @@ fn suggest_trie_walk(su: &mut Suginfo, lp: &Langp, fword_buf: &mut [u8; MAXWLEN]
                 } else {
                     SCORE_INS
                 };
-                if c != i32::from(fword_buf[stack[udepth].ts_fidx as usize])
+                // Skipping is only correct for a single-byte character: a
+                // multi-byte character can share its first byte with a different
+                // character (all of U+0430-U+043F start with 0xD0), so accepting
+                // the byte is not equivalent to inserting the character.
+                if (c != i32::from(fword_buf[stack[udepth].ts_fidx as usize])
+                    || utf_byte2len(c) > 1)
                     && try_deeper(su, &stack, udepth, newscore)
                 {
                     go_deeper(&mut stack, udepth, newscore);
