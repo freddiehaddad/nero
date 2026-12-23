@@ -653,7 +653,13 @@ pub fn ui_client_attach_to_restarted_server(error_restart: bool) {
                 argv.push(CString::default());
             }
         }
-        ui_client_start_server(first_arg.as_cstr(), &argv)
+        let chan_id = ui_client_start_server(first_arg.as_cstr(), &argv);
+        if chan_id == 0 {
+            // Exit with the crashed server's status.
+            cleanup();
+            return;
+        }
+        chan_id
     } else {
         let first_arg_cstr = first_arg.as_cstr();
         let is_tcp = socket_address_tcp_host_end(first_arg_cstr.to_bytes()).is_some();
