@@ -17,7 +17,7 @@ use crate::vterm::state::{
 };
 use crate::vterm::vterm::{vterm_get_size, vterm_scroll_rect};
 
-use crate::grid::Schar;
+use crate::grid::{Schar, schar_from_ascii};
 pub type VTermDamageSize = i32;
 
 pub(crate) const VTERM_DAMAGE_CELL: VTermDamageSize = 0;
@@ -933,6 +933,62 @@ fn write_glyph(info: &VTermGlyphInfo, pos: VTermPos, screen: &mut VTermScreen, i
     damagerect(screen, rect);
 
     1
+}
+
+/// Writes a run of printable ASCII at `pos`, as `putglyph` would write each character, but with
+/// the checks and the damage done once for the run (#880). `putglyph` erases a wide character
+/// that a write covers in part, which it finds in the cell it writes, unless that is in column
+/// 0, and in the cell after it; with none in those cells, it writes each character's cell alone,
+/// and merged damage covers the run. Other damage reports, per cell or per row, are left to
+/// `putglyph`.
+fn put_ascii(
+    text: &[u32],
+    info: &VTermGlyphInfo,
+    pos: VTermPos,
+    screen: Option<&mut VTermScreen>,
+) -> bool {
+    let screen = screen.unwrap();
+    let len = text.len() as i32;
+    if !matches!(
+        screen.damage_merge,
+        VTERM_DAMAGE_SCREEN | VTERM_DAMAGE_SCROLL
+    ) || pos.row < 0
+        || pos.row >= screen.rows
+        || pos.col < 0
+        || pos.col + len > screen.cols
+    {
+        return false;
+    }
+    let row_start = (screen.cols * pos.row) as usize;
+    let start = row_start + pos.col as usize;
+    let end = start + text.len();
+    let checked =
+        start + usize::from(pos.col == 0)..(end + 1).min(row_start + screen.cols as usize);
+    let mut pen = screen.pen;
+    pen.set_protected_cell(info.protected_cell());
+    pen.set_dwl(info.dwl());
+    pen.set_dhl(info.dhl());
+    let cells = &mut screen.buffers[screen.bufidx];
+    if cells
+        .get(checked)
+        .is_none_or(|cells| cells.iter().any(|cell| cell.schar == u32::MAX))
+    {
+        return false;
+    }
+    for (cell, &c) in cells[start..end].iter_mut().zip(text) {
+        cell.schar = schar_from_ascii(c as u8);
+        cell.pen = pen;
+    }
+    damagerect(
+        screen,
+        VTermRect {
+            start_row: pos.row,
+            end_row: pos.row + 1,
+            start_col: pos.col,
+            end_col: pos.col + len,
+        },
+    );
+    true
 }
 
 /// Pushes a row of the screen buffer `bufidx` into history with its prompt mark. A resize pushes
@@ -2865,6 +2921,7 @@ fn full_reset(screen: Option<&mut VTermScreen>) -> i32 {
 
 static STATE_CBS: VTermStateCallbacks = VTermStateCallbacks {
     putglyph: Some(putglyph),
+    put_ascii: Some(put_ascii),
     movecursor: Some(movecursor),
     scrollrect: Some(scrollrect),
     moverect: None,

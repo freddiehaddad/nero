@@ -1519,12 +1519,17 @@ fn on_text(bytes: &[u8], state: Option<&mut VTermStateFull>) -> i32 {
                 .get(i + 1)
                 .is_some_and(|&c| is_printable_ascii(c))
         {
-            if make_room(state, 1, false, &mut right_limit) {
-                putglyph(state, schar_from_ascii(codepoints[i] as u8), 1, state.pos);
-            }
             // The general path leaves the state after the next character, where its cluster
             // starts.
             grapheme_state = PRINTABLE_ASCII_GRAPHEME_STATE;
+            let written = put_ascii_run(state, codepoints, i, right_limit);
+            if written > 0 {
+                i += written;
+                continue;
+            }
+            if make_room(state, 1, false, &mut right_limit) {
+                putglyph(state, schar_from_ascii(codepoints[i] as u8), 1, state.pos);
+            }
             i += 1;
             advance_cursor(state, 1, right_limit);
             continue;
@@ -1592,6 +1597,53 @@ fn on_text(bytes: &[u8], state: Option<&mut VTermStateFull>) -> i32 {
     updatecursor(state, &oldpos, 0);
 
     eaten as i32
+}
+
+/// Writes the printable ASCII characters from `codepoints[i]` on that the loop in `on_text` would
+/// write one at a time, each one followed by another, with one call to the screen, and moves the
+/// cursor past them (#880). It stops before the last column that the cursor can reach, so no
+/// character it writes wraps, sets a pending wrap or reaches the screen's last column, where
+/// `putglyph` clears a spacer head. Returns how many characters it wrote: none while a wrap is
+/// pending or insert mode is on, or when the screen asks for a `putglyph` call per character.
+#[inline]
+fn put_ascii_run(
+    state: &mut VTermStateFull,
+    codepoints: &[u32],
+    i: usize,
+    right_limit: i32,
+) -> usize {
+    let Some(put_ascii) = state.callbacks.and_then(|cbs| cbs.put_ascii) else {
+        return 0;
+    };
+    if state.at_phantom != 0 || (state.mode & MODE_INSERT) != 0 {
+        return 0;
+    }
+    let room = (right_limit - 1 - state.pos.col).max(0) as usize;
+    let mut n = 0;
+    while n < room
+        && codepoints
+            .get(i + n + 1)
+            .is_some_and(|&c| is_printable_ascii(c))
+    {
+        n += 1;
+    }
+    if n == 0 {
+        return 0;
+    }
+    let pos = state.pos;
+    let li = state.lineinfo_at(pos.row as usize);
+    let info = VTermGlyphInfo {
+        schar: 0,
+        width: 1,
+        flags: (state.protected_cell & 0x01)
+            | ((li.doublewidth() & 0x01) << 1)
+            | ((li.doubleheight() & 0x03) << 2),
+    };
+    if !put_ascii(&codepoints[i..i + n], &info, pos, state.screen_opt()) {
+        return 0;
+    }
+    state.pos.col += n as i32;
+    n
 }
 
 /// Prepares the cursor for a cluster `width` columns wide, as printed text does: wraps it to the

@@ -987,9 +987,9 @@ mod tests {
     };
     use crate::vterm::pen::{VTermStateCallbacks, vterm_state_set_penattr};
     use crate::vterm::screen::{
-        PromptMark, TrackedCell, VTERM_DAMAGE_CELL, VTERM_DAMAGE_ROW, VTERM_DAMAGE_SCREEN,
-        VTERM_DAMAGE_SCROLL, VTermDamageSize, VTermScreenCallbacks, vterm_obtain_screen,
-        vterm_screen_convert_color_to_rgb, vterm_screen_enable_altscreen,
+        PromptMark, ScreenPen, TrackedCell, VTERM_DAMAGE_CELL, VTERM_DAMAGE_ROW,
+        VTERM_DAMAGE_SCREEN, VTERM_DAMAGE_SCROLL, VTermDamageSize, VTermScreenCallbacks,
+        vterm_obtain_screen, vterm_screen_convert_color_to_rgb, vterm_screen_enable_altscreen,
         vterm_screen_enable_reflow, vterm_screen_flush_damage, vterm_screen_get_cell,
         vterm_screen_reset, vterm_screen_set_callbacks, vterm_screen_set_damage_merge,
         vterm_screen_take_tracked, vterm_screen_track,
@@ -1046,6 +1046,7 @@ mod tests {
 
     static STATE_CBS: VTermStateCallbacks = VTermStateCallbacks {
         putglyph: Some(state_putglyph),
+        put_ascii: None,
         movecursor: Some(state_movecursor),
         scrollrect: Some(state_scrollrect),
         moverect: Some(state_moverect),
@@ -8737,6 +8738,102 @@ mod tests {
         push(b"A\x1b[1\"qB\x1b[\"qC", vt);
         screen_row(0, b"ABC", screen, 80);
         vterm_free(vt);
+    }
+
+    /// Everything that writing text can change: both screens' cells, every row's line info, the
+    /// cursor and its pending wrap.
+    type ScreenSnapshot = (Vec<(u32, ScreenPen)>, Vec<u32>, (i32, i32), i32);
+
+    fn snapshot_after(merge: VTermDamageSize, input: &[u8]) -> ScreenSnapshot {
+        clear_test_output();
+        let vt = init();
+        let screen = wantscreen(
+            vt,
+            ScreenOpts {
+                a: true,
+                ..ScreenOpts::default()
+            },
+        );
+        damagemerge(merge, screen);
+        reset(None, Some(screen));
+        push(input, vt);
+        let snapshot = TEST_VT.with_borrow(|vt| {
+            let vt = vt.as_ref().unwrap();
+            let state = vt.state_ref();
+            let cells = vt
+                .screen_ref()
+                .buffers
+                .iter()
+                .flatten()
+                .map(|cell| (cell.schar, cell.pen))
+                .collect();
+            let lineinfos = state
+                .lineinfos
+                .borrow()
+                .iter()
+                .flatten()
+                .map(|info| info.flags)
+                .collect();
+            (
+                cells,
+                lineinfos,
+                (state.pos.row, state.pos.col),
+                state.at_phantom,
+            )
+        });
+        vterm_free(vt);
+        snapshot
+    }
+
+    /// With damage merged into rectangles, as `:terminal` merges it, the screen writes a run of
+    /// printable ASCII at once; with damage per cell, one `putglyph` call per character writes it.
+    /// Both leave the same screen, including where the run meets a wide character, a spacer head,
+    /// a margin or the right edge (#880).
+    #[test]
+    fn ascii_run_writes_what_putglyph_writes() {
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let long = "abcdefghij".repeat(25);
+        let cases = [
+            "line one\r\nline two, a little longer\r\n".to_string(),
+            long.clone(),
+            format!("{long}\r\n").repeat(12),
+            // Runs that start on, end before or cover the second half of a wide character.
+            "\u{3042}\u{3044}\u{3046}\x1b[1;2Hxyz".to_string(),
+            "\u{3042}bcd\x1b[1;2Hxyz".to_string(),
+            "a\u{3042}\x1b[1;1Hxyz".to_string(),
+            "\u{3042}\u{3044}\u{3046}\x1b[1;1Hxyzw".to_string(),
+            "abc\u{3042}\x1b[1;1Hxyz".to_string(),
+            "\x1b[1;6H\u{3042}\x1b[1;1H0123456789".to_string(),
+            "\x1b[1;79H\u{3042}\x1b[1;76Hxyzw".to_string(),
+            // A wide character that doesn't fit leaves a spacer head, which text at the edge
+            // clears.
+            "\x1b[1;80H\u{3042}\x1b[1;76Hxyzw".to_string(),
+            "\x1b[1;80Hab".to_string(),
+            "\x1b[1\"qabc\x1b[0\"qdef\x1b[1;2H\x1b[?Jxy".to_string(),
+            format!("\x1b#6{long}"),
+            "\x1b#3top half\r\n\x1b#4bottom half".to_string(),
+            "\x1b[?69h\x1b[5;10s\x1b[1;5Habcdefghijkl".to_string(),
+            "\x1b[?69h\x1b[5;10s\x1b[1;20Habcdefghijkl".to_string(),
+            "\x1b[4habcdef\x1b[1;1Hxyz".to_string(),
+            format!("\x1b[?7l{long}"),
+            "\x1b[?1049halternate screen\x1b[?1049lprimary".to_string(),
+            "ab\x1b[31mcd\x1b[1;4;7mef\x1b[0mgh".to_string(),
+            "abc\x1b[3bxyz".to_string(),
+            "abc\u{301}def".to_string(),
+            "\x1b[2;4r\x1b[4;1Habc\r\ndef\r\nghi\r\njkl".to_string(),
+            "\x1b]8;;http://example.com\x1b\\link text\x1b]8;;\x1b\\ after".to_string(),
+            "\x1b(0lqqk\x1b(Bqq".to_string(),
+            "\t\tabc\tdef".to_string(),
+        ];
+        for input in &cases {
+            let per_char = snapshot_after(VTERM_DAMAGE_CELL, input.as_bytes());
+            for merge in [VTERM_DAMAGE_SCREEN, VTERM_DAMAGE_SCROLL] {
+                assert!(
+                    snapshot_after(merge, input.as_bytes()) == per_char,
+                    "damage merge {merge} differs for {input:?}"
+                );
+            }
+        }
     }
 
     /// DECALN resets the cursor, the margins, origin mode, soft wraps, prompt marks, line widths, the

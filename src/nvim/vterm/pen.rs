@@ -106,6 +106,12 @@ pub struct VTermRect {
 
 pub type VTermPutGlyphFn =
     fn(info: &mut VTermGlyphInfo, pos: VTermPos, user: Option<&mut VTermScreen>) -> i32;
+/// Writes `text`, printable ASCII characters, to the cells from `pos` on, each one column wide
+/// with the flags of `info`, as `putglyph` would write them one after another. Returns false,
+/// having written nothing, when one `putglyph` call per character could change other cells or
+/// report the damage otherwise; the caller then makes those calls.
+pub type VTermPutAsciiFn =
+    fn(text: &[u32], info: &VTermGlyphInfo, pos: VTermPos, user: Option<&mut VTermScreen>) -> bool;
 pub type VTermMoveCursorFn<T = VTermScreen> =
     fn(pos: VTermPos, oldpos: VTermPos, visible: i32, user: Option<&mut T>) -> i32;
 pub type VTermScrollRectFn =
@@ -128,6 +134,8 @@ pub type VTermSetLineInfoFn = fn(
 
 pub struct VTermStateCallbacks {
     pub putglyph: Option<VTermPutGlyphFn>,
+    /// Optional: without it, text is written with `putglyph` alone.
+    pub put_ascii: Option<VTermPutAsciiFn>,
     pub movecursor: Option<VTermMoveCursorFn>,
     pub scrollrect: Option<VTermScrollRectFn>,
     pub moverect: Option<VTermMoveRectFn>,
