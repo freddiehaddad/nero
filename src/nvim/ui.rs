@@ -44,7 +44,7 @@ use crate::message::{
 use crate::msgpack_rpc::packer::{Integer, ObjHandle};
 use crate::option::{K_OPT_CMDHEIGHT, set_option_value, ui_refresh_options};
 use crate::option_vars::*;
-use crate::os::env::os_uv_gethostname;
+use crate::os::env::os_get_hostname;
 use crate::os::time::{os_hrtime, os_sleep};
 use crate::strings::gettext;
 use crate::ui_compositor::{
@@ -691,9 +691,12 @@ pub fn ui_flush() {
         })
     });
     if let Some(cwd) = changed_cwd {
-        let mut host_buf = [0u8; UV_MAXHOSTNAMESIZE];
-        let host = os_uv_gethostname(&mut host_buf);
-        ui_call_chdir(cstr_as_string(Some(&cwd)), NvimString::from_bytes(host));
+        let mut host = [0u8; UV_MAXHOSTNAMESIZE];
+        os_get_hostname(&mut host);
+        ui_call_chdir(
+            cstr_as_string(Some(&cwd)),
+            NvimString::from_bytes(crate::memory::bytes_until_nul(&host)),
+        );
     }
 
     let cursor_obscured = ui_cursor_is_behind_floatwin();

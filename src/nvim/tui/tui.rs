@@ -30,7 +30,7 @@ use crate::msgpack_rpc::channel::rpc_send_event;
 use crate::option::OptInt;
 #[cfg(windows)]
 use crate::os::env::os_setenv;
-use crate::os::env::{os_env_exists, os_getenv_cstr, os_uv_gethostname};
+use crate::os::env::{os_env_exists, os_get_hostname, os_getenv_cstr};
 #[cfg(not(windows))]
 use crate::os::fs::UV_EINTR;
 use crate::os::fs::os_chdir;
@@ -2195,7 +2195,8 @@ pub fn tui_option_set(tui: &mut TUIData, name: NvimString, value: Object) {
 /// Sets CWD of the TUI. Some programs (tmux) look at CWD of the foreground process. #21771
 pub fn tui_chdir(_tui: &mut TUIData, path: NvimString, host: NvimString) {
     let mut local_host = [0u8; UV_MAXHOSTNAMESIZE];
-    if host.as_bytes() != os_uv_gethostname(&mut local_host) {
+    os_get_hostname(&mut local_host);
+    if host.cstr_bytes() != crate::memory::bytes_until_nul(&local_host) {
         return; // Path is on another machine.
     }
     let err = os_chdir(path.as_cstr());

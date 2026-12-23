@@ -11,7 +11,7 @@ use crate::eval::vars::{VV_PROGPATH, get_vim_var_str};
 use crate::globals::*;
 use crate::mbyte::utf_isalnum;
 #[cfg(windows)]
-use crate::mbyte::{utf_valid_string, utf16_to_utf8};
+use crate::mbyte::utf_valid_string;
 use crate::memory::bytes_to_cstring;
 #[cfg(windows)]
 use crate::message::emsg;
@@ -57,8 +57,9 @@ use crate::version::{default_vim_dir, default_vimruntime_dir};
 
 use crate::event::r#loop::{
     UV_MAXHOSTNAMESIZE, uv_env_item_t, uv_os_environ, uv_os_free_environ, uv_os_getenv,
-    uv_os_gethostname, uv_os_homedir, uv_os_setenv, uv_os_unsetenv,
+    uv_os_gethostname, uv_os_homedir, uv_os_setenv, uv_os_unsetenv, uv_strerror,
 };
+use crate::log::{LOGLVL_ERR, logmsg};
 
 unsafe extern "C" {
     #[cfg(target_os = "macos")]
@@ -69,9 +70,6 @@ unsafe extern "C" {
 
     #[cfg(windows)]
     fn _putenv_s(varname: *const u8, value_string: *const u8) -> i32;
-
-    #[cfg(not(windows))]
-    fn gethostname(name: *mut u8, len: usize) -> i32;
 }
 
 #[cfg(not(windows))]
@@ -88,14 +86,11 @@ pub(crate) fn os_environ_ptr() -> *mut *mut *mut u8 {
 }
 
 use crate::os::fs::MAXPATHL;
-#[cfg(windows)]
-use crate::os::os_win_console::GetLastError;
 
 #[cfg(windows)]
 unsafe extern "system" {
     fn GetEnvironmentStringsW() -> *mut u16;
     fn FreeEnvironmentStringsW(lpszEnvironmentBlock: *mut u16) -> i32;
-    fn GetComputerNameW(lpBuffer: *mut u16, nSize: &mut u32) -> i32;
 }
 
 #[inline]
@@ -316,43 +311,30 @@ pub fn os_get_pid() -> i64 {
 /// Signals to the OS that Nvim is an application for "interactive work".
 pub fn os_hint_priority() {}
 
-/// Gets the hostname of the current machine.
+/// Gets the hostname of the current machine, or an empty string on failure. The result is
+/// NUL-terminated and truncated if `hostname` is too small.
 pub fn os_get_hostname(hostname: &mut [u8]) {
-    #[cfg(not(windows))]
-    unsafe {
-        let size = hostname.len();
-        if gethostname(hostname.as_mut_ptr(), size) < 0 {
-            if !hostname.is_empty() {
-                hostname[0] = 0;
-            }
-        } else if size > 0 {
-            hostname[size - 1] = 0;
+    // uv_os_gethostname() fails if the buffer is too small.
+    let mut buf = [0u8; UV_MAXHOSTNAMESIZE];
+    let mut len = buf.len();
+    // SAFETY: libuv writes at most `len` bytes to `buf`.
+    let err = unsafe { uv_os_gethostname(buf.as_mut_ptr().cast(), &mut len) };
+    if err != 0 {
+        logmsg!(
+            LOGLVL_ERR,
+            None,
+            Some(c"os_get_hostname"),
+            line!() as i32,
+            true,
+            c"uv_os_gethostname failed: %s",
+            uv_strerror(err),
+        );
+        if let Some(first) = hostname.first_mut() {
+            *first = 0;
         }
+        return;
     }
-    #[cfg(windows)]
-    {
-        let mut host_utf16 = [0u16; 16];
-        let mut host_wsize = host_utf16.len() as u32;
-        if unsafe { GetComputerNameW(host_utf16.as_mut_ptr(), &mut host_wsize) } == 0 {
-            if !hostname.is_empty() {
-                hostname[0] = 0;
-            }
-            let err = unsafe { GetLastError() };
-            semsg!(c"GetComputerNameW failed: %d", err);
-            return;
-        }
-        host_utf16[host_wsize as usize] = 0;
-
-        let mut host_utf8: Option<std::ffi::CString> = None;
-        let conversion_result = utf16_to_utf8(&host_utf16, -1, &mut host_utf8);
-        if conversion_result != 0 {
-            semsg!(c"utf16_to_utf8 failed: %d", conversion_result);
-            return;
-        }
-        if let Some(host_cstr) = host_utf8 {
-            crate::memory::copy_bytes_to_c_buf(hostname, host_cstr.to_bytes());
-        }
-    }
+    crate::memory::copy_bytes_to_c_buf(hostname, &buf[..len]);
 }
 
 /// Gets the "real", resolved user home directory as determined by `init_homedir`.
@@ -363,17 +345,6 @@ pub fn os_homedir() -> Option<std::ffi::CString> {
         emsg(c"os_homedir failed: homedir not initialized");
     }
     hd
-}
-
-/// Gets the hostname of the current machine with `uv_os_gethostname()`, like `hostname()`.
-/// Returns the hostname stored in `buf`, or an empty slice on failure.
-pub(crate) fn os_uv_gethostname(buf: &mut [u8; UV_MAXHOSTNAMESIZE]) -> &[u8] {
-    let mut len = buf.len();
-    // SAFETY: libuv writes at most `len` bytes to `buf`.
-    if unsafe { uv_os_gethostname(buf.as_mut_ptr().cast(), &mut len) } != 0 {
-        len = 0;
-    }
-    &buf[..len]
 }
 
 fn os_uv_homedir() -> Option<std::ffi::CString> {
@@ -1271,5 +1242,23 @@ mod tests {
             }
             assert_eq!(os_getenv_cstr(c"PATH"), path);
         }
+    }
+
+    #[test]
+    fn os_get_hostname_matches_hostname_command() {
+        let output = std::process::Command::new("hostname")
+            .output()
+            .expect("failed to run hostname");
+        let hostname = String::from_utf8(output.stdout).unwrap();
+        let hostname = hostname.trim_end().as_bytes();
+        assert!(!hostname.is_empty());
+        let mut buf = [0u8; 255];
+        os_get_hostname(&mut buf);
+        assert_eq!(crate::memory::bytes_until_nul(&buf), hostname);
+        os_get_hostname(&mut buf[..3]); // Truncates.
+        assert_eq!(
+            crate::memory::bytes_until_nul(&buf),
+            &hostname[..hostname.len().min(2)]
+        );
     }
 }
