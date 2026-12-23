@@ -3,6 +3,30 @@
 
 const UNICODE_INVALID: u32 = 0xFFFD;
 
+/// The number of printable ASCII characters, U+0020 to U+007E, at the start of `text`. Blocks of
+/// 16 are checked without branches, which compiles to vector instructions: a mask of the block's
+/// other characters, whose lowest bit is where the run ends. Only the last 15 characters or fewer
+/// are searched one at a time (#895).
+#[inline]
+pub(crate) fn printable_ascii_len<T: Copy + Into<u32>>(text: &[T]) -> usize {
+    let printable = |c: T| (0x20..0x7f).contains(&c.into());
+    let mut n = 0;
+    for block in text.as_chunks::<16>().0 {
+        let stops = block
+            .iter()
+            .enumerate()
+            .fold(0u32, |m, (i, &c)| m | (u32::from(!printable(c)) << i));
+        if stops != 0 {
+            return n + stops.trailing_zeros() as usize;
+        }
+        n += 16;
+    }
+    while n < text.len() && printable(text[n]) {
+        n += 1;
+    }
+    n
+}
+
 /// For a lead byte from `C2` to `F4`: the continuation bytes that its sequence takes, the bits of
 /// the code point that it holds, and the range of the next byte (the Unicode Standard's Table
 /// 3-7, #820).
@@ -183,10 +207,7 @@ impl VTermEncodingInstance {
                         // as it is, without the checks that each byte would get here (#885).
                         let room = (cplen - *cpi) as usize;
                         let text = &bytes[*pos..bytelen.min(*pos + room)];
-                        let run = text
-                            .iter()
-                            .position(|&b| !(0x20..0x7f).contains(&b))
-                            .unwrap_or(text.len());
+                        let run = printable_ascii_len(text);
                         let out = *cpi as usize;
                         for (cp, &b) in cp[out..out + run].iter_mut().zip(&text[..run]) {
                             *cp = u32::from(b);
@@ -280,6 +301,38 @@ pub fn vterm_lookup_encoding(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn printable_ascii_len_matches_a_scan() {
+        fn scan(text: &[u32]) -> usize {
+            text.iter()
+                .take_while(|&&c| (0x20..0x7f).contains(&c))
+                .count()
+        }
+        // A character that isn't printable ASCII at each position of runs of up to 40, across
+        // the blocks of 16, alone or followed by others.
+        for stop in [0x00, 0x1f, 0x7f, 0x80, 0xff, 0x120, 0x1_0041] {
+            for len in 0..=40 {
+                for (at, more) in (0..=len).flat_map(|at| [(at, false), (at, true)]) {
+                    let mut text: Vec<u32> = (0..len).map(|k| [0x20, 0x41, 0x7e][k % 3]).collect();
+                    if at < len {
+                        text[at] = stop;
+                    }
+                    if more {
+                        text.iter_mut().skip(at).step_by(3).for_each(|c| *c = stop);
+                    }
+                    assert_eq!(printable_ascii_len(&text), scan(&text), "{text:x?}");
+                    if let Ok(bytes) = text
+                        .iter()
+                        .map(|&c| u8::try_from(c))
+                        .collect::<Result<Vec<u8>, _>>()
+                    {
+                        assert_eq!(printable_ascii_len(&bytes), scan(&text), "{bytes:x?}");
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn lookup_and_decode_utf8_and_dec_drawing() {

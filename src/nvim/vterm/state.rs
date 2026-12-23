@@ -22,7 +22,9 @@ use crate::vterm::color::{
     PaletteRequest, dynamic_query_reply, parse_osc_dynamic, parse_osc_dynamic_reset, parse_osc4,
     parse_osc21, parse_osc104, push_kitty_color, push_kitty_unknown, query_reply,
 };
-use crate::vterm::encoding::{VTermEncoding, VTermEncodingType, vterm_lookup_encoding};
+use crate::vterm::encoding::{
+    VTermEncoding, VTermEncodingType, printable_ascii_len, vterm_lookup_encoding,
+};
 use crate::vterm::key_encode;
 use crate::vterm::key_encode::ModifyOtherKeys;
 use crate::vterm::keyboard::{
@@ -1616,14 +1618,8 @@ fn put_ascii_run(
         return 0;
     }
     let room = (right_limit - 1 - state.pos.col).max(0) as usize;
-    let mut n = 0;
-    while n < room
-        && codepoints
-            .get(i + n + 1)
-            .is_some_and(|&c| is_printable_ascii(c))
-    {
-        n += 1;
-    }
+    let after = &codepoints[i + 1..];
+    let n = printable_ascii_len(&after[..room.min(after.len())]);
     if n == 0 {
         return 0;
     }
