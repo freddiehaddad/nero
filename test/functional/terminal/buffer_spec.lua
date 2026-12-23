@@ -5482,6 +5482,46 @@ describe('terminal saved cursor', function()
       },
     })
   end)
+
+  -- As in libghostty-vt in grapheme cluster mode, which upstream turns on, a character that takes
+  -- no column and continues no cluster is dropped: it doesn't move the cursor and isn't kept in the
+  -- line, and the character after it may still continue the cluster before it. Nero used to give
+  -- most of them the six columns of the code Nvim draws for them, such as `<200b>`.
+  it('drops a character that takes no column and continues no cluster #581', function()
+    local acute = '\204\129'
+    local zwsp = '\226\128\139'
+    local dropped = table.concat({
+      zwsp,
+      '\226\128\142', -- U+200E LEFT-TO-RIGHT MARK
+      '\226\128\170', -- U+202A LEFT-TO-RIGHT EMBEDDING
+      '\226\129\166', -- U+2066 LEFT-TO-RIGHT ISOLATE
+      '\239\187\191', -- U+FEFF ZERO WIDTH NO-BREAK SPACE
+      '\216\156', -- U+061C ARABIC LETTER MARK
+      '\243\160\128\129', -- U+E0001 LANGUAGE TAG
+      '\227\133\164', -- U+3164 HANGUL FILLER
+      '\225\133\160', -- U+1160 HANGUL JUNGSEONG FILLER
+      '\194\133', -- U+0085, a control
+    })
+    local zwj = '\226\128\141'
+    expect_lines({
+      { 'a' .. dropped .. 'Z', { 'aZ' } },
+      { dropped .. 'Z', { 'Z' } },
+      -- Kept where it continues the cluster.
+      { 'a' .. zwj .. 'Z', { 'a' .. zwj .. 'Z' } },
+      { zwj .. 'Z', { 'Z' } },
+      { 'a' .. zwsp .. acute .. 'Z', { 'a' .. acute .. 'Z' } },
+      { zwsp .. acute .. 'Z', { 'Z' } },
+      -- REP repeats the last character printed.
+      { 'a' .. zwsp .. '\027[3bZ', { 'aaaaZ' } },
+    })
+    -- The same when the next character arrives in a later read.
+    open_term()
+    send('a' .. zwsp)
+    send(acute .. 'Z')
+    retry(nil, nil, function()
+      eq({ 'a' .. acute .. 'Z' }, api.nvim_buf_get_lines(0, 0, 1, false))
+    end)
+  end)
 end)
 
 describe('terminal resize', function()

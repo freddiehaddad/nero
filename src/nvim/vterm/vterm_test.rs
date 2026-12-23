@@ -7765,6 +7765,86 @@ mod tests {
     }
 
     #[test]
+    fn spec_61screen_zero_width() {
+        // A character that takes no column and continues no cluster is dropped: it doesn't move
+        // the cursor and isn't kept, and the character after it may still continue the cluster
+        // left of the cursor, as in libghostty-vt in grapheme cluster mode (#581).
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let screen = wantscreen(vt, ScreenOpts::default());
+        let dropped = [
+            '\u{200b}',
+            '\u{200e}',
+            '\u{202a}',
+            '\u{2060}',
+            '\u{2065}',
+            '\u{2066}',
+            '\u{feff}',
+            '\u{180e}',
+            '\u{61c}',
+            '\u{e0000}',
+            '\u{e0001}',
+            '\u{3164}',
+            '\u{ffa0}',
+            '\u{115f}',
+            '\u{1160}',
+            '\u{1d173}',
+            '\u{85}',
+            '\u{9b}',
+        ];
+        for c in dropped {
+            reset(None, Some(screen));
+            push(format!("a{c}").as_bytes(), vt);
+            cursor(0, 1, screen);
+            push(b"Z", vt);
+            screen_row(0, b"aZ", screen, 80);
+            reset(None, Some(screen));
+            push(format!("{c}Z").as_bytes(), vt);
+            screen_row(0, b"Z", screen, 80);
+        }
+        // One that continues the cluster joins it, and is dropped only with nothing to join.
+        for c in [
+            '\u{200c}',
+            '\u{200d}',
+            '\u{34f}',
+            '\u{17b4}',
+            '\u{e0041}',
+            '\u{fe0f}',
+        ] {
+            reset(None, Some(screen));
+            push(format!("a{c}Z").as_bytes(), vt);
+            screen_row(0, format!("a{c}Z").as_bytes(), screen, 80);
+            reset(None, Some(screen));
+            push(format!("{c}Z").as_bytes(), vt);
+            screen_row(0, b"Z", screen, 80);
+        }
+        // The soft hyphen and a prepended character take a column.
+        for c in ['\u{ad}', '\u{600}'] {
+            reset(None, Some(screen));
+            push(format!("a{c}").as_bytes(), vt);
+            cursor(0, 2, screen);
+        }
+        // The character after a dropped one continues the cluster before it, in the same read and
+        // in a later one, and one that doesn't is dropped too.
+        reset(None, Some(screen));
+        push("a\u{200b}\u{301}Z".as_bytes(), vt);
+        screen_row(0, "a\u{301}Z".as_bytes(), screen, 80);
+        reset(None, Some(screen));
+        push("a\u{200b}".as_bytes(), vt);
+        push("\u{301}Z".as_bytes(), vt);
+        screen_row(0, "a\u{301}Z".as_bytes(), screen, 80);
+        reset(None, Some(screen));
+        push("\u{200b}\u{301}Z".as_bytes(), vt);
+        screen_row(0, b"Z", screen, 80);
+        // REP repeats the last character printed.
+        reset(None, Some(screen));
+        push("a\u{200b}\x1b[3bZ".as_bytes(), vt);
+        screen_row(0, b"aaaaZ", screen, 80);
+        vterm_free(vt);
+    }
+
+    #[test]
     fn spec_61screen_long_run() {
         // A run of text longer than one `on_text()` call decodes prints as it would in shorter
         // writes: a cluster that the end of a call cuts stays in one cell (#837).

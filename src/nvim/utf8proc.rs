@@ -28,6 +28,8 @@ pub const UTF8PROC_CATEGORY_PD: i16 = 13;
 pub const UTF8PROC_CATEGORY_ZS: i16 = 23;
 pub const UTF8PROC_CATEGORY_ZL: i16 = 24;
 pub const UTF8PROC_CATEGORY_ZP: i16 = 25;
+pub const UTF8PROC_CATEGORY_CC: i16 = 26;
+pub const UTF8PROC_CATEGORY_CS: i16 = 28;
 
 pub const UTF8PROC_BOUNDCLASS_START: u32 = 0;
 pub const UTF8PROC_BOUNDCLASS_OTHER: u32 = 1;
@@ -169,7 +171,7 @@ fn grapheme_break_simple(lbc: u32, tbc: u32) -> bool {
     }
 }
 
-#[inline]
+#[inline(always)]
 pub(crate) fn grapheme_break_extended(
     lbc: u32,
     tbc: u32,
@@ -226,6 +228,29 @@ pub fn utf8proc_grapheme_break_stateful(c1: i32, c2: i32, state: Option<&mut i32
         p1.indic_conjunct_break(),
         p2.indic_conjunct_break(),
         state,
+    )
+}
+
+/// As `utf8proc_grapheme_break_stateful(c1, c2, Some(state))`, given `c2`'s properties. Only the
+/// initial state reads `c1`'s properties, so they are looked up only for it.
+#[inline(always)]
+pub(crate) fn grapheme_break_stateful_to(
+    c1: i32,
+    p2: &utf8proc_property_t,
+    state: &mut i32,
+) -> bool {
+    let (lbc, licb) = if *state == 0 {
+        let p1 = utf8proc_get_property(c1);
+        (p1.boundclass(), p1.indic_conjunct_break())
+    } else {
+        (UTF8PROC_BOUNDCLASS_START, 0)
+    };
+    grapheme_break_extended(
+        lbc,
+        p2.boundclass(),
+        licb,
+        p2.indic_conjunct_break(),
+        Some(state),
     )
 }
 

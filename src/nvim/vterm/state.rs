@@ -3,13 +3,20 @@
 //! VTerm terminal state machine (`src/nvim/vterm/state.c`).
 
 use crate::api::ui::MAX_SCHAR_SIZE;
+use crate::arabic::arabic_combine;
 use crate::grid::{Schar, schar_from_ascii, schar_from_bytes, schar_get_adv, schar_get_ascii};
 use crate::mbyte::{
-    utf_char2len, utf_char2slice, utf_cluster_info_len, utf_iscomposing, utf_iscomposing_legacy,
+    utf_char2len, utf_char2slice, utf_cluster_info_len, utf_iscomposing,
     utf_ptr2_str_char_info_len, utf_ptr2len_len, utf_slice2char,
 };
 use crate::regexp::GRAPHEME_STATE_INIT;
 use crate::terminal::TermId;
+use crate::utf8proc::{
+    UTF8PROC_BOUNDCLASS_PREPEND, UTF8PROC_BOUNDCLASS_T, UTF8PROC_BOUNDCLASS_V,
+    UTF8PROC_CATEGORY_CC, UTF8PROC_CATEGORY_CS, UTF8PROC_CATEGORY_ME, UTF8PROC_CATEGORY_MN,
+    UTF8PROC_CATEGORY_ZL, UTF8PROC_CATEGORY_ZP, grapheme_break_stateful_to, utf8proc_get_property,
+    utf8proc_property_t,
+};
 use crate::vterm::color::{
     DynamicColor, DynamicRequest, KittyField, KittyKey, KittyValue, MAX_PALETTE_STRING_LEN,
     PaletteRequest, dynamic_query_reply, parse_osc_dynamic, parse_osc_dynamic_reset, parse_osc4,
@@ -1162,10 +1169,62 @@ fn set_lineinfo(state: &mut VTermStateFull, row: i32, force: i32, dwl: i32, dhl:
     }
 }
 
-/// Whether `c` is a combining mark (general category Mn or Me), which takes no column of its own.
-#[inline]
-fn is_combining_mark(c: u32) -> bool {
-    c >= 0x300 && utf_iscomposing_legacy(c as i32)
+/// Whether `c`, whose properties `prop` gives, takes no column of its own, as libghostty-vt's
+/// widths (uucode's `wcwidth`) measure it: a control, a surrogate, a line or paragraph separator,
+/// a default ignorable character other than the soft hyphen, a combining mark (Mn, Me) or a Hangul
+/// vowel or final consonant jamo, but not a prepended character. Such a character is kept only in
+/// the cluster it continues (#581).
+#[inline(always)]
+fn takes_no_column(c: u32, prop: impl FnOnce() -> &'static utf8proc_property_t) -> bool {
+    if c < 0x300 {
+        // Below the combining marks only controls take no column; the soft hyphen takes one.
+        return c < 0x20 || (0x7f..0xa0).contains(&c);
+    }
+    let prop = prop();
+    let bc = prop.boundclass();
+    bc != UTF8PROC_BOUNDCLASS_PREPEND
+        && (prop.ignorable()
+            // utf8proc marks only assigned characters ignorable. Unicode makes these unassigned
+            // code points default ignorable too (DerivedCoreProperties.txt), as uucode does.
+            || matches!(c, 0x2065 | 0xfff0..=0xfff8 | 0xe0000..=0xe0fff)
+            || bc == UTF8PROC_BOUNDCLASS_V
+            || bc == UTF8PROC_BOUNDCLASS_T
+            || matches!(
+                prop.category,
+                UTF8PROC_CATEGORY_MN
+                    | UTF8PROC_CATEGORY_ME
+                    | UTF8PROC_CATEGORY_CC
+                    | UTF8PROC_CATEGORY_CS
+                    | UTF8PROC_CATEGORY_ZL
+                    | UTF8PROC_CATEGORY_ZP
+            ))
+}
+
+/// Whether the character at `*i` continues the cluster that ends with `last`, given the
+/// grapheme-break state `gstate` after `last`. A character that takes no column and doesn't
+/// continue the cluster is skipped, so the character after it may still continue the cluster:
+/// libghostty-vt drops such a character in grapheme cluster mode, which upstream turns on, and
+/// compares the next one with the cell before the cursor (#581). A character that starts a new
+/// cluster leaves `gstate` at that start. As `utf_iscomposing()`, but each character's properties
+/// are looked up once, for both questions.
+#[inline(always)]
+fn continues_cluster(codepoints: &[u32], i: &mut usize, last: u32, gstate: &mut i32) -> bool {
+    while let Some(&c) = codepoints.get(*i) {
+        let prop = utf8proc_get_property(c as i32);
+        let mut next = *gstate;
+        if !grapheme_break_stateful_to(last as i32, prop, &mut next)
+            || arabic_combine(last as i32, c as i32)
+        {
+            *gstate = next;
+            return true;
+        }
+        if !takes_no_column(c, || prop) {
+            *gstate = next;
+            return false;
+        }
+        *i += 1;
+    }
+    false
 }
 
 /// The last cluster printed, which REP repeats, saved while a character extends the cluster of
@@ -1410,25 +1469,33 @@ fn on_text(bytes: &[u8], state: Option<&mut VTermStateFull>) -> i32 {
     let mut recombine = false;
     let mut printed = None;
 
-    if let Some((col, len, gstate, cut)) = cluster_to_extend(state, codepoints[0], &mut printed) {
+    let mut extended = None;
+    while i < npoints as usize {
+        extended = cluster_to_extend(state, codepoints[i], &mut printed);
+        // A character that takes no column and continues no cluster is dropped, as libghostty-vt
+        // drops one that has no cell to attach to (#583) or that starts a cluster (#581). The
+        // character after it may still continue the cluster left of the cursor.
+        let c = codepoints[i];
+        if extended.is_some() || !takes_no_column(c, || utf8proc_get_property(c as i32)) {
+            break;
+        }
+        i += 1;
+    }
+    if let Some((col, len, gstate, cut)) = extended {
         grapheme_len = len;
         grapheme_state = gstate;
         truncated = cut;
         state.pos.col = col;
         state.at_phantom = 0;
         recombine = true;
-    } else {
-        // A combining mark with no character to extend is dropped, as libghostty-vt drops a
-        // zero-width character that has no cell to attach to (#583).
-        while i < npoints as usize && is_combining_mark(codepoints[i]) {
-            i += 1;
-        }
     }
 
     // The limit changes only when the cursor moves to another row, so it is computed again only
     // after a wrap, as in libghostty-vt's `print`.
     let mut right_limit = cursor_right_limit(state);
-    while i < npoints as usize {
+    let codepoints = &codepoints[..npoints as usize];
+    while i < codepoints.len() {
+        let mut last;
         loop {
             // A character joins the cluster if it fits in a cell's text, MAX_SCHAR_SIZE - 1
             // bytes, whatever its length (#819). Once one doesn't fit, the rest of the cluster is
@@ -1448,14 +1515,9 @@ fn on_text(bytes: &[u8], state: Option<&mut VTermStateFull>) -> i32 {
             } else {
                 truncated = true;
             }
+            last = codepoints[i];
             i += 1;
-            if i >= npoints as usize
-                || !utf_iscomposing(
-                    codepoints[i - 1] as i32,
-                    codepoints[i] as i32,
-                    &mut grapheme_state,
-                )
-            {
+            if !continues_cluster(codepoints, &mut i, last, &mut grapheme_state) {
                 break;
             }
         }
@@ -1470,16 +1532,16 @@ fn on_text(bytes: &[u8], state: Option<&mut VTermStateFull>) -> i32 {
             putglyph(state, sc, width, state.pos);
         }
 
-        if i == npoints as usize
+        if i == codepoints.len()
             && recombine
             && let Some(printed) = &printed
         {
             // The run extended another cell's cluster and printed nothing after it.
             printed.restore(state);
-        } else if i == npoints as usize {
+        } else if i == codepoints.len() {
             state.grapheme_len = grapheme_len;
             state.grapheme_truncated = truncated;
-            state.grapheme_last = codepoints[i - 1];
+            state.grapheme_last = last;
             state.grapheme_state = grapheme_state;
             state.combine_width = width;
             state.combine_pos = state.pos;
