@@ -135,6 +135,7 @@ use crate::vterm::vterm::{
     vterm_set_utf8,
 };
 use crate::window::{WinInfoInfo, Winopt, may_trigger_win_scrolled_resized, win_valid};
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::ffi::CStr;
@@ -1977,26 +1978,50 @@ pub fn on_sync_flush(buf_handle: ObjHandle) {
     unblock_autocmds();
 }
 
+/// `data` with a CR before each LF that is its first byte or doesn't follow a CR, for
+/// `nvim_open_term()`'s `force_crlf`. Most output has no such LF and comes back borrowed (#893).
+fn crlf_output(data: &[u8]) -> Cow<'_, [u8]> {
+    // A fold without branches, which compiles to vector instructions.
+    let bare = data.first() == Some(&b'\n')
+        || data
+            .get(1..)
+            .unwrap_or_default()
+            .iter()
+            .zip(data)
+            .fold(0u8, |acc, (&b, &prev)| {
+                acc | (u8::from(b == b'\n') & u8::from(prev != b'\r'))
+            })
+            != 0;
+    if !bare {
+        return Cow::Borrowed(data);
+    }
+    let mut out = Vec::with_capacity(data.len() + 1);
+    // Every piece but the last ends with an LF. The byte before it is the piece's own, or the LF
+    // that ends the piece before.
+    for piece in data.split_inclusive(|&b| b == b'\n') {
+        if let [text @ .., b'\n'] = piece
+            && text.last() != Some(&b'\r')
+        {
+            out.extend_from_slice(text);
+            out.extend_from_slice(b"\r\n");
+        } else {
+            out.extend_from_slice(piece);
+        }
+    }
+    Cow::Owned(out)
+}
+
 pub fn terminal_receive(term_id: TermId, data_bytes: &[u8]) {
     let (force_crlf, chan_id) = with_term(term_id, |t| (t.opts.force_crlf, t.opts.chan_id));
-    if force_crlf {
-        let mut crlf_data: Vec<u8> = Vec::with_capacity(data_bytes.len());
-        for (i, &b) in data_bytes.iter().enumerate() {
-            if b == b'\n' && (i == 0 || data_bytes[i - 1] != b'\r') {
-                crlf_data.push(b'\r');
-            }
-            crlf_data.push(b);
-        }
-        with_vterm_mut(term_id, |vt| {
-            vterm_input_write(vt, &crlf_data);
-            vterm_screen_flush_damage(vt.screen_mut());
-        });
+    let data = if force_crlf {
+        crlf_output(data_bytes)
     } else {
-        with_vterm_mut(term_id, |vt| {
-            vterm_input_write(vt, data_bytes);
-            vterm_screen_flush_damage(vt.screen_mut());
-        });
-    }
+        Cow::Borrowed(data_bytes)
+    };
+    with_vterm_mut(term_id, |vt| {
+        vterm_input_write(vt, &data);
+        vterm_screen_flush_damage(vt.screen_mut());
+    });
 
     // The `b:term_title` watchers that ran after the write can free this terminal, and a new one can
     // take its ID.
@@ -3703,4 +3728,43 @@ fn get_config_string(buf: &FileBuf, key: &[u8]) -> Option<std::ffi::CString> {
     }
     api_free_object(obj);
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Upstream's loop in `terminal_receive()`.
+    fn crlf_reference(data: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for (i, &b) in data.iter().enumerate() {
+            if b == b'\n' && (i == 0 || data[i - 1] != b'\r') {
+                out.push(b'\r');
+            }
+            out.push(b);
+        }
+        out
+    }
+
+    #[test]
+    fn crlf_output_matches_upstream() {
+        // Every output of up to 8 bytes made of `a`, CR and LF.
+        let alphabet = *b"a\r\n";
+        for len in 0..=8u32 {
+            for mut n in 0..3usize.pow(len) {
+                let data: Vec<u8> = (0..len)
+                    .map(|_| {
+                        let b = alphabet[n % 3];
+                        n /= 3;
+                        b
+                    })
+                    .collect();
+                let got = crlf_output(&data);
+                let want = crlf_reference(&data);
+                assert_eq!(&*got, &want[..], "{data:?}");
+                // Output that needs no CR is not copied.
+                assert_eq!(matches!(got, Cow::Borrowed(_)), want == data, "{data:?}");
+            }
+        }
+    }
 }
