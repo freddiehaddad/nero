@@ -1830,8 +1830,22 @@ pub fn decor_virt_lines(
     assert!(start_row >= 0);
 
     let mut n_virt_lines: i32 = 0;
+    let mut hidden_row = -1; // Row whose fold/conceal state is `hidden`.
+    let mut hidden = false;
     loop {
         let mark = buf.with_marktree(|b| marktree_itr_current(b, &itr));
+        if apply_folds && mark.pos.row != hidden_row {
+            hidden_row = mark.pos.row;
+            hidden = has_folding(wp, hidden_row + 1, None, None)
+                || decor_conceal_line(wp, hidden_row, false);
+            // `_on_conceal_line` may have changed the marktree: re-read the row's marks.
+            if !buf.with_marktree(|b| {
+                marktree_itr_get_filter(b, hidden_row, 0, end_row, 0, &LINES_FILTER, &mut itr)
+            }) {
+                break;
+            }
+            continue;
+        }
         if !mt_invalid(mark) && ns_in_win(mark.ns, wp) {
             for_each_virt_text(mt_decor_virt_id(mark), |_, vt_ref| {
                 let virt_lines = vt_ref.data.virt_lines();
@@ -1839,12 +1853,7 @@ pub fn decor_virt_lines(
                     let above = (vt_ref.flags & K_VTLINES_ABOVE) != 0;
                     let mrow = mark.pos.row;
                     let draw_row = mrow + if above { 0 } else { 1 };
-                    if draw_row >= start_row
-                        && draw_row < end_row
-                        && (!apply_folds
-                            || !(has_folding(wp, mrow + 1, None, None)
-                                || decor_conceal_line(wp, mrow, false)))
-                    {
+                    if draw_row >= start_row && draw_row < end_row && !hidden {
                         if decor_virt_line_wrap(wp, virt_lines[0].overflow) {
                             for item in virt_lines {
                                 let rows = decor_virt_line_rows(wp, item, 0, None);
