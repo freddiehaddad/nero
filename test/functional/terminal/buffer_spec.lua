@@ -6548,6 +6548,78 @@ describe('terminal resize', function()
     end
   end)
 
+  -- The alternate screen isn't re-wrapped, and a resize that keeps the width or makes it smaller
+  -- keeps which rows continue the row above, as libghostty-vt's `resizeWithoutReflow` keeps them.
+  -- So with reverse wraparound, a backspace at the start of such a row still goes back to the end
+  -- of the row above. A wider row no longer reaches the right edge, so its wrap ends (#848).
+  it('keeps which rows continue the row above on the alternate screen #848', function()
+    local function xs(count)
+      return ('x'):rep(count)
+    end
+    local x81 = xs(81)
+    -- U+FF0A is 2 columns wide: it wraps to row 2 and leaves row 1's last column as padding.
+    local wide = xs(79) .. '＊'
+    for _, case in ipairs({
+      { x81, { { 'resize 5', 5, 80 } }, { xs(79) .. 'Z', 'x', '', '', '' } },
+      { x81, { { 'resize 8', 8, 80 } }, { xs(79) .. 'Z', 'x', '', '', '', '', '', '' } },
+      { x81, { { 'set columns=40', 6, 40 } }, { xs(39) .. 'Z', 'x', '', '', '', '' } },
+      {
+        x81,
+        { { 'set columns=40', 6, 40 }, { 'resize 5', 5, 40 } },
+        { xs(39) .. 'Z', 'x', '', '', '' },
+      },
+      { wide, { { 'resize 5', 5, 80 } }, { xs(79) .. 'Z', '＊', '', '', '' } },
+      { wide, { { 'set columns=40', 6, 40 } }, { xs(39) .. 'Z', '＊', '', '', '', '' } },
+      -- The cut removes the padding column.
+      { wide, { { 'set columns=79', 6, 79 } }, { xs(78) .. 'Z', '＊', '', '', '', '' } },
+      { x81, { { 'set columns=100', 6, 100 } }, { xs(80), 'Z', '', '', '', '' } },
+      { wide, { { 'set columns=100', 6, 100 } }, { xs(79), 'Z', '', '', '', '' } },
+      {
+        x81,
+        { { 'set columns=40', 6, 40 }, { 'set columns=100', 6, 100 } },
+        { xs(40), 'Z', '', '', '', '' },
+      },
+    }) do
+      clear()
+      command('set laststatus=0')
+      command('resize 6')
+      local chan = exec_lua(function()
+        _G.input = {}
+        return vim.api.nvim_open_term(0, {
+          on_input = function(_, _, _, data)
+            table.insert(_G.input, data)
+          end,
+        })
+      end)
+      api.nvim_chan_send(chan, '\027[?1049h\027[H' .. case[1] .. '\027[?45h')
+      poke_eventloop()
+      local what = {}
+      for _, step in ipairs(case[2]) do
+        command(step[1])
+        what[#what + 1] = step[1]
+        -- Wait until the terminal has the new size: the cursor stops at the bottom-right corner.
+        retry(nil, nil, function()
+          exec_lua('_G.input = {}')
+          api.nvim_chan_send(chan, '\0277\027[99;999H\027[6n\0278')
+          poke_eventloop()
+          eq(
+            ('\027[%d;%dR'):format(step[2], step[3]),
+            table.concat(exec_lua('return _G.input')),
+            step[1]
+          )
+        end)
+      end
+      api.nvim_chan_send(chan, '\r\bZ')
+      retry(nil, nil, function()
+        local got = api.nvim_buf_get_lines(0, 0, -1, false)
+        for i, line in ipairs(got) do
+          got[i] = line:gsub('%s+$', '')
+        end
+        eq(case[3], got, (case[1] == wide and 'wide ' or 'x81 ') .. table.concat(what, ', '))
+      end)
+    end
+  end)
+
   -- A cursor whose row a resize moves into history, or off the top of the alternate screen, goes
   -- to the top-left, as in libghostty-vt. A pending wrap there becomes a move one column right.
   it('moves a cursor whose row goes into history to the top-left #733', function()

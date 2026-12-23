@@ -2132,12 +2132,22 @@ fn resize_buffer(
                 }
 
                 let info = &mut new_lineinfo_vec[new_row as usize];
-                if do_reflow && !reflowing {
-                    // The row keeps its wraps, and a cleared row loses the padding with its text.
+                if !reflowing {
+                    // Without a re-wrap, the row keeps its wraps, also on the alternate screen, as
+                    // libghostty-vt's `resizeWithoutReflow` keeps them when the width shrinks or
+                    // stays (#761, #848). A wider row no longer reaches the right edge, so its
+                    // wraps end, as `cloneRowFrom` ends them when it copies the row to a wider
+                    // page. The padding before a wide character that wrapped is in the old last
+                    // column, so it stays only at the same width, and a cleared row loses it with
+                    // its text.
                     let old = old_lineinfo.get(src_row as usize);
-                    info.set_continuation(old.is_some_and(|old| old.continuation()));
+                    info.set_continuation(
+                        new_cols <= old_cols && old.is_some_and(|old| old.continuation()),
+                    );
                     info.set_spacer_head(
-                        !cleared(src_row) && old.is_some_and(|old| old.spacer_head()),
+                        new_cols == old_cols
+                            && !cleared(src_row)
+                            && old.is_some_and(|old| old.spacer_head()),
                     );
                 } else {
                     info.set_continuation(new_row > new_row_start);
