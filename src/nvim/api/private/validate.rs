@@ -596,6 +596,27 @@ fn take_api_vec<T>(
     }
 }
 
+/// Like `take_api_vec`, but returns `None` instead of aborting when the
+/// storage cannot be allocated (`arena_try_alloc`).
+#[inline]
+fn try_take_api_vec<T>(
+    pool: &'static std::thread::LocalKey<std::cell::RefCell<ApiVecPool<T>>>,
+    capacity: usize,
+    pool_limit: usize,
+) -> Option<Rc<Vec<T>>> {
+    let mut items = if capacity <= pool_limit {
+        pool.try_with(|pool| pool.borrow_mut().pop()).ok().flatten()
+    } else {
+        None
+    }
+    .unwrap_or_default();
+    Rc::get_mut(&mut items)
+        .expect("pooled storage is unshared")
+        .try_reserve_exact(capacity)
+        .ok()?;
+    Some(items)
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Array {
     pub size: usize,
@@ -651,6 +672,23 @@ impl Array {
             capacity: max_size,
             items,
         }
+    }
+
+    /// Like `with_capacity`, but adds no placeholder items and returns `None`
+    /// instead of aborting when the storage cannot be allocated. For sizes
+    /// given by untrusted input (`arena_try_alloc`).
+    #[inline]
+    pub fn try_with_capacity(max_size: usize) -> Option<Self> {
+        let items = if max_size == 0 {
+            None
+        } else {
+            Some(try_take_api_vec(&ARRAY_VEC_POOL, max_size, 256)?)
+        };
+        Some(Self {
+            size: 0,
+            capacity: max_size,
+            items,
+        })
     }
 
     #[inline(always)]
@@ -866,6 +904,23 @@ impl Dict {
             capacity: max_size,
             items,
         }
+    }
+
+    /// Like `with_capacity`, but adds no placeholder pairs and returns `None`
+    /// instead of aborting when the storage cannot be allocated. For sizes
+    /// given by untrusted input (`arena_try_alloc`).
+    #[inline]
+    pub fn try_with_capacity(max_size: usize) -> Option<Self> {
+        let items = if max_size == 0 {
+            None
+        } else {
+            Some(try_take_api_vec(&DICT_VEC_POOL, max_size, 64)?)
+        };
+        Some(Self {
+            size: 0,
+            capacity: max_size,
+            items,
+        })
     }
 
     /// Build entries with unique storage before publishing the shared dictionary.

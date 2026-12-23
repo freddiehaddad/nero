@@ -1,5 +1,6 @@
 //! Counts each thread's heap allocations in unit tests, so that a test can
-//! check that an operation does not allocate per item.
+//! check that an operation does not allocate per item, and can make large
+//! allocations fail.
 #![allow(unsafe_code)]
 
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -8,6 +9,7 @@ use std::cell::Cell;
 thread_local! {
     static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
     static BALANCE: Cell<isize> = const { Cell::new(0) };
+    static SIZE_LIMIT: Cell<usize> = const { Cell::new(usize::MAX) };
 }
 
 /// The system allocator, counting allocations and reallocations.
@@ -38,11 +40,37 @@ fn adjust_balance(delta: isize) {
     let _ = BALANCE.try_with(|n| n.set(n.get() + delta));
 }
 
-// SAFETY: Every method passes its arguments unchanged to `System`, which
-// meets the `GlobalAlloc` contract.
+/// Makes this thread's allocations larger than `limit` bytes fail until the
+/// returned guard is dropped.
+#[must_use]
+pub(crate) fn limit_allocation_size(limit: usize) -> SizeLimitGuard {
+    SizeLimitGuard(SIZE_LIMIT.replace(limit))
+}
+
+/// Restores the previous allocation size limit when dropped.
+pub(crate) struct SizeLimitGuard(usize);
+
+impl Drop for SizeLimitGuard {
+    fn drop(&mut self) {
+        SIZE_LIMIT.set(self.0);
+    }
+}
+
+fn exceeds_limit(size: usize) -> bool {
+    SIZE_LIMIT
+        .try_with(|limit| size > limit.get())
+        .unwrap_or(false)
+}
+
+// SAFETY: Every method either reports failure with a null pointer, leaving
+// any existing block unchanged, or passes its arguments unchanged to
+// `System`, which meets the `GlobalAlloc` contract.
 unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         count();
+        if exceeds_limit(layout.size()) {
+            return std::ptr::null_mut();
+        }
         // SAFETY: The caller meets `alloc`'s requirements.
         let pointer = unsafe { System.alloc(layout) };
         if !pointer.is_null() {
@@ -53,6 +81,9 @@ unsafe impl GlobalAlloc for CountingAllocator {
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
         count();
+        if exceeds_limit(layout.size()) {
+            return std::ptr::null_mut();
+        }
         // SAFETY: The caller meets `alloc_zeroed`'s requirements.
         let pointer = unsafe { System.alloc_zeroed(layout) };
         if !pointer.is_null() {
@@ -63,6 +94,9 @@ unsafe impl GlobalAlloc for CountingAllocator {
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         count();
+        if exceeds_limit(new_size) {
+            return std::ptr::null_mut();
+        }
         // SAFETY: `System` allocated `ptr` with `layout`, and the caller
         // meets `realloc`'s other requirements.
         unsafe { System.realloc(ptr, layout, new_size) }

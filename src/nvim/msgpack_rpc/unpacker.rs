@@ -4,7 +4,7 @@
 use crate::api::private::dispatch::{MsgpackRpcRequestHandler, msgpack_rpc_get_handler_for};
 use crate::api::private::helpers::{api_error, nil_obj};
 use crate::api::private::validate::{
-    Array, Dict, Error, ErrorType, NvimString, Object, ObjectType,
+    Array, Dict, Error, ErrorType, KeyValuePair, NvimString, Object, ObjectType,
 };
 use crate::lua::converter::{Boolean, FieldHashfn};
 use crate::mpack::mpack_core::{
@@ -12,13 +12,14 @@ use crate::mpack::mpack_core::{
     mpack_tokbuf_init,
 };
 use crate::mpack::object::{
-    MpackData, MpackParseHandler, MpackParser, mpack_parse, mpack_parser_init,
+    MPACK_EXCEPTION, MpackData, MpackParseHandler, MpackParser, mpack_parse, mpack_parser_init,
 };
 use crate::msgpack_rpc::packer::{EXT_OBJECT_TYPE_SHIFT, Integer};
 use crate::ui_client::{
     UIClientHandler, handle_ui_client_redraw, ui_client_event_grid_line,
     ui_client_get_redraw_handler,
 };
+use std::rc::Rc;
 
 const MAX_EXT_LEN: usize = 9;
 const EXT_OBJECT_TYPE_MAX: i32 = (ObjectType::ObjectTypeTabpage as i32) - EXT_OBJECT_TYPE_SHIFT;
@@ -102,6 +103,22 @@ struct ApiParseCtx<'a> {
     ext_buf: &'a mut [u8; MAX_EXT_LEN],
 }
 
+/// Fails the parse (`MPACK_THROW`).
+fn mpack_throw(parser: &mut MpackParser) {
+    parser.status = MPACK_EXCEPTION;
+}
+
+/// Adds the next item of an array or map to the storage `enter` reserved.
+#[inline]
+fn push_reserved<T>(items: &mut Option<Rc<Vec<T>>>, item: T) {
+    let items = items
+        .as_mut()
+        .and_then(Rc::get_mut)
+        .expect("a parsed array or map owns its items");
+    debug_assert!(items.len() < items.capacity());
+    items.push(item);
+}
+
 impl MpackParseHandler for ApiParseCtx<'_> {
     #[inline]
     fn enter(&mut self, parser: &mut MpackParser, node_idx: usize) {
@@ -138,8 +155,14 @@ impl MpackParseHandler for ApiParseCtx<'_> {
                 node.data[0] = if len <= NvimString::INLINE_CAP {
                     MpackData::Object(Object::String(NvimString::zeroed(len)))
                 } else {
-                    // Assemble longer strings without zero-filling them first.
-                    MpackData::OwnedBytes(Vec::new())
+                    // Assemble longer strings without zero-filling them first,
+                    // reserving the terminator `exit` adds.
+                    let mut bytes = Vec::new();
+                    if bytes.try_reserve_exact(len.saturating_add(1)).is_err() {
+                        mpack_throw(parser);
+                        return;
+                    }
+                    MpackData::OwnedBytes(bytes)
                 };
             }
             MpackTokenType::MpackTokenExt => {
@@ -150,13 +173,19 @@ impl MpackParseHandler for ApiParseCtx<'_> {
             }
             MpackTokenType::MpackTokenArray => {
                 let len = node.tok.length as usize;
-                let mut arr = Array::with_capacity(len);
+                let Some(mut arr) = Array::try_with_capacity(len) else {
+                    mpack_throw(parser);
+                    return;
+                };
                 arr.size = len;
                 node.data[0] = MpackData::Object(Object::Array(arr));
             }
             MpackTokenType::MpackTokenMap => {
                 let len = node.tok.length as usize;
-                let mut dict = Dict::with_capacity(len);
+                let Some(mut dict) = Dict::try_with_capacity(len) else {
+                    mpack_throw(parser);
+                    return;
+                };
                 dict.size = len;
                 node.data[0] = MpackData::Object(Object::Dict(dict));
             }
@@ -173,8 +202,6 @@ impl MpackParseHandler for ApiParseCtx<'_> {
         match &mut parent.data[0] {
             MpackData::OwnedBytes(bytes) => {
                 debug_assert_eq!(bytes.len(), pos);
-                // Reserve the terminator `exit` adds.
-                bytes.reserve_exact(total + 1 - bytes.len());
                 bytes.extend_from_slice(chunk);
             }
             MpackData::Object(Object::String(string)) => {
@@ -236,21 +263,26 @@ impl MpackParseHandler for ApiParseCtx<'_> {
                     let Object::Array(array) = parent.data[0].object_mut() else {
                         unreachable!("array items require an array parent");
                     };
-                    array[parent.pos - 1] = obj;
+                    debug_assert_eq!(array.as_slice().len(), parent.pos - 1);
+                    push_reserved(&mut array.items, obj);
                 }
                 MpackTokenType::MpackTokenMap => {
                     let Object::Dict(dict) = parent.data[0].object_mut() else {
                         unreachable!("map items require a dictionary parent");
                     };
                     if parent.key_visited != 0 {
-                        let kv = &mut dict[parent.pos];
-                        match obj {
-                            Object::String(key) => kv.key = key,
-                            value => {
-                                kv.key = NvimString::new();
-                                kv.value = value;
-                            }
-                        }
+                        debug_assert_eq!(dict.as_slice().len(), parent.pos);
+                        let kv = match obj {
+                            Object::String(key) => KeyValuePair {
+                                key,
+                                value: Object::new(),
+                            },
+                            value => KeyValuePair {
+                                key: NvimString::new(),
+                                value,
+                            },
+                        };
+                        push_reserved(&mut dict.items, kv);
                     } else {
                         dict[parent.pos - 1].value = obj;
                     }
@@ -977,5 +1009,47 @@ mod tests {
             };
             assert!(matches!(&args[0], Object::String(s) if s.as_bytes() == b"1"));
         }
+    }
+
+    /// Largest allocation the following tests allow.
+    const TEST_ALLOCATION_LIMIT: usize = 1 << 20;
+
+    fn error_message(err: &Error) -> &std::ffi::CStr {
+        err.msg.as_deref().expect("an error message")
+    }
+
+    #[test]
+    fn unpack_fails_at_a_header_whose_size_cannot_be_allocated() {
+        // array32, map32, str32 and bin32 headers declaring 0xffffffff items
+        // or bytes, without the data.
+        let cases: [&[u8]; 4] = [
+            b"\xdd\xff\xff\xff\xff",
+            b"\xdf\xff\xff\xff\xff",
+            b"\xdb\xff\xff\xff\xff",
+            b"\xc6\xff\xff\xff\xff",
+        ];
+        let _limit = crate::alloc_count::limit_allocation_size(TEST_ALLOCATION_LIMIT);
+        for bytes in cases {
+            let err = unpack(bytes).unwrap_err();
+            assert_eq!(error_message(&err), c"invalid msgpack string");
+        }
+        // A size that can be allocated waits for its data.
+        let err = unpack(b"\xdd\x00\x00\x01\x00").unwrap_err();
+        assert_eq!(error_message(&err), c"incomplete msgpack string");
+    }
+
+    #[test]
+    fn unpacker_fails_a_request_whose_arguments_cannot_be_allocated() {
+        // The arguments array32 declares 0xffffffff items.
+        let mut read_buf: &[u8] = b"\x94\x00\x07\xa9nvim_eval\xdd\xff\xff\xff\xff";
+        let mut unpacker = Unpacker::new();
+        unpacker_init(&mut unpacker);
+        let _limit = crate::alloc_count::limit_allocation_size(TEST_ALLOCATION_LIMIT);
+        assert!(!unpacker_advance(&mut unpacker, &mut read_buf));
+        assert_eq!(unpacker.state, -1);
+        assert_eq!(
+            error_message(&unpacker.unpack_error),
+            c"failed to parse msgpack"
+        );
     }
 }

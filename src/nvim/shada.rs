@@ -4223,4 +4223,33 @@ mod tests {
         assert_eq!(hist_type2char(HIST_INPUT), b'@' as i32);
         assert_eq!(hist_type2char(HIST_DEBUG), b'>' as i32);
     }
+
+    #[test]
+    fn register_rc_length_is_not_reserved_before_the_lines() {
+        // A register entry whose "rc" array32 header declares 0xffffffff
+        // lines, but only one follows.
+        let mut buf: &[u8] = b"\x82\xa2rX\xc0\xa2rc\xdd\xff\xff\xff\xff\xc4\x01a";
+        let mut it = KeyDictShadaRegister {
+            is_set_shada_register: 0,
+            rc: Vec::new(),
+            ru: false,
+            rt: 0,
+            n: 0,
+            rw: 0,
+        };
+        let mut ad: AdditionalDataBuilder = None;
+        let mut error = None;
+        let _limit = crate::alloc_count::limit_allocation_size(1 << 20);
+        assert!(!unpack_keydict(
+            &mut it,
+            Some(shada_register_get_field_cb),
+            &mut ad,
+            &mut buf,
+            &mut error,
+        ));
+        assert_eq!(
+            error.as_deref(),
+            Some(c"has rc array with non-binary value")
+        );
+    }
 }
