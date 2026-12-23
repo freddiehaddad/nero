@@ -1047,6 +1047,16 @@ fn write_glyph(info: &VTermGlyphInfo, pos: VTermPos, screen: &mut VTermScreen, i
     1
 }
 
+/// Whether any of `cells` continues a wide character, checked without a branch per cell so that it
+/// compiles to vector instructions (#897). Inlined into `put_ascii`, it made the short runs that
+/// `put_ascii` checks one cell at a time slower.
+#[inline(never)]
+fn any_wide_continuation(cells: &[ScreenCell]) -> bool {
+    cells
+        .iter()
+        .fold(false, |wide, cell| wide | (cell.schar == u32::MAX))
+}
+
 /// Writes a run of printable ASCII at `pos`, as `putglyph` would write each character, but with
 /// the checks and the damage done once for the run (#880). `putglyph` erases a wide character
 /// that a write covers in part, which it finds in the cell it writes, unless that is in column
@@ -1083,10 +1093,15 @@ fn put_ascii(
     pen.set_dwl(info.dwl());
     pen.set_dhl(info.dhl());
     let cells = &mut screen.buffers[screen.bufidx].cells;
-    if cells
-        .get(checked)
-        .is_none_or(|cells| cells.iter().any(|cell| cell.schar == u32::MAX))
-    {
+    if cells.get(checked).is_none_or(|cells| {
+        // A short run, as between color changes, is checked one cell at a time; a longer one
+        // without a branch per cell (#897).
+        if cells.len() < 16 {
+            cells.iter().any(|cell| cell.schar == u32::MAX)
+        } else {
+            any_wide_continuation(cells)
+        }
+    }) {
         return false;
     }
     for (cell, &c) in cells[start..end].iter_mut().zip(text) {

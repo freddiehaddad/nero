@@ -8973,7 +8973,13 @@ mod tests {
             "\x1b(0lqqk\x1b(Bqq".to_string(),
             "\t\tabc\tdef".to_string(),
         ];
-        for input in &cases {
+        // A wide character at each column of a long run and the cell after it, which the run's
+        // check finds without a branch per cell (#897).
+        let wide_under_long_runs = [1, 4].into_iter().flat_map(|start| {
+            let run = &long[..40];
+            (1..=46).map(move |col| format!("\x1b[1;{col}H\u{3042}\x1b[1;{start}H{run}"))
+        });
+        for input in cases.into_iter().chain(wide_under_long_runs) {
             let per_char = snapshot_after(VTERM_DAMAGE_CELL, input.as_bytes());
             for merge in [VTERM_DAMAGE_SCREEN, VTERM_DAMAGE_SCROLL] {
                 assert!(
