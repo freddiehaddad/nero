@@ -1517,8 +1517,8 @@ pub fn scrolldown(wp: &WinInfoInfo, line_count: Linenr, byfold: bool) -> bool {
     validate_cursor(wp);
     let mut todo = line_count;
     while todo > 0 {
-        let can_fill = wp.w_topfill.get() < wp.w_view_height.get() - 1
-            && wp.w_topfill.get() < win_get_fill(wp, wp.w_topline.get());
+        let fill = win_get_fill(wp, wp.w_topline.get());
+        let can_fill = wp.w_topfill.get() < wp.w_view_height.get() - 1 && wp.w_topfill.get() < fill;
         if wp.w_topline.get() == 1 && !can_fill && (!do_sms || wp.w_skipcol.get() < width1) {
             break;
         }
@@ -1534,6 +1534,9 @@ pub fn scrolldown(wp: &WinInfoInfo, line_count: Linenr, byfold: bool) -> bool {
             wp.w_topfill.set(wp.w_topfill.get() + (1));
             done += 1;
         } else {
+            // Filler lines of the old top line that did not fit in the window are
+            // displayed once it is no longer the top line.
+            done += (fill - wp.w_topfill.get()).max(0);
             wp.w_topline.set(wp.w_topline.get() - (1));
             wp.w_skipcol.set(0);
             wp.w_topfill.set(0);

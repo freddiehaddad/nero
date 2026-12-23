@@ -2341,8 +2341,16 @@ fn win_update(wp: &WinInfoInfo) {
                     fold_info(wp, lnum)
                 };
 
+                // If the line is concealed and has no filler lines shown, go to the next line.
+                // At the top only the w_topfill filler lines are shown.
                 let concealed = decor_conceal_line(wp, lnum - 1, false);
-                if concealed && win_get_fill(wp, lnum) == 0 {
+                if concealed
+                    && (if lnum == wp.w_topline.get() {
+                        wp.w_topfill.get()
+                    } else {
+                        win_get_fill(wp, lnum)
+                    }) == 0
+                {
                     let step = if foldinfo.fi_lines != 0 {
                         foldinfo.fi_lines
                     } else {
@@ -2753,7 +2761,13 @@ fn win_update(wp: &WinInfoInfo) {
         syn_set_timeout(None);
 
         wp.w_redr_type.set(0);
-        wp.w_old_topfill.set(wp.w_topfill.get());
+        let wl0 = (wp.w_lines_valid.get() > 0).then(|| wp.w_line_at(0));
+        wp.w_old_topfill.set(match wl0 {
+            Some(wl0) if wl0.wl_valid && wl0.wl_lnum != wp.w_topline.get() => {
+                win_get_fill(wp, wl0.wl_lnum)
+            }
+            _ => wp.w_topfill.get(),
+        });
         wp.w_old_botfill.set(wp.w_botfill.get());
 
         for n in 0..screen_state().win_extmarks_len() {
