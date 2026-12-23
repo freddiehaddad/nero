@@ -2,9 +2,10 @@
 #![forbid(unsafe_code)]
 
 use crate::buffer::{
-    FileBuf, K_EXTMARK_NO_UNDO, K_MARK_ADJUST_NORMAL, MAXLNUM, SEA_NONE, bt_cmdwin, bt_nofilename,
-    bt_prompt, buf_ensure_loaded, buf_get_changedtick, buflist_add, buflist_findlnum,
-    buflist_findname_exp, buflist_findnr, buflist_new, first_win_in_tab,
+    Bufref, FileBuf, K_EXTMARK_NO_UNDO, K_MARK_ADJUST_NORMAL, MAXLNUM, SEA_NONE, bt_cmdwin,
+    bt_nofilename, bt_prompt, buf_ensure_loaded, buf_get_changedtick, buflist_add,
+    buflist_findlnum, buflist_findname_exp, buflist_findnr, buflist_new, bufref_valid,
+    first_win_in_tab, set_bufref,
 };
 use crate::change::{
     ML_DEL_MESSAGE, appended_lines_mark, changed_lines, deleted_lines_buf, deleted_lines_mark,
@@ -365,7 +366,11 @@ pub fn prompt_invoke_callback() {
     curwin().w_cursor.set_col(0);
     curbuf().b_prompt_start.mark.set_lnum(lnum + 1);
 
-    if curbuf().b_prompt_callback.cb_type() != K_CALLBACK_NONE_CONST {
+    let buf = curbuf();
+    let mut bufref = Bufref::new();
+    set_bufref(&mut bufref, Some(&buf));
+
+    if buf.b_prompt_callback.cb_type() != K_CALLBACK_NONE_CONST {
         let mut rettv = TypVal {
             v_lock: 0,
             value: crate::eval::typval::TvValue::Unknown,
@@ -382,20 +387,24 @@ pub fn prompt_invoke_callback() {
         ];
         tv_set_string(&mut argv[0], Some(user_input.as_c_str()));
 
-        callback_call(&curbuf().b_prompt_callback, 1, &mut argv, &mut rettv);
+        callback_call(&buf.b_prompt_callback, 1, &mut argv, &mut rettv);
         tv_clear(&mut argv[0]);
         tv_clear(&mut rettv);
     }
 
-    u_clearallandblockfree(&curbuf());
+    if !bufref_valid(Some(&bufref)) {
+        return;
+    }
 
-    curbuf()
-        .b_prompt_start
+    // clear undo history on submit
+    u_clearallandblockfree(&buf);
+
+    buf.b_prompt_start
         .mark
-        .set_lnum(curbuf().b_ml.ml_line_count.get());
-    curbuf().b_prompt_append_new_line.set(true);
+        .set_lnum(buf.b_ml.ml_line_count.get());
+    buf.b_prompt_append_new_line.set(true);
 
-    prompt_trim_scrollback(&curbuf());
+    prompt_trim_scrollback(&buf);
 }
 
 /// Return true when the interrupt callback was invoked (`invoke_prompt_interrupt`).
