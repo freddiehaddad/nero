@@ -4505,6 +4505,9 @@ mod tests {
             let cwd = crate::memory::bytes_as_cstr(&cwd_buf).to_str().unwrap();
             let base = format!("{cwd}/target/ut_fs_{}", std::process::id());
             let _ = std::fs::remove_dir_all(&base);
+            // `os_mkdir` doesn't create parents, and `target` is missing from a checkout whose
+            // build goes elsewhere (`CARGO_TARGET_DIR`) until another test creates it (#741).
+            std::fs::create_dir_all(format!("{cwd}/target")).unwrap();
 
             let base_c = CString::new(base.clone()).unwrap();
             assert_eq!(os_mkdir(base_c.as_c_str(), 0o700), 0);
