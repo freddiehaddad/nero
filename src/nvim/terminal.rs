@@ -112,7 +112,7 @@ use crate::vterm::pen::{
     vterm_state_set_palette_color,
 };
 use crate::vterm::screen::{
-    PromptMark, TrackedCell, VTERM_DAMAGE_SCROLL, VTERM_PROP_ALTSCREEN, VTERM_PROP_REVERSE,
+    TrackedCell, VTERM_DAMAGE_SCROLL, VTERM_PROP_ALTSCREEN, VTERM_PROP_REVERSE, VTermLineInfo,
     VTermScreenCallbacks, VTermScreenCell, VTermScreenCellAttrs, vterm_obtain_screen,
     vterm_screen_enable_altscreen, vterm_screen_enable_reflow, vterm_screen_flush_damage,
     vterm_screen_get_cell, vterm_screen_reset, vterm_screen_set_callbacks,
@@ -298,12 +298,12 @@ impl Default for TermPending {
     }
 }
 
-/// A row of history, with the OSC 133 prompt mark that it takes back onto the screen (#756), and
-/// whether it continues the row above it (#765).
+/// A row of history, with the line info that it takes back onto the screen: its OSC 133 prompt mark
+/// (#756), whether it continues the row above it (#765) and whether its last column is the padding
+/// before a wide character that wrapped (#888).
 struct SbRow {
     cells: Vec<VTermScreenCell>,
-    mark: PromptMark,
-    continuation: bool,
+    info: VTermLineInfo,
 }
 
 pub struct Terminal {
@@ -2411,8 +2411,7 @@ fn term_theme(dark: &mut bool, _data: Option<&mut TermId>) -> i32 {
 
 fn term_sb_push(
     cells: &[VTermScreenCell],
-    mark: PromptMark,
-    continuation: bool,
+    info: VTermLineInfo,
     term_id: Option<&mut TermId>,
 ) -> i32 {
     let term_id = *term_id.unwrap();
@@ -2441,11 +2440,7 @@ fn term_sb_push(
 
         sbrow.clear();
         sbrow.extend_from_slice(cells);
-        term.sb_buffer.push_front(SbRow {
-            cells: sbrow,
-            mark,
-            continuation,
-        });
+        term.sb_buffer.push_front(SbRow { cells: sbrow, info });
 
         if term.sb_pending < term.sb_size as i32 {
             term.sb_pending += 1;
@@ -2462,7 +2457,7 @@ fn term_sb_push(
 fn term_sb_pop(
     _cols: i32,
     cells: &mut Vec<VTermScreenCell>,
-    mark: &mut PromptMark,
+    info: &mut VTermLineInfo,
     keep: &mut dyn FnMut(&[VTermScreenCell]) -> usize,
     term_id: Option<&mut TermId>,
 ) -> i32 {
@@ -2475,11 +2470,12 @@ fn term_sb_pop(
         let kept = keep(&sbrow.cells).min(sbrow.cells.len());
         cells.clear();
         cells.extend_from_slice(&sbrow.cells[kept..]);
-        *mark = sbrow.mark;
+        *info = sbrow.info;
         if kept > 0 {
-            // The line's first rows stay in history. The buffer has the line unless it is pending,
-            // so the next refresh rewrites it (#595).
+            // The line's first rows stay in history, without the padding at its end (#888). The
+            // buffer has the line unless it is pending, so the next refresh rewrites it (#595).
             sbrow.cells.truncate(kept);
+            sbrow.info.set_spacer_head(false);
             if term.sb_pending == 0 {
                 term.sb_newest_cut = true;
             }
@@ -2538,19 +2534,20 @@ fn term_full_reset(term_id: Option<&mut TermId>) -> i32 {
     })
 }
 
-fn term_sb_marks(each: &mut dyn FnMut(PromptMark, bool) -> bool, term_id: Option<&mut TermId>) {
+fn term_sb_marks(each: &mut dyn FnMut(VTermLineInfo) -> bool, term_id: Option<&mut TermId>) {
     let term_id = *term_id.unwrap();
     with_term(term_id, |term| {
         for row in &term.sb_buffer {
-            if !each(row.mark, row.continuation) {
+            if !each(row.info) {
                 break;
             }
         }
     });
 }
 
-/// Clears the newest `rows` rows of history, and with `own_lines` makes each a line of its own;
-/// the next refresh rewrites those that the buffer already has (#691, #765).
+/// Clears the newest `rows` rows of history, which leaves no padding before a wide character that
+/// wrapped (#888), and with `own_lines` makes each a line of its own; the next refresh rewrites
+/// those that the buffer already has (#691, #765).
 fn term_sb_blank(
     rows: usize,
     blank: &VTermScreenCell,
@@ -2562,8 +2559,9 @@ fn term_sb_blank(
         let rows = rows.min(term.sb_buffer.len());
         for row in term.sb_buffer.iter_mut().take(rows) {
             row.cells.fill(*blank);
+            row.info.set_spacer_head(false);
             if own_lines {
-                row.continuation = false;
+                row.info.set_continuation(false);
             }
         }
         let in_buffer = rows.saturating_sub(term.sb_pending as usize);

@@ -4859,6 +4859,133 @@ describe('terminal saved cursor', function()
     end)
   end)
 
+  -- Rows that a taller window takes back from history keep their wraps, as libghostty-vt's rows
+  -- keep theirs: widening joins their line again and drops the padding before a wide character
+  -- that wrapped, and reverse wraparound (mode 45) goes from such a row to the end of the row
+  -- above. A row that history keeps part of, or that a resize cleared, has no padding. Rows that
+  -- a re-wrap cleared for a shell that redraws its prompt come back as lines of their own (#765).
+  -- These results are Neovim master's, except where history keeps its width and, after ED 2,
+  -- where Neovim master joins `p1` to the line that the top row continued (#890, see
+  -- MAINTAIN.md) (#888).
+  it('keeps the wraps of rows that a taller window takes back from history #888', function()
+    local rep = string.rep
+    local x80, x40 = rep('x', 80), rep('x', 40)
+    local prompt = 'o1\r\n'
+      .. osc133('A;redraw=last')
+      .. 'p$ '
+      .. B
+      .. rep('c', 77)
+      .. rep('d', 80)
+      .. rep('e', 80)
+      .. 'fff'
+    local blanks = { 'o1', '', '', '', '', 'out' }
+    for _, case in ipairs({
+      {
+        'o1\r\n' .. rep('x', 280),
+        { 'o1', x80, x80, x80, x40 },
+        {
+          { cmd = 'resize 5', want = { 'o1', x80, x80, x80, x40 } },
+          { cmd = 'set columns=100', want = { 'o1', rep('x', 100), rep('x', 100), x80 } },
+        },
+      },
+      {
+        'o1\r\n' .. rep('x', 280),
+        { 'o1', x80, x80, x80, x40 },
+        {
+          { cmd = 'resize 5', want = { 'o1', x80, x80, x80, x40 } },
+          { send = '\027[?45h\027[3;1H\bZ', want = { 'o1', rep('x', 79) .. 'Z', x80, x80, x40 } },
+        },
+      },
+      {
+        'o1\r\n' .. rep('x', 79) .. '字' .. rep('y', 200),
+        { 'o1', rep('x', 79), '字' .. rep('y', 78), rep('y', 80), rep('y', 42) },
+        {
+          {
+            cmd = 'resize 5',
+            want = { 'o1', rep('x', 79), '字' .. rep('y', 78), rep('y', 80), rep('y', 42) },
+          },
+          {
+            cmd = 'set columns=100',
+            want = { 'o1', rep('x', 79) .. '字' .. rep('y', 19), rep('y', 100), rep('y', 81) },
+          },
+        },
+      },
+      {
+        'o1\r\n' .. rep('x', 280) .. '\027[H\027[2Jp1\r\nq1\r\nr1',
+        { 'o1', x80, x80, 'p1', 'q1', 'r1' },
+        {
+          { cmd = 'resize 5', want = { 'o1', x80, x80, 'p1', 'q1', 'r1' } },
+          {
+            cmd = 'set columns=100',
+            want = { 'o1', rep('x', 100), rep('x', 60), 'p1', 'q1', 'r1' },
+          },
+        },
+      },
+      {
+        prompt,
+        { 'o1', 'p$ ' .. rep('c', 77), rep('d', 80), rep('e', 80), 'fff' },
+        {
+          { cmd = 'set columns=60', want = { 'o1' } },
+          { send = C .. '\r\nout', want = blanks },
+          { cmd = 'set columns=80', want = blanks },
+          { cmd = 'resize 6', want = blanks },
+          { cmd = 'set columns=40', want = blanks },
+        },
+      },
+      -- At 40 columns the row of `x` comes back in two steps, and the half that history keeps
+      -- in between has no padding. Neovim master has `x` on two lines from the first step.
+      {
+        'o1\r\n' .. rep('x', 79) .. '字\r\nA\r\nB',
+        { 'o1', rep('x', 79), '字', 'A', 'B' },
+        {
+          { cmd = 'set columns=40', want = { 'o1', rep('x', 79), '字', 'A', 'B' } },
+          { cmd = 'resize 3', want = { 'o1', rep('x', 79), '字', 'A', 'B' } },
+          { cmd = 'resize 4', want = { 'o1', x40, rep('x', 39), '字', 'A', 'B' } },
+          { cmd = 'resize 6', want = { 'o1', x40, rep('x', 39), '字', 'A', 'B' } },
+          { cmd = 'set columns=100', want = { 'o1', rep('x', 79) .. '字', 'A', 'B' } },
+        },
+      },
+      -- A shorter window clears a prompt from its first row, in history, without a re-wrap, so
+      -- the cleared rows keep their wraps, without the padding before the wide characters.
+      {
+        'o1\r\n'
+          .. osc133('A;redraw=1')
+          .. 'p$ '
+          .. B
+          .. rep('x', 76)
+          .. '字'
+          .. rep('y', 77)
+          .. '字'
+          .. rep('z', 70),
+        { 'o1', 'p$ ' .. rep('x', 76), '字' .. rep('y', 77), '字' .. rep('z', 70) },
+        {
+          { cmd = 'resize 1', want = { 'o1' } },
+          { send = 'Z' .. C .. '\r\nout', want = { 'o1', '', '', rep(' ', 72) .. 'Z', 'out' } },
+          { cmd = 'resize 5', want = { 'o1', '', '', rep(' ', 72) .. 'Z', 'out' } },
+          { cmd = 'set columns=100', want = { 'o1', '', '', rep(' ', 32) .. 'Z', 'out' } },
+        },
+      },
+    }) do
+      clear()
+      command('resize 2')
+      local term = open_term_with_input()
+      api.nvim_chan_send(term, case[1])
+      retry(nil, nil, function()
+        eq(case[2], trimmed_lines(), case[1])
+      end)
+      for _, step in ipairs(case[3]) do
+        if step.cmd then
+          resize_to(term, step.cmd, step.want)
+        else
+          api.nvim_chan_send(term, step.send)
+          retry(nil, nil, function()
+            eq(step.want, trimmed_lines(), step.send)
+          end)
+        end
+      end
+    end
+  end)
+
   -- Rows that output pushes into history drop the oldest rows from a full history. After a resize
   -- that cleared the prompt, `out1` and `out2` go first, then the cleared row `p1`. Output that
   -- comes before the refresh that resizes the terminal comes before the resize, as in upstream,

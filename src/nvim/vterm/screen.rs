@@ -579,37 +579,47 @@ pub struct VTermSavedPos {
     pub at_phantom: bool,
 }
 
-/// Adds a row to history with its OSC 133 prompt mark, which history keeps for the row's return to
-/// the screen, as libghostty-vt's history rows keep theirs (#756), and whether it continues the row
-/// above it, as libghostty-vt's rows record their wraps, so that a prompt that the shell redraws
-/// is followed up through history (#765).
-pub type VTermSbPushLineFn = fn(
-    cells: &[VTermScreenCell],
-    mark: PromptMark,
-    continuation: bool,
-    user: Option<&mut TermId>,
-) -> i32;
+/// Adds a row to history with the line info that history keeps for the row's return to the
+/// screen, as libghostty-vt's history rows keep theirs: its OSC 133 prompt mark (#756), whether it
+/// continues the row above it, so that a prompt that the shell redraws is followed up through
+/// history (#765), and whether its last column is the padding before a wide character that wrapped
+/// (#888). `sb_lineinfo` gives that line info.
+pub type VTermSbPushLineFn =
+    fn(cells: &[VTermScreenCell], info: VTermLineInfo, user: Option<&mut TermId>) -> i32;
 /// Takes the newest line of history back onto the screen, whose rows are `cols` columns wide.
 /// `keep` is given the line's cells and returns how many of them, from its start, stay in history
-/// because the rows they fill don't fit; the callback puts the others in `cells`, and the line's
-/// prompt mark in `mark` (#756). Returns 0 when history is empty (#595).
+/// because the rows they fill don't fit; the callback puts the others in `cells`, and the line
+/// info that history kept in `info` (#756, #888). The cells that stay in history keep the line's
+/// mark and wrap, and no longer end with padding. Returns 0 when history is empty (#595).
 pub type VTermSbPopLineFn = fn(
     cols: i32,
     cells: &mut Vec<VTermScreenCell>,
-    mark: &mut PromptMark,
+    info: &mut VTermLineInfo,
     keep: &mut dyn FnMut(&[VTermScreenCell]) -> usize,
     user: Option<&mut TermId>,
 ) -> i32;
-/// Gives `each` the prompt mark of each row of history and whether the row continues the one above
-/// it, newest first, until it returns false (#691, #765).
+/// Gives `each` the line info of each row of history, newest first, until it returns false
+/// (#691, #765).
 pub type VTermSbMarksFn =
-    fn(each: &mut dyn FnMut(PromptMark, bool) -> bool, user: Option<&mut TermId>);
+    fn(each: &mut dyn FnMut(VTermLineInfo) -> bool, user: Option<&mut TermId>);
 /// Replaces every cell of the newest `rows` rows of history with `blank`, keeping their prompt
-/// marks, for a prompt that the shell redraws after a resize (#691). With `own_lines`, for a
-/// re-wrap, each row also becomes a line of its own, as libghostty-vt's `reflowBlankRow` makes it;
-/// otherwise the rows keep their wraps, as `clearPromptForRedraw` keeps them (#765).
+/// marks and no padding, for a prompt that the shell redraws after a resize (#691). With
+/// `own_lines`, for a re-wrap, each row also becomes a line of its own, as libghostty-vt's
+/// `reflowBlankRow` makes it; otherwise the rows keep their wraps, as `clearPromptForRedraw` keeps
+/// them (#765).
 pub type VTermSbBlankFn =
     fn(rows: usize, blank: &VTermScreenCell, own_lines: bool, user: Option<&mut TermId>);
+
+/// The line info that history keeps of a row with line info `info`: its prompt mark, its wrap and
+/// its padding before a wide character that wrapped (#888). A row comes back from history as a
+/// single-width line.
+fn sb_lineinfo(info: VTermLineInfo) -> VTermLineInfo {
+    let mut kept = VTermLineInfo::default();
+    kept.set_prompt_mark(info.prompt_mark());
+    kept.set_continuation(info.continuation());
+    kept.set_spacer_head(info.spacer_head());
+    kept
+}
 
 pub struct VTermScreenCallbacks {
     pub damage: Option<fn(rect: VTermRect, user: Option<&mut TermId>) -> i32>,
@@ -1095,16 +1105,14 @@ fn put_ascii(
     true
 }
 
-/// Pushes a row of the screen buffer `bufidx` into history with its prompt mark and whether it
-/// continues the row above it. A resize pushes the primary screen's rows while the alternate screen
-/// is active, so this must not read the active buffer (#636). Returns whether the row went into
-/// history.
+/// Pushes a row of the screen buffer `bufidx` into history with what history keeps of its line
+/// info `info`. A resize pushes the primary screen's rows while the alternate screen is active, so
+/// this must not read the active buffer (#636). Returns whether the row went into history.
 fn sb_pushline_from_row(
     screen: &mut VTermScreen,
     bufidx: usize,
     row: i32,
-    mark: PromptMark,
-    continuation: bool,
+    info: VTermLineInfo,
 ) -> bool {
     // Read the line once and write each cell in place, as `vterm_screen_get_cell` would.
     if (0..screen.rows).contains(&row) && screen.cols > 0 {
@@ -1123,8 +1131,7 @@ fn sb_pushline_from_row(
     {
         cb(
             &screen.sb_buffer[..screen.cols as usize],
-            mark,
-            continuation,
+            sb_lineinfo(info),
             screen.term_opt().as_mut(),
         ) != 0
     } else {
@@ -1132,13 +1139,12 @@ fn sb_pushline_from_row(
     }
 }
 
-/// Pushes `row`, a row of the screen that `resize_buffer` builds, into history with its prompt
-/// mark and whether it continues the row above it. Returns whether the row went into history.
+/// Pushes `row`, a row of the screen that `resize_buffer` builds, into history with what history
+/// keeps of its line info `info`. Returns whether the row went into history.
 fn sb_pushline_from_cells(
     screen: &mut VTermScreen,
     row: &[ScreenCell],
-    mark: PromptMark,
-    continuation: bool,
+    info: VTermLineInfo,
 ) -> bool {
     let global_reverse = screen.global_reverse();
     for (col, cell) in screen.sb_buffer[..row.len()].iter_mut().enumerate() {
@@ -1151,8 +1157,7 @@ fn sb_pushline_from_cells(
     {
         cb(
             &screen.sb_buffer[..row.len()],
-            mark,
-            continuation,
+            sb_lineinfo(info),
             screen.term_opt().as_mut(),
         ) != 0
     } else {
@@ -1160,28 +1165,27 @@ fn sb_pushline_from_cells(
     }
 }
 
-/// Pushes a row of the screen's width whose cells are all `blank` into history with its prompt
-/// mark and whether it continues the row above it, for a row that a resize clears and pushes
+/// Pushes a row of the screen's width whose cells are all `blank` into history with the prompt
+/// mark and wrap of its line info `info` and no padding, for a row that a resize clears and pushes
 /// (#691). Returns whether the row went into history.
 fn sb_pushline_blank(
     screen: &mut VTermScreen,
     blank: &ScreenCell,
-    mark: PromptMark,
-    continuation: bool,
+    mut info: VTermLineInfo,
 ) -> bool {
     let cols = screen.cols as usize;
     let global_reverse = screen.global_reverse();
     for cell in &mut screen.sb_buffer[..cols] {
         fill_cell(cell, blank, false, global_reverse);
     }
+    info.set_spacer_head(false);
 
     if let Some(callbacks) = screen.callbacks
         && let Some(cb) = callbacks.sb_pushline
     {
         cb(
             &screen.sb_buffer[..cols],
-            mark,
-            continuation,
+            sb_lineinfo(info),
             screen.term_opt().as_mut(),
         ) != 0
     } else {
@@ -1270,13 +1274,7 @@ fn moverect_internal(dest: VTermRect, src: VTermRect, screen: Option<&mut VTermS
     {
         for row in 0..src.start_row {
             let info = scrolled_lineinfo(screen, row);
-            sb_pushline_from_row(
-                screen,
-                BUFIDX_PRIMARY,
-                row,
-                info.prompt_mark(),
-                info.continuation(),
-            );
+            sb_pushline_from_row(screen, BUFIDX_PRIMARY, row, info);
         }
     }
 
@@ -1448,13 +1446,7 @@ fn scroll_internal(rect: VTermRect, downward: i32, rightward: i32, screen: &mut 
     {
         for row in 0..rect.end_row {
             let info = scrolled_lineinfo(screen, row);
-            sb_pushline_from_row(
-                screen,
-                BUFIDX_PRIMARY,
-                row,
-                info.prompt_mark(),
-                info.continuation(),
-            );
+            sb_pushline_from_row(screen, BUFIDX_PRIMARY, row, info);
         }
     }
 
@@ -1809,7 +1801,7 @@ fn prompt_clear(
             .get(row as usize)
             .is_some_and(VTermLineInfo::continuation)
     };
-    let history_rows = |each: &mut dyn FnMut(PromptMark, bool) -> bool| {
+    let history_rows = |each: &mut dyn FnMut(VTermLineInfo) -> bool| {
         if let Some(cb) = screen.callbacks.and_then(|cbs| cbs.sb_marks) {
             cb(each, screen.term_opt().as_mut());
         }
@@ -1825,12 +1817,12 @@ fn prompt_clear(
                     // The rows above are in history, newest first: the line goes up through those
                     // with a mark, while each continues the one above it (#765).
                     let mut depth = 0;
-                    history_rows(&mut |history_mark, continuation| {
-                        if history_mark == PromptMark::None {
+                    history_rows(&mut |info| {
+                        if info.prompt_mark() == PromptMark::None {
                             return false;
                         }
                         depth += 1;
-                        continuation
+                        info.continuation()
                     });
                     if depth > 0 {
                         start = PromptRow::History(depth);
@@ -1855,9 +1847,9 @@ fn prompt_clear(
             }
             if row < 0 {
                 let mut depth = 0;
-                history_rows(&mut |history_mark, _| {
+                history_rows(&mut |info| {
                     depth += 1;
-                    finder.up(PromptRow::History(depth), history_mark)
+                    finder.up(PromptRow::History(depth), info.prompt_mark())
                 });
             }
             finder.start()?
@@ -2659,17 +2651,16 @@ fn resize_buffer(
                 }
             };
             for row in 0..=old_row {
-                let info = statefields.lineinfos[bufidx]
+                let mut info = statefields.lineinfos[bufidx]
                     .get(row as usize)
                     .copied()
                     .unwrap_or_default();
-                let mark = info.prompt_mark();
-                let continuation = info.continuation() && !blank_line(row) && !after_blank(row);
+                info.set_continuation(info.continuation() && !blank_line(row) && !after_blank(row));
                 // A cleared row goes into history blank (#691).
                 let pushed = if cleared(row) {
-                    sb_pushline_blank(screen, &blank, mark, continuation)
+                    sb_pushline_blank(screen, &blank, info)
                 } else {
-                    sb_pushline_from_row(screen, bufidx, row, mark, continuation)
+                    sb_pushline_from_row(screen, bufidx, row, info)
                 };
                 moving.push(pushed, |old, cell| {
                     old.filter(|old| {
@@ -2695,8 +2686,7 @@ fn resize_buffer(
             .zip(&over_infos)
             .enumerate()
         {
-            let pushed =
-                sb_pushline_from_cells(screen, row, info.prompt_mark(), info.continuation());
+            let pushed = sb_pushline_from_cells(screen, row, *info);
             moving.push(pushed, |_, cell| match cell {
                 MovingCell::Over(over_row, col) if over_row == k as i32 => Some(col),
                 _ => None,
@@ -2793,19 +2783,40 @@ fn resize_buffer(
                 kept
             };
             let mut term_opt = screen.term_opt();
-            let mut mark = PromptMark::None;
-            if sb_popline(new_cols, &mut line, &mut mark, &mut keep, term_opt.as_mut()) == 0 {
+            let mut kept_info = VTermLineInfo::default();
+            if sb_popline(
+                new_cols,
+                &mut line,
+                &mut kept_info,
+                &mut keep,
+                term_opt.as_mut(),
+            ) == 0
+            {
                 break;
             }
+            let mark = kept_info.prompt_mark();
             let split = kept_cells > 0;
 
             // Wrap the line onto rows of the new width that end at `new_row`, as the screen's own
             // lines are, and mark each row after its first as continuing the row above. A row that
             // the line wraps onto continues a prompt rather than starting one, as a reflow marks
-            // it (#756).
+            // it (#756). The first row continues the row above it if the line did in history, as
+            // libghostty-vt's rows keep their wraps (#888).
             let text_end = sb_text_end(&line);
             let starts = row_starts(&line);
             let first = new_row + 1 - starts.len() as i32;
+            // The cells of the line's last row. When they fill the row exactly, it keeps the
+            // padding before a wide character that wrapped, as the screen keeps it at the same
+            // width; when they reach the right edge, the row below can continue it. History
+            // doesn't re-wrap, so after a re-wrap to another width the row below then starts a
+            // line, as the screen's own rows end their wraps when the width grows without a
+            // re-wrap (#888).
+            let last_cells = line.len() - starts[starts.len() - 1];
+            let reaches_edge = if do_reflow {
+                last_cells == new_cols as usize
+            } else {
+                last_cells >= new_cols as usize
+            };
             // A tracked cell of the part that comes back goes to its row, at its distance from the
             // row's start, up to the right edge.
             moving.pop(kept_cells, |cell| {
@@ -2866,11 +2877,17 @@ fn resize_buffer(
                         cells[col..].fill(fill);
                         col = cells.len();
                     }
+                    info.set_spacer_head(
+                        kept_info.spacer_head() && last_cells == new_cols as usize,
+                    );
                 }
                 cells[col..].fill(blank);
-                info.set_continuation(split || k > 0);
+                info.set_continuation(split || k > 0 || kept_info.continuation());
                 info.set_prompt_mark(if split || k > 0 { mark.wrapped() } else { mark });
                 new_lineinfo_vec[row as usize] = info;
+            }
+            if !reaches_edge && new_row + 1 < new_rows {
+                new_lineinfo_vec[(new_row + 1) as usize].set_continuation(false);
             }
             new_row = first - 1;
 
