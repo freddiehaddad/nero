@@ -3016,6 +3016,11 @@ fn on_csi(
                     }
                     if selective == 0 {
                         clear_prompt_marks(state, 0, state.pos.row);
+                        // The top row, when it is erased, no longer continues the line in history,
+                        // as in ED 2 (#890).
+                        if state.pos.row > 0 {
+                            end_wrap_into(state, 0);
+                        }
                     }
 
                     rect.start_row = state.pos.row;
@@ -3044,6 +3049,13 @@ fn on_csi(
                     erase(state, rect, selective);
                     if selective == 0 {
                         clear_prompt_marks(state, 0, state.rows);
+                        // `erase` ends the wrap into each row below a row it erases, and the top
+                        // row no longer continues the line in history either, as libghostty-vt's
+                        // `clearRows` resets each row's wrap. Its reflow still joins the top row
+                        // to the line, by the wrap flag that the row of history keeps; Nero keeps
+                        // them apart. DECSED keeps the wrap, as libghostty-vt's protected clear
+                        // keeps row metadata (#890, #891).
+                        end_wrap_into(state, 0);
                     }
                     state.at_phantom = 0;
                 }
@@ -4716,6 +4728,9 @@ pub fn vterm_state_reset(state: &mut VTermStateFull, hard: i32) {
             end_col: state.cols,
         };
         erase(state, rect, 0);
+        // The erased top row no longer continues a line in history, as libghostty-vt's
+        // `fullReset` replaces every row (#890).
+        end_wrap_into(state, 0);
         // RIS forgets what OSC 133 said the cursor writes and the rows' prompt marks, as
         // libghostty-vt's `fullReset` resets the primary screen and removes the alternate one. The
         // alternate screen's state needs no reset: every switch to it copies this one (#690).

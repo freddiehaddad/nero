@@ -3634,6 +3634,43 @@ mod tests {
     }
 
     #[test]
+    fn spec_13state_erase_ends_top_wrap() {
+        // ED 2, ED 1 from a row below the top and RIS end the top row's wrap into the line in
+        // history, as libghostty-vt's `clearRows` and `fullReset` reset the rows they clear. ED 0
+        // and ED 1 treat the cursor's row as EL does, which keeps it, and so does DECSED, as
+        // libghostty-vt's protected clear keeps row metadata (#890, #891).
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let state = wantstate(vt, StateOpts::default());
+        resize(5, 10, vt);
+        // A line of 55 characters from the top-left corner: its first row goes into history, and
+        // the top row continues it.
+        let wrapped = || {
+            push(b"\x1b[H\x1b[2J", vt);
+            push("A".repeat(55).as_bytes(), vt);
+            lineinfo(0, false, false, true, state);
+        };
+        for erase in [&b"\x1b[2J"[..], b"\x1b[3;1H\x1b[1J", b"\x1bc"] {
+            wrapped();
+            push(erase, vt);
+            lineinfo(0, false, false, false, state);
+        }
+        for keep in [
+            &b"\x1b[1;5H\x1b[1J"[..],
+            b"\x1b[H\x1b[J",
+            b"\x1b[H\x1b[2K",
+            b"\x1b[?2J",
+            b"\x1b[3;1H\x1b[?1J",
+        ] {
+            wrapped();
+            push(keep, vt);
+            lineinfo(0, false, false, true, state);
+        }
+        vterm_free(vt);
+    }
+
+    #[test]
     fn spec_13state_linefeed_wrap_reset() {
         // A line feed at the bottom of a region without left and right margins ends the wrap of
         // the row below the region, and the wrap of the region's new top row unless the rows go
