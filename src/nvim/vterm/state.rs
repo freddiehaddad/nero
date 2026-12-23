@@ -4158,6 +4158,13 @@ fn on_sos(frag: VTermStringFragment, state: Option<&mut VTermStateFull>) -> i32 
 
 fn on_resize(rows: i32, cols: i32, state: Option<&mut VTermStateFull>) -> i32 {
     let state = state.unwrap();
+    // The editor's resize ends a synchronized update (mode 2026), as libghostty-vt's
+    // `Handler.resize` does: the program draws its picture again at the new size, and the editor
+    // tells it the size only when it shows the screen. A program's own switch to 132 columns
+    // (DECCOLM) doesn't come through here, and keeps the update (#850).
+    if (state.mode & MODE_SYNCHRONIZED_OUTPUT) != 0 {
+        let _ = settermprop_bool(state, VTERM_PROP_SYNCOUTPUT, 0);
+    }
     state.requested_cols = cols;
     // In 132-column mode the terminal keeps its width and follows only the embedder's height (#644).
     if (state.mode & MODE_132_COLUMNS) != 0 {

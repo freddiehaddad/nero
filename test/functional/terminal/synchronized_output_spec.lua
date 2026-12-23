@@ -5,7 +5,10 @@ local Screen = require('test.functional.ui.screen')
 local describe, it, before_each = t.describe, t.it, t.before_each
 local clear = n.clear
 local api = n.api
+local command = n.command
+local exec_lua = n.exec_lua
 local eq = t.eq
+local retry = t.retry
 local poke_eventloop = n.poke_eventloop
 local assert_alive = n.assert_alive
 
@@ -156,5 +159,54 @@ describe(':terminal synchronized output (mode 2026)', function()
                                                         |
                                                         |
     ]])
+  end)
+
+  -- Resizing the window ends a synchronized update, as libghostty-vt's resize does: the program
+  -- draws its picture again at the new size, and the pty gets the new size only when the terminal
+  -- shows the screen (#850).
+  it('ends a synchronized update when the window is resized #850', function()
+    for _, case in ipairs({
+      { 'resize 5', 2, { 'one', 'twoZ', '', '', '' } },
+      { 'vnew', 2, { 'one', 'twoZ', '', '', '', '' } },
+      { 'echo', 1, { '', '', '', '', '', '' } },
+    }) do
+      clear()
+      command('set laststatus=0')
+      command('resize 6')
+      local term = exec_lua(function()
+        _G.input = {}
+        local term_chan = vim.api.nvim_open_term(0, {
+          on_input = function(_, _, _, data)
+            table.insert(_G.input, data)
+          end,
+        })
+        return {
+          chan = term_chan,
+          buf = vim.api.nvim_get_current_buf(),
+          win = vim.api.nvim_get_current_win(),
+        }
+      end)
+      api.nvim_chan_send(term.chan, 'one\r\n' .. CSI .. '?2026htwo')
+      poke_eventloop()
+      command(case[1])
+      local rows, cols = api.nvim_win_get_height(term.win), api.nvim_win_get_width(term.win)
+      -- Wait until the terminal has the window's size: the cursor stops at its bottom-right corner.
+      retry(nil, nil, function()
+        exec_lua('_G.input = {}')
+        api.nvim_chan_send(term.chan, '\0277' .. CSI .. '99;999H' .. CSI .. '6n\0278')
+        poke_eventloop()
+        eq(('%s%d;%dR'):format(CSI, rows, cols), table.concat(exec_lua('return _G.input')))
+      end)
+      exec_lua('_G.input = {}')
+      api.nvim_chan_send(term.chan, CSI .. '?2026$pZ')
+      retry(nil, nil, function()
+        eq(('%s?2026;%d$y'):format(CSI, case[2]), table.concat(exec_lua('return _G.input')))
+        local got = api.nvim_buf_get_lines(term.buf, 0, -1, false)
+        for i, line in ipairs(got) do
+          got[i] = line:gsub('%s+$', '')
+        end
+        eq(case[3], got, case[1])
+      end)
+    end
   end)
 end)
