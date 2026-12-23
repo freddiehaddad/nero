@@ -75,6 +75,7 @@ Module responsibilities generally follow upstream. Internal ownership and layout
 | `test/functional/**`, `test/old/testdir/**` | `test/functional/**`, `test/old/testdir/**` | Apply test additions/updates directly. |
 | `test/unit/**` (LuaJIT FFI C unit tests) | `#[cfg(test)] mod tests` in `src/nvim/<module>.rs` | Port unit test assertions to the module's Rust `#[cfg(test)]` block. |
 | `CMakeLists.txt`, `cmake/**`, `build.zig*` | `Cargo.toml`, `build.rs`, `src/xtask/main.rs` | Skip CMake/Zig-only changes unless they alter build definitions, version metadata, or generated runtime steps. |
+| How `cmake/RunTests.cmake` and `test/run_tests.zig` start `test/runner.lua` | `run_lua_tests()` in `src/xtask/main.rs` | Give the runner the same arguments (`-P`, `-X`, `--default-path`) and environment. The runner forms and runs the parallel test groups; xtask adds `TEST_SHARD`, whose shards run their groups one after another. Nero's `test/runner.lua` copies `README.md` into a group's cwd where Windows refuses a file symlink (without Developer Mode or admin rights). |
 
 #### `src/nvim/globals.h` -> Domain Subsystem Mapping
 

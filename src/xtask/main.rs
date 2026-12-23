@@ -689,35 +689,6 @@ fn stage_dist_licenses(root: &Path, stage: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn create_symlink_or_junction(src: &Path, dst: &Path) {
-    if dst.exists() || dst.symlink_metadata().is_ok() {
-        if dst.is_dir() {
-            let _ = fs::remove_dir_all(dst);
-        } else {
-            let _ = fs::remove_file(dst);
-        }
-    }
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink(src, dst).expect("failed to create symlink");
-    }
-    #[cfg(windows)]
-    {
-        if src.is_dir() {
-            let mut cmd = Command::new("cmd.exe");
-            cmd.args(["/d", "/c", "mklink", "/J"]).arg(dst).arg(src);
-            let out = cmd.output().expect("failed to run mklink /J");
-            assert!(
-                out.status.success(),
-                "mklink /J failed: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-        } else {
-            fs::copy(src, dst).expect("failed to copy file into Xtest_xdg");
-        }
-    }
-}
-
 fn has_spec_files(dir: &Path) -> bool {
     let Ok(entries) = fs::read_dir(dir) else {
         return false;
@@ -812,19 +783,16 @@ fn lua_test_targets(
                 .to_string(),
         );
     }
-    let targets = if has_positional {
-        vec![String::new()]
-    } else if let Some(test_file) = test_file {
-        vec![test_file.to_string()]
-    } else if test_type == "functional" {
-        functional_test_groups(root)
-    } else {
-        vec![format!("test/{test_type}")]
-    };
-    match shard {
-        Some(shard) => shard.select(targets),
-        None => Ok(targets),
+    if let Some(shard) = shard {
+        return shard.select(functional_test_groups(root));
     }
+    // An empty target runs the paths in `extra_args`, or else `--default-path`, whose top-level
+    // directories test/runner.lua runs as parallel test groups.
+    Ok(vec![if has_positional {
+        String::new()
+    } else {
+        test_file.unwrap_or_default().to_string()
+    }])
 }
 
 fn run_lua_tests(
@@ -852,42 +820,23 @@ fn run_lua_tests(
         );
     }
 
+    // test/runner.lua empties its -X dir, which is also its cwd, links the repo dirs into it, and
+    // puts TMPDIR and $NVIM_LOG_FILE in the -P build dir. A parallel run gives each test group
+    // its own "Xtest_xdg_<group>" dir, TMPDIR and log file. They are kept for inspection, and
+    // emptied when the next run starts.
     let xdg_dir = build_dir.join("Xtest_xdg");
-    let tmp_dir = root.join("Xtest_tmpdir");
-    if xdg_dir.exists() {
-        let _ = fs::remove_dir_all(&xdg_dir);
-    }
-    if tmp_dir.exists() {
-        let _ = fs::remove_dir_all(&tmp_dir);
-    }
     fs::create_dir_all(&xdg_dir).unwrap();
-    fs::create_dir_all(&tmp_dir).unwrap();
-
-    create_symlink_or_junction(&root.join("runtime"), &xdg_dir.join("runtime"));
-    create_symlink_or_junction(&root.join("src"), &xdg_dir.join("src"));
-    create_symlink_or_junction(&root.join("test"), &xdg_dir.join("test"));
-    create_symlink_or_junction(&root.join("README.md"), &xdg_dir.join("README.md"));
-
-    let log_file = env::var("NVIM_LOG_FILE")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| build_dir.join("nvim.log"));
 
     let norm_slashes = |p: &Path| p.to_string_lossy().replace('\\', "/");
     let mut failed_code: Option<i32> = None;
+    let mut unmatched = 0;
 
     for target in &targets {
-        if tmp_dir.exists() {
-            let _ = fs::remove_dir_all(&tmp_dir);
-        }
-        fs::create_dir_all(&tmp_dir).unwrap();
-
         let mut cmd = Command::new(nvim_bin);
         cmd.current_dir(&xdg_dir)
             .env("NVIM_TEST", "1")
             .env("LC_ALL", "en_US.UTF-8")
-            .env("NVIM_LOG_FILE", &log_file)
             .env("NVIM_PRG", norm_slashes(nvim_bin))
-            .env("TMPDIR", norm_slashes(&tmp_dir))
             .env("HISTFILE", "/dev/null")
             .env("SYSTEM_NAME", system_name())
             .env("VIMRUNTIME", norm_slashes(&root.join("runtime")))
@@ -907,6 +856,10 @@ fn run_lua_tests(
         if let Some(expected) = expected_puc_lua {
             cmd.env("NVIM_TEST_EXPECT_PUC_LUA", if expected { "1" } else { "0" });
         }
+        if test_type == "benchmark" {
+            // Benchmarks must not share the machine with each other.
+            cmd.env("TEST_JOBS", "1");
+        }
         if !cfg!(target_os = "windows") {
             cmd.env("SHELL", "sh");
         } else if let Ok(path) = env::var("PATH") {
@@ -921,9 +874,9 @@ fn run_lua_tests(
 
         cmd.arg("-l")
             .arg(root.join("test").join("runner.lua"))
+            .arg(format!("-P{}", build_dir.display()))
             .arg(format!("-X{}", xdg_dir.display()))
             .arg("-v")
-            .arg("--summary-file=-")
             .arg(format!(
                 "--helper={}",
                 root.join("test")
@@ -934,7 +887,8 @@ fn run_lua_tests(
             .arg(format!(
                 "--lpath={}/?.lua",
                 build_dir.to_string_lossy().replace('\\', "/")
-            ));
+            ))
+            .arg(format!("--default-path=test/{test_type}"));
 
         if let Ok(tag) = env::var("TEST_TAG")
             && !tag.is_empty()
@@ -966,15 +920,22 @@ fn run_lua_tests(
                  not a test assertion."
             );
         }
-        if !status.success() && failed_code.is_none() {
-            failed_code = Some(status.code().unwrap_or(1));
+        // The runner exits with 2 when no test matched. That fails the run only when it holds for
+        // every target.
+        match status.code() {
+            Some(0) => {}
+            Some(2) => unmatched += 1,
+            code => {
+                failed_code.get_or_insert(code.unwrap_or(1));
+            }
         }
     }
 
-    let _ = fs::remove_dir_all(&xdg_dir);
-    let _ = fs::remove_dir_all(&tmp_dir);
     if let Some(code) = failed_code {
         std::process::exit(code);
+    }
+    if unmatched == targets.len() {
+        std::process::exit(2);
     }
 }
 

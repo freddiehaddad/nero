@@ -26,9 +26,11 @@ cargo +nightly-2026-11-16 miri test -p event-lifetimes-tests
 cargo xtask lint
 cargo xtask lintrust
 
-# Run functional tests (pass --release to test the optimized binary)
+# Run functional tests (pass --release to test the optimized binary). Without a path,
+# test/runner.lua runs the test groups in parallel, TEST_JOBS at a time (default: CPU count).
 cargo xtask functionaltest test/functional/<path>_spec.lua
 cargo xtask functionaltest --release test/functional/<path>_spec.lua
+cargo xtask functionaltest --release
 
 # Run legacy Vim tests
 cargo xtask oldtest test_<name>.vim

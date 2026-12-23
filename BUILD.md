@@ -58,13 +58,19 @@ cargo xtask benchmark --release
 cargo xtask benchmark --nvim-bin /path/to/upstream/build/bin/nvim
 ```
 
-The functional tests run in the build directory's `Xtest_xdg` (the build directory is `nvim-build` in the Cargo target directory, or the one given with `--build-dir`). Five `vim.fs.root()` tests in `test/functional/lua/fs_spec.lua` expect to find the checkout's `Cargo.toml` above that directory and above the `nero` binary, as Neovim's expect its source directory above its build directory. They fail when `CARGO_TARGET_DIR` or `--build-dir` puts the build directory outside the checkout.
+The functional tests run in the build directory's `Xtest_xdg` (the build directory is `nvim-build` in the Cargo target directory, or the one given with `--build-dir`), or, in a parallel run, in `Xtest_xdg_<group>` for each test group. Five `vim.fs.root()` tests in `test/functional/lua/fs_spec.lua` expect to find the checkout's `Cargo.toml` above that directory and above the `nero` binary, as Neovim's expect its source directory above its build directory. They fail when `CARGO_TARGET_DIR` or `--build-dir` puts the build directory outside the checkout.
+
+### Parallel functional test groups
+
+Without explicit test paths, `TEST_FILE` or `TEST_SHARD`, `cargo xtask functionaltest` lets `test/runner.lua` run the top-level directories of `test/functional` (and its top-level spec files, as one group) as test groups in parallel, `TEST_JOBS` at a time (default: the CPU count). `TEST_JOBS=1` runs the whole suite in one process instead. Each output line starts with its group's name, and the run ends with each group's summary and the total. Each group has its own `Xtest_xdg_<group>`, `Xtest_tmpdir_<group>` and `nvim.log_<group>` in the build directory; they stay after the run for inspection and are emptied when the next run starts. A group is killed after `TEST_TIMEOUT` seconds (default 1200). Benchmarks always run one at a time.
+
+A filter (`TEST_FILTER`, `TEST_TAG`) that matches no test in some groups doesn't fail the run; a run in which it matches no test at all exits with 2.
 
 ### Functional test sharding
 
-`TEST_SHARD=N/M` selects one of `M` disjoint partitions of the sorted functional test groups, using one-based shard numbers. For example, set `TEST_SHARD=1/3` and run `cargo xtask functionaltest --release`; repeat with `2/3` and `3/3` to cover the full suite. Without the variable, the command still runs every group.
+`TEST_SHARD=N/M` selects one of `M` disjoint partitions of the sorted functional test groups, using one-based shard numbers, and runs them one after another. For example, set `TEST_SHARD=1/3` and run `cargo xtask functionaltest --release`; repeat with `2/3` and `3/3` to cover the full suite. Without the variable, the command runs every group, in parallel.
 
-Sharding requires the full functional suite: do not combine it with explicit test paths, `TEST_FILE`, or benchmark runs. Invalid indices and configurations with empty shards fail rather than silently passing without coverage. For focused debugging, unset `TEST_SHARD` and select the desired test path; the test runner still fails groups in which a filter matches no tests.
+Sharding requires the full functional suite: do not combine it with explicit test paths, `TEST_FILE`, or benchmark runs. Invalid indices and configurations with empty shards fail rather than silently passing without coverage. For focused debugging, unset `TEST_SHARD` and select the desired test path.
 
 Run `cargo test -p xtask` when changing test discovery or partitioning. The tests verify that the repository's complete group list is covered exactly once across all shards.
 

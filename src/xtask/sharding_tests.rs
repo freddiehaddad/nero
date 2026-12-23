@@ -38,7 +38,7 @@ fn shards_cover_every_group_once_and_preserve_order() {
 #[test]
 fn repository_groups_are_partitioned_without_omissions() {
     let root = repo_root();
-    let all = lua_test_targets(&root, "functional", &[], None, None).unwrap();
+    let all = functional_test_groups(&root);
     assert!(!all.is_empty());
     let mut selected = Vec::new();
     for index in 1..=3 {
@@ -64,6 +64,11 @@ fn invalid_or_empty_shards_are_rejected() {
 #[test]
 fn explicit_selection_keeps_its_behavior_and_cannot_be_sharded() {
     let root = Path::new(".");
+    // Without a selection, test/runner.lua runs --default-path in parallel groups.
+    assert_eq!(
+        lua_test_targets(root, "functional", &[], None, None).unwrap(),
+        vec![String::new()],
+    );
     let paths = vec!["test/functional/provider".to_string()];
     assert_eq!(
         lua_test_targets(root, "functional", &paths, None, None).unwrap(),

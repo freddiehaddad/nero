@@ -67,8 +67,14 @@ local function init_cwd(root)
   end
   for _, name in ipairs({ 'runtime', 'src', 'test', 'README.md' }) do
     local is_dir = name ~= 'README.md'
+    local target = ('%s/%s'):format(root, name)
     local link = ('%s/%s'):format(cwd, name)
-    assert(uv.fs_symlink(('%s/%s'):format(root, name), link, { dir = is_dir, junction = is_dir }))
+    local ok, err = uv.fs_symlink(target, link, { dir = is_dir, junction = is_dir })
+    -- Nero: Windows creates a file symlink only in Developer Mode or with admin rights.
+    if not ok and not is_dir then
+      ok, err = uv.fs_copyfile(target, link)
+    end
+    assert(ok, err)
   end
 end
 

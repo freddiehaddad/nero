@@ -331,6 +331,7 @@ jobs:
         timeout-minutes: 20
         env:
           BUILD_FLAGS: ${{ matrix.build.flags }}
+          TEST_JOBS: ${{ matrix.build.os == 'macos' && 2 || 3 }}
           TEST_TIMEOUT: 600
         run: cargo xtask functionaltest $BUILD_FLAGS
 
