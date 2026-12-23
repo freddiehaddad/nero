@@ -4584,7 +4584,13 @@ fn eval_dict(
             tv.v_lock = VAR_UNLOCKED;
             item.set_tv(std::mem::take(&mut tv));
             if !tv_dict_add(&d, &item) {
+                // also frees the value
                 tv_dict_item_free(&item);
+                tv_clear(&mut tvkey);
+                if let Some(d_ref) = d.opt() {
+                    tv_dict_free(d_ref);
+                }
+                return Some(false);
             }
         }
         tv_clear(&mut tvkey);
