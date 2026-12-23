@@ -1687,6 +1687,25 @@ pub fn scrollup(wp: &WinInfoInfo, line_count: Linenr, byfold: bool) -> bool {
             todo -= 1;
         }
 
+        // Don't leave w_topline on concealed lines when the next line doesn't fit
+        // in the window below its filler lines: it couldn't be displayed. Move
+        // to that line so that check_topfill() keeps it in view.
+        let mut lnum = wp.w_topline.get();
+        while lnum < wp.buf().b_ml.ml_line_count.get() && decor_conceal_line(wp, lnum - 1, false) {
+            has_folding(wp, lnum, None, Some(&mut lnum));
+            lnum += 1;
+        }
+        if lnum > wp.w_topline.get()
+            && lnum <= wp.buf().b_ml.ml_line_count.get()
+            && plines_win(wp, lnum, true) > wp.w_view_height.get()
+        {
+            // approximate w_botline
+            wp.w_botline
+                .set(wp.w_botline.get() + (lnum - wp.w_topline.get()));
+            wp.w_topline.set(lnum);
+            wp.w_topfill.set(win_get_fill(wp, lnum));
+        }
+
         if prev_skipcol > 0 || wp.w_skipcol.get() > 0 {
             redraw_later(Some(wp), UPD_NOT_VALID);
         }
