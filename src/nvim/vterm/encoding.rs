@@ -179,9 +179,20 @@ impl VTermEncodingInstance {
                         if c < 0x20 || c == 0x7f {
                             return;
                         }
-                        cp[*cpi as usize] = u32::from(c);
-                        *cpi += 1;
-                        *pos += 1;
+                        // A run of printable ASCII, as long as there is room for it, is copied
+                        // as it is, without the checks that each byte would get here (#885).
+                        let room = (cplen - *cpi) as usize;
+                        let text = &bytes[*pos..bytelen.min(*pos + room)];
+                        let run = text
+                            .iter()
+                            .position(|&b| !(0x20..0x7f).contains(&b))
+                            .unwrap_or(text.len());
+                        let out = *cpi as usize;
+                        for (cp, &b) in cp[out..out + run].iter_mut().zip(&text[..run]) {
+                            *cp = u32::from(b);
+                        }
+                        *cpi += run as i32;
+                        *pos += run;
                         continue;
                     }
                     if !(0xc2..=0xf4).contains(&c) {
