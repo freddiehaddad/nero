@@ -191,9 +191,7 @@ fn alist_set(al: &std::rc::Rc<Alist>, files: Vec<CString>, use_curbuf: i32) {
             break;
         }
 
-        if !fname.as_bytes().is_empty() {
-            alist_add(al, fname, if use_curbuf != 0 { 2 } else { 1 });
-        }
+        alist_add(al, fname, if use_curbuf != 0 { 2 } else { 1 });
         os_breakcheck();
     }
 
@@ -318,9 +316,11 @@ fn alist_add_list(files: Vec<CString>, mut after: i32, will_edit: bool) {
         let mut new_entries = Vec::with_capacity(files.len());
         for f in files {
             let flags = BLN_LISTED | if will_edit { BLN_CURBUF } else { 0 };
-            let ae_fname = (!f.as_bytes().is_empty()).then_some(f);
-            let ae_fnum = buflist_add(ae_fname.as_deref(), flags);
-            new_entries.push(Aentry { ae_fname, ae_fnum });
+            let ae_fnum = buflist_add(Some(f.as_c_str()), flags);
+            new_entries.push(Aentry {
+                ae_fname: Some(f),
+                ae_fnum,
+            });
         }
         let pos = after as usize;
 

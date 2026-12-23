@@ -32,3 +32,20 @@ describe(':argument', function()
     eq(bufnr_before, bufnr_after)
   end)
 end)
+
+describe('argument list', function()
+  before_each(function()
+    clear()
+  end)
+
+  -- A newline ends the list of names, and the space before it leaves an empty name.
+  it('keeps an empty file name #855', function()
+    command([[exe "args Xarg855 \\\nXrest855"]])
+    eq({ 'Xarg855', '' }, fn.argv())
+
+    clear()
+    command([[exe "argadd Xarg855 \\\nXrest855"]])
+    eq({ 'Xarg855', '' }, fn.argv())
+    eq('Vim(last):E32: No file name', t.pcall_err(command, 'last'))
+  end)
+end)
