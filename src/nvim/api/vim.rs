@@ -7,11 +7,11 @@ use crate::api::buffer::{
 use crate::api::deprecated::{KeyDictEmpty, buffer_del_line, buffer_get_line, buffer_set_line};
 use crate::api::private::converter::vim_to_object;
 use crate::api::private::helpers::{
-    ArrayBuilder, HlMessageChunk, TryState, add_c, api_error, api_metadata, api_set_sctx,
-    array_obj, boolean_obj, buffer_obj, copy_array, copy_dict, copy_object, copy_string,
-    dict_get_value, dict_obj, dict_set_var, find_buffer_by_handle, find_window_by_handle,
-    get_default_stl_hl, integer_obj, nil_obj, parse_hl_msg, put_c, set_mark, static_cstr_as_string,
-    string_obj, string_to_array, tabpage_obj, try_enter, try_leave, window_obj,
+    ArrayBuilder, HlMessageChunk, TryState, add_c, api_error, api_metadata, array_obj, boolean_obj,
+    buffer_obj, copy_array, copy_dict, copy_object, copy_string, dict_get_value, dict_obj,
+    dict_set_var, find_buffer_by_handle, find_window_by_handle, get_default_stl_hl, integer_obj,
+    nil_obj, parse_hl_msg, put_c, set_mark, static_cstr_as_string, string_obj, string_to_array,
+    tabpage_obj, try_enter, try_leave, window_obj,
 };
 use crate::api::private::validate::{
     Array, Dict, Error, ErrorType, KeyValuePair, NvimString, Object, api_err_exp, api_err_invalid,
@@ -396,7 +396,7 @@ pub fn nvim_get_hl(ns_id: Integer, opts: &mut KeyDictGetHighlight) -> Result<Dic
 // DLLEXPORT void nvim_set_hl(uint64_t channel_id, Integer ns_id, String name, Dict(highlight) *val,
 //                            Error *err) FUNC_API_SINCE(7);
 pub fn nvim_set_hl(
-    channel_id: u64,
+    _channel_id: u64,
     ns_id: Integer,
     name: NvimString,
     val: &mut KeyDictHighlight,
@@ -428,9 +428,7 @@ pub fn nvim_set_hl(
         Some(&mut link_id),
         has_base.then_some(&base_attrs),
     )?;
-    let save_current_sctx = api_set_sctx(channel_id);
     ns_hl_def(ns_id as NS, hl_id, attrs, link_id, Some(val));
-    exc_state().current_sctx.set(save_current_sctx);
     Ok(())
 }
 

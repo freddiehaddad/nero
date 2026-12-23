@@ -8,7 +8,7 @@ use crate::api::private::dispatch::{
 use crate::api::private::helpers::{
     add_c, api_dict_to_keydict, api_error, api_typename, boolean_obj, cstr_as_string, dict_obj,
     find_buffer_by_handle, has_key, integer_obj, put_c, static_cstr_as_string, string_obj,
-    try_wrap, with_script_context,
+    try_wrap,
 };
 use crate::api::private::validate::{
     Array, Dict, Error, ErrorType, NvimString, Object, ObjectType, api_err_exp, api_err_invalid,
@@ -599,7 +599,7 @@ pub fn nvim_parse_cmd(str_val: NvimString, _opts: &mut KeyDictEmpty) -> Result<K
 //                           Error *err)
 //   FUNC_API_SINCE(10);
 pub fn nvim_cmd(
-    channel_id: u64,
+    _channel_id: u64,
     cmd: &mut KeyDictCmd,
     opts: &mut KeyDictCmdOpts,
 ) -> Result<NvimString, Error> {
@@ -1094,9 +1094,7 @@ pub fn nvim_cmd(
             msg_state().msg_col.set(0);
         }
 
-        with_script_context(channel_id, || {
-            execute_cmd(&mut ea, &mut cmod, false);
-        });
+        execute_cmd(&mut ea, &mut cmod, false);
 
         if opts.output {
             capture_local = msg_state()
@@ -1288,7 +1286,7 @@ pub fn nvim_buf_del_user_command(buf: Buffer, name: NvimString) -> Result<(), Er
 // DLLEXPORT void create_user_command(uint64_t channel_id, String name, Union(String, LuaRef) cmd,
 //                                    Dict(user_command) *opts, int flags, Error *err);
 pub fn create_user_command(
-    channel_id: u64,
+    _channel_id: u64,
     name: NvimString,
     cmd: Object,
     opts: &mut KeyDictUserCommand,
@@ -1502,29 +1500,27 @@ pub fn create_user_command(
         return Err(err);
     }
 
-    with_script_context(channel_id, || {
-        if !uc_add_command(
-            name.as_bytes(),
-            rep.to_bytes(),
-            argt,
-            def,
-            flags,
-            context,
-            compl_arg,
-            compl_luaref,
-            preview_luaref,
-            addr_type_arg,
-            luaref,
-            desc,
-            force,
-        ) {
-            return Err(api_error!(
-                ErrorType::ErrorTypeException,
-                c"Failed to create user command",
-            ));
-        }
-        Ok(())
-    })
+    if !uc_add_command(
+        name.as_bytes(),
+        rep.to_bytes(),
+        argt,
+        def,
+        flags,
+        context,
+        compl_arg,
+        compl_luaref,
+        preview_luaref,
+        addr_type_arg,
+        luaref,
+        desc,
+        force,
+    ) {
+        return Err(api_error!(
+            ErrorType::ErrorTypeException,
+            c"Failed to create user command",
+        ));
+    }
+    Ok(())
 }
 
 /// Gets a map of global (non-buffer-local) Ex commands.

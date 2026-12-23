@@ -153,13 +153,36 @@ thread_local! {
 }
 
 #[inline]
-pub(crate) fn active_lstate() -> *mut lua_State {
-    NLUA_STATE.with(|s| s.active_lstate.get())
-}
-
-#[inline]
 pub(crate) fn set_active_lstate(lstate: *mut lua_State) {
     NLUA_STATE.with(|s| s.active_lstate.set(lstate));
+}
+
+/// Brackets an API call from Lua (`ENTER_LUA_ACTIVE_STATE`): sets the active Lua thread and the
+/// script context, and restores both when dropped (`LEAVE_LUA_ACTIVE_STATE`), on every exit path.
+#[must_use]
+pub(crate) struct LuaApiCall {
+    save_active_lstate: *mut lua_State,
+    save_current_sctx: Sctx,
+}
+
+impl LuaApiCall {
+    #[inline]
+    pub(crate) fn enter(lstate: *mut lua_State) -> Self {
+        let save_active_lstate = NLUA_STATE.with(|s| s.active_lstate.replace(lstate));
+        let save_current_sctx = api_set_sctx(LUA_INTERNAL_CALL);
+        Self {
+            save_active_lstate,
+            save_current_sctx,
+        }
+    }
+}
+
+impl Drop for LuaApiCall {
+    #[inline]
+    fn drop(&mut self) {
+        set_active_lstate(self.save_active_lstate);
+        exc_state().current_sctx.set(self.save_current_sctx);
+    }
 }
 
 use crate::api::buffer::LUA_INTERNAL_CALL;

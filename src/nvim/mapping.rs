@@ -5,8 +5,8 @@
 use crate::api::buffer::KeyDictKeymap;
 use crate::api::private::converter::object_to_vim_take_luaref;
 use crate::api::private::helpers::{
-    ArrayBuilder, api_error, api_free_object, api_set_sctx, dict_obj, has_key, integer_obj,
-    luaref_obj, put_c, string_obj, string_to_cstr,
+    ArrayBuilder, api_error, api_free_object, dict_obj, has_key, integer_obj, luaref_obj, put_c,
+    string_obj, string_to_cstr,
 };
 use crate::api::private::validate::{Array, Dict, Error, ErrorType, NvimString, Object};
 use crate::api::tabpage::Buffer;
@@ -2891,7 +2891,7 @@ pub fn ex_abclear(eap: &mut Exarg) {
 
 /// Set, tweak, or remove a mapping in a mode.
 pub fn modify_keymap(
-    channel_id: u64,
+    _channel_id: u64,
     mut buffer: Buffer,
     mut maptype: i32,
     mode: NvimString,
@@ -2906,8 +2906,6 @@ pub fn modify_keymap(
         buffer = 0;
     }
     let target_buf = crate::api::private::helpers::find_buffer_by_handle(buffer)?;
-
-    let save_current_sctx = api_set_sctx(channel_id);
 
     let mut parsed_args = MapArguments::new();
     if let Some(opts) = opts {
@@ -3046,7 +3044,6 @@ pub fn modify_keymap(
         }
     };
 
-    exc_state().current_sctx.set(save_current_sctx);
     nlua_clear_ref(&mut parsed_args.rhs_lua);
     res
 }

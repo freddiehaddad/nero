@@ -8,7 +8,6 @@ use crate::api::private::helpers::{
     MAXLNUM, OBJECT_NIL, add_c, api_error, api_free_object, api_typename, array_obj, copy_object,
     copy_string, cstr_as_string, dict_obj, dict_set_var, find_buffer_by_handle,
     find_window_by_handle, integer_obj, static_cstr_as_string, string_obj, try_wrap,
-    with_script_context,
 };
 use crate::api::private::validate::{
     Array, Dict, Error, ErrorType, NvimString, Object, ObjectType, api_err_exp, api_err_invalid,
@@ -758,7 +757,7 @@ fn get_option_from(from: OptTarget, scope: OptScope, name: NvimString) -> Result
 }
 
 fn set_option_to(
-    channel_id: u64,
+    _channel_id: u64,
     to: OptTarget,
     scope: OptScope,
     name: NvimString,
@@ -793,9 +792,7 @@ fn set_option_to(
         OPT_LOCAL
     };
 
-    with_script_context(channel_id, || {
-        set_option_value_for(opt_idx, value, opt_flags, scope, to, true)
-    })
+    set_option_value_for(opt_idx, value, opt_flags, scope, to, true)
 }
 
 /// @deprecated Use nvim_exec_lua() instead.

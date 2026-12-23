@@ -2,9 +2,9 @@
 #![forbid(unsafe_code)]
 
 use crate::api::private::helpers::{
-    ArrayBuilder, TryState, add_c, api_error, api_set_sctx, api_typename, boolean_obj,
-    cstr_as_string, dict_obj, find_buffer_by_handle, has_key, integer_obj, luaref_obj, put_c,
-    string_obj, try_enter, try_leave,
+    ArrayBuilder, TryState, add_c, api_error, api_typename, boolean_obj, cstr_as_string, dict_obj,
+    find_buffer_by_handle, has_key, integer_obj, luaref_obj, put_c, string_obj, try_enter,
+    try_leave,
 };
 use crate::api::private::validate::Dict;
 use crate::api::private::validate::{
@@ -672,7 +672,7 @@ pub fn nvim_get_autocmds(opts: &mut KeyDictGetAutocmds) -> Result<Array, Error> 
 //                                       Dict(create_autocmd) *opts, Arena *arena,
 //                                       Error *err) FUNC_API_SINCE(9) FUNC_API_FAST;
 pub fn nvim_create_autocmd(
-    channel_id: u64,
+    _channel_id: u64,
     event: Object,
     opts: &mut KeyDictCreateAutocmd,
 ) -> Result<Integer, Error> {
@@ -770,7 +770,6 @@ pub fn nvim_create_autocmd(
             }
 
             for pat in patterns.as_slice() {
-                let save_current_sctx = api_set_sctx(channel_id);
                 let retval = autocmd_register(
                     autocmd_id,
                     event_nr,
@@ -782,7 +781,6 @@ pub fn nvim_create_autocmd(
                     handler_cmd.as_deref(),
                     &mut handler_fn,
                 );
-                exc_state().current_sctx.set(save_current_sctx);
 
                 if !retval {
                     return Err(api_error!(
@@ -906,7 +904,7 @@ pub fn nvim_clear_autocmds(opts: &mut KeyDictClearAutocmds) -> Result<(), Error>
 // DLLEXPORT Integer nvim_create_augroup(uint64_t channel_id, String name,
 //                                       Dict(create_augroup) *opts, Error *err) FUNC_API_SINCE(9);
 pub fn nvim_create_augroup(
-    channel_id: u64,
+    _channel_id: u64,
     name: NvimString,
     opts: &mut KeyDictCreateAugroup,
 ) -> Result<Integer, Error> {
@@ -920,10 +918,8 @@ pub fn nvim_create_augroup(
         true
     };
 
-    let save_current_sctx = api_set_sctx(channel_id);
     let augroup = augroup_add(augroup_name.as_cstr());
     if augroup == AUGROUP_ERROR {
-        exc_state().current_sctx.set(save_current_sctx);
         return Err(api_error!(
             ErrorType::ErrorTypeException,
             c"Failed to set augroup",
@@ -935,7 +931,6 @@ pub fn nvim_create_augroup(
             aucmd_del_for_event_and_group(event as AuEvent, augroup);
         }
     }
-    exc_state().current_sctx.set(save_current_sctx);
 
     Ok(i64::from(augroup))
 }

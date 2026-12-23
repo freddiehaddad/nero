@@ -3,9 +3,8 @@
 
 use crate::api::private::converter::{object_to_vim, vim_to_object};
 use crate::api::private::helpers::{
-    TryState, add_c, api_error, api_set_sctx, array_obj, boolean_obj, bytes_to_string,
-    cstr_as_string, dict_obj, float_obj, integer_obj, nil_obj, put_c, string_obj, try_enter,
-    try_leave,
+    TryState, add_c, api_error, array_obj, boolean_obj, bytes_to_string, cstr_as_string, dict_obj,
+    float_obj, integer_obj, nil_obj, put_c, string_obj, try_enter, try_leave,
 };
 use crate::api::private::validate::{
     Array, Dict, Error, ErrorType, KeyValuePair, NvimString, Object, api_err_exp,
@@ -103,7 +102,7 @@ pub fn nvim_exec2(
 
 // DLLEXPORT String exec_impl(uint64_t channel_id, String src, Dict(exec_opts) *opts, Error *err);
 pub fn exec_impl(
-    channel_id: u64,
+    _channel_id: u64,
     src: NvimString,
     opts: &mut KeyDictExecOpts,
 ) -> Result<NvimString, Error> {
@@ -128,7 +127,6 @@ pub fn exec_impl(
         msg_state().msg_col.set(0);
     }
 
-    let save_current_sctx = api_set_sctx(channel_id);
     do_source_str(src.as_cstr(), c"nvim_exec2()");
     if opts.output {
         capture_local = msg_state()
@@ -138,7 +136,6 @@ pub fn exec_impl(
         msg_state().redir_off.set(save_redir_off);
         msg_state().msg_col.set(save_msg_col);
     }
-    exc_state().current_sctx.set(save_current_sctx);
     try_leave(&tstate)?;
 
     if opts.output && capture_local.len() > 1 {
@@ -217,7 +214,7 @@ pub fn nvim_eval(expr: NvimString) -> Result<Object, Error> {
 }
 
 fn call_function_impl(
-    channel_id: u64,
+    _channel_id: u64,
     fn_name: NvimString,
     args: Array,
     self_dict: Option<&TvDict>,
@@ -261,7 +258,6 @@ fn call_function_impl(
 
     let mut tstate = TryState::new();
     try_enter(&mut tstate);
-    let save_current_sctx = api_set_sctx(channel_id);
     let _ = call_func(
         fn_name.as_bytes(),
         fn_name.size as i32,
@@ -270,7 +266,6 @@ fn call_function_impl(
         &mut vim_args,
         &mut funcexe,
     );
-    exc_state().current_sctx.set(save_current_sctx);
     let res = try_leave(&tstate).map(|()| vim_to_object(&rettv));
 
     tv_clear(&mut rettv);

@@ -4,7 +4,7 @@
 use crate::api::private::helpers::{
     OBJECT_NIL, add_c, api_error, api_typename, array_obj, boolean_obj, copy_object, dict_obj,
     find_buffer_by_handle, find_tab_by_handle, find_window_by_handle, has_key, integer_obj, put_c,
-    static_cstr_as_obj, string_obj, try_wrap, with_script_context,
+    static_cstr_as_obj, string_obj, try_wrap,
 };
 use crate::api::private::validate::{
     Array, Dict, Error, ErrorType, NvimString, Object, ObjectType, api_err_conflict, api_err_exp,
@@ -521,7 +521,7 @@ pub fn nvim_option_to_object(name: NvimString, value: Object) -> Result<Object, 
 //                                        Dict(option) *opts, Arena *arena, Error *err)
 //   FUNC_API_SINCE(9);
 pub fn nvim_set_option_value(
-    channel_id: u64,
+    _channel_id: u64,
     name: NvimString,
     value: Object,
     opts: &mut KeyDictOption,
@@ -711,16 +711,14 @@ pub fn nvim_set_option_value(
             return Err(api_error!(ErrorType::ErrorTypeException, c"%s", errmsg));
         }
     } else {
-        let res = with_script_context(channel_id, || {
-            set_option_value_for(
-                opt_idx,
-                merged_val.clone(),
-                opt_flags,
-                scope,
-                to,
-                operation == OP_NONE,
-            )
-        });
+        let res = set_option_value_for(
+            opt_idx,
+            merged_val.clone(),
+            opt_flags,
+            scope,
+            to,
+            operation == OP_NONE,
+        );
         if let Err(err) = res {
             optval_free(merged_val);
             return Err(err);

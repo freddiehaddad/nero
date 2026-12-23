@@ -233,14 +233,6 @@ pub fn try_wrap_err<T, F: FnOnce() -> Result<T, Error>>(f: F) -> Result<T, Error
 }
 
 #[inline]
-pub fn with_script_context<R, F: FnOnce() -> R>(channel_id: u64, f: F) -> R {
-    let save_current_sctx = api_set_sctx(channel_id);
-    let res = f();
-    exc_state().current_sctx.set(save_current_sctx);
-    res
-}
-
-#[inline]
 pub const fn error_init() -> Error {
     Error::new()
 }

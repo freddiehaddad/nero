@@ -2079,6 +2079,13 @@ describe('API', function()
         'noequalalways\n\tLast set from Lua (run Nero with -V1 for more details)',
         command_output('verbose set equalalways?')
       )
+
+      command('set equalalways')
+      feed(':lua vim.api.nvim_command("set noequalalways")<CR>')
+      eq(
+        'noequalalways\n\tLast set from Lua (run Nero with -V1 for more details)',
+        command_output('verbose set equalalways?')
+      )
     end)
 
     it('updates whether the option has ever been set #25025', function()
