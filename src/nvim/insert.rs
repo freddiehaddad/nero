@@ -3507,6 +3507,17 @@ fn ins_bs(c: i32, mut mode: i32, inserted_space_p: &mut i32) -> bool {
 
     redo_append_char(c);
 
+    // Move the insertion start back when deleting before it.  Otherwise an
+    // undo break can leave it inside text inserted after the deletion.
+    if curwin().w_cursor.get().lnum == edit_state().ins_global.start.get().lnum
+        && curwin().w_cursor.get().col < edit_state().ins_global.start.get().col
+    {
+        edit_state()
+            .ins_global
+            .start
+            .set_col(curwin().w_cursor.get().col);
+    }
+
     if curwin().w_cursor.get().lnum == edit_state().ins_global.start_orig.get().lnum
         && curwin().w_cursor.get().col < edit_state().ins_global.start_orig.get().col
     {
