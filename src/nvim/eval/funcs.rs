@@ -9117,7 +9117,7 @@ static FUNCTIONS: [EvalFuncDef; 644] = [
         min_argc: 1,
         max_argc: 1,
         base_arg: 1,
-        fast: false,
+        fast: true,
         func: viml_fn!(f_sha256),
         data: EvalFuncData::None,
     },
