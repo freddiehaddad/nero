@@ -676,6 +676,7 @@ fn vterm_state_new(vt: &mut VTerm) -> Box<VTermStateFull> {
         scrolled_marks: Default::default(),
         mouse_tracking: MouseTracking::None,
         mouse_format: MouseFormat::X10,
+        saved_modes: SavedModes::default(),
         grapheme_buf: [0; 32],
         grapheme_len: 0,
         grapheme_truncated: false,
@@ -2251,9 +2252,10 @@ fn set_dec_mode(state: &mut VTermStateFull, num: i32, val: i32) {
     }
 }
 
-fn request_dec_mode(state: &mut VTermStateFull, num: i32) {
-    // 1 set, 2 reset, 3 permanently set, 4 permanently reset, 0 not recognized.
-    let set = match num {
+/// Whether a DEC private mode that a program can set is set, as DECRQM reports it, or `None` for
+/// any other mode. Win32-input-mode (9001) gives its own state, which DECRQM doesn't report.
+fn dec_mode_is_set(state: &VTermStateFull, num: i32) -> Option<bool> {
+    Some(match num {
         1 => (state.mode & MODE_CURSOR) != 0,
         3 => (state.mode & MODE_132_COLUMNS) != 0,
         40 => (state.mode & MODE_ALLOW_DECCOLM) != 0,
@@ -2291,6 +2293,14 @@ fn request_dec_mode(state: &mut VTermStateFull, num: i32) {
         2031 => (state.mode & MODE_THEME_UPDATES) != 0,
         2048 => (state.mode & MODE_INBAND_RESIZE) != 0,
         2033 => (state.mode & MODE_VISIBILITY_REPORTS) != 0,
+        9001 => (state.mode & MODE_WIN32_INPUT) != 0,
+        _ => return None,
+    })
+}
+
+fn request_dec_mode(state: &mut VTermStateFull, num: i32) {
+    // 1 set, 2 reset, 3 permanently set, 4 permanently reset, 0 not recognized.
+    let reply = match num {
         // A program can't change these modes, and DECRQM says so: smooth scrolling (DECSCLM, 4),
         // erasing with the default background (DECECM, 117) and kitty paste events (5522) are
         // permanently reset, and key auto-repeat (DECARM, 8), which the host controls, is
@@ -2298,17 +2308,115 @@ fn request_dec_mode(state: &mut VTermStateFull, num: i32) {
         // keys still arrive as before (#647). Nero keeps win32-input-mode (9001), but it takes
         // effect only where `b:terminal_win32_input` opts in, which the terminal state can't see,
         // so it is still reported as permanently reset; ConPTY never asks (#650).
-        4 | 117 | 5522 | 9001 => return push_dec_mode_report(state, num, 4),
-        8 => return push_dec_mode_report(state, num, 3),
+        4 | 117 | 5522 | 9001 => 4,
+        8 => 3,
         // A grapheme cluster always takes one cell, as wide as Nvim draws it, so grapheme cluster
         // mode is permanently set. Upstream sets it by default and lets a program reset it, after
         // which libghostty-vt counts each character of a cluster separately while Nvim still draws
         // the whole cluster (#648).
-        2027 => return push_dec_mode_report(state, num, 3),
-        _ => return push_dec_mode_report(state, num, 0),
+        2027 => 3,
+        _ => dec_mode_is_set(state, num).map_or(0, |set| 2 - u8::from(set)),
     };
 
-    push_dec_mode_report(state, num, 2 - u8::from(set));
+    push_dec_mode_report(state, num, reply);
+}
+
+/// The DEC private modes that XTSAVE saves a value for, in the order of their bits in
+/// `SavedModes::values`: those `dec_mode_is_set()` knows, except the mouse modes.
+const SAVED_DEC_MODES: [i32; 28] = [
+    1, 3, 5, 6, 7, 12, 25, 40, 45, 47, 66, 67, 69, 1004, 1007, 1035, 1036, 1039, 1045, 1047, 1048,
+    1049, 2004, 2026, 2031, 2033, 2048, 9001,
+];
+
+fn saved_dec_mode_bit(num: i32) -> Option<u32> {
+    SAVED_DEC_MODES
+        .iter()
+        .position(|&mode| mode == num)
+        .map(|i| 1 << i)
+}
+
+/// What XTSAVE (`CSI ? Pm s`) saved, which XTRESTORE (`CSI ? Pm r`) restores: one value for each
+/// mode, as xterm and libghostty-vt keep (#550). A mode that hasn't been saved since the last RIS
+/// restores the value RIS gives it.
+///
+/// A program selects one mouse tracking mode and one format (#548), so the mouse modes save the
+/// selection, in xterm's slots: 1000, 1002 and 1003 share one, as do 1005, 1006 and 1015, and 9
+/// has its own. Restoring 1000 after `?1002h ?1000s ?1000h` selects 1002 again. libghostty-vt
+/// saves each mode's own flag.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct SavedModes {
+    values: u32,
+    x10_tracking: MouseTracking,
+    tracking: MouseTracking,
+    format: MouseFormat,
+}
+
+impl SavedModes {
+    /// The modes as they are now, which RIS saves.
+    fn current(state: &VTermStateFull) -> Self {
+        let mut values = 0;
+        for (i, &num) in SAVED_DEC_MODES.iter().enumerate() {
+            if dec_mode_is_set(state, num) == Some(true) {
+                values |= 1 << i;
+            }
+        }
+        SavedModes {
+            values,
+            x10_tracking: state.mouse_tracking,
+            tracking: state.mouse_tracking,
+            format: state.mouse_format,
+        }
+    }
+}
+
+/// XTSAVE: saves each listed mode that a program can set and ignores the others. A sequence with a
+/// colon in its parameters never gets here.
+fn save_dec_modes(state: &mut VTermStateFull, args: &[i64]) {
+    for &arg in args {
+        if csi_arg_is_missing(arg) {
+            continue;
+        }
+        let num = csi_arg(arg);
+        match num {
+            9 => state.saved_modes.x10_tracking = state.mouse_tracking,
+            1000 | 1002 | 1003 => state.saved_modes.tracking = state.mouse_tracking,
+            1005 | 1006 | 1015 => state.saved_modes.format = state.mouse_format,
+            _ => {
+                if let (Some(bit), Some(set)) =
+                    (saved_dec_mode_bit(num), dec_mode_is_set(state, num))
+                {
+                    state.saved_modes.values = if set {
+                        state.saved_modes.values | bit
+                    } else {
+                        state.saved_modes.values & !bit
+                    };
+                }
+            }
+        }
+    }
+}
+
+/// XTRESTORE: sets or resets each listed mode to its saved value, with what DECSET or DECRST
+/// does, as libghostty-vt's `setMode()` does for both. Restoring 1049 as set saves the cursor and
+/// clears the alternate screen, and restoring 1048 saves or restores the cursor.
+fn restore_dec_modes(state: &mut VTermStateFull, args: &[i64]) {
+    for &arg in args {
+        if csi_arg_is_missing(arg) {
+            continue;
+        }
+        let num = csi_arg(arg);
+        match num {
+            9 => state.mouse_tracking = state.saved_modes.x10_tracking,
+            1000 | 1002 | 1003 => state.mouse_tracking = state.saved_modes.tracking,
+            1005 | 1006 | 1015 => state.mouse_format = state.saved_modes.format,
+            _ => {
+                if let Some(bit) = saved_dec_mode_bit(num) {
+                    let set = (state.saved_modes.values & bit) != 0;
+                    set_dec_mode(state, num, i32::from(set));
+                }
+            }
+        }
+    }
 }
 
 fn push_dec_mode_report(state: &mut VTermStateFull, num: i32, reply: u8) {
@@ -2595,6 +2703,8 @@ fn on_csi(
     const CMD_DA3: i32 = leader(b'=' as i32, 0x63);
     const CMD_DECSET: i32 = leader(b'?' as i32, 0x68);
     const CMD_DECRST: i32 = leader(b'?' as i32, 0x6c);
+    const CMD_XTRESTORE: i32 = leader(b'?' as i32, 0x72);
+    const CMD_XTSAVE: i32 = leader(b'?' as i32, 0x73);
     const CMD_XTQMODKEYS: i32 = leader(b'?' as i32, 0x6d);
     const CMD_XTMODKEYS: i32 = leader(b'>' as i32, 0x6d);
     const CMD_DECDSR: i32 = leader(b'?' as i32, 0x6e);
@@ -3063,6 +3173,9 @@ fn on_csi(
                 }
             }
         }
+        // XTSAVE and XTRESTORE, which libvterm doesn't have (#550).
+        CMD_XTSAVE => save_dec_modes(state, args),
+        CMD_XTRESTORE => restore_dec_modes(state, args),
         0x6a => {
             // HPB - ECMA-48 8.3.58
             // VPB and HPB are the inverses of VPR and HPR, as ECMA-48 pairs them: outside origin
@@ -4473,6 +4586,12 @@ pub fn vterm_state_reset(state: &mut VTermStateFull, hard: i32) {
         state.saved = [None, None];
     } else {
         state.saved[state.bufidx()] = None;
+    }
+
+    // RIS forgets the modes XTSAVE saved, so XTRESTORE restores the values RIS just gave them, as
+    // libghostty-vt's `fullReset` clears its saved modes. DECSTR keeps them, as there (#550).
+    if hard != 0 {
+        state.saved_modes = SavedModes::current(state);
     }
 }
 

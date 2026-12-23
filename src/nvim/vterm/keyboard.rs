@@ -138,6 +138,8 @@ pub struct VTermStateFull {
     /// The mouse tracking mode and report format that the program selected.
     pub(crate) mouse_tracking: mouse_encode::Tracking,
     pub(crate) mouse_format: mouse_encode::Format,
+    /// The DEC private modes that XTSAVE saved, which XTRESTORE restores (#550).
+    pub(crate) saved_modes: crate::vterm::state::SavedModes,
     pub grapheme_buf: [u8; 32],
     pub grapheme_len: usize,
     /// Whether a character of the last cluster printed was dropped because it didn't fit in a

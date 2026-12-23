@@ -6805,6 +6805,127 @@ mod tests {
         vterm_free(vt);
     }
 
+    /// XTSAVE (`CSI ? Pm s`) and XTRESTORE (`CSI ? Pm r`) (#550).
+    #[test]
+    fn spec_27state_save_restore_modes() {
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let _ = wantstate(vt, StateOpts::default());
+        let check = |setup: &[u8], query: &[u8], reply: &str| {
+            push(setup, vt);
+            let _ = take_test_output();
+            push(query, vt);
+            let expected = if reply.is_empty() {
+                String::new()
+            } else {
+                output_line(reply.as_bytes())
+            };
+            assert_eq!(
+                String::from_utf8_lossy(&take_test_output()),
+                expected,
+                "{} {}",
+                String::from_utf8_lossy(setup),
+                String::from_utf8_lossy(query)
+            );
+        };
+
+        // The issue's rows: each mode gets back the value it had when it was saved.
+        check(
+            b"\x1b[?2004h\x1b[?2004s\x1b[?2004l\x1b[?2004r",
+            b"\x1b[?2004$p",
+            "\x1b[?2004;1$y",
+        );
+        check(
+            b"\x1b[?7l\x1b[?7s\x1b[?7h\x1b[?7r",
+            b"\x1b[?7$p",
+            "\x1b[?7;2$y",
+        );
+        check(
+            b"\x1b[?25l\x1b[?25s\x1b[?25h\x1b[?25r",
+            b"\x1b[?25$p",
+            "\x1b[?25;2$y",
+        );
+        check(
+            b"\x1b[?1000h\x1b[?1000s\x1b[?1000l\x1b[?1000r",
+            b"\x1b[?1000$p",
+            "\x1b[?1000;1$y",
+        );
+        check(b"\x1b[?1000l\x1b[?7h\x1b[?25h", b"", "");
+
+        // Each mode in the list, skipping empty and unknown ones; the last save wins.
+        check(b"\x1b[?1h\x1b[?;99;1;2004s\x1b[?1l\x1b[?2004l", b"", "");
+        check(b"\x1b[?2004;;1r", b"\x1b[?1$p", "\x1b[?1;1$y");
+        check(b"", b"\x1b[?2004$p", "\x1b[?2004;1$y");
+        check(
+            b"\x1b[?2004l\x1b[?2004s\x1b[?2004h\x1b[?2004r",
+            b"\x1b[?2004$p",
+            "\x1b[?2004;2$y",
+        );
+
+        // The mouse modes save the selected tracking mode and format, in xterm's slots (#548).
+        check(
+            b"\x1b[?1002h\x1b[?1000s\x1b[?1000h\x1b[?1000r",
+            b"\x1b[?1002$p",
+            "\x1b[?1002;1$y",
+        );
+        check(
+            b"\x1b[?1003h\x1b[?1002s\x1b[?1002l\x1b[?1000r",
+            b"\x1b[?1003$p",
+            "\x1b[?1003;1$y",
+        );
+        check(
+            b"\x1b[?9h\x1b[?9s\x1b[?1000h\x1b[?1000s\x1b[?9r",
+            b"\x1b[?9$p",
+            "\x1b[?9;1$y",
+        );
+        check(b"\x1b[?1000r", b"\x1b[?1000$p", "\x1b[?1000;1$y");
+        check(
+            b"\x1b[?1006h\x1b[?1005s\x1b[?1015h\x1b[?1006r",
+            b"\x1b[?1006$p",
+            "\x1b[?1006;1$y",
+        );
+        check(b"\x1b[?1000l\x1b[?1006l", b"", "");
+
+        // Restoring does what DECSET or DECRST does: 1049 leaves the alternate screen and restores
+        // the cursor it saved, and 2026 ends a synchronized update.
+        check(
+            b"\x1b[?1049s\x1b[3;4H\x1b[?1049h\x1b[H\x1b[?1049r",
+            b"\x1b[6n",
+            "\x1b[3;4R",
+        );
+        check(b"", b"\x1b[?1049$p", "\x1b[?1049;2$y");
+        check(
+            b"\x1b[?2026s\x1b[?2026h\x1b[?2026r",
+            b"\x1b[?2026$p",
+            "\x1b[?2026;2$y",
+        );
+        // Restoring 1048 as set saves the cursor, as DECSET 1048 does.
+        check(
+            b"\x1b[2;2H\x1b[?1048h\x1b[?1048s\x1b[?1048l\x1b[6;6H\x1b[?1048r",
+            b"",
+            "",
+        );
+        check(b"\x1b[H\x1b[?1048l", b"\x1b[6n", "\x1b[6;6R");
+
+        // A mode not saved since RIS gets the value RIS gives it, including 1007, which is off
+        // (#549), and RIS forgets what was saved. DECSTR keeps it.
+        check(
+            b"\x1b[?2004h\x1b[?2004s\x1bc\x1b[?2004h\x1b[?2004r",
+            b"\x1b[?2004$p",
+            "\x1b[?2004;2$y",
+        );
+        check(b"\x1b[?7l\x1b[?7r", b"\x1b[?7$p", "\x1b[?7;1$y");
+        check(b"\x1b[?1007h\x1b[?1007r", b"\x1b[?1007$p", "\x1b[?1007;2$y");
+        check(b"\x1b[?1003h\x1b[?1003r", b"\x1b[?1003$p", "\x1b[?1003;2$y");
+        check(
+            b"\x1b[?2004h\x1b[?2004s\x1b[!p\x1b[?2004l\x1b[?2004r",
+            b"\x1b[?2004$p",
+            "\x1b[?2004;1$y",
+        );
+        vterm_free(vt);
+    }
+
     #[test]
     fn spec_28state_dbl_wh() {
         let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());

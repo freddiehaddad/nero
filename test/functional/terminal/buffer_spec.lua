@@ -7364,6 +7364,36 @@ describe('terminal reset', function()
     eq('\027[1;4R', take_input())
   end)
 
+  -- XTSAVE (`CSI ? Pm s`) saves the listed modes and XTRESTORE (`CSI ? Pm r`) sets or resets each
+  -- to its saved value, with what DECSET or DECRST does. The mouse modes save the selected tracking
+  -- mode and format, as in xterm (#548); upstream saves each mode's own flag.
+  it('saves and restores modes with XTSAVE and XTRESTORE #550', function()
+    for _, case in ipairs({
+      { '\027[?2004h\027[?2004s\027[?2004l\027[?2004r', 2004, 1 },
+      { '\027[?7l\027[?7s\027[?7h\027[?7r', 7, 2 },
+      { '\027[?25l\027[?25s\027[?25h\027[?25r', 25, 2 },
+      { '\027[?1000h\027[?1000s\027[?1000l\027[?1000r', 1000, 1 },
+      { '\027[?1002h\027[?1000s\027[?1000h\027[?1000r', 1002, 1 },
+      -- RIS forgets what was saved, so the mode gets the value RIS gives it; DECSTR keeps it.
+      { '\027[?2004h\027[?2004s\027c\027[?2004h\027[?2004r', 2004, 2 },
+      { '\027[?2004h\027[?2004s\027[!p\027[?2004l\027[?2004r', 2004, 1 },
+    }) do
+      open_term()
+      send(case[1])
+      take_input()
+      send(('\027[?%d$p'):format(case[2]))
+      eq(('\027[?%d;%d$y'):format(case[2], case[3]), take_input(), vim.inspect(case[1]))
+    end
+
+    -- Restoring 1049 as reset leaves the alternate screen and restores the cursor it saved.
+    open_term()
+    send('primary\027[?1049s\027[1;4H\027[?1049halternate\027[H\027[?1049r\027[6n')
+    eq('\027[1;4R', take_input())
+    retry(nil, nil, function()
+      eq({ 'primary' }, api.nvim_buf_get_lines(0, 0, 1, false))
+    end)
+  end)
+
   it('keeps tab stops and LNM on DECSTR, and DECRC moves home after a reset #552', function()
     for _, case in ipairs({
       -- One tab stop, at column 4.
