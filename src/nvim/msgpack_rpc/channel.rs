@@ -4,10 +4,10 @@
 
 use crate::api::private::dispatch::MsgpackRpcRequestHandler;
 use crate::api::private::helpers::{
-    OBJECT_NIL, api_error, api_free_dict, api_free_object, cstr_as_string,
+    OBJECT_NIL, api_error, api_free_dict, api_free_object, api_set_sctx, cstr_as_string,
 };
 use crate::api::private::validate::{Array, Dict, Error, ErrorType, Object};
-use crate::api::ui::{remote_ui_disconnect, remote_ui_flush_if_incomplete};
+use crate::api::ui::{remote_ui_attached, remote_ui_disconnect, remote_ui_flush_if_incomplete};
 use crate::channel::{
     CallbackReader, InternalState, K_CHANNEL_PART_RPC_CONST, K_CHANNEL_STREAM_PROC,
     K_CHANNEL_STREAM_SOCKET, K_CHANNEL_STREAM_STDIO, channel_close, channel_decref, channel_event,
@@ -709,7 +709,13 @@ pub fn request_event(mut e: RequestEvent) {
     if is_open {
         let fn_call = handler.r#fn.unwrap();
         let args = std::mem::take(&mut e.args);
+        let save_current_sctx = exc_state().current_sctx.get();
+        // UI is "the user", not a "client". E.g. nvim_paste().
+        if !remote_ui_attached(e.channel.id) {
+            api_set_sctx(e.channel.id);
+        }
         let mut call_res = fn_call(e.channel.id, args);
+        exc_state().current_sctx.set(save_current_sctx);
         if (e.r#type == MessageType::MessageTypeRequest || call_res.is_err())
             && let Some(channel) = find_channel_opt(e.channel.id)
         {

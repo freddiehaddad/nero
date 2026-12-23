@@ -9,8 +9,12 @@ local eq, eval = t.eq, n.eval
 local fn = n.fn
 
 describe(':emenu', function()
+  local screen
+
   before_each(function()
     clear()
+    -- Without a UI, :emenu runs raw (like script), ignoring Insert/Cmdline mode. #32622
+    screen = Screen.new()
     command('nnoremenu Test.Test inormal<ESC>')
     command('inoremenu Test.Test insert')
     command('vnoremenu Test.Test x')
@@ -61,7 +65,7 @@ describe(':emenu', function()
   end)
 
   it('from a script updates the mouse for the restored mode, like :normal', function()
-    local screen = Screen.new(30, 4)
+    screen:try_resize(30, 4)
     n.exec([[
       " From a script, :emenu runs the Normal-mode entry, also in Insert mode.
       func Emenu()

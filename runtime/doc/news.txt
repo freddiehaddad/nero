@@ -67,7 +67,8 @@ The following new features were added.
 
 API
 
-• todo
+• Scripts can distinguish "user edits" vs "automated edits". |undotree()|
+  entries have `source` and `chan` fields which indicate what caused the change.
 
 BUILD
 
@@ -120,7 +121,7 @@ PLUGINS
 
 • todo
 
-STARTUP
+LIFECYCLE
 
 • todo
 
@@ -178,6 +179,10 @@ These existing features changed their behavior.
   default |TermRequest| handler, with the |hl-Normal| colors if
   'termguicolors' is set and the color of the 'guicursor' cursor.
   |terminal-colors|
+• |:verbose| shows "Last set from API client" for settings and definitions
+  invoked by non-UI |RPC|, e.g. by |nvim_command()| or |nvim_exec_lua()|.
+• |:emenu| from a non-UI |RPC| client runs modeless, ignoring Insert and
+  Cmdline mode, like in a script.
 
 ==============================================================================
 REMOVED FEATURES                                                 *news-removed*

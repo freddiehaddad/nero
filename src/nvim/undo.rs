@@ -2,6 +2,7 @@
 
 //! Multi-level undo facility (`src/nvim/undo.c`).
 
+use crate::api::private::helpers::SID_API_CLIENT;
 use crate::api::private::validate::NvimString;
 use crate::autocmd::{HLF_T, block_autocmds, unblock_autocmds};
 use crate::buffer::{
@@ -21,8 +22,8 @@ use crate::drawscreen::{UPD_NOT_VALID, redraw_later, redraw_winline};
 use crate::errors::*;
 use crate::eval::funcs::get_buf_arg;
 use crate::eval::typval::{
-    EvalFuncData, TypVal, VarType, Varnumber, tv_dict_add_list, tv_dict_add_nr, tv_dict_alloc,
-    tv_dict_alloc_ret, tv_get_string, tv_list_alloc, tv_list_append_dict,
+    EvalFuncData, TypVal, VarType, Varnumber, tv_dict_add_list, tv_dict_add_nr, tv_dict_add_str,
+    tv_dict_alloc, tv_dict_alloc_ret, tv_get_string, tv_list_alloc, tv_list_append_dict,
 };
 use crate::event::r#loop::uv_strerror;
 use crate::ex_docmd::{Exarg, UNDO_HASH_SIZE, expr_map_locked};
@@ -76,9 +77,14 @@ use crate::arglist::ML_EMPTY;
 use crate::eval::K_LIST_LEN_MAY_KNOW_CONST;
 use crate::ex_cmds::{BL_FIX, BL_SOL, K_CPO_UNDO};
 
+/// `b_changed` flag before undo/after redo.
 const UH_CHANGED: i32 = 0x01;
+/// Buffer was empty.
 const UH_EMPTYBUF: i32 = 0x02;
+/// Buffer was reloaded.
 const UH_RELOAD: i32 = 0x04;
+/// All changes were made by non-UI RPC. See `uh_chan`.
+const UH_RPC: i32 = 0x08;
 
 const K_SHM_UNDO: i32 = b'u' as i32;
 const K_OPT_FDO_FLAG_UNDO: u32 = 0x200;
@@ -130,6 +136,8 @@ pub struct UHeader {
     pub uh_extmark: ExtmarkUndoVec,
     pub uh_visual: Visualinfo,
     pub uh_time: time_t,
+    /// This non-UI RPC channel made the changes. Not saved to the undofile.
+    pub uh_chan: u64,
     pub uh_save_nr: i32,
 }
 
@@ -152,6 +160,7 @@ impl UHeader {
             uh_extmark: Vec::new(),
             uh_visual: Visualinfo::new(),
             uh_time: 0,
+            uh_chan: 0,
             uh_save_nr: 0,
         }
     }
@@ -450,6 +459,16 @@ fn zero_fmark_additional_data(fmarks: &mut [Fmark; NMARKS]) {
     }
 }
 
+/// Gets the non-UI RPC channel that is making the current change, or 0.
+fn u_rpc_chan() -> u64 {
+    let sctx = exc_state().current_sctx.get();
+    if sctx.sc_sid == SID_API_CLIENT {
+        sctx.sc_chan
+    } else {
+        0
+    }
+}
+
 /// Common code for various ways to save text before a change.
 pub fn u_savecommon(buf: &FileBuf, top: Linenr, bot: Linenr, newbot: Linenr, reload: bool) -> bool {
     if !reload && prepare_edit(buf, bot - 1).is_err() {
@@ -530,6 +549,7 @@ fn save_undo_entry(buf: &FileBuf, top: Linenr, bot: Linenr, newbot: Linenr, relo
         } else {
             -1
         };
+        let uh_chan = u_rpc_chan();
         let uh_flags = (if buf.b_changed.get() != 0 {
             UH_CHANGED
         } else {
@@ -538,7 +558,7 @@ fn save_undo_entry(buf: &FileBuf, top: Linenr, bot: Linenr, newbot: Linenr, relo
             UH_EMPTYBUF
         } else {
             0
-        });
+        }) + (if uh_chan != 0 { UH_RPC } else { 0 });
         let namedm = buf.with_namedm_mut(|nm| {
             zero_fmark_additional_data(nm);
             nm.clone()
@@ -560,6 +580,7 @@ fn save_undo_entry(buf: &FileBuf, top: Linenr, bot: Linenr, newbot: Linenr, relo
             h.uh_cursor = origin_cursor;
             h.uh_cursor_vcol = cursor_vcol;
             clearpos(&mut h.uh_cursor_after);
+            h.uh_chan = uh_chan;
             h.uh_flags = uh_flags;
             h.uh_namedm = namedm;
             h.uh_visual = visual;
@@ -573,6 +594,18 @@ fn save_undo_entry(buf: &FileBuf, top: Linenr, bot: Linenr, newbot: Linenr, relo
     } else {
         if get_undolevel(buf) < 0 {
             return true;
+        }
+
+        if let Some(newhead) = buf.b_u_newhead.get() {
+            let chan = u_rpc_chan();
+            with_uhp_mut(buf, newhead, |h| {
+                if chan != h.uh_chan {
+                    h.uh_chan = 0; // Changes are not all from one client.
+                }
+                if chan == 0 {
+                    h.uh_flags &= !UH_RPC; // Changes are not all RPC.
+                }
+            });
         }
 
         if size == 1 && u_get_headentry(buf) {
@@ -2314,7 +2347,7 @@ fn u_undoredo(undo: bool, do_buf_event: bool) {
         UH_EMPTYBUF
     } else {
         0
-    }) | (old_flags & UH_RELOAD);
+    }) | (old_flags & (UH_RELOAD | UH_RPC));
     setpcmark();
 
     let namedm = curbuf().with_namedm_mut(|nm| {
@@ -3230,6 +3263,15 @@ fn u_eval_tree(buf: &FileBuf, first_uhp: Option<usize>) -> crate::eval::typval::
                 with_uhp(buf, uh, |h| h.uh_save_nr) as Varnumber,
             );
         }
+        let (flags, chan) = with_uhp(buf, uh, |h| (h.uh_flags, h.uh_chan));
+        if (flags & UH_RELOAD) != 0 {
+            tv_dict_add_str(&dict, c"source", Some(c"reload"));
+        } else if (flags & UH_RPC) != 0 {
+            tv_dict_add_str(&dict, c"source", Some(c"rpc"));
+            if chan != 0 {
+                tv_dict_add_nr(&dict, c"chan", chan as Varnumber);
+            }
+        }
 
         let alt_next = with_uhp(buf, uh, |h| h.uh_alt_next);
         let prev = with_uhp(buf, uh, |h| h.uh_prev);
@@ -3305,6 +3347,13 @@ pub fn u_force_get_undo_header(buf: &FileBuf) -> Option<usize> {
             if get_undolevel(buf) > 0 && uhp.is_none() {
                 std::process::abort();
             }
+        }
+        if let Some(uh) = uhp {
+            // Holds only extmark changes, not an edit: `reload` only skips the 'modifiable' checks.
+            with_uhp_mut(buf, uh, |h| {
+                h.uh_flags &= !(UH_RELOAD | UH_RPC);
+                h.uh_chan = 0;
+            });
         }
     }
     uhp

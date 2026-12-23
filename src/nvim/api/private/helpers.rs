@@ -1218,33 +1218,21 @@ pub fn get_default_stl_hl(
 }
 
 pub fn api_set_sctx(channel_id: u64) -> Sctx {
-    let old_current_sctx = exc_state().current_sctx.get();
+    let current_sctx = &exc_state().current_sctx;
+    let old_current_sctx = current_sctx.get();
     if channel_id != VIML_INTERNAL_CALL {
-        {
-            let mut v = exc_state().current_sctx.get();
-            v.sc_lnum = 0;
-            exc_state().current_sctx.set(v);
-        }
+        let mut sctx = old_current_sctx;
+        sctx.sc_lnum = 0;
         if channel_id == LUA_INTERNAL_CALL {
-            if !script_is_lua(exc_state().current_sctx.get().sc_sid) {
-                {
-                    let mut v = exc_state().current_sctx.get();
-                    v.sc_sid = SID_LUA;
-                    exc_state().current_sctx.set(v);
-                }
+            // When the current script is Lua or an API client, don't override sc_sid.
+            if !script_is_lua(sctx.sc_sid) && sctx.sc_sid != SID_API_CLIENT {
+                sctx.sc_sid = SID_LUA;
             }
         } else {
-            {
-                let mut v = exc_state().current_sctx.get();
-                v.sc_sid = SID_API_CLIENT;
-                exc_state().current_sctx.set(v);
-            }
-            {
-                let mut v = exc_state().current_sctx.get();
-                v.sc_chan = channel_id;
-                exc_state().current_sctx.set(v);
-            }
+            sctx.sc_sid = SID_API_CLIENT;
+            sctx.sc_chan = channel_id;
         }
+        current_sctx.set(sctx);
     }
     old_current_sctx
 }
