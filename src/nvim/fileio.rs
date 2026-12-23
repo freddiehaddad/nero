@@ -95,8 +95,8 @@ use crate::os::input::os_breakcheck;
 use crate::os::time::{os_hrtime, time_t};
 use crate::os::users::os_get_username;
 use crate::path::{
-    PathCmp, add_pathsep, after_pathsep, dir_of_file_exists, path_equal, path_is_absolute,
-    path_shorten_fname, path_tail, path_with_url, vim_full_name, vim_ispathsep,
+    FullName_save, PathCmp, add_pathsep, after_pathsep, dir_of_file_exists, path_equal,
+    path_is_absolute, path_shorten_fname, path_tail, path_with_url, vim_full_name, vim_ispathsep,
 };
 use crate::regexp::{RE_MAGIC, Regmatch, Regprog, vim_regcomp, vim_regexec};
 use crate::sha256::ContextSha256;
@@ -4043,8 +4043,13 @@ pub fn match_file_pat(
 }
 
 /// Check if a file matches with a pattern in "list".
-pub fn match_file_list(list: &CStr, sfname: Option<&CStr>, ffname: &CStr) -> bool {
+///
+/// `ffname` is the full file name, or `None` to expand it from `sfname`, only
+/// when a pattern contains a directory.
+pub fn match_file_list(list: &CStr, sfname: Option<&CStr>, ffname: Option<&CStr>) -> bool {
+    debug_assert!(ffname.is_some() || sfname.is_some());
     let tail = path_tail(sfname.map_or(b"", CStr::to_bytes));
+    let mut ffname_alloc: Option<std::ffi::CString> = None;
 
     let mut p = list.to_bytes();
     while !p.is_empty() {
@@ -4054,10 +4059,14 @@ pub fn match_file_list(list: &CStr, sfname: Option<&CStr>, ffname: &CStr) -> boo
         let Some(regpat) = file_pat_to_reg_pat(&buf[..part_len], Some(&mut allow_dirs), 0) else {
             break;
         };
+        if allow_dirs && ffname.is_none() && ffname_alloc.is_none() {
+            ffname_alloc =
+                Some(FullName_save(sfname.map(CStr::to_bytes), false).unwrap_or_default());
+        }
         let matched = match_file_pat(
             Some(&regpat),
             None,
-            Some(ffname),
+            ffname.or(ffname_alloc.as_deref()),
             sfname,
             tail,
             i32::from(allow_dirs),

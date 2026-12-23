@@ -1350,7 +1350,11 @@ pub fn buf_write(
                 opt_vars().p_wb.get() || opt_vars().p_bk.get() || !opt_vars().p_pm.is_empty();
             if dobackup
                 && !opt_vars().p_bsk.is_empty()
-                && match_file_list(&opt_vars().p_bsk.as_cstr(), sfname, ffname.unwrap_or(c""))
+                && match_file_list(
+                    &opt_vars().p_bsk.as_cstr(),
+                    sfname,
+                    Some(ffname.unwrap_or(c"")),
+                )
             {
                 dobackup = false;
             }

@@ -1344,10 +1344,9 @@ pub fn expand_wildcards_vec(pat: &[&[u8]], files: &mut Vec<std::ffi::CString>, f
     }
 
     if !opt_vars().p_wig.is_empty() {
-        files.retain(|fi_cstr| {
-            let ffname = FullName_save(Some(fi_cstr.as_bytes()), false).unwrap_or_default();
-            !match_file_list(&opt_vars().p_wig.as_cstr(), Some(fi_cstr), &ffname)
-        });
+        // check all files; match_file_list() expands the full path lazily
+        // only when a 'wildignore' pattern contains a directory.
+        files.retain(|fi_cstr| !match_file_list(&opt_vars().p_wig.as_cstr(), Some(fi_cstr), None));
     }
 
     if files.len() > 1 && !input_state().got_int.get() {
