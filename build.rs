@@ -259,6 +259,24 @@ fn generate_builtin_lua_modules(
         .unwrap_or_else(|e| panic!("failed to write {}: {e}", rs_path.display()));
 }
 
+/// The repository's git directory and the common directory that holds its refs. In a linked
+/// worktree `.git` is a file naming the worktree's git directory, whose `commondir` file names the
+/// main repository's.
+fn git_dirs(manifest_dir: &std::path::Path) -> Option<(PathBuf, PathBuf)> {
+    let dot_git = manifest_dir.join(".git");
+    let git_dir = if dot_git.is_dir() {
+        dot_git
+    } else {
+        let gitfile = std::fs::read_to_string(&dot_git).ok()?;
+        manifest_dir.join(gitfile.trim().strip_prefix("gitdir:")?.trim())
+    };
+    let common_dir = match std::fs::read_to_string(git_dir.join("commondir")) {
+        Ok(common) => git_dir.join(common.trim()),
+        Err(_) => git_dir.clone(),
+    };
+    Some((git_dir, common_dir))
+}
+
 fn parse_nvim_metadata(cargo_toml: &str, key: &str) -> Option<String> {
     let mut in_meta = false;
     for line in cargo_toml.lines() {
@@ -304,20 +322,27 @@ fn main() {
     }
 
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
-    let git_dir = manifest_dir.join(".git");
-    if git_dir.is_dir() {
+    // Rerun when HEAD or the branch it names moves, so that the version follows the checkout, in a
+    // linked worktree too (#743).
+    if let Some((git_dir, common_dir)) = git_dirs(&manifest_dir) {
         let head_path = git_dir.join("HEAD");
         if head_path.exists() {
-            println!("cargo:rerun-if-changed=.git/HEAD");
+            println!("cargo:rerun-if-changed={}", head_path.display());
             if let Ok(head) = std::fs::read_to_string(&head_path)
                 && let Some(ref_rel) = head.trim().strip_prefix("ref: ")
-                && git_dir.join(ref_rel).exists()
+                && common_dir.join(ref_rel).exists()
             {
-                println!("cargo:rerun-if-changed=.git/{ref_rel}");
+                println!(
+                    "cargo:rerun-if-changed={}",
+                    common_dir.join(ref_rel).display()
+                );
             }
         }
-        if git_dir.join("packed-refs").exists() {
-            println!("cargo:rerun-if-changed=.git/packed-refs");
+        if common_dir.join("packed-refs").exists() {
+            println!(
+                "cargo:rerun-if-changed={}",
+                common_dir.join("packed-refs").display()
+            );
         }
     }
     let cargo_toml = std::fs::read_to_string(manifest_dir.join("Cargo.toml"))
