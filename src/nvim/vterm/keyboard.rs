@@ -142,6 +142,9 @@ pub struct VTermStateFull {
     /// The DEC private modes that XTSAVE saved, which XTRESTORE restores (#550).
     pub(crate) saved_modes: crate::vterm::state::SavedModes,
     pub grapheme_buf: [u8; 32],
+    /// The array that `on_text()` decodes into, kept between calls so that it isn't cleared for
+    /// each run of text (#896); a call made while another has it uses a new one.
+    pub(crate) text_codepoints: Option<Box<[u32; crate::vterm::state::TEXT_CODEPOINTS]>>,
     pub grapheme_len: usize,
     /// Whether a character of the last cluster printed was dropped because it didn't fit in a
     /// cell's text. Every later character of the cluster is dropped too, so the cell keeps the

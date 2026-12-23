@@ -687,6 +687,7 @@ fn vterm_state_new(vt: &mut VTerm) -> Box<VTermStateFull> {
         mouse_format: MouseFormat::X10,
         saved_modes: SavedModes::default(),
         grapheme_buf: [0; 32],
+        text_codepoints: None,
         grapheme_len: 0,
         grapheme_truncated: false,
         grapheme_last: 0,
@@ -1410,17 +1411,33 @@ pub(crate) fn vterm_state_end_utf8_sequence(state: &mut VTermStateFull) {
     }
 }
 
-/// The most characters that one `on_text()` call decodes. Safe Rust clears the array on every
-/// call, so it holds a quarter of libvterm's 4 KiB `tmpbuffer`, which was allocated once: clearing
-/// 4 KiB for each run of text slowed output with short runs, as between color changes, by about
-/// 5%. A longer run takes more calls, each continuing the cluster that the last one cut (#837).
+/// The most characters that one `on_text()` call decodes, which is a row of most terminals. A
+/// longer run takes more calls, each continuing the cluster that the last one cut (#837).
 pub(crate) const TEXT_CODEPOINTS: usize = 256;
 
 fn on_text(bytes: &[u8], state: Option<&mut VTermStateFull>) -> i32 {
     let state = state.unwrap();
+    // Safe Rust clears a new array, and clearing one for each run of text slowed output with
+    // short runs, as between color changes (#837). The state keeps the array between calls
+    // instead, as libvterm kept its `tmpbuffer`, and lends it to the decoding; only the
+    // characters decoded into it are read (#896).
+    let mut codepoints = state
+        .text_codepoints
+        .take()
+        .unwrap_or_else(|| Box::new([0; TEXT_CODEPOINTS]));
+    let eaten = decode_and_print(bytes, state, &mut codepoints);
+    state.text_codepoints = Some(codepoints);
+    eaten
+}
+
+#[inline(always)]
+fn decode_and_print(
+    bytes: &[u8],
+    state: &mut VTermStateFull,
+    codepoints: &mut [u32; TEXT_CODEPOINTS],
+) -> i32 {
     let oldpos = state.pos;
 
-    let mut codepoints = [0u32; TEXT_CODEPOINTS];
     let maxpoints = codepoints.len();
 
     let mut npoints: i32 = 0;
