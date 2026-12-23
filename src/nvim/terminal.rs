@@ -272,7 +272,8 @@ struct TermPending {
     /// refresh resizes the emulator once, after every window has its new size (#758).
     size: Option<(u16, u16)>,
     cursor: bool,
-    /// A palette color changed, so every line that the terminal's windows show is drawn again.
+    /// A palette color, or the foreground or background that the program set, changed, so every
+    /// line that the terminal's windows show is drawn again.
     palette: bool,
     send: Option<std::rc::Rc<std::cell::RefCell<Vec<u8>>>>,
     events: MultiQueue,
@@ -2037,9 +2038,21 @@ const fn get_underline_hl_flag(attrs: VTermScreenCellAttrs) -> i32 {
 pub fn terminal_get_line_attributes(term_id: TermId, linenr: i32, term_attrs: &mut [i32]) {
     let mut height: i32 = 0;
     let mut width: i32 = 0;
+    // With 'termguicolors', the colors that the program set draw the cells in the default colors,
+    // as in xterm; otherwise the window's colors do (#809).
+    let tgc = opt_vars().p_tgc.get();
+    let mut drawn = [None; 2];
     with_vterm_mut(term_id, |vt| {
         vterm_get_size(vt, &mut height, &mut width);
-        let _ = vterm_obtain_state(vt);
+        let state = vterm_obtain_state(vt);
+        if tgc {
+            drawn = state.dynamic_colors.drawn();
+        }
+    });
+    let [default_fg, default_bg] = drawn.map(|color| {
+        color.map_or(-1, |[r, g, b]| {
+            (i32::from(r) << 16) | (i32::from(g) << 8) | i32::from(b)
+        })
     });
     debug_assert!(linenr != 0);
     with_term(term_id, |term| {
@@ -2049,130 +2062,172 @@ pub fn terminal_get_line_attributes(term_id: TermId, linenr: i32, term_attrs: &m
         }
 
         width = width.min(TERM_ATTRS_MAX);
-        for col in 0..width {
-            let mut cell = VTermScreenCell::default();
-            let color_valid = fetch_cell(term_id, term, row, col, &mut cell);
-            // As in upstream, a cell without text has only a background: the emulator also keeps
-            // the foreground of the pen that erased it.
-            let blank = cell.schar == 0;
-            let fg_type = cell.fg.bytes[0];
-            let bg_type = cell.bg.bytes[0];
-            let fg_default = !color_valid || blank || (fg_type & VTERM_COLOR_DEFAULT_FG) != 0;
-            let bg_default = !color_valid || (bg_type & VTERM_COLOR_DEFAULT_BG) != 0;
-
-            let fg_indexed = !blank && (fg_type & VTERM_COLOR_INDEXED) != 0;
-            let bg_indexed = (bg_type & VTERM_COLOR_INDEXED) != 0;
-
-            let (vt_fg, fg_changed) = if fg_default {
-                (-1, false)
-            } else {
-                with_vterm(term_id, |vt| {
-                    let state = vt.state_ref();
-                    let changed = fg_indexed && state.palette.differs_from_default(cell.fg.idx());
-                    (get_rgb(state, cell.fg), changed)
-                })
-            };
-            let (vt_bg, bg_changed) = if bg_default {
-                (-1, false)
-            } else {
-                with_vterm(term_id, |vt| {
-                    let state = vt.state_ref();
-                    let changed = bg_indexed && state.palette.differs_from_default(cell.bg.idx());
-                    (get_rgb(state, cell.bg), changed)
-                })
-            };
-
-            let vt_fg_idx: i16 = if !fg_default && fg_indexed {
-                i16::from(cell.fg.bytes[1]) + 1
-            } else {
-                0
-            };
-            let vt_bg_idx: i16 = if !bg_default && bg_indexed {
-                i16::from(cell.bg.bytes[1]) + 1
-            } else {
-                0
-            };
-
-            // The UI may draw a palette color from its own palette, unless the user
-            // (g:terminal_color_N) or the program (OSC 4) changed it.
-            let fg_set = vt_fg_idx != 0
-                && ((vt_fg_idx <= 16 && term.color_set[(vt_fg_idx - 1) as usize]) || fg_changed);
-            let bg_set = vt_bg_idx != 0
-                && ((vt_bg_idx <= 16 && term.color_set[(vt_bg_idx - 1) as usize]) || bg_changed);
-
-            let underline = get_underline_hl_flag(cell.attrs);
-            // The underline color (SGR 58) belongs to the underline, so it's drawn only while the
-            // cell is underlined. An indexed one is looked up in the terminal's palette when it's
-            // drawn, as the text's colors are, so it follows g:terminal_color_N (#614).
-            let vt_sp = match cell.ul_color() {
-                Some(ul) if underline != 0 => with_vterm(term_id, |vt| get_rgb(vt.state_ref(), ul)),
-                _ => -1,
-            };
-
-            let hl_attrs = (if cell.attrs.bold() != 0 { HL_BOLD } else { 0 })
-                | (if cell.attrs.dim() != 0 { HL_DIM } else { 0 })
-                | (if cell.attrs.blink() != 0 { HL_BLINK } else { 0 })
-                | (if cell.attrs.conceal() != 0 {
-                    HL_CONCEALED
-                } else {
-                    0
-                })
-                | (if cell.attrs.overline() != 0 {
-                    HL_OVERLINE
-                } else {
-                    0
-                })
-                | (if cell.attrs.italic() != 0 {
-                    HL_ITALIC
-                } else {
-                    0
-                })
-                | (if cell.attrs.reverse() != 0 {
-                    HL_INVERSE
-                } else {
-                    0
-                })
-                | underline
-                | (if cell.attrs.strike() != 0 {
-                    HL_STRIKETHROUGH
-                } else {
-                    0
-                })
-                | (if fg_indexed && !fg_set {
-                    HL_FG_INDEXED
-                } else {
-                    0
-                })
-                | (if bg_indexed && !bg_set {
-                    HL_BG_INDEXED
-                } else {
-                    0
-                });
-
-            let mut attr_id: i32 = 0;
-            if hl_attrs != 0 || !fg_default || !bg_default {
-                let mut attrs = HlAttrs {
-                    cterm_ae_attr: hl_attrs,
-                    cterm_fg_color: vt_fg_idx,
-                    cterm_bg_color: vt_bg_idx,
-                    rgb_ae_attr: hl_attrs,
-                    rgb_fg_color: vt_fg,
-                    rgb_bg_color: vt_bg,
-                    rgb_sp_color: vt_sp,
-                    hl_blend: -1,
-                    font: 0,
-                    url: -1,
-                };
-                attr_id = hl_get_term_attr(&mut attrs);
-            }
-
-            if cell.uri > 0 {
-                attr_id = hl_combine_attr(attr_id, cell.uri);
-            }
-
-            term_attrs[col as usize] = attr_id;
+        // Most terminals have no colors from the program, so they keep the loop without them.
+        if default_fg == -1 && default_bg == -1 {
+            put_line_attributes::<false>(term_id, term, row, width, [-1, -1], term_attrs);
+        } else {
+            let program = [default_fg, default_bg];
+            put_program_line_attributes(term_id, term, row, width, program, term_attrs);
         }
     });
+}
+
+/// `put_line_attributes` with the colors that the program set, kept out of the loop without them.
+#[inline(never)]
+fn put_program_line_attributes(
+    term_id: TermId,
+    term: &Terminal,
+    row: i32,
+    width: i32,
+    program: [i32; 2],
+    term_attrs: &mut [i32],
+) {
+    put_line_attributes::<true>(term_id, term, row, width, program, term_attrs);
+}
+
+/// Puts the attributes of the first `width` cells of `row` in `term_attrs`. With `PROGRAM`, the
+/// cells in the default colors are drawn in `program`, the foreground and background that the
+/// program set, or -1 for one that it didn't set (#809).
+#[inline(always)]
+fn put_line_attributes<const PROGRAM: bool>(
+    term_id: TermId,
+    term: &Terminal,
+    row: i32,
+    width: i32,
+    program: [i32; 2],
+    term_attrs: &mut [i32],
+) {
+    let [default_fg, default_bg] = if PROGRAM { program } else { [-1, -1] };
+    // The attribute of a cell in the default colors without attributes, which most cells are,
+    // looked up once per line (#809).
+    let mut plain_attr = None;
+    for col in 0..width {
+        let mut cell = VTermScreenCell::default();
+        let color_valid = fetch_cell(term_id, term, row, col, &mut cell);
+        // As in upstream, a cell without text has only a background: the emulator also keeps
+        // the foreground of the pen that erased it.
+        let blank = cell.schar == 0;
+        let fg_type = cell.fg.bytes[0];
+        let bg_type = cell.bg.bytes[0];
+        let fg_default = !color_valid || blank || (fg_type & VTERM_COLOR_DEFAULT_FG) != 0;
+        let bg_default = !color_valid || (bg_type & VTERM_COLOR_DEFAULT_BG) != 0;
+
+        let fg_indexed = !blank && (fg_type & VTERM_COLOR_INDEXED) != 0;
+        let bg_indexed = (bg_type & VTERM_COLOR_INDEXED) != 0;
+
+        let (vt_fg, fg_changed) = if fg_default {
+            (default_fg, false)
+        } else {
+            with_vterm(term_id, |vt| {
+                let state = vt.state_ref();
+                let changed = fg_indexed && state.palette.differs_from_default(cell.fg.idx());
+                (get_rgb(state, cell.fg), changed)
+            })
+        };
+        let (vt_bg, bg_changed) = if bg_default {
+            (default_bg, false)
+        } else {
+            with_vterm(term_id, |vt| {
+                let state = vt.state_ref();
+                let changed = bg_indexed && state.palette.differs_from_default(cell.bg.idx());
+                (get_rgb(state, cell.bg), changed)
+            })
+        };
+
+        let vt_fg_idx: i16 = if !fg_default && fg_indexed {
+            i16::from(cell.fg.bytes[1]) + 1
+        } else {
+            0
+        };
+        let vt_bg_idx: i16 = if !bg_default && bg_indexed {
+            i16::from(cell.bg.bytes[1]) + 1
+        } else {
+            0
+        };
+
+        // The UI may draw a palette color from its own palette, unless the user
+        // (g:terminal_color_N) or the program (OSC 4) changed it.
+        let fg_set = vt_fg_idx != 0
+            && ((vt_fg_idx <= 16 && term.color_set[(vt_fg_idx - 1) as usize]) || fg_changed);
+        let bg_set = vt_bg_idx != 0
+            && ((vt_bg_idx <= 16 && term.color_set[(vt_bg_idx - 1) as usize]) || bg_changed);
+
+        let underline = get_underline_hl_flag(cell.attrs);
+        // The underline color (SGR 58) belongs to the underline, so it's drawn only while the
+        // cell is underlined. An indexed one is looked up in the terminal's palette when it's
+        // drawn, as the text's colors are, so it follows g:terminal_color_N (#614).
+        let vt_sp = match cell.ul_color() {
+            Some(ul) if underline != 0 => with_vterm(term_id, |vt| get_rgb(vt.state_ref(), ul)),
+            _ => -1,
+        };
+
+        let hl_attrs = (if cell.attrs.bold() != 0 { HL_BOLD } else { 0 })
+            | (if cell.attrs.dim() != 0 { HL_DIM } else { 0 })
+            | (if cell.attrs.blink() != 0 { HL_BLINK } else { 0 })
+            | (if cell.attrs.conceal() != 0 {
+                HL_CONCEALED
+            } else {
+                0
+            })
+            | (if cell.attrs.overline() != 0 {
+                HL_OVERLINE
+            } else {
+                0
+            })
+            | (if cell.attrs.italic() != 0 {
+                HL_ITALIC
+            } else {
+                0
+            })
+            | (if cell.attrs.reverse() != 0 {
+                HL_INVERSE
+            } else {
+                0
+            })
+            | underline
+            | (if cell.attrs.strike() != 0 {
+                HL_STRIKETHROUGH
+            } else {
+                0
+            })
+            | (if fg_indexed && !fg_set {
+                HL_FG_INDEXED
+            } else {
+                0
+            })
+            | (if bg_indexed && !bg_set {
+                HL_BG_INDEXED
+            } else {
+                0
+            });
+
+        let mut attr_id: i32 = 0;
+        if PROGRAM || hl_attrs != 0 || !fg_default || !bg_default {
+            let mut attrs = HlAttrs {
+                cterm_ae_attr: hl_attrs,
+                cterm_fg_color: vt_fg_idx,
+                cterm_bg_color: vt_bg_idx,
+                rgb_ae_attr: hl_attrs,
+                rgb_fg_color: vt_fg,
+                rgb_bg_color: vt_bg,
+                rgb_sp_color: vt_sp,
+                hl_blend: -1,
+                font: 0,
+                url: -1,
+            };
+            attr_id = if PROGRAM && hl_attrs == 0 && fg_default && bg_default {
+                *plain_attr.get_or_insert_with(|| hl_get_term_attr(&mut attrs))
+            } else {
+                hl_get_term_attr(&mut attrs)
+            };
+        }
+
+        if cell.uri > 0 {
+            attr_id = hl_combine_attr(attr_id, cell.uri);
+        }
+
+        term_attrs[col as usize] = attr_id;
+    }
 }
 
 pub fn terminal_buf(term_id: TermId) -> Buffer {
@@ -2326,7 +2381,8 @@ fn term_settermprop(prop: VTermProp, val: &mut VTermValue, term_id: Option<&mut 
             1
         }
         // Cells keep a color's index, and the palette is read when a cell is drawn, so drawing
-        // the lines again recolors them, in history too, as xterm does (#561).
+        // the lines again recolors them, in history too, as xterm does (#561). The same holds
+        // for the foreground and background that the program set (#809).
         VTERM_PROP_PALETTE => {
             term.pending.palette = true;
             invalidate_terminal(term_id, term, -1, -1);
@@ -3065,6 +3121,21 @@ pub fn terminal_update_colors_all() {
         with_vterm_mut(term_id, |vt| {
             vterm_state_set_default_dynamic_colors(vterm_obtain_state(vt), fg, bg, cursor);
         });
+    }
+}
+
+/// Draws again the terminals whose program set a foreground or background color, when
+/// 'termguicolors' changes: it decides whether those colors draw the cells in the default colors
+/// (#809).
+pub fn terminal_redraw_program_colors() {
+    for buf in for_all_buffers_ptr() {
+        let Some(term_id) = buf.terminal.get().opt() else {
+            continue;
+        };
+        let drawn = with_vterm_mut(term_id, |vt| vterm_obtain_state(vt).dynamic_colors.drawn());
+        if drawn != [None, None] {
+            redraw_buf_range_later(&buf, 1, buf.b_ml.ml_line_count.get());
+        }
     }
 }
 

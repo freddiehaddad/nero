@@ -5365,7 +5365,9 @@ mod tests {
         expect_output(b"\x1b]21;cursor=rgb:ab/cd/ef\x07");
 
         // OSC 21 sets the colors that OSC 4, 10, 11 and 12 report, and reports those that they
-        // set. A palette change is reported as `VTERM_PROP_PALETTE`.
+        // set. A palette change, or a change of the foreground or background that draw the cells
+        // in the default colors, is reported as `VTERM_PROP_PALETTE`, once for each string that
+        // makes one (#809).
         push(
             b"\x1b]21;foreground=#112233;background=rgb:44/55/66;cursor=red;1=blue\x1b\\",
             vt,
@@ -5378,7 +5380,7 @@ mod tests {
         push(b"\x1b]4;1;?\x07", vt);
         expect_output(b"\x1b]4;1;rgb:0000/0000/ffff\x07");
         push(b"\x1b]10;#010203\x07\x1b]4;2;#040506\x07", vt);
-        expect(b"settermprop 12 true");
+        expect(b"settermprop 12 true\nsettermprop 12 true");
         push(b"\x1b]21;foreground=?;2=?\x07", vt);
         expect_output(b"\x1b]21;foreground=rgb:01/02/03;2=rgb:04/05/06\x07");
 

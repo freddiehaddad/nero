@@ -149,6 +149,9 @@ TERMINAL
 • |:terminal| supports kitty's color protocol (OSC 21): programs can ask for,
   set and restore the default foreground, background and cursor colors and
   the palette. |terminal-colors|
+• |:terminal| draws the default foreground and background colors that a
+  program sets with OSC 10, 11 or 21, if 'termguicolors' is set.
+  |terminal-colors|
 
 TREESITTER
 

@@ -283,8 +283,9 @@ enum ProgramColor {
 /// xterm's dynamic colors (#770), as libghostty-vt's `DynamicRGB`: for the foreground, background
 /// and cursor, the default that the editor gives and the color that the program set with OSC 10,
 /// 11, 12 or 21, which applies until OSC 110, 111, 112 or 21 restores the default. RIS and DECSTR
-/// keep both, as in xterm and libghostty-vt. The colors only answer queries: cells in the default
-/// colors are drawn with the editor's, as upstream draws them.
+/// keep both, as in xterm and libghostty-vt. With 'termguicolors', the program's foreground and
+/// background also draw the cells in the default colors, as xterm draws them; upstream only
+/// reports them (#809). The cursor color only answers queries.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DynamicColors {
     default: [Option<[u8; 3]>; 3],
@@ -332,6 +333,17 @@ impl DynamicColors {
     /// Sets the defaults, which the editor takes from its colors; `None` has no default.
     pub fn set_defaults(&mut self, defaults: [Option<[u8; 3]>; 3]) {
         self.default = defaults;
+    }
+
+    /// The foreground and background that the program set, which draw the cells in the default
+    /// colors; `None` where it set none, and the editor's colors draw them (#809).
+    pub fn drawn(&self) -> [Option<[u8; 3]>; 2] {
+        [DynamicColor::Foreground, DynamicColor::Background].map(|color| {
+            match self.set[color as usize] {
+                ProgramColor::Rgb(rgb) => Some(rgb),
+                ProgramColor::Default | ProgramColor::Unfixed => None,
+            }
+        })
     }
 }
 

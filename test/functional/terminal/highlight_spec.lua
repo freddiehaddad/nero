@@ -840,6 +840,129 @@ describe(':terminal palette', function()
   end)
 end)
 
+-- With 'termguicolors', the foreground and background that a program sets with OSC 10, 11 or 21
+-- draw the cells in the default colors, as xterm draws them, until the program restores them.
+-- Upstream only reports them (#809).
+describe(':terminal default colors', function()
+  local screen
+  local chan --- @type integer
+
+  before_each(function()
+    clear()
+    screen = Screen.new(20, 4)
+    screen:add_extra_attr_ids({
+      [100] = { foreground = tonumber('0xff0000'), background = tonumber('0x0000ff') },
+      [101] = {
+        fg_indexed = true,
+        foreground = tonumber('0xcc6666'),
+        background = tonumber('0x0000ff'),
+      },
+      [102] = { fg_indexed = true, foreground = tonumber('0xcc6666') },
+      [103] = { foreground = tonumber('0x00ff00'), background = tonumber('0x000080') },
+      [104] = {
+        fg_indexed = true,
+        foreground = tonumber('0xcc6666'),
+        background = tonumber('0x000080'),
+      },
+      [105] = { foreground = tonumber('0xffffff'), background = tonumber('0x008000') },
+      [106] = {
+        fg_indexed = true,
+        foreground = tonumber('0xcc6666'),
+        background = tonumber('0x008000'),
+      },
+      [107] = { foreground = tonumber('0x00ff00'), background = tonumber('0x0000ff') },
+      [108] = { foreground = tonumber('0xff0000'), background = tonumber('0xffff00') },
+    })
+    chan = api.nvim_open_term(0, {})
+    api.nvim_chan_send(chan, 'ab\027[31mc\027[m')
+  end)
+
+  it('draws the default colors that OSC 10, 11 and 21 set #809', function()
+    local plain = [[
+      ^ab{102:c}                 |
+                          |*3
+    ]]
+    screen:expect(plain)
+    -- Without 'termguicolors', only the replies change.
+    api.nvim_chan_send(chan, '\027]10;#ff0000\007\027]11;#0000ff\007')
+    screen:expect_unchanged()
+    -- Text, blank cells and the rest of each row; a color that the text sets stays.
+    command('set termguicolors')
+    local drawn = [[
+      {100:^ab}{101:c}{100:                 }|
+      {100:                    }|*2
+                          |
+    ]]
+    screen:expect(drawn)
+    -- History lines too.
+    api.nvim_chan_send(chan, '\r\n1\r\n2\r\n3')
+    retry(nil, nil, function()
+      eq({ 'abc', '1', '2', '3' }, api.nvim_buf_get_lines(0, 0, -1, false))
+    end)
+    screen:expect([[
+      {100:^ab}{101:c}{100:                 }|
+      {100:1                   }|
+      {100:2                   }|
+                          |
+    ]])
+    -- DECSTR keeps them, as it keeps the replies.
+    api.nvim_chan_send(chan, '\027[!p')
+    screen:expect_unchanged()
+    api.nvim_chan_send(chan, '\027]110\007\027]111\007')
+    screen:expect([[
+      ^ab{102:c}                 |
+      1                   |
+      2                   |
+                          |
+    ]])
+    api.nvim_chan_send(chan, '\027]21;foreground=#00ff00;background=#000080\007')
+    screen:expect([[
+      {103:^ab}{104:c}{103:                 }|
+      {103:1                   }|
+      {103:2                   }|
+                          |
+    ]])
+    -- A key without a value restores the default.
+    api.nvim_chan_send(chan, '\027]21;foreground;background\007')
+    screen:expect([[
+      ^ab{102:c}                 |
+      1                   |
+      2                   |
+                          |
+    ]])
+  end)
+
+  it("takes precedence over the window's Normal #809", function()
+    command('set termguicolors')
+    command('highlight Foo guifg=#ffffff guibg=#008000')
+    command('setlocal winhighlight=Normal:Foo')
+    screen:expect([[
+      {105:^ab}{106:c}{105:                 }|
+      {105:                    }|*2
+                          |
+    ]])
+    api.nvim_chan_send(chan, '\027]10;#ff0000\007\027]11;#0000ff\007')
+    screen:expect([[
+      {100:^ab}{101:c}{100:                 }|
+      {100:                    }|*2
+                          |
+    ]])
+  end)
+
+  -- The cells without attributes or colors of their own share one attribute per line; a cell whose
+  -- text sets only its foreground or only its background is not one of them.
+  it('keeps an RGB foreground or background that the text sets #809', function()
+    command('set termguicolors')
+    api.nvim_chan_send(chan, '\027[38;2;0;255;0md\027[m\027[48;2;255;255;0me\027[m')
+    api.nvim_chan_send(chan, '\027]10;#ff0000\007\027]11;#0000ff\007')
+    screen:expect([[
+      {100:^ab}{101:c}{107:d}{108:e}{100:               }|
+      {100:                    }|*2
+                          |
+    ]])
+  end)
+end)
+
 describe(':terminal', function()
   before_each(clear)
 

@@ -196,9 +196,12 @@ with OSC 10, 11 and 12. The foreground and background are the colors of
 white on black, or black on white if 'background' is "light". The cursor
 color is the background color of the highlight group of the "t:" entry in
 'guicursor', or the foreground color if there is no such group, or it has no
-background color, or it is reversed or fully blended. Programs can change the
-colors that are reported with OSC 10, 11 and 12, and restore them with
-OSC 110, 111 and 112; this doesn't change how the terminal is drawn.
+background color, or it is reversed or fully blended. Programs can change
+these colors with OSC 10, 11 and 12, and restore them with OSC 110, 111 and
+112. If 'termguicolors' is set, the foreground and background colors that a
+program sets also draw the text and cells in the default colors, in history
+too, in place of |hl-Normal| and 'winhighlight'. The cursor color is only
+reported.
 
 Programs can also ask for, set and restore these colors with kitty's color
 protocol, OSC 21 (https://sw.kovidgoyal.net/kitty/color-stack/), with the

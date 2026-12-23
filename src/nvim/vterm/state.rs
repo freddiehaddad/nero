@@ -3947,10 +3947,12 @@ fn osc_dynamic_color(state: &mut VTermStateFull, command: i32, frag: VTermString
     let Some(text) = color_string(state, &frag) else {
         return;
     };
+    let drawn = state.dynamic_colors.drawn();
     if command >= 110 {
         if let Some(color) = parse_osc_dynamic_reset(command, &text) {
             state.dynamic_colors.reset(color);
         }
+        redraw_if_drawn_colors_changed(state, drawn);
         return;
     }
 
@@ -3966,8 +3968,17 @@ fn osc_dynamic_color(state: &mut VTermStateFull, command: i32, frag: VTermString
             }
         }
     }
+    redraw_if_drawn_colors_changed(state, drawn);
     if !replies.is_empty() {
         vterm_push_output_bytes_slice(state.vt(), &replies);
+    }
+}
+
+/// Draws the terminal again if the program's foreground or background, which draw the cells in
+/// the default colors, changed from `before` (#809). The terminal treats it as a palette change.
+fn redraw_if_drawn_colors_changed(state: &mut VTermStateFull, before: [Option<[u8; 3]>; 2]) {
+    if state.dynamic_colors.drawn() != before {
+        let _ = settermprop_bool(state, VTERM_PROP_PALETTE, 1);
     }
 }
 
@@ -3984,6 +3995,7 @@ fn osc_kitty_color(state: &mut VTermStateFull, frag: VTermStringFragment) {
 
     let mut fields = Vec::new();
     let mut changed = false;
+    let drawn = state.dynamic_colors.drawn();
     for field in parse_osc21(&text) {
         let (key, color, value) = match field {
             KittyField::Color { key, color, value } => (key, color, value),
@@ -4019,6 +4031,8 @@ fn osc_kitty_color(state: &mut VTermStateFull, frag: VTermStringFragment) {
     }
     if changed {
         let _ = settermprop_bool(state, VTERM_PROP_PALETTE, 1);
+    } else {
+        redraw_if_drawn_colors_changed(state, drawn);
     }
     if !fields.is_empty() {
         let mut reply = b"\x1b]21".to_vec();

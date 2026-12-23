@@ -3135,6 +3135,8 @@ pub fn did_set_swapfile<'a>(args: &mut Optset<'a>) -> Option<&'a CStr> {
 pub fn did_set_termguicolors<'a>(_args: &mut Optset<'a>) -> Option<&'a CStr> {
     // Terminal default colors use the Normal highlight's GUI colors only with 'termguicolors'.
     crate::terminal::terminal_update_colors_all();
+    // The colors that a terminal's program set are drawn only with 'termguicolors'.
+    crate::terminal::terminal_redraw_program_colors();
     None
 }
 
