@@ -29,6 +29,7 @@ use crate::cursor_shape::{cursor_get_mode_idx, mode_style_array, shape_table_ent
 use crate::drawscreen::{DEFAULT_GRID_HANDLE, conceal_check_cursor_line, screen_resize};
 use crate::event::multiqueue::{Event, multiqueue_free, multiqueue_put_event};
 use crate::ex_getln::cmdline_ui_flush;
+use crate::fileio::with_fnames_dir;
 use crate::globals::*;
 use crate::grid::{Sattr, Schar, ScreenGrid, get_win_by_grid_handle};
 use crate::highlight::{highlight_use_hlstate, ui_send_all_hls};
@@ -42,7 +43,6 @@ use crate::message::{
 use crate::msgpack_rpc::packer::{Integer, ObjHandle};
 use crate::option::{K_OPT_CMDHEIGHT, set_option_value, ui_refresh_options};
 use crate::option_vars::*;
-use crate::os::fs::{MAXPATHL, os_dirname};
 use crate::os::time::{os_hrtime, os_sleep};
 use crate::strings::gettext;
 use crate::ui_compositor::{
@@ -668,21 +668,25 @@ pub fn ui_flush() {
         ui_state(|st| st.pending_mode_info_update.set(false));
     }
 
-    let mut cwd = [0u8; MAXPATHL];
-    if os_dirname(&mut cwd) {
-        let cwd = crate::memory::bytes_as_cstr(&cwd);
-        let changed = ui_state(|st| {
-            let mut last_cwd = st.cwd.borrow_mut();
-            if last_cwd.as_deref() == Some(cwd) {
-                false
-            } else {
-                *last_cwd = Some(cwd.to_owned());
-                true
-            }
-        });
-        if changed {
-            ui_call_chdir(cstr_as_string(Some(cwd)));
+    // Send CWD if it changed since last flush. Avoid noisy "chdir" ui-events during ctx_switch()
+    // where :bcd is applied-and-unapplied potentially 100s of times.
+    // A raw chdir is sent once Nvim sees it (refresh_cwd()).
+    let changed_cwd = with_fnames_dir(|cwd| {
+        if cwd.is_empty() {
+            return None;
         }
+        ui_state(|st| {
+            let mut last_cwd = st.cwd.borrow_mut();
+            if last_cwd.as_deref().map(CStr::to_bytes) == Some(cwd) {
+                return None;
+            }
+            let cwd = crate::memory::bytes_to_cstring(cwd);
+            *last_cwd = Some(cwd.clone());
+            Some(cwd)
+        })
+    });
+    if let Some(cwd) = changed_cwd {
+        ui_call_chdir(cstr_as_string(Some(&cwd)));
     }
 
     let cursor_obscured = ui_cursor_is_behind_floatwin();

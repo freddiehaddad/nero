@@ -2893,6 +2893,11 @@ pub fn fnames_dir_gen() -> u32 {
     with_fio(|st| st.fnames_gen.get())
 }
 
+/// Calls `f` with `fnames_dir`: CWD known to Nvim, without a slow getcwd(). Empty if unknown.
+pub fn with_fnames_dir<R>(f: impl FnOnce(&[u8]) -> R) -> R {
+    with_fio(|st| f(st.fnames_dir.borrow().as_slice()))
+}
+
 /// Get new filename ended by given extension.
 pub fn modname(
     fname: Option<&CStr>,
