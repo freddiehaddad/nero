@@ -24,7 +24,7 @@ use crate::os::stdpaths::{XDGVarType, stdpaths_get_xdg_var};
 const MAX_CONNECTIONS: i32 = 32;
 
 const ENV_LISTEN: &CStr = c"NVIM_LISTEN_ADDRESS";
-const ENV_TEST_LOG: &CStr = c"__NVIM_TEST_LOG";
+pub(crate) const ENV_TEST_LOG: &CStr = c"__NVIM_TEST_LOG";
 
 struct RpcServerState {
     watchers: std::cell::RefCell<Vec<SocketWatcher>>,

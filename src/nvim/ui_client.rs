@@ -296,7 +296,7 @@ pub fn ui_client_run(server_addr: Option<&CStr>) -> ! {
     ui_client_attach(tui_width, tui_height, tui_term.as_deref(), tui_rgb);
     UIC_TUI_TERM.with(|t| *t.borrow_mut() = tui_term);
 
-    if os_env_exists(c"NVIM_LOG_FILE", true) {
+    if os_env_exists(crate::msgpack_rpc::server::ENV_TEST_LOG, true) {
         logmsg!(
             LOGLVL_ERR,
             None,

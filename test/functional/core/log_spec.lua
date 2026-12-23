@@ -76,6 +76,28 @@ describe('log', function()
     assert_log(' ui/c/' .. tid .. '%.%d+%.%d +ui_client_run:%d+: test log message', testlog, 100)
   end)
 
+  it('TUI client writes the test message only with $__NVIM_TEST_LOG #854', function()
+    clear()
+    local screen = tt.setup_child_nvim({
+      '-u',
+      'NONE',
+      '-i',
+      'NONE',
+      '--cmd',
+      n.nvim_set,
+    }, {
+      env = { NVIM_LOG_FILE = testlog },
+    })
+    -- The client logs before it handles the server's first redraw.
+    screen:expect([[
+      ^                                                  |
+      ~                                                 |*4
+                                                        |
+      {5:-- TERMINAL --}                                    |
+    ]])
+    t.assert_nolog('test log message', testlog, 100)
+  end)
+
   it('formats messages with session name or test id', function()
     -- Examples:
     --    ERR 2024-09-11T16:44:33.794 T3.49429.0 server_init:58: test log message
