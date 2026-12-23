@@ -2641,7 +2641,11 @@ pub fn ins_compl_bs() -> i32 {
     crate::mbyte::mb_idx_back(&line_slice, &mut p_idx);
     let p_off = p_idx as isize;
 
-    if (p_off as i32) - INSEXPAND.with(|s| s.compl_col.get()) < 0
+    // Stop completion when the whole word was deleted or the cursor is not in
+    // the completion start line.  For Omni completion allow the word to be
+    // deleted, we won't match everything. Respect the 'backspace' option.
+    if curwin().w_cursor.get().lnum != INSEXPAND.with(|s| s.compl_lnum.get())
+        || (p_off as i32) - INSEXPAND.with(|s| s.compl_col.get()) < 0
         || ((p_off as i32) - INSEXPAND.with(|s| s.compl_col.get()) == 0 && !ctrl_x_mode_omni())
         || ctrl_x_mode_eval()
         || (!can_bs(BS_START)
@@ -5719,8 +5723,10 @@ pub fn ins_compl_insert(move_cursor: bool, insert_prefix: bool) {
     let shown = compl_meta_opt(shown_idx);
 
     INSEXPAND.with(|s| {
-        s.compl_used_match
-            .set(!(shown.is_some_and(meta_at_original_text) || (preinsert && !insert_prefix)))
+        s.compl_used_match.set(
+            !(shown.is_some_and(meta_at_original_text)
+                || (preinsert && !insert_prefix && !has_multiple)),
+        )
     });
 
     let dict = ins_compl_dict_alloc(shown_idx);
