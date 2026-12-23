@@ -79,3 +79,168 @@ t.describe('terminal hyperlinks', function()
     print(('\nterminal 50k distinct hyperlinks: %.1f ms'):format(ms))
   end)
 end)
+
+t.describe('terminal output through nvim_open_term()', function()
+  t.before_each(n.clear)
+
+  for _, kind in ipairs({ 'plain', 'SGR', 'full-screen redraw' }) do
+    t.it(('processes %s output'):format(kind), function()
+      local r = n.exec_lua(function(name)
+        local filler = ('abcdefghij'):rep(6)
+        local parts = {}
+        local data
+        if name == 'plain' then
+          for i = 1, 200000 do
+            parts[i] = ('line %06d %s'):format(i, filler)
+          end
+          data = table.concat(parts, '\r\n')
+        elseif name == 'SGR' then
+          for i = 1, 100000 do
+            local seg = {}
+            for j = 1, 10 do
+              seg[j] = ('\27[38;5;%dm\27[48;5;%dmseg%02d'):format((i + j) % 256, (i * j) % 256, j)
+            end
+            parts[i] = table.concat(seg) .. '\27[0m'
+          end
+          data = table.concat(parts, '\r\n')
+        else
+          parts[1] = '\27[?1049h'
+          for f = 1, 3000 do
+            parts[#parts + 1] = '\27[H'
+            for row = 1, 22 do
+              parts[#parts + 1] = ('\27[%d;1H\27[3%dm%05d %s\27[0m'):format(
+                row,
+                (f + row) % 8,
+                f,
+                filler
+              )
+            end
+          end
+          parts[#parts + 1] = '\27[?1049l'
+          data = table.concat(parts)
+        end
+        local payload = data .. '\r\nDONE-SENTINEL'
+        local chunks = {}
+        for i = 1, #payload, 65536 do
+          chunks[#chunks + 1] = payload:sub(i, i + 65535)
+        end
+
+        local buf = vim.api.nvim_get_current_buf()
+        local chan = vim.api.nvim_open_term(buf, {})
+        vim.wait(50)
+        local send_ns = 0
+        local start = vim.uv.hrtime()
+        for _, chunk in ipairs(chunks) do
+          local send_start = vim.uv.hrtime()
+          vim.api.nvim_chan_send(chan, chunk)
+          send_ns = send_ns + (vim.uv.hrtime() - send_start)
+          vim.wait(0)
+        end
+        assert(vim.wait(120000, function()
+          for _, line in ipairs(vim.api.nvim_buf_get_lines(buf, -30, -1, false)) do
+            if vim.trim(line) == 'DONE-SENTINEL' then
+              return true
+            end
+          end
+          return false
+        end, 5))
+        return {
+          mb = #payload / 1e6,
+          ms = (vim.uv.hrtime() - start) / 1e6,
+          send_ms = send_ns / 1e6,
+        }
+      end, kind)
+      print(
+        ('\nterminal %.1f MB %s output: %.1f ms (%.1f ms in nvim_chan_send)'):format(
+          r.mb,
+          kind,
+          r.ms,
+          r.send_ms
+        )
+      )
+    end)
+  end
+end)
+
+t.describe('terminal resize', function()
+  t.before_each(n.clear)
+
+  t.it('changes the width 20 times with 100k lines of history', function()
+    local ms = n.exec_lua(function()
+      vim.o.columns = 80
+      local buf = vim.api.nvim_get_current_buf()
+      local chan = vim.api.nvim_open_term(buf, {})
+      vim.bo[buf].scrollback = 100000
+      local lines = {}
+      for i = 1, 100000 do
+        lines[i] = ('line%06d'):format(i)
+      end
+      vim.api.nvim_chan_send(chan, table.concat(lines, '\r\n') .. '\r\n')
+      assert(vim.wait(20000, function()
+        return vim.api.nvim_buf_line_count(buf) > 100000
+      end, 10))
+
+      local function cpu_ms()
+        local usage = vim.uv.getrusage()
+        return (usage.utime.sec + usage.stime.sec) * 1e3
+          + (usage.utime.usec + usage.stime.usec) / 1e3
+      end
+      local start = cpu_ms()
+      for i = 1, 20 do
+        vim.o.columns = i % 2 == 0 and 80 or 79
+        vim.wait(50)
+      end
+      vim.wait(500)
+      return cpu_ms() - start
+    end)
+    print(('\nterminal 20 width changes with 100k history lines: %.1f ms CPU'):format(ms))
+  end)
+end)
+
+t.describe('terminal history memory', function()
+  t.before_each(n.clear)
+
+  t.it('keeps 100k lines of 70 characters', function()
+    local r = n.exec_lua(function()
+      vim.o.columns = 80
+      local filler = ('x'):rep(63)
+      local parts = {}
+      for i = 1, 100000 do
+        parts[i] = ('%06d %s'):format(i, filler)
+      end
+      local payload = table.concat(parts, '\r\n') .. '\r\nEND'
+      local chunks = {}
+      for i = 1, #payload, 65536 do
+        chunks[#chunks + 1] = payload:sub(i, i + 65535)
+      end
+      parts, payload = nil, nil
+      collectgarbage()
+      collectgarbage()
+
+      local base = vim.uv.resident_set_memory()
+      local buf = vim.api.nvim_get_current_buf()
+      local chan = vim.api.nvim_open_term(buf, {})
+      vim.bo[buf].scrollback = 100000
+      for _, chunk in ipairs(chunks) do
+        vim.api.nvim_chan_send(chan, chunk)
+        vim.wait(0)
+      end
+      assert(vim.wait(60000, function()
+        for _, line in ipairs(vim.api.nvim_buf_get_lines(buf, -30, -1, false)) do
+          if vim.trim(line) == 'END' then
+            return true
+          end
+        end
+        return false
+      end, 10))
+      collectgarbage()
+      collectgarbage()
+      return {
+        mib = (vim.uv.resident_set_memory() - base) / 1048576,
+        lines = vim.api.nvim_buf_line_count(buf),
+      }
+    end)
+    t.eq(100001, r.lines)
+    print(('\nterminal history of 100k 70-character lines: %.1f MiB RSS growth'):format(r.mib))
+  end)
+end)
