@@ -244,6 +244,21 @@ struct Affheader {
     ah_entries: Vec<Affentry>,
 }
 
+/// Affix header together with its flag, used to find headers by flag.
+#[derive(Clone, Copy)]
+struct AffIdx<'a> {
+    flag: u32,
+    ah: &'a Affheader,
+}
+
+/// An .aff file with its prefix and suffix headers sorted by flag, so that
+/// store_aff_word() can look up the headers for the flags of a word.
+struct AffFlagIndex<'a> {
+    affile: &'a Afffile,
+    pref: Vec<AffIdx<'a>>,
+    suff: Vec<AffIdx<'a>>,
+}
+
 struct Compitem {
     ci_key: [u8; AH_KEY_LEN],
     ci_new_id: i32,
@@ -2759,6 +2774,57 @@ fn flag_in_afflist(flagtype: i32, afflist: &[u8], flag: u32) -> bool {
     }
 }
 
+impl<'a> AffFlagIndex<'a> {
+    fn new(affile: &'a Afffile) -> Self {
+        Self {
+            affile,
+            pref: aff_build_flag_index(&affile.af_pref),
+            suff: aff_build_flag_index(&affile.af_suff),
+        }
+    }
+}
+
+/// Returns the affix headers in `ht`, sorted by flag. Headers with the same
+/// flag end up next to each other.
+fn aff_build_flag_index(ht: &crate::memory::FxHashMap<Vec<u8>, Affheader>) -> Vec<AffIdx<'_>> {
+    let mut idx: Vec<AffIdx<'_>> = ht
+        .values()
+        .map(|ah| AffIdx {
+            flag: ah.ah_flag,
+            ah,
+        })
+        .collect();
+    idx.sort_unstable_by_key(|ai| ai.flag);
+    idx
+}
+
+/// Returns the entries in `idx` with flag `flag`.
+fn aff_idx_find<'i, 'a>(idx: &'i [AffIdx<'a>], flag: u32) -> &'i [AffIdx<'a>] {
+    let first = idx.partition_point(|ai| ai.flag < flag);
+    let len = idx[first..].partition_point(|ai| ai.flag == flag);
+    &idx[first..first + len]
+}
+
+/// Gets the next flag from the affix list `pp` and advances `pp`. Matches the
+/// tokenizing done by flag_in_afflist(): for AFT_NUM an empty field (e.g. the
+/// middle one in "1,,2") is the zero flag. Only call when `pp` is not empty.
+fn aff_next_flag(flagtype: i32, pp: &mut &[u8]) -> u32 {
+    if flagtype != AFT_NUM {
+        return get_affitem(flagtype, pp);
+    }
+    let digits = getdigits_int(pp, true, 0);
+    debug_assert!(digits >= 0);
+    let mut n = digits as u32;
+    if n == 0 {
+        n = ZERO_FLAG;
+    }
+    if !pp.is_empty() {
+        // Skip over the comma.
+        *pp = &pp[1..];
+    }
+    n
+}
+
 fn aff_check_number(spinval: i32, affval: i32, name: &std::ffi::CStr) {
     if spinval != 0 && spinval != affval {
         smsg!(
@@ -2809,6 +2875,9 @@ fn spell_read_dic(spin: &mut Spellinfo, fname_cstr: &std::ffi::CStr, affile: &Af
     let mut message = [0u8; MAXLINELEN + MAXWLEN];
     let mut duplicate: i32 = 0;
     let mut last_msg_time: Timestamp = 0;
+
+    // Index the affix headers by flag, used by store_aff_word().
+    let index = AffFlagIndex::new(affile);
 
     let Some(fd) = CFile::open(fname, c"r") else {
         semsg!(gettext(E_NOTOPEN), fname);
@@ -2990,9 +3059,9 @@ fn spell_read_dic(spin: &mut Spellinfo, fname_cstr: &std::ffi::CStr, affile: &Af
                 spin,
                 w_bytes,
                 aff_bytes,
-                affile,
-                &affile.af_suff,
-                Some(&affile.af_pref),
+                &index,
+                &index.suff,
+                Some(&index.pref),
                 CONDIT_SUF,
                 flags,
                 &store_afflist,
@@ -3005,8 +3074,8 @@ fn spell_read_dic(spin: &mut Spellinfo, fname_cstr: &std::ffi::CStr, affile: &Af
                 spin,
                 w_bytes,
                 aff_bytes,
-                affile,
-                &affile.af_pref,
+                &index,
+                &index.pref,
                 None,
                 CONDIT_SUF,
                 flags,
@@ -3109,14 +3178,15 @@ fn store_aff_word(
     spin: &mut Spellinfo,
     word_in: &[u8],
     afflist_in: &[u8],
-    affile: &Afffile,
-    ht: &crate::memory::FxHashMap<Vec<u8>, Affheader>,
-    xht: Option<&crate::memory::FxHashMap<Vec<u8>, Affheader>>,
+    index: &AffFlagIndex<'_>,
+    ht: &[AffIdx<'_>],
+    xht: Option<&[AffIdx<'_>]>,
     condit: i32,
     flags: i32,
     pfxlist_in: &[u8],
     pfxlen: i32,
 ) -> bool {
+    let affile = index.affile;
     let word_cstr = crate::memory::bytes_to_cstring(crate::memory::bytes_until_nul(word_in));
     let afflist = crate::memory::bytes_until_nul(afflist_in);
     let pfxlist_bytes = crate::memory::bytes_until_nul(pfxlist_in);
@@ -3126,13 +3196,28 @@ fn store_aff_word(
     let mut pfx_pfxlist = [0u8; MAXWLEN];
     let wordlen = word_cstr.to_bytes().len();
 
-    for ah in ht.values() {
+    // Only the affix headers with a flag in "afflist" are of interest: look
+    // them up by flag instead of checking every header in "ht". Collect the
+    // flags in "afflist" and sort them, so that a flag listed more than once
+    // is handled once.
+    let mut afffl: Vec<u32> = Vec::with_capacity(afflist.len());
+    let mut fp = afflist;
+    while !fp.is_empty() {
+        let flag = aff_next_flag(affile.af_flagtype, &mut fp);
+        if flag != 0 {
+            afffl.push(flag);
+        }
+    }
+    afffl.sort_unstable();
+    afffl.dedup();
+
+    for ai in afffl.iter().flat_map(|&flag| aff_idx_find(ht, flag)) {
         if !retval {
             break;
         }
-        if ((condit & CONDIT_COMB) == 0 || ah.ah_combine != 0)
-            && flag_in_afflist(affile.af_flagtype, afflist, ah.ah_flag)
-        {
+        let ah = ai.ah;
+        // Check that the affix combines, if required.
+        if (condit & CONDIT_COMB) == 0 || ah.ah_combine != 0 {
             for ae in &ah.ah_entries {
                 let ae_chop = ae.chop_cstr();
                 let ae_add = ae.add_cstr();
@@ -3343,8 +3428,8 @@ fn store_aff_word(
                             spin,
                             &newword,
                             ae_flags.to_bytes(),
-                            affile,
-                            &affile.af_suff,
+                            index,
+                            &index.suff,
                             xht,
                             next_condit,
                             use_flags,
@@ -3361,7 +3446,7 @@ fn store_aff_word(
                             spin,
                             &newword,
                             afflist,
-                            affile,
+                            index,
                             xht_ref,
                             None,
                             use_condit,
@@ -3373,7 +3458,7 @@ fn store_aff_word(
                                 spin,
                                 &newword,
                                 fl.to_bytes(),
-                                affile,
+                                index,
                                 xht_ref,
                                 None,
                                 use_condit,
