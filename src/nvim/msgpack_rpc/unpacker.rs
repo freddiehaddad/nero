@@ -295,12 +295,13 @@ pub fn unpack(mut bytes: &[u8]) -> Result<Object, Error> {
             ErrorType::ErrorTypeException,
             c"incomplete msgpack string",
         ));
-    } else if result == MPACK_ERROR {
+    } else if result != MPACK_OK {
+        // MPACK_ERROR, MPACK_EXCEPTION.
         return Err(api_error!(
             ErrorType::ErrorTypeException,
             c"invalid msgpack string",
         ));
-    } else if result == MPACK_OK && !bytes.is_empty() {
+    } else if !bytes.is_empty() {
         return Err(api_error!(
             ErrorType::ErrorTypeException,
             c"trailing data in msgpack string",

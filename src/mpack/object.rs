@@ -46,10 +46,10 @@ impl MpackData {
     }
 
     #[inline]
-    pub fn map_pairs_mut(&mut self) -> &mut [[crate::eval::typval::TypVal; 2]] {
+    pub fn map_pairs_mut(&mut self) -> &mut Vec<[crate::eval::typval::TypVal; 2]> {
         match self {
-            Self::MapPairs(v) => v.as_mut_slice(),
-            _ => &mut [],
+            Self::MapPairs(v) => v,
+            _ => unreachable!("map items require map pairs"),
         }
     }
 

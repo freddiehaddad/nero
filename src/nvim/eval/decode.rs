@@ -978,7 +978,12 @@ fn write_target_tv(
         MpackData::RootTypval => *root_tv = val,
         MpackData::ListItem(ref li_id) => li_id.set_tv(val),
         MpackData::MapSlot(pos, kv) => {
-            parser.items[node_idx - 1].data[1].map_pairs_mut()[pos][kv] = val;
+            // Pairs arrive in order, so each key adds the slot of its pair.
+            let pairs = parser.items[node_idx - 1].data[1].map_pairs_mut();
+            if pos == pairs.len() {
+                pairs.push([const { TypVal::new() }; 2]);
+            }
+            pairs[pos][kv] = val;
         }
         _ => unreachable!(),
     }
@@ -1098,10 +1103,8 @@ impl MpackParseHandler for TypvalParser<'_> {
                 );
             }
             MpackTokenType::MpackTokenMap => {
-                node.data[1] = MpackData::MapPairs(vec![
-                    [const { TypVal::new() }; 2];
-                    node.tok.length as usize
-                ]);
+                // Like upstream's `xcalloc()`, reserve the pairs without writing them.
+                node.data[1] = MpackData::MapPairs(Vec::with_capacity(node.tok.length as usize));
             }
             MpackTokenType::MpackTokenNone => std::process::abort(),
         }
