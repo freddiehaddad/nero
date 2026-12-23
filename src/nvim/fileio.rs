@@ -3353,6 +3353,7 @@ pub fn buf_check_timestamp(buf: &FileBuf) -> i32 {
             file_info_ok = os_fileinfo(&buf.ffname_cstr(), &mut file_info);
             !file_info_ok
                 || time_differs(&file_info, buf.b_mtime.get(), buf.b_mtime_ns.get())
+                || os_fileinfo_size(&file_info) != buf.b_orig_size.get()
                 || (file_info.stat.st_mode as i32) != buf.b_orig_mode.get()
         })
     {
