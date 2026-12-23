@@ -1576,6 +1576,9 @@ fn read_tree_node(
                 }
                 idxs[idx as usize] = n + SHARED_MASK;
                 c = spell_getc(fd);
+                if c <= 0 {
+                    return if c < 0 { SP_TRUNCERROR } else { SP_FORMERROR };
+                }
             }
         }
         byts[idx as usize] = c as u8;
