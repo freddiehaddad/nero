@@ -1538,8 +1538,16 @@ pub fn ins_compl_lnum_in_range(lnum: Linenr) -> bool {
 
 /// Reduce the longest common string for match "match".
 fn ins_compl_longest_match(match_: ComplMeta) {
+    let skip = ins_compl_skip(&match_);
+
     if INSEXPAND.with(|s| s.compl_leader.get()).data.is_null() {
-        INSEXPAND.with(|s| s.compl_leader.set(copy_string(match_.cp_str)));
+        // First match, use it up to a line break: the leader is typed text.
+        let str_bytes = match_.cp_str.as_bytes().get(skip..).unwrap_or_default();
+        let len = str_bytes
+            .iter()
+            .position(|&b| b == b'\n')
+            .unwrap_or(str_bytes.len());
+        INSEXPAND.with(|s| s.compl_leader.set(cbuf_to_string(&str_bytes[..len])));
 
         let had_match = curwin().w_cursor.get().col > INSEXPAND.with(|s| s.compl_col.get());
         ins_compl_longest_insert(INSEXPAND.with(|s| s.compl_leader.get()).as_bytes());
@@ -1553,7 +1561,7 @@ fn ins_compl_longest_match(match_: ComplMeta) {
 
     let leader_str = INSEXPAND.with(|s| s.compl_leader.get());
     let leader_slice = leader_str.cstr_bytes();
-    let s_slice = match_.cp_str.cstr_bytes();
+    let s_slice = match_.cp_str.cstr_bytes().get(skip..).unwrap_or_default();
     let mut p_off = 0usize;
     let mut s_off = 0usize;
     while p_off < leader_slice.len() {
@@ -2987,16 +2995,22 @@ fn set_ctrl_x_mode(c: i32) -> bool {
 }
 
 fn ins_compl_skip(matched: &ComplMeta) -> usize {
-    if cpt_sources_is_empty() || matched.cp_cpt_source_idx < 0 {
+    compl_str_skip(matched.cp_cpt_source_idx, matched.cp_str.size)
+}
+
+/// Bytes at the start of a match from source `source_idx`, of `size` bytes,
+/// that come before the completion column.
+fn compl_str_skip(source_idx: i32, size: usize) -> usize {
+    if cpt_sources_is_empty() || source_idx < 0 {
         return 0;
     }
-    let startcol = cpt_source_at(matched.cp_cpt_source_idx as usize).cs_startcol;
+    let startcol = cpt_source_at(source_idx as usize).cs_startcol;
     let compl_col = INSEXPAND.with(|s| s.compl_col.get());
     if startcol < 0 || startcol >= compl_col {
         return 0;
     }
     let skip = (compl_col - startcol) as usize;
-    if skip <= matched.cp_str.size { skip } else { 0 }
+    if skip <= size { skip } else { 0 }
 }
 
 fn ins_compl_stop(c: i32, prev_mode: i32, mut retval: bool) -> bool {
@@ -5547,7 +5561,9 @@ fn ins_compl_expand_multiple(str_slice: &[u8]) {
     INSEXPAND.with(|s| s.compl_ins_end_col.set(curwin().w_cursor.get().col));
 }
 
-fn find_common_prefix(prefix_len: &mut usize, curbuf_only: bool) -> Option<NvimString> {
+/// Finds the common prefix of the matches. Returns the match it is taken
+/// from and the offset of the prefix in it, and sets `prefix_len`.
+fn find_common_prefix(prefix_len: &mut usize, curbuf_only: bool) -> Option<(NvimString, usize)> {
     if cpt_sources_is_empty() {
         return None;
     }
@@ -5557,6 +5573,7 @@ fn find_common_prefix(prefix_len: &mut usize, curbuf_only: bool) -> Option<NvimS
     let _ = get_leader_for_startcol(None, true);
 
     let mut first = NvimString::new();
+    let mut first_skip = 0usize;
     let mut len: i32 = -1;
     COMPL_LIST.with(|c| {
         for compl in c.borrow_mut().iter_mut() {
@@ -5588,18 +5605,24 @@ fn find_common_prefix(prefix_len: &mut usize, curbuf_only: bool) -> Option<NvimS
                     && (!curbuf_only
                         || (cur_source != -1 && cpt_source_at(cur_source as usize).cs_flag == b'.'))
                 {
+                    let skip = compl_str_skip(compl.cp_cpt_source_idx, compl.cp_str.size);
+                    let str_bytes = compl.cp_str.as_bytes().get(skip..).unwrap_or_default();
                     if first.data.is_null() {
                         let lead_str = ins_compl_leader_str();
                         let lead_b = lead_str.as_bytes();
                         let lead_len = lead_b.len();
-                        let cp_b = compl.cp_str.as_bytes();
-                        if lead_b == &cp_b[..lead_len.min(cp_b.len())] {
+                        if lead_b == &str_bytes[..lead_len.min(str_bytes.len())] {
                             first = compl.cp_str.clone();
-                            len = compl.cp_str.size as i32;
+                            first_skip = skip;
+                            len = str_bytes
+                                .iter()
+                                .position(|&b| b == b'\n')
+                                .unwrap_or(str_bytes.len())
+                                as i32;
                         }
                     } else {
-                        let s1_bytes = &first.as_bytes()[..len.max(0) as usize];
-                        let s2_bytes = compl.cp_str.as_bytes();
+                        let s1_bytes = &first.as_bytes()[first_skip..][..len.max(0) as usize];
+                        let s2_bytes = str_bytes;
                         let mut j: usize = 0;
 
                         while j < s1_bytes.len() && j < s2_bytes.len() {
@@ -5623,7 +5646,7 @@ fn find_common_prefix(prefix_len: &mut usize, curbuf_only: bool) -> Option<NvimS
 
     if len > ins_compl_leader_len() as i32 {
         debug_assert!(!first.data.is_null());
-        let first_bytes = first.as_bytes();
+        let first_bytes = &first.as_bytes()[first_skip..];
         if len == first_bytes.len() as i32 {
             let line = get_cursor_line_slice();
             let col_u = (curwin().w_cursor.get().col.max(0) as usize).min(line.len());
@@ -5641,7 +5664,7 @@ fn find_common_prefix(prefix_len: &mut usize, curbuf_only: bool) -> Option<NvimS
             }
         }
         *prefix_len = len as usize;
-        return Some(first);
+        return Some((first, first_skip));
     }
     None
 }
@@ -5649,34 +5672,30 @@ fn find_common_prefix(prefix_len: &mut usize, curbuf_only: bool) -> Option<NvimS
 pub fn ins_compl_insert(move_cursor: bool, insert_prefix: bool) {
     let compl_len = get_compl_len();
     let preinsert = ins_compl_has_preinsert();
-    let shown = compl_meta_opt(INSEXPAND.with(|s| s.compl_shown_idx.get())).unwrap();
-    let skip = ins_compl_skip(&shown);
-    let mut cp_str = shown.cp_str;
-    let mut cp_slice = cp_str.as_bytes();
-    let mut cp_str_len = cp_str.size;
+    let mut cp_str_len = 0usize;
     let leader_len = ins_compl_leader_len();
-    let has_multiple = cp_str.cstr_bytes().contains(&b'\n');
 
+    let mut prefix = None;
     if insert_prefix {
-        if let Some(pref) = find_common_prefix(&mut cp_str_len, false)
-            .or_else(|| find_common_prefix(&mut cp_str_len, true))
-        {
-            cp_str = pref;
-            let b = cp_str.as_bytes();
-            cp_slice = &b[..cp_str_len.min(b.len())];
-        } else {
-            let shown = compl_meta_opt(INSEXPAND.with(|s| s.compl_shown_idx.get())).unwrap();
-            cp_str = shown.cp_str;
-            cp_slice = cp_str.as_bytes();
-            cp_str_len = cp_str.size;
-        }
-    } else {
-        cp_str_len -= skip;
-        cp_slice = &cp_slice[skip..];
+        prefix = find_common_prefix(&mut cp_str_len, false)
+            .or_else(|| find_common_prefix(&mut cp_str_len, true));
     }
+    let (cp_str, start) = prefix.unwrap_or_else(|| {
+        // Since completion sources may provide matches with varying start
+        // positions, insert only the portion of the match that corresponds to the
+        // intended replacement range.
+        let shown = compl_meta_opt(INSEXPAND.with(|s| s.compl_shown_idx.get())).unwrap();
+        let skip = ins_compl_skip(&shown);
+        cp_str_len = shown.cp_str.size - skip;
+        (shown.cp_str, skip)
+    });
+    let cp_slice = cp_str.as_bytes().get(start..).unwrap_or_default();
+    let cp_slice = &cp_slice[..cp_str_len.min(cp_slice.len())];
+
+    // Only the part inserted: the common prefix stops at a line break.
+    let has_multiple = cp_slice.contains(&b'\n');
 
     if compl_len < cp_str_len as i32 {
-        let cp_slice = &cp_slice[..cp_str_len.min(cp_slice.len())];
         let skip = (compl_len.max(0) as usize).min(cp_slice.len());
         if has_multiple {
             ins_compl_expand_multiple(&cp_slice[skip..]);
