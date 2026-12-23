@@ -162,6 +162,25 @@ describe('spellfile', function()
     end
   end)
 
+  it('finds affix flags outside ASCII', function()
+    api.nvim_set_option_value('runtimepath', testdir, {})
+    local base = testdir .. '/xx'
+    write_file(
+      base .. '.aff',
+      'SET UTF-8\nKEEPCASE ü\nSFX é Y 1\nSFX é 0 s .\nSFX A Y 1\nSFX A 0 ing .\nSFX Ł Y 1\nSFX Ł 0 ed .\n'
+    )
+    write_file(base .. '.dic', '3\nfoo/é\nBar/ü\nwalk/A\n')
+    n.command('silent mkspell! ' .. testdir .. '/spell/xx ' .. base)
+    api.nvim_set_option_value('spelllang', 'xx', {})
+    api.nvim_set_option_value('spell', true, {})
+    eq({ '', '' }, fn.spellbadword('walking'))
+    -- U+0141 has the low byte of "A".
+    eq({ 'walked', 'bad' }, fn.spellbadword('walked'))
+    eq({ '', '' }, fn.spellbadword('foos'))
+    eq({ '', '' }, fn.spellbadword('Bar'))
+    eq({ 'BAR', 'bad' }, fn.spellbadword('BAR'))
+  end)
+
   describe('default location', function()
     it("is stdpath('data')/site/spell/en.utf-8.add", function()
       n.command('set spell')

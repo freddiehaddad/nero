@@ -47,7 +47,7 @@ use crate::spell::{
     spell_casefold, spell_enc, spell_soundfold, spell_toupper, with_spell_ext, with_spell_priv,
 };
 use crate::spellsuggest::{Fromto, Idx, Salitem, Slang, SlangId, Spelltab};
-use crate::strings::{format_to_buf, gettext, strerror, vim_strchr};
+use crate::strings::{format_to_buf, gettext, strerror, vim_strchr, vim_strchr_pos};
 use crate::syntax::win_s;
 use crate::ui::ui_flush;
 use crate::undo::buf_is_changed_fn;
@@ -2691,7 +2691,7 @@ fn store_afflist_add(store_afflist: &mut [u8], cntp: &mut i32, id: i32) -> bool 
 fn flag_in_afflist(flagtype: i32, afflist: &[u8], flag: u32) -> bool {
     let aff_bytes = crate::memory::bytes_until_nul(afflist);
     match flagtype {
-        AFT_CHAR => aff_bytes.contains(&(flag as u8)),
+        AFT_CHAR => vim_strchr_pos(aff_bytes, flag as i32).is_some(),
         AFT_CAPLONG | AFT_LONG => {
             let mut rem = aff_bytes;
             while !rem.is_empty() {
