@@ -6418,6 +6418,13 @@ mod tests {
             .strip_prefix(" v")
             .unwrap();
         expect_output(format!("\x1bP>|{name}({version})\x1b\\").as_bytes());
+        // ctlseqs defines XTVERSION only with the parameter 0 (#805).
+        push(b"\x1b[>0q", vt);
+        expect_output(format!("\x1bP>|{name}({version})\x1b\\").as_bytes());
+        for seq in [b"\x1b[>1q".as_slice(), b"\x1b[>2q", b"\x1b[>65535q"] {
+            push(seq, vt);
+            expect_nothing();
+        }
         reset(Some(state), None);
         push(b"\x1b[5n", vt);
         expect_output(b"\x1b[0n");

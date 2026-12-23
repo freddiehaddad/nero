@@ -3109,6 +3109,33 @@ describe('terminal input', function()
     end)
   end)
 
+  -- ctlseqs defines XTVERSION only with the parameter 0, and xterm answers only that. Another
+  -- parameter gets no reply; upstream answers any parameter (#805).
+  it('answers XTVERSION only without a parameter or with 0 #805', function()
+    --- Sends `data` and DSR, and returns the replies before DSR's.
+    local function replies(data)
+      api.nvim_chan_send(chan, data .. '\027[5n')
+      local got
+      retry(nil, nil, function()
+        got = exec_lua('return _G.input_data')
+        eq('\027[0n', got:sub(-4))
+      end)
+      exec_lua('_G.input_data = ""')
+      return got:sub(1, -5)
+    end
+
+    local name, version = n.exec_capture('version'):match('(%S+) v(%S+)')
+    local reply = ('\027P>|%s(%s)\027\\'):format(name, version)
+    for _, case in ipairs({
+      { '\027[>q', reply },
+      { '\027[>0q', reply },
+      { '\027[>1q', '' },
+      { '\027[>2q', '' },
+    }) do
+      eq(case[2], replies(case[1]), vim.inspect(case[1]))
+    end
+  end)
+
   -- DECRQSS answers DECSCA and DECSLRM, which the VT510 manual lists among its settings. DECSCA
   -- reports an unprotected pen as 0, its default, as xterm does, and DECSLRM reports the margins
   -- whether or not DECLRMM is set. Upstream answers `DCS 0 $ r ST` for DECSCA, and for DECSLRM

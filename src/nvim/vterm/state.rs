@@ -3470,7 +3470,11 @@ fn on_csi(
         CMD_XTVERSION => {
             // XTVERSION - xterm query version string. The reply names Nero's own emulator, which is
             // neither libvterm nor libghostty-vt; upstream answers `DCS > | libghostty ST` (#768).
-            request_version_string(state);
+            // ctlseqs defines only the parameter 0, and xterm answers only that; upstream answers
+            // any parameter (#805).
+            if csi_arg_or(first_arg, 0) == 0 {
+                request_version_string(state);
+            }
         }
         CMD_DECSCUSR => {
             // DECSCUSR - DEC set cursor shape
