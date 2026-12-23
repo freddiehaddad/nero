@@ -253,7 +253,12 @@ fn do_one_arg(str_: &[u8]) -> (CString, &[u8]) {
             idx += 1;
         }
     }
-    let rest = crate::charset::skipwhite_slice(&bytes[idx..]);
+    let mut rest = crate::charset::skipwhite_slice(&bytes[idx..]);
+    // Upstream writes a NUL where the argument stopped. When skipwhite() doesn't
+    // pass that character (a newline, for example), the NUL also ends the list.
+    if rest.len() == bytes.len() - idx {
+        rest = &[];
+    }
     (CString::new(out).unwrap_or_default(), rest)
 }
 
@@ -1268,5 +1273,38 @@ mod tests {
         assert!(al.al_ga.borrow().is_empty());
         alist_clear(&al);
         assert!(al.al_ga.borrow().is_empty());
+    }
+
+    #[test]
+    fn one_arg_ends_the_list_at_whitespace_other_than_space_and_tab() {
+        let _editor = crate::main_init::test_editor();
+        for sep in [b'\n', b'\r', 0x0b, 0x0c] {
+            let text = [b"Xa".as_slice(), &[sep], b"Xb"].concat();
+            let (arg, rest) = do_one_arg(&text);
+            assert_eq!(arg.as_bytes(), b"Xa", "separator {sep:#04x}");
+            assert_eq!(rest, b"", "separator {sep:#04x}");
+
+            let text = [&[sep], b"Xb".as_slice()].concat();
+            let (arg, rest) = do_one_arg(&text);
+            assert_eq!(arg.as_bytes(), b"", "separator {sep:#04x}");
+            assert_eq!(rest, b"", "separator {sep:#04x}");
+        }
+        let (arg, rest) = do_one_arg(b"Xa \t Xb");
+        assert_eq!(arg.as_bytes(), b"Xa");
+        assert_eq!(rest, b"Xb");
+    }
+
+    #[test]
+    fn arglist_splits_like_upstream_at_a_newline() {
+        let _editor = crate::main_init::test_editor();
+        let split = |text: &[u8]| {
+            let mut gap = Vec::new();
+            get_arglist(&mut gap, text, true);
+            gap.into_iter().map(CString::into_bytes).collect::<Vec<_>>()
+        };
+        assert_eq!(split(b"Xa\nXb"), [b"Xa".to_vec()]);
+        assert_eq!(split(b"Xa \nXb"), [b"Xa".to_vec(), Vec::new()]);
+        assert_eq!(split(b"Xb Xa\n"), [b"Xb".to_vec(), b"Xa".to_vec()]);
+        assert_eq!(split(b"Xa  Xb\t"), [b"Xa".to_vec(), b"Xb".to_vec()]);
     }
 }
