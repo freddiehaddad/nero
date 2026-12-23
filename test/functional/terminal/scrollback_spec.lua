@@ -1676,10 +1676,12 @@ describe('scrollback is correct', function()
           check_buffer_lines(87, 99)
         end)
 
+        -- The terminal gets the new size when its buffer is refreshed, after the output, as in
+        -- upstream (#758), so the result is the same as when the output comes first.
         it('resize first', function()
           command('resize +2 | ' .. send_cmd)
           screen:expect(screen_final)
-          check_buffer_lines(85, 99)
+          check_buffer_lines(87, 99)
         end)
       end)
     end)

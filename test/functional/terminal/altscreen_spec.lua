@@ -4,6 +4,7 @@ local n = require('test.functional.testnvim')()
 local tt = require('test.functional.testterm')
 local describe, it, before_each = t.describe, t.it, t.before_each
 local clear, eq, api = n.clear, t.eq, n.api
+local exec_lua = n.exec_lua
 local poke_eventloop = n.poke_eventloop
 local retry = t.retry
 local feed = n.feed
@@ -208,12 +209,41 @@ describe(':terminal altscreen', function()
 end)
 
 describe(':terminal altscreen resize', function()
+  --- Opens a terminal in the current window, whose `on_input` appends to `_G.input_data`. Returns
+  --- its channel.
+  local function open_term()
+    return exec_lua(function()
+      _G.input_data = ''
+      return vim.api.nvim_open_term(0, {
+        on_input = function(_, _, _, data)
+          _G.input_data = _G.input_data .. data
+        end,
+      })
+    end)
+  end
+
+  --- Runs `cmd` and waits until the terminal of `chan` has the window's size: the windows resize a
+  --- terminal when its buffer is refreshed (#758). Setting mode 2048 reports the size at once.
+  local function resize(chan, cmd)
+    command(cmd)
+    local size = ('\027[48;%d;%d;0;0t'):format(
+      api.nvim_win_get_height(0),
+      api.nvim_win_get_width(0)
+    )
+    retry(nil, nil, function()
+      exec_lua('_G.input_data = ""')
+      api.nvim_chan_send(chan, '\027[?2048h\027[?2048l')
+      poke_eventloop()
+      eq(size, exec_lua('return _G.input_data'))
+    end)
+  end
+
   -- A resize while the alternate screen is active pushes the primary screen's rows that no longer
   -- fit into history. libvterm, and so Neovim 0.13, pushed the alternate screen's rows instead, and
   -- the primary screen's were lost (#636).
   it('pushes the primary screen into history #636', function()
     clear()
-    local chan = api.nvim_open_term(0, {})
+    local chan = open_term()
     local primary, alternate = {}, {}
     for i = 1, 30 do
       primary[i] = 'P' .. i
@@ -225,8 +255,7 @@ describe(':terminal altscreen resize', function()
     api.nvim_chan_send(chan, '\027[?1049h\027[H' .. table.concat(alternate, '\r\n'))
     poke_eventloop()
     eq(true, api.nvim_win_get_height(0) > 20)
-    command('resize 8')
-    poke_eventloop()
+    resize(chan, 'resize 8')
     api.nvim_chan_send(chan, '\027[?1049l')
     retry(nil, nil, function()
       local lines = api.nvim_buf_get_lines(0, 0, -1, false)
@@ -251,11 +280,10 @@ describe(':terminal altscreen resize', function()
     }) do
       clear()
       command('resize 6')
-      local chan = api.nvim_open_term(0, {})
+      local chan = open_term()
       api.nvim_chan_send(chan, table.concat(lines, '\r\n') .. '\r\n' .. case[1])
       poke_eventloop()
-      command('resize 4')
-      poke_eventloop()
+      resize(chan, 'resize 4')
       api.nvim_chan_send(chan, case[2])
       local expected = vim.list_extend(vim.deepcopy(lines), case[3])
       retry(nil, nil, function()

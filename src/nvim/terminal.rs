@@ -265,6 +265,9 @@ impl TermCursor {
 
 struct TermPending {
     resize: bool,
+    /// The size, rows and columns, that the windows gave the terminal since the last refresh. The
+    /// refresh resizes the emulator once, after every window has its new size (#758).
+    size: Option<(u16, u16)>,
     cursor: bool,
     /// A palette color changed, so every line that the terminal's windows show is drawn again.
     palette: bool,
@@ -276,6 +279,7 @@ impl TermPending {
     const fn new() -> Self {
         Self {
             resize: false,
+            size: None,
             cursor: false,
             palette: false,
             send: None,
@@ -1137,13 +1141,6 @@ pub fn terminal_check_size(term_id: TermId) {
         return;
     }
 
-    // Compare with the size the windows gave the terminal last time, which in 132-column mode
-    // differs from the grid's width (#644).
-    let mut curwidth: i32 = 0;
-    let mut curheight: i32 = 0;
-    with_vterm(term_id, |vt| {
-        vterm_get_requested_size(vt, &mut curheight, &mut curwidth)
-    });
     let mut width: u16 = 0;
     let mut height: u16 = 0;
 
@@ -1160,16 +1157,29 @@ pub fn terminal_check_size(term_id: TermId) {
         }
     }
 
+    // Compare with the size that the next refresh gives the terminal, or else with the size the
+    // windows gave it last time, which in 132-column mode differs from the grid's width (#644).
+    let (curheight, curwidth) = match with_term(term_id, |t| t.pending.size) {
+        Some((rows, cols)) => (i32::from(rows), i32::from(cols)),
+        None => {
+            let (mut rows, mut cols) = (0, 0);
+            with_vterm(term_id, |vt| {
+                vterm_get_requested_size(vt, &mut rows, &mut cols)
+            });
+            (rows, cols)
+        }
+    };
     if (curheight == i32::from(height) && curwidth == i32::from(width)) || height == 0 || width == 0
     {
         return;
     }
 
-    with_vterm_mut(term_id, |vt| {
-        vterm_set_size(vt, i32::from(height), i32::from(width));
-        vterm_screen_flush_damage(vt.screen_mut());
-    });
+    // The emulator is resized when the buffer is refreshed, after every window has its new size,
+    // as in upstream. Changes that end where they started then don't resize it at all. As in
+    // upstream, such a size stays pending, so it still refreshes a terminal in a synchronized
+    // update (#758, #852).
     with_term_mut(term_id, |term| {
+        term.pending.size = Some((height, width));
         invalidate_terminal(term_id, term, -1, -1);
     });
 }
@@ -2899,7 +2909,9 @@ fn invalidate_terminal(term_id: TermId, term: &mut Terminal, start_row: i32, end
         term.invalid_end = term.invalid_end.max(end_row);
     }
 
-    if term.synchronized_output {
+    // During a synchronized update (mode 2026), keep the damage but refresh only when the update
+    // ends. A resize of the window ends it, at the refresh (#758, #850).
+    if term.synchronized_output && term.pending.size.is_none() {
         return;
     }
 
@@ -3103,7 +3115,9 @@ pub(crate) fn refresh_timer_cb() {
     let to_refresh = INVALIDATED_TERMINALS.with(|cell| std::mem::take(&mut *cell.borrow_mut()));
 
     for term_id in to_refresh {
-        if !with_term(term_id, |t| t.synchronized_output) {
+        if with_term(term_id, |t| {
+            !t.synchronized_output || t.pending.size.is_some()
+        }) {
             refresh_terminal(term_id);
         }
     }
@@ -3112,6 +3126,23 @@ pub(crate) fn refresh_timer_cb() {
 }
 
 fn refresh_size(term_id: TermId) -> bool {
+    if with_term(term_id, |t| t.closed) {
+        return false;
+    }
+
+    // Give the emulator the size that the windows gave the terminal since the last refresh. Its
+    // resize callback, `term_resize()`, then sets `pending.resize` (#758).
+    if let Some((rows, cols)) = with_term_mut(term_id, |t| t.pending.size.take()) {
+        with_vterm_mut(term_id, |vt| {
+            let (mut currows, mut curcols) = (0, 0);
+            vterm_get_requested_size(vt, &mut currows, &mut curcols);
+            if (currows, curcols) != (i32::from(rows), i32::from(cols)) {
+                vterm_set_size(vt, i32::from(rows), i32::from(cols));
+                vterm_screen_flush_damage(vt.screen_mut());
+            }
+        });
+    }
+
     if with_term(term_id, |t| !t.pending.resize || t.closed) {
         return false;
     }

@@ -24,6 +24,34 @@ local fn = n.fn
 local is_os = t.is_os
 local skip = t.skip
 
+--- Opens a terminal with `nvim_open_term()` in the current window, whose `on_input` appends what
+--- the terminal sends to `_G.input_data`. Returns its channel.
+local function open_term_with_input()
+  return exec_lua(function()
+    _G.input_data = ''
+    return vim.api.nvim_open_term(0, {
+      on_input = function(_, _, _, data)
+        _G.input_data = _G.input_data .. data
+      end,
+    })
+  end)
+end
+
+--- Waits until the terminal of `chan`, whose `on_input` appends to `_G.input_data` as
+--- `open_term_with_input()` makes it, is `rows` rows high and `cols` columns wide, and empties
+--- `_G.input_data`. The windows resize a terminal when its buffer is refreshed (#758). Setting mode
+--- 2048 reports the size at once, and resetting it turns the reports off again; neither moves the
+--- cursor or changes the saved cursor.
+local function wait_term_size(chan, rows, cols)
+  retry(nil, nil, function()
+    exec_lua('_G.input_data = ""')
+    api.nvim_chan_send(chan, '\027[?2048h\027[?2048l')
+    poke_eventloop()
+    eq(('\027[48;%d;%d;0;0t'):format(rows, cols), exec_lua('return _G.input_data'))
+  end)
+  exec_lua('_G.input_data = ""')
+end
+
 describe(':terminal buffer', function()
   local screen
 
@@ -3541,10 +3569,11 @@ describe('terminal saved cursor', function()
     }) do
       open_term()
       command('resize 6')
+      wait_term_size(chan, 6, api.nvim_win_get_width(0))
       send(case[1])
       for _, cmd in ipairs(case[2]) do
         command(cmd)
-        poke_eventloop()
+        wait_term_size(chan, api.nvim_win_get_height(0), api.nvim_win_get_width(0))
       end
       send(case[3])
       retry(nil, nil, function()
@@ -4145,19 +4174,20 @@ describe('terminal saved cursor', function()
   end)
 
   --- Sends each case's output to a new terminal `rows` rows high (6 by default), runs the case's
-  --- `cmd` if it has one, then sends the case's ending, by default `CSI H CSI 2 J Z` (what a shell
-  --- sends for Ctrl-L, then a character), and waits until the buffer's lines, without trailing
-  --- blanks, are as expected.
+  --- `cmd` if it has one and waits until the terminal has the window's size, then sends the case's
+  --- ending, by default `CSI H CSI 2 J Z` (what a shell sends for Ctrl-L, then a character), and
+  --- waits until the buffer's lines, without trailing blanks, are as expected.
   local function expect_clear(cases)
     for _, case in ipairs(cases) do
       clear()
       command('resize ' .. (case.rows or 6))
-      local term = api.nvim_open_term(0, {})
+      local term = open_term_with_input()
       local fin = case.fin or '\027[H\027[2JZ'
       if case.cmd then
         api.nvim_chan_send(term, case[1])
         poke_eventloop()
         command(case.cmd)
+        wait_term_size(term, api.nvim_win_get_height(0), api.nvim_win_get_width(0))
         api.nvim_chan_send(term, fin)
       else
         api.nvim_chan_send(term, case[1] .. fin)
@@ -4473,7 +4503,7 @@ describe('terminal saved cursor', function()
       local buf = api.nvim_create_buf(true, false)
       local config = { relative = 'editor', row = 0, col = 0, width = 10, height = 5 }
       local win = api.nvim_open_win(buf, true, config)
-      local term = api.nvim_open_term(buf, {})
+      local term = open_term_with_input()
       api.nvim_chan_send(term, case[1])
       poke_eventloop()
       api.nvim_win_set_config(
@@ -4483,6 +4513,7 @@ describe('terminal saved cursor', function()
           width = case[3],
         })
       )
+      wait_term_size(term, case[2], case[3])
       api.nvim_chan_send(term, 'Z\027[1;1HT')
       retry(nil, nil, function()
         local lines = api.nvim_buf_get_lines(buf, 0, -1, false)
@@ -4524,11 +4555,13 @@ describe('terminal saved cursor', function()
     return lines
   end
 
-  --- Runs `cmd` to resize the terminal and waits until its buffer's lines are `lines`. Neovim
-  --- resizes a terminal only when it next refreshes it, so text sent right after `cmd` could come
-  --- before the resize.
-  local function resize_to(cmd, lines)
+  --- Runs `cmd` to resize the terminal of `term`, opened by `open_term_with_input()`, and waits
+  --- until the terminal has its window's size and its buffer's lines are `lines`. Neovim resizes a
+  --- terminal only when it next refreshes it, so text sent right after `cmd` would come before the
+  --- resize (#758).
+  local function resize_to(term, cmd, lines)
     command(cmd)
+    wait_term_size(term, api.nvim_win_get_height(0), api.nvim_win_get_width(0))
     retry(nil, nil, function()
       eq(lines, trimmed_lines(), cmd)
     end)
@@ -4632,11 +4665,11 @@ describe('terminal saved cursor', function()
     for _, case in ipairs(cases) do
       clear()
       command('resize 6')
-      local term = api.nvim_open_term(0, {})
+      local term = open_term_with_input()
       api.nvim_chan_send(term, case[1])
       poke_eventloop()
       for k, cmd in ipairs(case.cmds or { 'set columns=60' }) do
-        resize_to(cmd, (case.waits or {})[k] or without_z(case[2]))
+        resize_to(term, cmd, (case.waits or {})[k] or without_z(case[2]))
       end
       api.nvim_chan_send(term, case.fin or 'Z')
       retry(nil, nil, function()
@@ -4648,7 +4681,7 @@ describe('terminal saved cursor', function()
     -- fit go into history.
     clear()
     command('resize 6')
-    local term = api.nvim_open_term(0, {})
+    local term = open_term_with_input()
     local a = ('a'):rep(80)
     api.nvim_chan_send(
       term,
@@ -4656,7 +4689,7 @@ describe('terminal saved cursor', function()
     )
     poke_eventloop()
     local narrower = { a:sub(1, 60), a:sub(1, 60), a:sub(1, 60), a:sub(1, 10) }
-    resize_to('set columns=60', narrower)
+    resize_to(term, 'set columns=60', narrower)
     api.nvim_chan_send(term, 'Z')
     retry(nil, nil, function()
       local lines = api.nvim_buf_get_lines(0, 0, -1, false)
@@ -4672,12 +4705,12 @@ describe('terminal saved cursor', function()
     -- later resize that clears nothing.
     clear()
     command('resize 6')
-    term = api.nvim_open_term(0, {})
+    term = open_term_with_input()
     api.nvim_chan_send(term, prompt('1') .. '\027[71G\0277\027[7G')
     poke_eventloop()
-    resize_to('set columns=60', { 'out1', 'out2' })
+    resize_to(term, 'set columns=60', { 'out1', 'out2' })
     api.nvim_chan_send(term, C)
-    command('set columns=80')
+    resize_to(term, 'set columns=80', { 'out1', 'out2' })
     api.nvim_chan_send(term, '\0278Z')
     retry(nil, nil, function()
       eq({ 'out1', 'out2', (' '):rep(59) .. 'Z' }, trimmed_lines())
@@ -4687,17 +4720,17 @@ describe('terminal saved cursor', function()
     -- its end, so a later re-wrap keeps the row's last column.
     clear()
     command('resize 6')
-    term = api.nvim_open_term(0, {})
+    term = open_term_with_input()
     api.nvim_chan_send(term, prompt('1', ('c'):rep(76) .. '\239\188\144'))
     retry(nil, nil, function()
       eq({ 'out1', 'out2', 'p$ ' .. ('c'):rep(76), '\239\188\144' }, trimmed_lines())
     end)
-    resize_to('resize 5', { 'out1', 'out2' })
+    resize_to(term, 'resize 5', { 'out1', 'out2' })
     api.nvim_chan_send(term, '\027[3;1Hp$ \027[4;3Hzz' .. C)
     retry(nil, nil, function()
       eq({ 'out1', 'out2', 'p$', '  zz' }, trimmed_lines())
     end)
-    resize_to('set columns=100', { 'out1', 'out2', 'p$' .. (' '):rep(80) .. 'zz' })
+    resize_to(term, 'set columns=100', { 'out1', 'out2', 'p$' .. (' '):rep(80) .. 'zz' })
   end)
 
   -- The rows of history that a resize clears for a shell that redraws its prompt lose their text in
@@ -4714,13 +4747,13 @@ describe('terminal saved cursor', function()
       for _, refreshed in ipairs({ true, false }) do
         clear()
         command('resize 6')
-        local term = api.nvim_open_term(0, {})
+        local term = open_term_with_input()
         if refreshed then
           api.nvim_chan_send(term, tall)
           retry(nil, nil, function()
             eq(before, trimmed_lines())
           end)
-          resize_to(cmd, without_z(after))
+          resize_to(term, cmd, without_z(after))
         else
           -- The rows that go into history reach the buffer only when the terminal is refreshed,
           -- after the resize.
@@ -4744,7 +4777,7 @@ describe('terminal saved cursor', function()
     -- The rows of the line that have no mark, here a command's output, stay.
     clear()
     command('resize 1')
-    local term = api.nvim_open_term(0, {})
+    local term = open_term_with_input()
     local x100 = ('x'):rep(100)
     api.nvim_chan_send(
       term,
@@ -4753,41 +4786,57 @@ describe('terminal saved cursor', function()
     retry(nil, nil, function()
       eq({ 'out', '$ cmd' .. x100:sub(1, 75), x100:sub(1, 25) }, trimmed_lines())
     end)
-    resize_to('set columns=60', { 'out', '', x100:sub(1, 25) })
+    resize_to(term, 'set columns=60', { 'out', '', x100:sub(1, 25) })
     api.nvim_chan_send(term, 'Z')
     retry(nil, nil, function()
       eq({ 'out', '', x100:sub(1, 25) .. 'Z' }, trimmed_lines())
     end)
   end)
 
-  -- Rows that output pushes into history before the next refresh drop the oldest rows from a full
-  -- history: `out1` and `out2`, then the cleared row `p1`. A cleared row that is left loses its
-  -- text in the buffer too. Nero resizes the terminal at once, so the output comes after the
-  -- resize; Neovim master resizes it at the next refresh, after the output (#758).
+  -- Rows that output pushes into history drop the oldest rows from a full history. After a resize
+  -- that cleared the prompt, `out1` and `out2` go first, then the cleared row `p1`. Output that
+  -- comes before the refresh that resizes the terminal comes before the resize, as in upstream,
+  -- since the program gets the new size only at that refresh (#758). The resize then clears the
+  -- prompt and the output after it from the first of their rows that history keeps. A cleared row
+  -- loses its text in the buffer too.
   it('clears the rows of history that a resize cleared when output drops others #691', function()
     local tall = pre
       .. osc133('A;redraw=1')
       .. 'p1\r\np2\r\np3\r\np4\r\np5\r\np6\r\np7$ '
       .. B
       .. 'cmd'
+    local blank = { '', '', '', '', '', '', '', '', '' }
     for _, case in ipairs({
-      { 2, { '', 'n1', 'n2', 'n3', '', '', '', '', 'Z' } },
-      { 3, { 'n1', 'n2', 'n3', '', '', '', '', '', 'Z' } },
+      { 2, 'resized', { '', 'n1', 'n2', 'n3', '', '', '', '', 'Z' } },
+      { 3, 'resized', { 'n1', 'n2', 'n3', '', '', '', '', '', 'Z' } },
+      { 2, 'same refresh', blank },
+      { 3, 'same refresh', blank },
     }) do
       clear()
       command('set scrollback=3')
       command('resize 6')
-      local term = api.nvim_open_term(0, {})
+      local term = open_term_with_input()
       api.nvim_chan_send(term, tall)
       retry(nil, nil, function()
         eq({ 'out1', 'out2', 'p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7$ cmd' }, trimmed_lines())
       end)
-      exec_lua(function(chan, pushes)
-        vim.cmd('set columns=60')
-        vim.api.nvim_chan_send(chan, '\027[Hn1\r\nn2\r\nn3\027[6H' .. ('\r\n'):rep(pushes) .. 'Z')
-      end, term, case[1])
+      local output = '\027[Hn1\r\nn2\r\nn3\027[6H' .. ('\r\n'):rep(case[1]) .. 'Z'
+      if case[2] == 'resized' then
+        resize_to(term, 'set columns=60', { 'out1', 'out2' })
+        api.nvim_chan_send(term, output)
+      else
+        exec_lua(function(chan, data)
+          vim.cmd('set columns=60')
+          vim.api.nvim_chan_send(chan, data)
+        end, term, output)
+        wait_term_size(term, 6, 60)
+      end
       retry(nil, nil, function()
-        eq(case[2], trimmed_lines(), ('%d pushes'):format(case[1]))
+        local lines = api.nvim_buf_get_lines(0, 0, -1, false)
+        for i, line in ipairs(lines) do
+          lines[i] = line:gsub('%s+$', '')
+        end
+        eq(case[3], lines, ('%d pushes, %s'):format(case[1], case[2]))
       end)
     end
   end)
@@ -4827,12 +4876,12 @@ describe('terminal saved cursor', function()
     for _, before in ipairs({ '', osc133('A;redraw=1') .. 'x\r\n', osc133('A;redraw=0') .. 'x\r\n' }) do
       clear()
       command('resize 6')
-      local term = api.nvim_open_term(0, {})
+      local term = open_term_with_input()
       api.nvim_chan_send(term, before .. output)
       retry(nil, nil, function()
         eq({ 'out1', 'out2', 'p$ cmd' }, trimmed_lines())
       end)
-      command('set columns=60')
+      resize_to(term, 'set columns=60', { 'out1', 'out2', 'p$ cmd' })
       api.nvim_chan_send(term, 'Z')
       retry(nil, nil, function()
         eq({ 'out1', 'out2', 'p$ cmdZ' }, trimmed_lines(), vim.inspect(before))
@@ -4848,7 +4897,7 @@ describe('terminal saved cursor', function()
     clear()
     command('set scrollback=1')
     command('resize 6')
-    local term = api.nvim_open_term(0, {})
+    local term = open_term_with_input()
     local output = { pre .. osc133('A;redraw=1') .. 'p0' }
     for i = 1, 20 do
       output[#output + 1] = ('\r\np%d'):format(i)
@@ -4857,7 +4906,7 @@ describe('terminal saved cursor', function()
     retry(nil, nil, function()
       eq({ 'p14', 'p15', 'p16', 'p17', 'p18', 'p19', 'p20' }, trimmed_lines())
     end)
-    resize_to('set columns=60', {})
+    resize_to(term, 'set columns=60', {})
     api.nvim_chan_send(term, 'Z')
     retry(nil, nil, function()
       eq({ '', '', '', '', '', '', '   Z' }, trimmed_lines())
@@ -5455,12 +5504,12 @@ describe('terminal resize', function()
     }) do
       clear()
       command('resize 6')
-      local chan = api.nvim_open_term(0, {})
+      local chan = open_term_with_input()
       api.nvim_chan_send(chan, case[1])
       poke_eventloop()
       for _, cmd in ipairs(case[2]) do
         command(cmd)
-        poke_eventloop()
+        wait_term_size(chan, 6, api.nvim_win_get_width(0))
       end
       api.nvim_chan_send(chan, case[3])
       retry(nil, nil, function()
@@ -6666,6 +6715,50 @@ describe('terminal resize', function()
       end
     end
   end)
+
+  -- The windows resize the terminal when its buffer is refreshed, after every window has its new
+  -- size, as in upstream. So the window changes of one command resize it once, to the final size,
+  -- or not at all when the size ends where it started (#758).
+  it('resizes the terminal once for the window changes before a refresh #758', function()
+    local abc = 'a\r\nb\r\nc\027[1;2H'
+    -- The blank row with a prompt mark is kept through a re-wrap (#756).
+    local marked = ('x'):rep(100) .. '\027[6;1H\027]133;P\027\\\027[3;1H'
+    local clear_z = '\027[H\027[2JZ'
+    for _, case in ipairs({
+      -- One row high, the cursor's row would go into history, the cursor to the top-left (#733).
+      { 3, abc, { 'resize 1 | resize 3' }, 'Z', { 'aZ', 'b', 'c' } },
+      { 3, abc, { 'resize 1', 'resize 3' }, 'Z', { 'a', 'b', 'Z' } },
+      -- At 6 rows, narrowing keeps the marked row, so the first 40 columns go into history. Going
+      -- to 4 rows at the same time first removes the blank rows at the bottom instead.
+      { 6, marked, { 'set columns=40 | resize 4' }, clear_z, { 'Z', '', '', '' } },
+      {
+        6,
+        marked,
+        { 'set columns=40', 'resize 4' },
+        clear_z,
+        { ('x'):rep(40), 'Z', '', '', '' },
+      },
+    }) do
+      clear()
+      command('set laststatus=0')
+      command('resize ' .. case[1])
+      local chan = open_term_with_input()
+      api.nvim_chan_send(chan, case[2])
+      poke_eventloop()
+      for _, cmd in ipairs(case[3]) do
+        command(cmd)
+        wait_term_size(chan, api.nvim_win_get_height(0), api.nvim_win_get_width(0))
+      end
+      api.nvim_chan_send(chan, case[4])
+      retry(nil, nil, function()
+        local got = api.nvim_buf_get_lines(0, 0, -1, false)
+        for i, line in ipairs(got) do
+          got[i] = line:gsub('%s+$', '')
+        end
+        eq(case[5], got, table.concat(case[3], ', '))
+      end)
+    end
+  end)
 end)
 describe('terminal mouse input', function()
   local screen --- @type test.functional.ui.screen
@@ -7046,7 +7139,7 @@ describe('terminal mouse input', function()
     open_term(sgr)
     feed([[<C-\><C-N>]])
     command('split | resize 2')
-    poke_eventloop()
+    wait_term_size(chan, 3, api.nvim_win_get_width(0))
     send('\027[999;1H\027[6n')
     eq('\027[3;1R', take_input())
     local lines = {}
@@ -7415,23 +7508,33 @@ describe('terminal 132-column mode (DECCOLM)', function()
   end)
 
   it('keeps 132 columns when the windows change and returns to their width #644', function()
+    --- The width of the wider of the two windows.
+    local function widest()
+      return math.max(
+        api.nvim_win_get_width(fn.win_getid(1)),
+        api.nvim_win_get_width(fn.win_getid(2))
+      )
+    end
     open_term()
     command('vsplit')
-    poke_eventloop()
+    wait_term_size(chan, api.nvim_win_get_height(0), widest())
     send('\027[?40h\027[?3h')
     eq(132, terminal_width())
     command('only')
-    poke_eventloop()
+    -- The refresh that shows `W` gives the terminal the window's width, for when 132-column mode
+    -- ends (#758).
+    send('\027[HW')
+    retry(nil, nil, function()
+      eq({ 'W' }, text())
+    end)
     eq(132, terminal_width())
     send('\027[?3l')
     eq(api.nvim_win_get_width(0), terminal_width())
     command('vsplit | vertical resize 30')
-    poke_eventloop()
+    eq(true, widest() < api.nvim_get_option_value('columns', {}))
+    wait_term_size(chan, api.nvim_win_get_height(0), widest())
     send('\027[?3h\027[?3l')
-    local widest =
-      math.max(api.nvim_win_get_width(fn.win_getid(1)), api.nvim_win_get_width(fn.win_getid(2)))
-    eq(true, widest < api.nvim_get_option_value('columns', {}))
-    eq(widest, terminal_width())
+    eq(widest(), terminal_width())
   end)
 
   -- The screen is erased before the resize, so history neither gains the erased rows nor loses
