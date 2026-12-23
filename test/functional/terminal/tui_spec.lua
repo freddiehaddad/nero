@@ -3825,19 +3825,24 @@ describe('TUI', function()
           background = bg,
         },
       })
-      fn.jobstart({
-        nvim_prog,
-        '--clean',
-        '--cmd',
-        'set ' .. guicolors,
-        '--cmd',
-        'echo "foo"',
-        '--cmd',
-        'sleep 10',
-      }, {
+      local args = { nvim_prog, '--clean', '--cmd', 'set ' .. guicolors }
+      -- With 'termguicolors', the cleared cells take the 'background' that startup detects from
+      -- the terminal's reply to an OSC 11 query (not on Windows, where the query gets no reply).
+      -- Startup waits at most 100 ms for it, and the screen drawn before ":sleep" stays until the
+      -- sleep ends, so the child waits for the reply itself. The test holds this Nvim's event loop
+      -- for a second, so that the reply comes after those 100 ms (#676).
+      local late_reply = guicolors == 'termguicolors' and not is_os('win')
+      if late_reply then
+        vim.list_extend(args, { '--cmd', [[call wait(5000, {-> &background ==# 'light'})]] })
+      end
+      vim.list_extend(args, { '--cmd', 'echo "foo"', '--cmd', 'sleep 10' })
+      fn.jobstart(args, {
         term = true,
         env = { VIMRUNTIME = os.getenv('VIMRUNTIME') },
       })
+      if late_reply then
+        exec_lua('vim.uv.sleep(1000)')
+      end
       if guicolors == 'termguicolors' then
         if is_os('win') then
           -- The cleared cells arrive as written spaces, which keep the foreground.
