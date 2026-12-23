@@ -5,7 +5,7 @@ use crate::api::private::validate::{Array, NvimString};
 use crate::api::vim::{is_internal_call, nvim_paste};
 use crate::charset::{ascii_iswhite, is_special, to_special};
 use crate::cursor::{Colnr, Linenr, get_cursor_line_ptr};
-use crate::drawscreen::{SHOWCMD_COLS, setcursor, showmode, unshowmode, update_screen};
+use crate::drawscreen::{setcursor, showmode, unshowmode, update_screen};
 use crate::errors::*;
 use crate::eval::garbage_collect;
 use crate::eval::typval::{
@@ -374,7 +374,6 @@ struct InputModuleState {
     no_reduce_keys: std::cell::Cell<i32>,
     gotchars_state: std::cell::Cell<GotcharsState>,
     updatescript_count: std::cell::Cell<i32>,
-    showcmd_state: std::cell::Cell<GotcharsState>,
     last_vgetc_recorded_len: std::cell::Cell<usize>,
     vgetorpeek_tc: std::cell::Cell<i32>,
 }
@@ -400,7 +399,6 @@ impl InputModuleState {
             no_reduce_keys: std::cell::Cell::new(0),
             gotchars_state: std::cell::Cell::new(GotcharsState::new()),
             updatescript_count: std::cell::Cell::new(0),
-            showcmd_state: std::cell::Cell::new(GotcharsState::new()),
             last_vgetc_recorded_len: std::cell::Cell::new(0),
             vgetorpeek_tc: std::cell::Cell::new(0),
         }
@@ -1738,32 +1736,25 @@ pub fn merge_modifiers(c_arg: i32, modifiers: &mut i32) -> i32 {
     c
 }
 
-fn add_byte_to_showcmd(byte: u8) {
+/// Append a single byte to 'showcmd' for a partially matched mapping.
+/// Call add_to_showcmd() if a full key has been received.
+fn add_byte_to_showcmd(state: &mut GotcharsState, byte: u8) {
     if !opt_vars().p_sc.get() || msg_state().msg_silent.get() != 0 {
         return;
     }
 
-    if !INP_STATE.with(|s| {
-        let mut ss = s.showcmd_state.get();
-        let ok = gotchars_add_byte(&mut ss, byte);
-        s.showcmd_state.set(ss);
-        ok
-    }) {
+    if !gotchars_add_byte(state, byte) {
         return;
     }
 
-    let buflen = INP_STATE.with(|s| s.showcmd_state.get()).buflen;
-    INP_STATE.with(|s| {
-        let mut ss = s.showcmd_state.get();
-        ss.buf[buflen] = NUL as u8;
-        ss.buflen = 0;
-        s.showcmd_state.set(ss);
-    });
+    let buflen = state.buflen;
+    state.buf[buflen] = NUL as u8;
+    state.buflen = 0;
 
     let mut modifiers: i32 = 0;
     let mut c: i32 = NUL;
 
-    let buf_copy = INP_STATE.with(|s| s.showcmd_state.get()).buf;
+    let buf_copy = state.buf;
     let mut rem = &buf_copy[..buflen];
     if rem.len() >= 3 && rem[0] == K_SPECIAL && rem[1] == KS_MODIFIER && rem[2] != 0 {
         modifiers = i32::from(rem[2]);
@@ -3047,12 +3038,11 @@ fn vgetorpeek(advance: bool, on_key: OnKeyTyped) -> i32 {
                         curwin().w_wcol.set(new_wcol);
                         curwin().w_wrow.set(new_wrow);
                         push_showcmd();
-                        if input_state().typebuf.tb_len.get() > SHOWCMD_COLS {
-                            showcmd_idx = input_state().typebuf.tb_len.get() - SHOWCMD_COLS;
-                        }
+                        let mut showcmd_state = GotcharsState::new();
                         while showcmd_idx < input_state().typebuf.tb_len.get() {
                             let idx = (input_state().typebuf.tb_off.get() + showcmd_idx) as usize;
-                            add_byte_to_showcmd(input_state().typebuf.tb_buf.borrow()[idx]);
+                            let byte = input_state().typebuf.tb_buf.borrow()[idx];
+                            add_byte_to_showcmd(&mut showcmd_state, byte);
                             showcmd_idx += 1;
                         }
                         curwin().w_wcol.set(old_wcol);

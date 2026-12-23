@@ -282,7 +282,7 @@ use crate::math::vim_append_digit_int;
 use crate::mbyte::{
     GraphemeState, mb_adjust_cursor, mb_charlen, mb_check_adjust_col, mb_get_class, show_utf8,
     utf_byte2len, utf_char2bytes, utf_char2len, utf_find_illegal, utf_iscomposing, utf_ptr2cells,
-    utfc_ptr2len,
+    utfc_ptr2len, utfc_slice2len,
 };
 use crate::mcursor::{
     mc_buf_has_cursors, mc_counter, mc_follow_set, mc_replaying, mc_showcmd, mc_toggle, mc_zq_start,
@@ -3195,6 +3195,51 @@ pub fn clear_showcmd() {
     display_showcmd();
 }
 
+/// Append `s` to the 'showcmd' buffer, dropping the oldest characters if needed.
+///
+/// Keeps the buffer within SHOWCMD_BUFLEN bytes without splitting a multibyte
+/// character and, for UIs without ext_messages, within SHOWCMD_COLS cells.
+fn showcmd_append(mut s: &[u8]) {
+    while s.len() > SHOWCMD_BUFLEN - 1 {
+        s = &s[utfc_slice2len(s)..];
+    }
+
+    let mut sc_buf = norm_st(|st| st.showcmd_buf.get());
+    let mut keep = 0;
+    let mut len = crate::memory::bytes_until_nul(&sc_buf).len();
+    while len + s.len() > SHOWCMD_BUFLEN - 1 {
+        let clen = utfc_slice2len(&sc_buf[keep..keep + len]);
+        keep += clen;
+        len -= clen;
+    }
+    if keep != 0 {
+        sc_buf.copy_within(keep..keep + len, 0);
+    }
+    let mut end = len + s.len();
+    sc_buf[len..end].copy_from_slice(s);
+    sc_buf[end] = 0;
+
+    if !ui_has(K_UIMESSAGES) {
+        let mut cells = 0;
+        let mut p = 0;
+        while p < end {
+            cells += utf_ptr2cells(&sc_buf[p..end]) as usize;
+            p += utfc_slice2len(&sc_buf[p..end]);
+        }
+        let mut p = 0;
+        while cells > SHOWCMD_COLS {
+            cells -= utf_ptr2cells(&sc_buf[p..end]) as usize;
+            p += utfc_slice2len(&sc_buf[p..end]);
+        }
+        if p != 0 {
+            sc_buf.copy_within(p..=end, 0);
+            end -= p;
+        }
+    }
+    debug_assert_eq!(sc_buf[end], 0);
+    norm_st(|st| st.showcmd_buf.set(sc_buf));
+}
+
 pub fn add_to_showcmd(c: i32) -> bool {
     const IGNORE: &[i32] = &[
         K_IGNORE,
@@ -3254,24 +3299,7 @@ pub fn add_to_showcmd(c: i32) -> bool {
         crate::memory::bytes_as_cstr(&mbyte_buf)
     };
 
-    let mut sc_buf = norm_st(|st| st.showcmd_buf.get());
-    let old_len = crate::memory::bytes_until_nul(&sc_buf).len();
-    let p_bytes = p_cstr.to_bytes_with_nul();
-    let extra_len = p_bytes.len() - 1;
-    let limit = if ui_has(K_UIMESSAGES) {
-        SHOWCMD_BUFLEN - 1
-    } else {
-        SHOWCMD_COLS
-    };
-    let dst_pos = if old_len + extra_len > limit {
-        let overflow = old_len + extra_len - limit;
-        sc_buf.copy_within(overflow..=old_len, 0);
-        old_len - overflow
-    } else {
-        old_len
-    };
-    sc_buf[dst_pos..dst_pos + p_bytes.len()].copy_from_slice(p_bytes);
-    norm_st(|st| st.showcmd_buf.set(sc_buf));
+    showcmd_append(p_cstr.to_bytes());
 
     if char_avail() {
         return false;
