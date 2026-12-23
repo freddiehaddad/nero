@@ -334,8 +334,92 @@ pub struct ScreenCell {
     pub pen: ScreenPen,
 }
 
-// The screen scrolls by copying its cells, so the underline color must not make them larger.
+// Scrolls between margins and resizes copy the cells, so the underline color must not make them
+// larger.
 const _: () = assert!(std::mem::size_of::<ScreenCell>() == 20);
+
+/// A screen's cells, `cols` to a row. Each row is a slot of `cols` cells, and `slots[row]` says
+/// which, so a scroll that moves whole rows reorders the slots instead of copying the rows' cells,
+/// as libghostty-vt's `insertLines` and `deleteLines` swap rows that refer to their cells (#882). A
+/// buffer that the screen doesn't use, the alternate screen's until it is enabled, is empty.
+#[derive(Default)]
+pub struct ScreenBuffer {
+    cells: Vec<ScreenCell>,
+    slots: Vec<u32>,
+    cols: usize,
+}
+
+impl ScreenBuffer {
+    /// A buffer of `rows` rows of `cols` cells, from `cells` in the order of their rows.
+    fn new(cells: Vec<ScreenCell>, rows: usize, cols: usize) -> Self {
+        debug_assert_eq!(cells.len(), rows * cols);
+        Self {
+            cells,
+            slots: (0..rows as u32).collect(),
+            cols,
+        }
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.cells.is_empty()
+    }
+
+    /// The index in `cells` of the first cell of `row`, or none outside the buffer.
+    #[inline]
+    fn row_start(&self, row: usize) -> Option<usize> {
+        self.slots.get(row).map(|&slot| slot as usize * self.cols)
+    }
+
+    /// The cells of `row`, or none outside the buffer.
+    #[inline]
+    pub fn row(&self, row: usize) -> Option<&[ScreenCell]> {
+        let start = self.row_start(row)?;
+        self.cells.get(start..start + self.cols)
+    }
+
+    /// The rows' cells, from the top row down.
+    #[cfg(test)]
+    pub fn rows(&self) -> impl Iterator<Item = &[ScreenCell]> {
+        (0..self.slots.len()).filter_map(|row| self.row(row))
+    }
+
+    /// Moves rows `start..end` up by `by` rows, or down when `by` is negative. The rows that leave
+    /// the range at one end come back at the other, with their cells, for the scroll to erase.
+    fn rotate_rows(&mut self, start: usize, end: usize, by: i32) {
+        let Some(rows) = self.slots.get_mut(start..end) else {
+            return;
+        };
+        if rows.is_empty() {
+            return;
+        }
+        let n = by.unsigned_abs() as usize % rows.len();
+        if by > 0 {
+            rows.rotate_left(n);
+        } else {
+            rows.rotate_right(n);
+        }
+    }
+
+    /// Puts the rows' cells in the order of the rows, so that row `row` starts at `row * cols`.
+    fn put_rows_in_order(&mut self) {
+        if self
+            .slots
+            .iter()
+            .enumerate()
+            .all(|(row, &slot)| slot as usize == row)
+        {
+            return;
+        }
+        let mut cells = Vec::with_capacity(self.cells.len());
+        for &slot in &self.slots {
+            let start = slot as usize * self.cols;
+            cells.extend_from_slice(&self.cells[start..start + self.cols]);
+        }
+        let rows = self.slots.len();
+        *self = Self::new(cells, rows, self.cols);
+    }
+}
 
 #[derive(Clone, Copy, Default)]
 pub struct VTermGlyphInfo {
@@ -541,7 +625,7 @@ pub struct VTermScreen {
     pub rows: i32,
     pub cols: i32,
     pub flags: u32,
-    pub buffers: [Vec<ScreenCell>; 2],
+    pub buffers: [ScreenBuffer; 2],
     pub bufidx: usize,
     pub sb_buffer: Vec<VTermScreenCell>,
     pub pen: ScreenPen,
@@ -580,8 +664,8 @@ impl VTermScreen {
         if row < 0 || row >= self.rows || col < 0 || col >= self.cols {
             return None;
         }
-        let idx = (self.cols * row + col) as usize;
-        self.buffers[self.bufidx].get(idx)
+        let buf = &self.buffers[self.bufidx];
+        buf.cells.get(buf.row_start(row as usize)? + col as usize)
     }
 
     /// The cells of row `row` of the active buffer, or none outside the screen (#690).
@@ -590,10 +674,7 @@ impl VTermScreen {
         if row < 0 || row >= self.rows {
             return &[];
         }
-        let start = (self.cols * row) as usize;
-        self.buffers[self.bufidx]
-            .get(start..start + self.cols as usize)
-            .unwrap_or(&[])
+        self.buffers[self.bufidx].row(row as usize).unwrap_or(&[])
     }
 
     #[inline]
@@ -601,8 +682,9 @@ impl VTermScreen {
         if row < 0 || row >= self.rows || col < 0 || col >= self.cols {
             return None;
         }
-        let idx = (self.cols * row + col) as usize;
-        self.buffers[self.bufidx].get_mut(idx)
+        let buf = &mut self.buffers[self.bufidx];
+        let idx = buf.row_start(row as usize)? + col as usize;
+        buf.cells.get_mut(idx)
     }
 
     #[inline]
@@ -631,11 +713,11 @@ fn clearcell(screen: &VTermScreen, cell: &mut ScreenCell) {
 
 /// Erases every cell of the alternate screen with the current pen.
 pub(crate) fn vterm_screen_clear_altscreen(screen: &mut VTermScreen) {
-    let mut cells = std::mem::take(&mut screen.buffers[BUFIDX_ALTSCREEN]);
-    for cell in &mut cells {
+    let mut buf = std::mem::take(&mut screen.buffers[BUFIDX_ALTSCREEN]);
+    for cell in &mut buf.cells {
         clearcell(screen, cell);
     }
-    screen.buffers[BUFIDX_ALTSCREEN] = cells;
+    screen.buffers[BUFIDX_ALTSCREEN] = buf;
 }
 
 #[inline]
@@ -646,7 +728,7 @@ fn vterm_rect_move(rect: &mut VTermRect, row_delta: i32, col_delta: i32) {
     rect.end_col += col_delta;
 }
 
-fn alloc_buffer(screen: &mut VTermScreen, rows: i32, cols: i32) -> Vec<ScreenCell> {
+fn alloc_buffer(screen: &mut VTermScreen, rows: i32, cols: i32) -> ScreenBuffer {
     let count = (rows as usize) * (cols as usize);
     let mut new_buffer = vec![ScreenCell::default(); count];
 
@@ -654,7 +736,7 @@ fn alloc_buffer(screen: &mut VTermScreen, rows: i32, cols: i32) -> Vec<ScreenCel
         clearcell(&*screen, cell);
     }
 
-    new_buffer
+    ScreenBuffer::new(new_buffer, rows as usize, cols as usize)
 }
 
 /// Records damage to `rect`. Merging, the mode `:terminal` uses, runs for every cell the emulator
@@ -840,10 +922,13 @@ fn putglyph(info: &mut VTermGlyphInfo, pos: VTermPos, screen: Option<&mut VTermS
     if pos.row < 0 || pos.row >= screen.rows || pos.col < 0 || pos.col >= screen.cols {
         return 0;
     }
-    let row_start = (screen.cols * pos.row) as usize;
+    let buf = &screen.buffers[screen.bufidx];
+    let Some(row_start) = buf.row_start(pos.row as usize) else {
+        return 0;
+    };
     let idx = row_start + pos.col as usize;
     let end = pos.col + info.width;
-    let cells = &screen.buffers[screen.bufidx];
+    let cells = &buf.cells;
     let Some(cell) = cells.get(idx) else {
         return 0;
     };
@@ -876,7 +961,7 @@ fn putglyph_split(
         // wrapping from the row above skipped an ordinary blank, as libghostty-vt's `writeCell`
         // does. Every such write splits a wide character, so it comes here (#592).
         let row_start = idx - pos.col as usize;
-        let cells = &screen.buffers[screen.bufidx];
+        let cells = &screen.buffers[screen.bufidx].cells;
         let second_half = |col: i32| {
             col < screen.cols
                 && cells
@@ -902,7 +987,7 @@ fn putglyph_split(
 fn write_glyph(info: &VTermGlyphInfo, pos: VTermPos, screen: &mut VTermScreen, idx: usize) -> i32 {
     let pen = screen.pen;
     let cols = screen.cols;
-    let cells = &mut screen.buffers[screen.bufidx];
+    let cells = &mut screen.buffers[screen.bufidx].cells;
     let Some(cell) = cells.get_mut(idx) else {
         return 0;
     };
@@ -959,7 +1044,9 @@ fn put_ascii(
     {
         return false;
     }
-    let row_start = (screen.cols * pos.row) as usize;
+    let Some(row_start) = screen.buffers[screen.bufidx].row_start(pos.row as usize) else {
+        return false;
+    };
     let start = row_start + pos.col as usize;
     let end = start + text.len();
     let checked =
@@ -968,7 +1055,7 @@ fn put_ascii(
     pen.set_protected_cell(info.protected_cell());
     pen.set_dwl(info.dwl());
     pen.set_dhl(info.dhl());
-    let cells = &mut screen.buffers[screen.bufidx];
+    let cells = &mut screen.buffers[screen.bufidx].cells;
     if cells
         .get(checked)
         .is_none_or(|cells| cells.iter().any(|cell| cell.schar == u32::MAX))
@@ -1003,9 +1090,8 @@ fn sb_pushline_from_row(
     // Read the line once and write each cell in place, as `vterm_screen_get_cell` would.
     if (0..screen.rows).contains(&row) && screen.cols > 0 {
         let cols = screen.cols as usize;
-        let start = row as usize * cols;
         let global_reverse = screen.global_reverse();
-        if let Some(line) = screen.buffers[bufidx].get(start..start + cols) {
+        if let Some(line) = screen.buffers[bufidx].row(row as usize) {
             for (col, cell) in screen.sb_buffer[..cols].iter_mut().enumerate() {
                 let wide = line.get(col + 1).is_some_and(|next| next.schar == u32::MAX);
                 fill_cell(cell, &line[col], wide, global_reverse);
@@ -1153,6 +1239,22 @@ fn moverect_internal(dest: VTermRect, src: VTermRect, screen: Option<&mut VTermS
 
     let cols = (src.end_col - src.start_col) as usize;
     let downward = src.start_row - dest.start_row;
+    let screen_cols = screen.cols;
+    let buf = &mut screen.buffers[screen.bufidx];
+
+    // Whole rows that move up or down change slots instead of copying their cells (#882).
+    // The rows that leave the region come back at its other end, which `vterm_scroll_rect` erases
+    // next, as it erased what copying left there.
+    if src.start_col == 0
+        && dest.start_col == 0
+        && src.end_col == screen_cols
+        && dest.end_col == screen_cols
+    {
+        let start = src.start_row.min(dest.start_row);
+        let end = src.end_row.max(dest.end_row);
+        buf.rotate_rows(start as usize, end as usize, downward);
+        return 1;
+    }
 
     let (init_row, test_row, inc_row) = if downward < 0 {
         (dest.end_row - 1, dest.start_row - 1, -1)
@@ -1160,13 +1262,17 @@ fn moverect_internal(dest: VTermRect, src: VTermRect, screen: Option<&mut VTermS
         (dest.start_row, dest.end_row, 1)
     };
 
-    let screen_cols = screen.cols;
-    let buf = &mut screen.buffers[screen.bufidx];
     let mut row = init_row;
     while row != test_row {
-        let src_idx = (screen_cols * (row + downward) + src.start_col) as usize;
-        let dst_idx = (screen_cols * row + dest.start_col) as usize;
-        buf.copy_within(src_idx..src_idx + cols, dst_idx);
+        let (Some(src_row), Some(dst_row)) = (
+            buf.row_start((row + downward) as usize),
+            buf.row_start(row as usize),
+        ) else {
+            break;
+        };
+        let src_idx = src_row + src.start_col as usize;
+        let dst_idx = dst_row + dest.start_col as usize;
+        buf.cells.copy_within(src_idx..src_idx + cols, dst_idx);
         row += inc_row;
     }
 
@@ -1899,8 +2005,10 @@ fn resize_buffer(
     let mut over_rows: Vec<ScreenCell> = Vec::new();
     let mut over_marks: Vec<PromptMark> = Vec::new();
 
+    // The code below reads row `row` of the old buffer at `row * old_cols`.
+    screen.buffers[bufidx].put_rows_in_order();
     {
-        let old_buffer = &screen.buffers[bufidx];
+        let old_buffer = &screen.buffers[bufidx].cells;
         let old_lineinfo = &statefields.lineinfos[bufidx];
         let has_old_lineinfo = !old_lineinfo.is_empty();
         let mark_of = |row: i32| {
@@ -2712,7 +2820,8 @@ fn resize_buffer(
         }
     }
 
-    screen.buffers[bufidx] = new_buffer_vec;
+    screen.buffers[bufidx] =
+        ScreenBuffer::new(new_buffer_vec, new_rows as usize, new_cols as usize);
     statefields.lineinfos[bufidx] = new_lineinfo_vec;
     if bufidx == BUFIDX_PRIMARY {
         screen.tracked = moving.finish(new_rows, new_cols);
@@ -2970,7 +3079,7 @@ fn screen_new(vt: &mut VTerm) -> Option<Box<VTermScreen>> {
         rows,
         cols,
         flags: 0,
-        buffers: [Vec::new(), Vec::new()],
+        buffers: [ScreenBuffer::default(), ScreenBuffer::default()],
         bufidx: BUFIDX_PRIMARY,
         sb_buffer: vec![VTermScreenCell::default(); cols as usize],
         pen: ScreenPen::default(),

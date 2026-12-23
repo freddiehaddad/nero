@@ -8764,6 +8764,7 @@ mod tests {
                 .screen_ref()
                 .buffers
                 .iter()
+                .flat_map(|buf| buf.rows())
                 .flatten()
                 .map(|cell| (cell.schar, cell.pen))
                 .collect();
@@ -8834,6 +8835,110 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Line feeds, IL, DL, RI and SD in a scroll region move whole rows, which the screen reorders
+    /// instead of copying their cells; SU between left and right margins then copies the cells of
+    /// the reordered rows, history gets the rows that leave the top, and a resize reads the rows in
+    /// their order (#882).
+    #[test]
+    fn scrolls_that_reorder_rows_keep_each_row() {
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let screen = wantscreen(
+            vt,
+            ScreenOpts {
+                b: true,
+                ..ScreenOpts::default()
+            },
+        );
+        resize(5, 10, vt);
+        reset(None, Some(screen));
+        expect_nothing();
+        let rows = |expected: [&[u8]; 5], cols: i32| {
+            for (row, text) in expected.into_iter().enumerate() {
+                screen_row(row as i32, text, screen, cols);
+            }
+        };
+
+        push(
+            b"AAAAAAAAAA\r\nBBBBBBBBBB\r\nCCCCCCCCCC\r\nDDDDDDDDDD\r\nEEEEEEEEEE",
+            vt,
+        );
+        push(b"\r\nFFFFFFFFFF\r\nGGGGGGGGGG", vt);
+        expect(
+            b"sb_pushline 10 = 41 41 41 41 41 41 41 41 41 41\n\
+              sb_pushline 10 = 42 42 42 42 42 42 42 42 42 42",
+        );
+        rows(
+            [
+                b"CCCCCCCCCC",
+                b"DDDDDDDDDD",
+                b"EEEEEEEEEE",
+                b"FFFFFFFFFF",
+                b"GGGGGGGGGG",
+            ],
+            10,
+        );
+        push(b"\x1b[?69h\x1b[3;6s\x1b[S\x1b[?69l", vt);
+        expect_nothing();
+        rows(
+            [
+                b"CCDDDDCCCC",
+                b"DDEEEEDDDD",
+                b"EEFFFFEEEE",
+                b"FFGGGGFFFF",
+                b"GG    GGGG",
+            ],
+            10,
+        );
+        push(b"\x1b[2;1H\x1b[L", vt);
+        expect_nothing();
+        rows(
+            [
+                b"CCDDDDCCCC",
+                b"",
+                b"DDEEEEDDDD",
+                b"EEFFFFEEEE",
+                b"FFGGGGFFFF",
+            ],
+            10,
+        );
+        push(b"HHHHHHHHHH\x1b[1;1H\x1b[M", vt);
+        expect(b"sb_pushline 10 = 43 43 44 44 44 44 43 43 43 43");
+        rows(
+            [
+                b"HHHHHHHHHH",
+                b"DDEEEEDDDD",
+                b"EEFFFFEEEE",
+                b"FFGGGGFFFF",
+                b"",
+            ],
+            10,
+        );
+        push(b"\x1b[1;1H\x1bM", vt);
+        expect_nothing();
+        rows(
+            [
+                b"",
+                b"HHHHHHHHHH",
+                b"DDEEEEDDDD",
+                b"EEFFFFEEEE",
+                b"FFGGGGFFFF",
+            ],
+            10,
+        );
+        push(b"\x1b[2;4r\x1b[T\x1b[r", vt);
+        expect_nothing();
+        rows([b"", b"", b"HHHHHHHHHH", b"DDEEEEDDDD", b"FFGGGGFFFF"], 10);
+        resize(5, 12, vt);
+        expect_nothing();
+        rows([b"", b"", b"HHHHHHHHHH", b"DDEEEEDDDD", b"FFGGGGFFFF"], 12);
+        push(b"\x1b[5;1H\r\nI", vt);
+        expect(b"sb_pushline 12 =");
+        rows([b"", b"HHHHHHHHHH", b"DDEEEEDDDD", b"FFGGGGFFFF", b"I"], 12);
+        vterm_free(vt);
     }
 
     /// DECALN resets the cursor, the margins, origin mode, soft wraps, prompt marks, line widths, the
@@ -9175,6 +9280,7 @@ mod tests {
         screen_row(4, b"> ", screen, vt.cols());
         cursor(4, 2, state);
         resize(5, 12, vt);
+        expect_nothing();
         screen_row(0, b"> ", screen, vt.cols());
         screen_row(2, b"PROMPT GOES ", screen, vt.cols());
         screen_row(3, b"HERE", screen, vt.cols());
@@ -9409,6 +9515,7 @@ mod tests {
         for (alt, reflow) in [(true, true), (false, false)] {
             let vt = init();
             resize(5, 12, vt);
+            expect_nothing();
             let state = wantstate(vt, StateOpts::default());
             let screen = wantscreen(
                 vt,
@@ -9422,11 +9529,13 @@ mod tests {
             for (width, want) in [(10, &b"AAAAAAAAA"[..]), (11, b"AAAAAAAAA\xef\xbc\x90")] {
                 reset(Some(state), Some(screen));
                 resize(5, 12, vt);
+                expect_nothing();
                 push(setup, vt);
                 push(b"AAAAAAAAA\xef\xbc\x90B", vt);
                 resize(5, width, vt);
                 screen_row(0, want, screen, vt.cols());
                 resize(5, 12, vt);
+                expect_nothing();
                 screen_row(0, want, screen, vt.cols());
             }
             vterm_free(vt);
@@ -9616,6 +9725,7 @@ mod tests {
         // The column where narrowing the alternate screen cuts a wide character.
         reset(Some(state), Some(screen));
         resize(5, 12, vt);
+        expect_nothing();
         push(b"\x1b[?1049h\x1b[HAAAAAAAAA\xef\xbc\x90B\r\n", vt);
         push(pen, vt);
         resize(5, 10, vt);
