@@ -479,6 +479,19 @@ pub fn atom_cmd_spec(cap: &Cmdarg) -> CmdSpec {
     }
 }
 
+/// Gets the user-typed cmdline of a normal-mode command (or its motion): its `CmdAtom.text`.
+///   "/pat<CR>" => "pat", "d:cnext<CR>" => "cnext", "dw" => None
+fn atom_cmd_text(cap: &Cmdarg) -> Option<std::ffi::CString> {
+    if cap.cmdchar == b'/' as i32 || cap.cmdchar == b'?' as i32 {
+        return cap.searchbuf.clone();
+    }
+    if cap.cmdchar == b':' as i32 || cap.cmdchar == K_COMMAND {
+        with_atom(|st| st.cmd_frames.borrow()[0].cmdline.clone())
+    } else {
+        None
+    }
+}
+
 pub fn atom_origin() -> CmdOrigin {
     let mut origin = CmdOrigin {
         win: crate::globals::curwin(),
@@ -557,13 +570,13 @@ fn atom_from_spec(r#type: CmdAtomType, spec: CmdSpec) -> CmdAtom {
     atom
 }
 
-fn atom_from_cmdline(
-    r#type: CmdAtomType,
-    ca: &Cmdarg,
-    cmdline: Option<&CStr>,
-    vis: bool,
-) -> CmdAtom {
-    let cmdline_bytes = cmdline.map_or(&[][..], CStr::to_bytes);
+/// Gets a user-typed cmdline (or Lua mapping-id) as a CmdAtom.
+///   ":cnext<CR>" => CmdAtom{ K_AEXCMD, keys=":cnext<NL>", text="cnext" }
+///
+/// `vis`: Cmdline was entered from Visual mode.
+fn atom_from_cmdline(r#type: CmdAtomType, ca: &Cmdarg, vis: bool) -> CmdAtom {
+    let text = atom_cmd_text(ca);
+    let text_bytes = text.as_deref().map_or(&[][..], CStr::to_bytes);
     let mut sb: Vec<u8> = Vec::new();
     if ca.cmdchar != b':' as i32 && ca.count0 != 0 {
         let mut num_buf = [0u8; 32];
@@ -576,10 +589,15 @@ fn atom_from_cmdline(
     if vis && ca.cmdchar == b':' as i32 {
         sb_add_char(&mut sb, CTRL_U);
     }
-    if is_special(ca.cmdchar) {
-        sb_add_spec(&mut sb, cmdline_bytes);
+    if ca.cmdchar == K_LUA {
+        // XXX: grabs LAST luamap; latent bug if "nested" (Lua mapping calls another via ":norm")...
+        let mut lua_id = [0u8; NUMBUFLEN];
+        let n = format_to_buf!(&mut lua_id, c"%d", input_state().repeat_luamap.get());
+        sb.extend_from_slice(&lua_id[..n.max(0) as usize]);
+    } else if is_special(ca.cmdchar) {
+        sb_add_spec(&mut sb, text_bytes);
     } else {
-        sb_add_lit(&mut sb, cmdline_bytes);
+        sb_add_lit(&mut sb, text_bytes);
     }
     sb_add_char(&mut sb, NL);
     let mut atom = CmdAtom::new();
@@ -590,34 +608,17 @@ fn atom_from_cmdline(
         ..CmdSpec::default()
     };
     atom.keys = Some(std::ffi::CString::new(sb).unwrap());
-    atom.text = cmdline
-        .map(CStr::to_owned)
-        .or_else(|| Some(std::ffi::CString::default()));
+    atom.text = text;
     atom
 }
 
 fn atom_from_cur_frame(ca: &mut Cmdarg) -> CmdAtom {
-    let (root_cmdline, visual_active) = with_atom(|st| {
-        let frames = st.cmd_frames.borrow();
-        (
-            frames[0].cmdline.clone(),
-            frames.last().unwrap().visual.active.get(),
-        )
-    });
+    let visual_active = with_atom(|st| st.cmd_frames.borrow().last().unwrap().visual.active.get());
     let mut atom = CmdAtom::default();
-    if let Some(ref cmdline) = root_cmdline
-        && (ca.cmdchar == b':' as i32 || ca.cmdchar == K_COMMAND)
-    {
-        atom = atom_from_cmdline(K_AEXCMD, ca, Some(cmdline), visual_active);
+    if (ca.cmdchar == b':' as i32 || ca.cmdchar == K_COMMAND) && atom_cmd_text(ca).is_some() {
+        atom = atom_from_cmdline(K_AEXCMD, ca, visual_active);
     } else if ca.cmdchar == K_LUA {
-        let mut lua_id = [0u8; NUMBUFLEN];
-        format_to_buf!(&mut lua_id, c"%d", input_state().repeat_luamap.get());
-        atom = atom_from_cmdline(
-            K_ANORMAL,
-            ca,
-            CStr::from_bytes_until_nul(&lua_id).ok(),
-            visual_active,
-        );
+        atom = atom_from_cmdline(K_ANORMAL, ca, visual_active);
     }
     atom_payload_append_cur_frame(&mut atom);
     atom
@@ -1603,7 +1604,7 @@ pub fn atom_capture_op(cap: &Cmdarg, redo_yank: bool) {
                 redo_new(CmdSpec::default());
             }
         } else if cap.cmdchar == K_LUA {
-            let mut lua_id = [0u8; NUMBUFLEN];
+            let mut lua_id = [0u8; NUMBUFLEN]; // Lua mapping-id
             let n = format_to_buf!(&mut lua_id, c"%d", input_state().repeat_luamap.get());
             redo_append_str(&lua_id[..n.max(0) as usize]);
             redo_append_str(b"\n");
@@ -1824,7 +1825,6 @@ fn atom_capture_cmd(ca: &mut Cmdarg, is_root: bool) -> bool {
     let (
         root_id,
         root_redo_frame,
-        root_has_cmdline,
         old_origin,
         old_visual,
         old_keytyped,
@@ -1841,7 +1841,6 @@ fn atom_capture_cmd(ca: &mut Cmdarg, is_root: bool) -> bool {
         (
             root.id,
             root.redo_frame,
-            root.cmdline.is_some(),
             old.origin.clone(),
             old.visual.clone(),
             old.keytyped,
@@ -1963,8 +1962,11 @@ fn atom_capture_cmd(ca: &mut Cmdarg, is_root: bool) -> bool {
             && !atom_origin_moved(old_origin.clone().clone().clone());
         let follow = (mc_following() || mapped) && motion && !failed;
 
+        let text = atom_cmd_text(ca);
+
         if root_redo_frame == old_id && !mouse_cmd {
             let mut atom = atom_from_redo(K_AOPERATOR);
+            atom.text = text; // "d/pat<CR>" => "pat".
             atom_payload_append_cur_frame(&mut atom);
 
             let effect = (changed
@@ -1975,15 +1977,14 @@ fn atom_capture_cmd(ca: &mut Cmdarg, is_root: bool) -> bool {
                 atom.origin = old_origin.clone();
                 atom_push(effect, &mut atom);
             }
-        } else if ca.searchbuf.is_some()
+        } else if text.is_some()
             && (ca.cmdchar == b'/' as i32 || ca.cmdchar == b'?' as i32)
             && !(vis && unchanged)
         {
-            let mut atom =
-                atom_from_cmdline(K_AMOTION, ca, ca.searchbuf_cstr(), old_visual.active.get());
+            let mut atom = atom_from_cmdline(K_AMOTION, ca, old_visual.active.get());
             atom.origin = old_origin.clone();
             atom_push(false, &mut atom);
-        } else if (root_has_cmdline && (ca.cmdchar == b':' as i32 || ca.cmdchar == K_COMMAND))
+        } else if (text.is_some() && (ca.cmdchar == b':' as i32 || ca.cmdchar == K_COMMAND))
             || (vis && ca.cmdchar == K_LUA)
         {
             let mut atom = atom_from_cur_frame(ca);

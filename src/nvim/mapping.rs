@@ -419,7 +419,7 @@ fn map_luaid_scan(mappings: &[Vec<Mapblock>], id: i32) -> Option<LuaRef> {
     None
 }
 
-/// Resolves a Lua-mapping id to its callback.
+/// Resolves a Lua mapping-id to its callback.
 pub fn map_luaid_get(n: i32) -> LuaRef {
     let mut luaref = MAP_TABLES.with(|cell| {
         let t = cell.borrow();
