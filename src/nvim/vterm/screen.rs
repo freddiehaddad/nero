@@ -545,6 +545,21 @@ pub struct VTermScreen {
     pub bufidx: usize,
     pub sb_buffer: Vec<VTermScreenCell>,
     pub pen: ScreenPen,
+    /// The cells that the next resize moves with their text (#759).
+    tracked: Vec<TrackedCell>,
+}
+
+/// A cell that a resize moves with its text, as libghostty-vt moves a tracked pin. Unlike a pin,
+/// it keeps neither its row nor the blanks before it, so tracking a cell doesn't change the screen
+/// (#759, #853).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrackedCell {
+    /// A cell of the primary screen.
+    Screen(VTermPos),
+    /// Cell `col` of the row of history `row` rows above the screen, 0 being the newest.
+    History { row: usize, col: usize },
+    /// Its row left the terminal.
+    Gone,
 }
 
 impl VTermScreen {
@@ -922,8 +937,13 @@ fn write_glyph(info: &VTermGlyphInfo, pos: VTermPos, screen: &mut VTermScreen, i
 
 /// Pushes a row of the screen buffer `bufidx` into history with its prompt mark. A resize pushes
 /// the primary screen's rows while the alternate screen is active, so this must not read the
-/// active buffer (#636).
-fn sb_pushline_from_row(screen: &mut VTermScreen, bufidx: usize, row: i32, mark: PromptMark) {
+/// active buffer (#636). Returns whether the row went into history.
+fn sb_pushline_from_row(
+    screen: &mut VTermScreen,
+    bufidx: usize,
+    row: i32,
+    mark: PromptMark,
+) -> bool {
     // Read the line once and write each cell in place, as `vterm_screen_get_cell` would.
     if (0..screen.rows).contains(&row) && screen.cols > 0 {
         let cols = screen.cols as usize;
@@ -944,13 +964,15 @@ fn sb_pushline_from_row(screen: &mut VTermScreen, bufidx: usize, row: i32, mark:
             &screen.sb_buffer[..screen.cols as usize],
             mark,
             screen.term_opt().as_mut(),
-        );
+        ) != 0
+    } else {
+        false
     }
 }
 
 /// Pushes `row`, a row of the screen that `resize_buffer` builds, into history with its prompt
-/// mark.
-fn sb_pushline_from_cells(screen: &mut VTermScreen, row: &[ScreenCell], mark: PromptMark) {
+/// mark. Returns whether the row went into history.
+fn sb_pushline_from_cells(screen: &mut VTermScreen, row: &[ScreenCell], mark: PromptMark) -> bool {
     let global_reverse = screen.global_reverse();
     for (col, cell) in screen.sb_buffer[..row.len()].iter_mut().enumerate() {
         let wide = row.get(col + 1).is_some_and(|next| next.schar == u32::MAX);
@@ -964,13 +986,15 @@ fn sb_pushline_from_cells(screen: &mut VTermScreen, row: &[ScreenCell], mark: Pr
             &screen.sb_buffer[..row.len()],
             mark,
             screen.term_opt().as_mut(),
-        );
+        ) != 0
+    } else {
+        false
     }
 }
 
 /// Pushes a row of the screen's width whose cells are all `blank` into history with its prompt
-/// mark, for a row that a resize clears and pushes (#691).
-fn sb_pushline_blank(screen: &mut VTermScreen, blank: &ScreenCell, mark: PromptMark) {
+/// mark, for a row that a resize clears and pushes (#691). Returns whether the row went into history.
+fn sb_pushline_blank(screen: &mut VTermScreen, blank: &ScreenCell, mark: PromptMark) -> bool {
     let cols = screen.cols as usize;
     let global_reverse = screen.global_reverse();
     for cell in &mut screen.sb_buffer[..cols] {
@@ -980,7 +1004,9 @@ fn sb_pushline_blank(screen: &mut VTermScreen, blank: &ScreenCell, mark: PromptM
     if let Some(callbacks) = screen.callbacks
         && let Some(cb) = callbacks.sb_pushline
     {
-        cb(&screen.sb_buffer[..cols], mark, screen.term_opt().as_mut());
+        cb(&screen.sb_buffer[..cols], mark, screen.term_opt().as_mut()) != 0
+    } else {
+        false
     }
 }
 
@@ -1643,6 +1669,125 @@ fn resize_blank(fields: &VTermStateFields) -> ScreenCell {
     }
 }
 
+/// Where `resize_buffer` has a tracked cell (#759).
+#[derive(Clone, Copy)]
+enum MovingCell {
+    /// On the rows that the resize builds, at row -1 until it places the cell's row.
+    New(VTermPos),
+    /// Column `col` of a blank row that the resize drops from the bottom. It goes to the new
+    /// bottom row, the nearest row left.
+    Bottom(i32),
+    /// Row `k`, column `col` of the rows of a line that go into history at the new width.
+    Over(i32, i32),
+    Done(TrackedCell),
+}
+
+/// The tracked cells while `resize_buffer` moves them, with their places on the old screen (#759).
+/// They follow the cursor's rules, except that they keep neither the rows nor the blanks they are
+/// on, and a row that goes into history takes them along.
+struct MovingCells {
+    old: Vec<Option<VTermPos>>,
+    cells: Vec<MovingCell>,
+}
+
+impl MovingCells {
+    fn new(tracked: Vec<TrackedCell>) -> Self {
+        let old = tracked
+            .iter()
+            .map(|cell| match cell {
+                TrackedCell::Screen(pos) => Some(*pos),
+                _ => None,
+            })
+            .collect();
+        let cells = tracked
+            .into_iter()
+            .map(|cell| match cell {
+                TrackedCell::Screen(_) => MovingCell::New(VTermPos { row: -1, col: -1 }),
+                cell => MovingCell::Done(cell),
+            })
+            .collect();
+        Self { old, cells }
+    }
+
+    /// The old column and the place of each cell that was on `row` of the old screen.
+    fn on_row(&mut self, row: i32) -> impl Iterator<Item = (i32, &mut MovingCell)> {
+        self.old
+            .iter()
+            .zip(&mut self.cells)
+            .filter_map(move |(old, cell)| {
+                old.filter(|old| old.row == row).map(|old| (old.col, cell))
+            })
+    }
+
+    /// Moves each cell whose row the resize has placed.
+    fn move_placed(&mut self, mut f: impl FnMut(VTermPos) -> MovingCell) {
+        for cell in &mut self.cells {
+            if let MovingCell::New(pos) = *cell
+                && pos.row >= 0
+            {
+                *cell = f(pos);
+            }
+        }
+    }
+
+    /// A row went into history as its newest row if `pushed`, else it left the terminal.
+    /// `column` gives the column on that row of each cell that was on it.
+    fn push(
+        &mut self,
+        pushed: bool,
+        mut column: impl FnMut(Option<VTermPos>, MovingCell) -> Option<i32>,
+    ) {
+        if pushed {
+            for cell in &mut self.cells {
+                if let MovingCell::Done(TrackedCell::History { row, .. }) = cell {
+                    *row += 1;
+                }
+            }
+        }
+        for (old, cell) in self.old.iter().zip(&mut self.cells) {
+            if let Some(col) = column(*old, *cell) {
+                *cell = MovingCell::Done(if pushed {
+                    TrackedCell::History {
+                        row: 0,
+                        col: col.max(0) as usize,
+                    }
+                } else {
+                    TrackedCell::Gone
+                });
+            }
+        }
+    }
+
+    /// The newest row of history came back onto the screen from cell `kept` on, its cells before
+    /// it staying in history. `place` gives where a cell of the part that came back goes.
+    fn pop(&mut self, kept: usize, place: impl Fn(usize) -> VTermPos) {
+        for cell in &mut self.cells {
+            if let MovingCell::Done(TrackedCell::History { row, col }) = *cell {
+                if row == 0 && col >= kept {
+                    *cell = MovingCell::New(place(col - kept));
+                } else if row > 0 && kept == 0 {
+                    *cell = MovingCell::Done(TrackedCell::History { row: row - 1, col });
+                }
+            }
+        }
+    }
+
+    fn finish(self, new_rows: i32, new_cols: i32) -> Vec<TrackedCell> {
+        self.cells
+            .into_iter()
+            .map(|cell| match cell {
+                MovingCell::New(pos) if pos.row >= 0 => TrackedCell::Screen(pos),
+                MovingCell::Bottom(col) => TrackedCell::Screen(VTermPos {
+                    row: new_rows - 1,
+                    col: col.min(new_cols - 1),
+                }),
+                MovingCell::Done(cell) => cell,
+                MovingCell::New(_) | MovingCell::Over(..) => TrackedCell::Gone,
+            })
+            .collect()
+    }
+}
+
 fn resize_buffer(
     screen: &mut VTermScreen,
     bufidx: usize,
@@ -1672,6 +1817,13 @@ fn resize_buffer(
     let mut new_cursor = VTermPos { row: -1, col: -1 };
     let old_saved = statefields.saved[bufidx].map(|saved| saved.pos);
     let mut new_saved = VTermPos { row: -1, col: -1 };
+    // The cells that the terminal tracks on the primary screen and in history, which the resize
+    // moves with their text (#759).
+    let mut moving = MovingCells::new(if bufidx == BUFIDX_PRIMARY {
+        std::mem::take(&mut screen.tracked)
+    } else {
+        Vec::new()
+    });
 
     let mut final_blank_row = new_rows;
     let do_reflow = screen.reflow() && (bufidx == BUFIDX_PRIMARY);
@@ -1862,6 +2014,18 @@ fn resize_buffer(
                     (downwards * new_cols) as usize,
                 );
                 new_lineinfo_vec.copy_within(0..rowcount as usize, downwards as usize);
+                // The blank rows that this drops from the bottom leave their cells to the new
+                // bottom row.
+                moving.move_placed(|pos| {
+                    if pos.row < rowcount {
+                        MovingCell::New(VTermPos {
+                            row: pos.row + downwards,
+                            ..pos
+                        })
+                    } else {
+                        MovingCell::Bottom(pos.col)
+                    }
+                });
 
                 new_row += downwards;
                 new_row_start += downwards;
@@ -1903,6 +2067,12 @@ fn resize_buffer(
                 if new_saved.row >= 0 {
                     new_saved.row += over;
                 }
+                moving.move_placed(|pos| {
+                    MovingCell::New(VTermPos {
+                        row: pos.row + over,
+                        ..pos
+                    })
+                });
             }
 
             new_row = new_row_start;
@@ -1928,6 +2098,9 @@ fn resize_buffer(
                         && saved.row == old_row_start
                     {
                         new_saved = kept(saved);
+                    }
+                    for (col, cell) in moving.on_row(old_row_start) {
+                        *cell = MovingCell::New(kept(VTermPos { row: 0, col }));
                     }
                     let mut info = VTermLineInfo::default();
                     info.set_prompt_mark(mark_of(old_row_start));
@@ -1984,6 +2157,14 @@ fn resize_buffer(
                                 col: new_col + saved.col - old_col,
                             };
                         }
+                        for (col, cell) in moving.on_row(old_row) {
+                            if cols.contains(&col) {
+                                *cell = MovingCell::New(VTermPos {
+                                    row: new_row,
+                                    col: new_col + col - old_col,
+                                });
+                            }
+                        }
                         old_col += run;
                         new_col += run;
                         left -= run;
@@ -2025,6 +2206,14 @@ fn resize_buffer(
                                 col: new_col,
                             };
                         }
+                        for (col, cell) in moving.on_row(old_row) {
+                            if col == old_col {
+                                *cell = MovingCell::New(VTermPos {
+                                    row: new_row,
+                                    col: new_col,
+                                });
+                            }
+                        }
 
                         old_col += 1;
                         left -= 1;
@@ -2050,6 +2239,11 @@ fn resize_buffer(
                                     saved.row == old_row && saved.col == old_col
                                 }) {
                                     new_saved = next;
+                                }
+                                for (col, cell) in moving.on_row(old_row) {
+                                    if col == old_col {
+                                        *cell = MovingCell::New(next);
+                                    }
                                 }
                             }
                             old_row += 1;
@@ -2093,6 +2287,18 @@ fn resize_buffer(
                         row: new_row,
                         col: (saved.col - old_col + new_col).min(new_cols - 1),
                     };
+                }
+                // A cell after the text keeps its distance from it, up to the right edge. The
+                // copy above moves a cell that it reaches on a later row again.
+                if old_row <= old_row_end {
+                    for (col, cell) in moving.on_row(old_row) {
+                        if col >= old_col {
+                            *cell = MovingCell::New(VTermPos {
+                                row: new_row,
+                                col: (col - old_col + new_col).min(new_cols - 1),
+                            });
+                        }
+                    }
                 }
 
                 if new_row == new_row_end {
@@ -2175,6 +2381,16 @@ fn resize_buffer(
                 if new_saved.row >= 0 {
                     new_saved.row -= over;
                 }
+                moving.move_placed(|pos| {
+                    if pos.row < over {
+                        MovingCell::Over(pos.row, pos.col)
+                    } else {
+                        MovingCell::New(VTermPos {
+                            row: pos.row - over,
+                            ..pos
+                        })
+                    }
+                });
                 // The screen is full, and the rows above go into history at the old width.
                 break;
             }
@@ -2203,11 +2419,17 @@ fn resize_buffer(
                     .get(row as usize)
                     .map_or(PromptMark::None, VTermLineInfo::prompt_mark);
                 // A cleared row goes into history blank (#691).
-                if cleared(row) {
-                    sb_pushline_blank(screen, &blank, mark);
+                let pushed = if cleared(row) {
+                    sb_pushline_blank(screen, &blank, mark)
                 } else {
-                    sb_pushline_from_row(screen, bufidx, row, mark);
-                }
+                    sb_pushline_from_row(screen, bufidx, row, mark)
+                };
+                moving.push(pushed, |old, cell| {
+                    old.filter(|old| {
+                        old.row == row && matches!(cell, MovingCell::New(new) if new.row < 0)
+                    })
+                    .map(|old| old.col)
+                });
             }
         }
         if active {
@@ -2221,8 +2443,16 @@ fn resize_buffer(
             .callbacks
             .is_some_and(|cbs| cbs.sb_pushline.is_some())
     {
-        for (row, &mark) in over_rows.chunks(new_cols as usize).zip(&over_marks) {
-            sb_pushline_from_cells(screen, row, mark);
+        for (k, (row, &mark)) in over_rows
+            .chunks(new_cols as usize)
+            .zip(&over_marks)
+            .enumerate()
+        {
+            let pushed = sb_pushline_from_cells(screen, row, mark);
+            moving.push(pushed, |_, cell| match cell {
+                MovingCell::Over(over_row, col) if over_row == k as i32 => Some(col),
+                _ => None,
+            });
         }
     }
     // When the width changes, the cursor keeps as many rows below it as it had, less the rows that
@@ -2277,6 +2507,12 @@ fn resize_buffer(
             if new_saved.row >= 0 {
                 new_saved.row -= lift;
             }
+            moving.move_placed(|pos| {
+                MovingCell::New(VTermPos {
+                    row: pos.row - lift,
+                    ..pos
+                })
+            });
         }
     }
     if new_row >= 0
@@ -2298,14 +2534,14 @@ fn resize_buffer(
             // A line that needs more rows than are free leaves the cells of its rows above them in
             // history and comes back as its last rows, as output scrolled it (#595).
             let free = (new_row + 1) as usize;
-            let mut split = false;
+            let mut kept_cells = 0;
             let mut keep = |cells: &[VTermScreenCell]| {
                 let starts = row_starts(cells);
                 let kept = starts
                     .len()
                     .checked_sub(free)
                     .map_or(0, |above| starts[above]);
-                split = kept > 0;
+                kept_cells = kept;
                 kept
             };
             let mut term_opt = screen.term_opt();
@@ -2313,6 +2549,7 @@ fn resize_buffer(
             if sb_popline(new_cols, &mut line, &mut mark, &mut keep, term_opt.as_mut()) == 0 {
                 break;
             }
+            let split = kept_cells > 0;
 
             // Wrap the line onto rows of the new width that end at `new_row`, as the screen's own
             // lines are, and mark each row after its first as continuing the row above. A row that
@@ -2321,6 +2558,17 @@ fn resize_buffer(
             let text_end = sb_text_end(&line);
             let starts = row_starts(&line);
             let first = new_row + 1 - starts.len() as i32;
+            // A tracked cell of the part that comes back goes to its row, at its distance from the
+            // row's start, up to the right edge.
+            moving.pop(kept_cells, |cell| {
+                let k = starts
+                    .partition_point(|&start| start <= cell)
+                    .saturating_sub(1);
+                VTermPos {
+                    row: first + k as i32,
+                    col: ((cell - starts[k]) as i32).min(new_cols - 1),
+                }
+            });
             for (k, &start) in starts.iter().enumerate() {
                 let row = first + k as i32;
                 let end = starts.get(k + 1).copied().unwrap_or(text_end);
@@ -2395,6 +2643,12 @@ fn resize_buffer(
         if new_saved.row >= 0 {
             new_saved.row -= new_row + 1;
         }
+        moving.move_placed(|pos| {
+            MovingCell::New(VTermPos {
+                row: pos.row - (new_row + 1),
+                ..pos
+            })
+        });
 
         for r in moverows..new_rows {
             new_buffer_vec[(r * new_cols) as usize..((r + 1) * new_cols) as usize].fill(blank);
@@ -2404,6 +2658,9 @@ fn resize_buffer(
 
     screen.buffers[bufidx] = new_buffer_vec;
     statefields.lineinfos[bufidx] = new_lineinfo_vec;
+    if bufidx == BUFIDX_PRIMARY {
+        screen.tracked = moving.finish(new_rows, new_cols);
+    }
 
     if active {
         statefields.pos = new_cursor;
@@ -2660,6 +2917,7 @@ fn screen_new(vt: &mut VTerm) -> Option<Box<VTermScreen>> {
         bufidx: BUFIDX_PRIMARY,
         sb_buffer: vec![VTermScreenCell::default(); cols as usize],
         pen: ScreenPen::default(),
+        tracked: Vec::new(),
     });
 
     screen.set_global_reverse(0);
@@ -2732,6 +2990,17 @@ pub fn vterm_obtain_screen(vt: &mut VTerm) -> &mut VTermScreen {
 
 pub fn vterm_screen_enable_reflow(screen: &mut VTermScreen, reflow: bool) {
     screen.set_reflow(reflow);
+}
+
+/// Has the next resize move `cells` with their text (#759). Only a resize moves them, so take them
+/// back with `vterm_screen_take_tracked` before more output.
+pub fn vterm_screen_track(screen: &mut VTermScreen, cells: Vec<TrackedCell>) {
+    screen.tracked = cells;
+}
+
+/// The cells given to `vterm_screen_track`, where the resizes since then moved them.
+pub fn vterm_screen_take_tracked(screen: &mut VTermScreen) -> Vec<TrackedCell> {
+    std::mem::take(&mut screen.tracked)
 }
 
 pub fn vterm_screen_enable_altscreen(screen: &mut VTermScreen, altscreen: i32) {

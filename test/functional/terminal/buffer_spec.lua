@@ -6759,6 +6759,64 @@ describe('terminal resize', function()
       end)
     end
   end)
+
+  -- A window that shows the terminal without following its output keeps its top line and its
+  -- cursor on the text they were on when a resize re-wraps lines or takes them back from history,
+  -- as upstream's `anchor_window_views()` keeps them (#759).
+  it('keeps the view of a window on the same text through a resize #759', function()
+    local alpha = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'
+    --- 100 characters of `alpha`, starting at character `shift`.
+    local function line100(shift)
+      return alpha:rep(3):sub(shift + 1, shift + 100)
+    end
+    local l = {}
+    for i = 1, 20 do
+      l[i] = 'l' .. i
+    end
+    -- At 80 columns and 8 rows, lines 1 to 16 are history, and 21 and 22 are the rows of x, 23
+    -- and 24 those of y.
+    local on_screen = { table.concat(l, '\r\n') .. '\r\n' .. line100(0) .. '\r\n' .. line100(31) }
+    on_screen.last = line100(31):sub(81)
+    -- Lines 1 to 3 are the rows of x and the first row of y, in history.
+    local in_history =
+      { line100(0) .. '\r\n' .. line100(31) .. '\r\n' .. table.concat(l, '\r\n', 1, 7) }
+    in_history.last = 'l7'
+    for _, case in ipairs({
+      -- { rows, output, top line, cursor, command, top line and cursor after }
+      { 8, on_screen, nil, { 22, 2 }, 'set columns=120', { 17, 21, 82 } },
+      { 8, on_screen, 22, { 22, 2 }, 'set columns=120', { 21, 21, 82 } },
+      { 8, on_screen, nil, { 23, 10 }, 'set columns=40', { 17, 24, 10 } },
+      { 8, on_screen, nil, { 21, 50 }, 'set columns=40', { 17, 22, 10 } },
+      { 8, on_screen, 22, { 22, 5 }, 'set columns=40', { 23, 23, 5 } },
+      { 4, on_screen, nil, { 22, 19 }, 'set columns=40 | resize 8', { 20, 23, 19 } },
+      -- History keeps its width, so its lines differ from upstream's, which re-wraps it.
+      { 8, in_history, nil, { 3, 50 }, 'set columns=40 | resize 10', { 1, 4, 10 } },
+      { 8, in_history, nil, { 2, 5 }, 'set columns=40 | resize 12', { 1, 3, 5 } },
+    }) do
+      clear()
+      command('set laststatus=0 scrolloff=0')
+      command('resize ' .. case[1])
+      local chan = open_term_with_input()
+      api.nvim_chan_send(chan, case[2][1])
+      retry(nil, nil, function()
+        eq(case[2].last, api.nvim_buf_get_lines(0, -2, -1, true)[1])
+      end)
+      if case[3] then
+        fn.winrestview({ topline = case[3], lnum = case[4][1], col = case[4][2] })
+      else
+        api.nvim_win_set_cursor(0, case[4])
+      end
+      local function view()
+        local cursor = api.nvim_win_get_cursor(0)
+        local line = api.nvim_buf_get_lines(0, cursor[1] - 1, cursor[1], true)[1]
+        return { fn.line('w0'), cursor[1], cursor[2], line:sub(cursor[2] + 1, cursor[2] + 5) }
+      end
+      local before = view()
+      command(case[5])
+      wait_term_size(chan, api.nvim_win_get_height(0), api.nvim_win_get_width(0))
+      eq({ case[6][1], case[6][2], case[6][3], before[4] }, view(), case[5])
+    end
+  end)
 end)
 describe('terminal mouse input', function()
   local screen --- @type test.functional.ui.screen

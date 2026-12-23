@@ -25,7 +25,7 @@ use crate::context::{
     CtxSwitch, ctx_restore, ctx_switch, handle_get_buffer, handle_get_buffer_opt,
     handle_get_window_opt, is_ctx_win,
 };
-use crate::cursor::{CursorPos, Linenr, coladvance};
+use crate::cursor::{Colnr, CursorPos, Linenr, coladvance};
 use crate::cursor_shape::{
     CursorShape, SHAPE_CURSOR, SHAPE_IDX_TERM, parse_shape_opt, shape_table_entry,
     shape_table_with_mut,
@@ -80,11 +80,13 @@ use crate::mark::{K_MARK_ADJUST_TERM, mark_adjust_buf};
 use crate::mbyte::{mb_check_adjust_col, utf_char2slice, utf_slice2char, utf_slice2len};
 use crate::memline::{ml_append_buf, ml_delete_buf, ml_replace_buf};
 use crate::mouse::{
-    MSCR_DOWN, MSCR_LEFT, MSCR_RIGHT, MSCR_UP, do_mousescroll, mouse_comp_pos, mouse_find_win_inner,
+    MSCR_DOWN, MSCR_LEFT, MSCR_RIGHT, MSCR_UP, do_mousescroll, mouse_comp_pos,
+    mouse_find_win_inner, vcol2col,
 };
 use crate::r#move::{curs_columns, set_topline, validate_cursor, win_col_off};
 use crate::msgpack_rpc::packer::ObjHandle;
 use crate::option_vars::*;
+use crate::plines::getvcol;
 
 use crate::state::{
     EditorState, MODE_TERMINAL, SaveVEvent, may_trigger_modechanged, state_enter,
@@ -110,11 +112,12 @@ use crate::vterm::pen::{
     vterm_state_set_palette_color,
 };
 use crate::vterm::screen::{
-    PromptMark, VTERM_DAMAGE_SCROLL, VTERM_PROP_ALTSCREEN, VTERM_PROP_REVERSE,
+    PromptMark, TrackedCell, VTERM_DAMAGE_SCROLL, VTERM_PROP_ALTSCREEN, VTERM_PROP_REVERSE,
     VTermScreenCallbacks, VTermScreenCell, VTermScreenCellAttrs, vterm_obtain_screen,
     vterm_screen_enable_altscreen, vterm_screen_enable_reflow, vterm_screen_flush_damage,
     vterm_screen_get_cell, vterm_screen_reset, vterm_screen_set_callbacks,
     vterm_screen_set_damage_merge, vterm_screen_set_unrecognised_fallbacks,
+    vterm_screen_take_tracked, vterm_screen_track,
 };
 use crate::vterm::state::{
     VTERM_PROP_CURSORBLINK, VTERM_PROP_CURSORSHAPE, VTERM_PROP_CURSORSHAPE_BAR_LEFT,
@@ -309,6 +312,10 @@ pub struct Terminal {
     sb_pending: i32,
     sb_deleted: usize,
     old_sb_deleted: usize,
+    /// How many rows left the top of the screen, less those that came back. With the rows of
+    /// history, it numbers the rows of history and the screen, counting the oldest row ever
+    /// pushed as 0, in a way that output and dropped history don't change (#759).
+    sb_rows: u64,
     old_height: i32,
     /// A resize took the last rows of the newest line of history that the buffer has back onto
     /// the screen, so the next refresh rewrites that line with the rest (#595).
@@ -843,6 +850,7 @@ pub fn terminal_alloc(buf: &FileBuf, mut opts: TerminalOptions) -> TermId {
         sb_pending: 0,
         sb_deleted: 0,
         old_sb_deleted: 0,
+        sb_rows: 0,
         old_height: 1,
         sb_newest_cut: false,
         sb_blanked: 0,
@@ -2346,6 +2354,8 @@ fn term_theme(dark: &mut bool, _data: Option<&mut TermId>) -> i32 {
 fn term_sb_push(cells: &[VTermScreenCell], mark: PromptMark, term_id: Option<&mut TermId>) -> i32 {
     let term_id = *term_id.unwrap();
     with_term_mut(term_id, |term| {
+        // The row leaves the screen, into history or, without it, out of the terminal.
+        term.sb_rows += 1;
         if !term_may_alloc_scrollback(term, None) {
             return 0;
         }
@@ -2408,6 +2418,7 @@ fn term_sb_pop(
             }
         } else {
             term.sb_buffer.pop_front();
+            term.sb_rows -= 1;
             if term.sb_pending > 0 {
                 term.sb_pending -= 1;
             } else {
@@ -2935,12 +2946,14 @@ fn refresh_terminal(term_id: TermId) {
     };
     let ml_before = buf.b_ml.ml_line_count.get();
 
-    let resized = refresh_size(term_id);
+    let mut anchors = Vec::new();
+    let resized = refresh_size(term_id, &buf, &mut anchors);
     refresh_scrollback(term_id, &buf);
     refresh_screen(term_id, &buf);
 
     let ml_added = buf.b_ml.ml_line_count.get() - ml_before;
     adjust_topline_cursor(term_id, &buf, ml_added);
+    restore_window_views(term_id, &buf, anchors);
 
     if with_term_mut(term_id, |t| std::mem::take(&mut t.pending.palette)) {
         redraw_buf_range_later(&buf, 1, buf.b_ml.ml_line_count.get());
@@ -3125,7 +3138,10 @@ pub(crate) fn refresh_timer_cb() {
     unblock_autocmds();
 }
 
-fn refresh_size(term_id: TermId) -> bool {
+/// Resizes the emulator to the size that the windows gave the terminal since the last refresh,
+/// adding the views of the windows that show it to `anchors` beforehand. Returns whether the
+/// emulator reported a new size.
+fn refresh_size(term_id: TermId, buf: &FileBuf, anchors: &mut Vec<ViewAnchor>) -> bool {
     if with_term(term_id, |t| t.closed) {
         return false;
     }
@@ -3133,14 +3149,35 @@ fn refresh_size(term_id: TermId) -> bool {
     // Give the emulator the size that the windows gave the terminal since the last refresh. Its
     // resize callback, `term_resize()`, then sets `pending.resize` (#758).
     if let Some((rows, cols)) = with_term_mut(term_id, |t| t.pending.size.take()) {
-        with_vterm_mut(term_id, |vt| {
-            let (mut currows, mut curcols) = (0, 0);
+        let (mut currows, mut curcols) = (0, 0);
+        with_vterm(term_id, |vt| {
             vterm_get_requested_size(vt, &mut currows, &mut curcols);
-            if (currows, curcols) != (i32::from(rows), i32::from(cols)) {
+        });
+        if (currows, curcols) != (i32::from(rows), i32::from(cols)) {
+            let (wins, cells) = anchor_window_views(term_id, buf);
+            let moved = with_vterm_mut(term_id, |vt| {
+                vterm_screen_track(vt.screen_mut(), cells);
                 vterm_set_size(vt, i32::from(rows), i32::from(cols));
                 vterm_screen_flush_damage(vt.screen_mut());
-            }
-        });
+                let moved = vterm_screen_take_tracked(vt.screen_mut());
+                // Number the rows before the work that the callbacks queued can print more.
+                with_term(term_id, |term| {
+                    moved
+                        .into_iter()
+                        .map(|cell| numbered_cell(term, cell))
+                        .collect::<Vec<_>>()
+                })
+            });
+            anchors.extend(wins.into_iter().zip(moved.as_chunks().0).filter_map(
+                |(win, &[topline, cursor])| {
+                    Some(ViewAnchor {
+                        win,
+                        topline: topline?,
+                        cursor: cursor?,
+                    })
+                },
+            ));
+        }
     }
 
     if with_term(term_id, |t| !t.pending.resize || t.closed) {
@@ -3373,6 +3410,139 @@ fn refresh_screen(term_id: TermId, buf: &FileBuf) {
         return;
     };
     changed_lines(buf, change_start, 0, change_end, added, true);
+}
+
+/// A window that showed the terminal without following its output before a resize, with the
+/// cells that were at the start of its top line and under its cursor: a row numbered as
+/// `sb_rows` numbers them, and a column (#759).
+struct ViewAnchor {
+    win: ObjHandle,
+    topline: (u64, Colnr),
+    cursor: (u64, Colnr),
+}
+
+/// The windows that show the terminal without following its output, and the cells at the start
+/// of the top line and under the cursor of each, two per window, as upstream's
+/// `anchor_window_views()` (#759). It skips the alternate screen, the current window in Terminal
+/// mode and a window whose cursor is on the last line.
+fn anchor_window_views(term_id: TermId, buf: &FileBuf) -> (Vec<ObjHandle>, Vec<TrackedCell>) {
+    // After RIS no line shows what it showed (#556).
+    if with_term(term_id, |t| t.in_altscreen || t.full_reset) {
+        return (Vec::new(), Vec::new());
+    }
+    let line_count = buf.b_ml.ml_line_count.get();
+    let mut views = Vec::new();
+    for tp in for_all_tabpages_ptr() {
+        for wp in for_all_windows_in_tab_ptr(&tp) {
+            if wp.w_buffer.get() != buf
+                || is_ctx_win(&wp)
+                || (wp == curwin() && is_focused(term_id))
+                || wp.w_cursor.get().lnum == line_count
+            {
+                continue;
+            }
+            let mut cursor = wp.w_cursor.get();
+            let mut vcol: Colnr = 0;
+            getvcol(&wp, &mut cursor, Some(&mut vcol), None, None, 0);
+            views.push((wp.handle, wp.w_topline.get(), cursor.lnum, vcol));
+        }
+    }
+    if views.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let (mut rows, mut cols) = (0, 0);
+    with_vterm(term_id, |vt| vterm_get_size(vt, &mut rows, &mut cols));
+    with_term(term_id, |term| {
+        let mut wins = Vec::new();
+        let mut cells = Vec::new();
+        for (win, topline, lnum, vcol) in views {
+            if let (Some(top), Some(cursor)) = (
+                buffer_cell(term, rows, cols, topline, 0),
+                buffer_cell(term, rows, cols, lnum, vcol),
+            ) {
+                wins.push(win);
+                cells.extend([top, cursor]);
+            }
+        }
+        (wins, cells)
+    })
+}
+
+/// The cell at virtual column `vcol` of line `lnum` of the buffer as the last refresh left it, or
+/// none if its row left the terminal since then.
+fn buffer_cell(
+    term: &Terminal,
+    rows: i32,
+    cols: i32,
+    lnum: Linenr,
+    vcol: Colnr,
+) -> Option<TrackedCell> {
+    // The rows that history dropped since the last refresh are still the buffer's first lines.
+    let dropped = term.sb_deleted - term.old_sb_deleted;
+    let index = usize::try_from(lnum - 1).ok()?.checked_sub(dropped)?;
+    let history = term.sb_buffer.len();
+    if index < history {
+        let row = history - 1 - index;
+        let width = term.sb_buffer[row].cells.len();
+        Some(TrackedCell::History {
+            row,
+            col: (vcol.max(0) as usize).min(width.saturating_sub(1)),
+        })
+    } else {
+        let row = i32::try_from(index - history)
+            .ok()
+            .filter(|&row| row < rows)?;
+        Some(TrackedCell::Screen(VTermPos {
+            row,
+            col: vcol.clamp(0, cols - 1),
+        }))
+    }
+}
+
+/// The row of `cell` as `sb_rows` numbers it, and its column.
+fn numbered_cell(term: &Terminal, cell: TrackedCell) -> Option<(u64, Colnr)> {
+    match cell {
+        TrackedCell::Screen(pos) => Some((term.sb_rows + u64::try_from(pos.row).ok()?, pos.col)),
+        TrackedCell::History { row, col } if row < term.sb_buffer.len() => {
+            Some((term.sb_rows - 1 - row as u64, Colnr::try_from(col).ok()?))
+        }
+        _ => None,
+    }
+}
+
+/// Moves the top line and the cursor of each window in `anchors` to the buffer lines that show
+/// their cells after the refresh, as upstream's `restore_window_views()` (#759).
+fn restore_window_views(term_id: TermId, buf: &FileBuf, anchors: Vec<ViewAnchor>) {
+    if anchors.is_empty() {
+        return;
+    }
+    // The number of the oldest row of history, the buffer's first line.
+    let first = with_term(term_id, |t| t.sb_rows - t.sb_buffer.len() as u64);
+    let line_count = buf.b_ml.ml_line_count.get();
+    let lnum = |row: u64| {
+        row.checked_sub(first)
+            .and_then(|index| Linenr::try_from(index + 1).ok())
+            .map(|lnum| lnum.min(line_count))
+    };
+    for anchor in anchors {
+        let Some(wp) = handle_get_window_opt(anchor.win) else {
+            continue;
+        };
+        if wp.w_buffer.get() != buf {
+            continue;
+        }
+        let (Some(topline), Some(cursor)) = (lnum(anchor.topline.0), lnum(anchor.cursor.0)) else {
+            continue;
+        };
+        set_topline(&wp, topline);
+        wp.w_cursor.set(CursorPos {
+            lnum: cursor,
+            col: vcol2col(&wp, cursor, anchor.cursor.1, None),
+            coladd: 0,
+        });
+        wp.w_set_curswant.set(true);
+        mb_check_adjust_col(&wp);
+    }
 }
 
 fn adjust_topline_cursor(term_id: TermId, buf: &FileBuf, added: i32) {

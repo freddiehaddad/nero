@@ -12,7 +12,7 @@ pub(crate) const CSI_ARGS_MAX: usize = 24;
 pub(crate) const CSI_LEADER_MAX: usize = 16;
 pub(crate) const INTERMED_MAX: usize = 16;
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct VTermPos {
     pub row: i32,
     pub col: i32,
