@@ -407,7 +407,7 @@ pub fn multiqueue_process_events(this: MultiQueue) {
     }
 }
 
-/// Invokes the event handler in the top-level script context: an event (callback, RPC request)
+/// Invokes the event handler at top level (`current_sctx`, `exestack`): an event (callback, RPC)
 /// does not run on behalf of the code that is waiting, e.g. in `vim.wait()` or `:sleep`.
 pub fn event_call(event: Event) {
     if matches!(event, Event::None) {
@@ -417,7 +417,25 @@ pub fn event_call(event: Event) {
         &crate::ex_eval::exc_state().current_sctx,
         crate::runtime::Sctx::new(),
     );
+    let _top_level_estack = TopLevelEstackEntry::push();
     event.dispatch();
+}
+
+/// Unnamed `ETYPE_TOP` execution stack entry, popped on drop.
+#[must_use]
+struct TopLevelEstackEntry;
+
+impl TopLevelEstackEntry {
+    fn push() -> Self {
+        crate::runtime::estack_push(crate::runtime::ETYPE_TOP, None, 0);
+        Self
+    }
+}
+
+impl Drop for TopLevelEstackEntry {
+    fn drop(&mut self) {
+        crate::runtime::estack_pop();
+    }
 }
 
 /// Cancel queued events, including shared oneshot payloads held by other queues.

@@ -547,6 +547,9 @@ pub fn estack_sfile(which: EstackArg) -> Option<std::ffi::CString> {
                     entry.es_lnum
                 };
 
+                if !buf.is_empty() {
+                    buf.extend_from_slice(b".."); // Between named entries, see event_call().
+                }
                 if !type_name.data.is_null() && type_name.size > 0 {
                     buf.extend_from_slice(type_name.as_bytes());
                 }
@@ -557,9 +560,6 @@ pub fn estack_sfile(which: EstackArg) -> Option<std::ffi::CString> {
                     let mut lnum_buf = [0u8; 32];
                     let n = format_to_buf_safelen!(&mut lnum_buf, c"[%d]", lnum);
                     buf.extend_from_slice(&lnum_buf[..n]);
-                }
-                if idx != es_len - 1 {
-                    buf.extend_from_slice(b"..");
                 }
             }
         }
