@@ -297,6 +297,91 @@ fn text_end_before_esc(bytes: &[u8], start: usize, pos: usize) -> usize {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Makes `csi_whole()` leave every sequence to the byte-by-byte states, which a test compares
+    /// it with.
+    pub(crate) static CSI_WHOLE_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Parses and dispatches the control sequence that starts with the ESC at `pos`, followed by `[`,
+/// when the whole sequence is in `bytes` and has only leader, parameter, intermediate and final
+/// bytes, in that order. It leaves the parser as the byte-by-byte states in `vterm_input_write`
+/// would, without their checks for each byte, and returns the position after the final byte.
+/// Inside a string too: there, the states drop the string at the `[` and then parse the sequence
+/// as they would outside one. Any other sequence returns none and changes nothing, for those
+/// states to parse (#886).
+#[inline]
+fn csi_whole(vt: &mut VTerm, bytes: &[u8], pos: usize) -> Option<usize> {
+    #[cfg(test)]
+    if CSI_WHOLE_OFF.get() {
+        return None;
+    }
+    let seq = bytes.get(pos + 2..)?;
+    let leaders = seq
+        .iter()
+        .take_while(|c| (0x3c..=0x3f).contains(*c))
+        .count();
+    let params = leaders
+        + seq[leaders..]
+            .iter()
+            .take_while(|c| (0x30..=0x3b).contains(*c))
+            .count();
+    let intermeds = params
+        + seq[params..]
+            .iter()
+            .take_while(|&&c| is_intermed(c))
+            .count();
+    let command = *seq.get(intermeds)?;
+    if !(0x40..=0x7e).contains(&command) {
+        return None;
+    }
+
+    // ESC, then `[` as C1 CSI.
+    let parser = &mut vt.parser;
+    parser.in_esc = 0;
+    parser.csi.leaderlen = 0;
+    for &c in &seq[..leaders] {
+        if (parser.csi.leaderlen as usize) < CSI_LEADER_MAX - 1 {
+            parser.csi.leader[parser.csi.leaderlen as usize] = c;
+            parser.csi.leaderlen += 1;
+        }
+    }
+    parser.csi.leader[parser.csi.leaderlen as usize] = 0;
+    parser.csi.argi = 0;
+    parser.csi.args[0] = CSI_ARG_MISSING;
+    for &c in &seq[leaders..params] {
+        let argi = parser.csi.argi as usize;
+        if c.is_ascii_digit() {
+            if let Some(arg) = parser.csi.args.get_mut(argi) {
+                let value = if *arg == CSI_ARG_MISSING { 0 } else { *arg };
+                *arg = (value * 10 + i64::from(c - b'0')).min(CSI_ARG_VALUE_MAX);
+            }
+        } else if argi < CSI_ARGS_MAX {
+            if c == b':' {
+                parser.csi.args[argi] |= CSI_ARG_FLAG_MORE;
+            }
+            parser.csi.argi += 1;
+            if let Some(next) = parser.csi.args.get_mut(argi + 1) {
+                *next = CSI_ARG_MISSING;
+            }
+        }
+    }
+    parser.csi.argi += 1;
+    parser.intermedlen = 0;
+    parser.state = CSI_INTERMED;
+    for &c in &seq[params..intermeds] {
+        if (parser.intermedlen as usize) < INTERMED_MAX - 1 {
+            parser.intermed[parser.intermedlen as usize] = c;
+            parser.intermedlen += 1;
+        }
+    }
+    parser.intermed[parser.intermedlen as usize] = 0;
+    do_csi(vt, command);
+    vt.parser.state = NORMAL;
+    Some(pos + 2 + intermeds + 1)
+}
+
 pub fn vterm_input_write(vt: &mut VTerm, bytes: &[u8]) -> usize {
     let len = bytes.len();
     let mut pos: usize = 0;
@@ -353,6 +438,13 @@ pub fn vterm_input_write(vt: &mut VTerm, bytes: &[u8]) -> usize {
             continue;
         } else if c == 0x1b {
             // ESC
+            if bytes.get(pos + 1) == Some(&b'[')
+                && let Some(next) = csi_whole(vt, bytes, pos)
+            {
+                string_start = None;
+                pos = next;
+                continue;
+            }
             vt.parser.intermedlen = 0;
             if !is_string_state(vt.parser.state) {
                 vt.parser.state = NORMAL;

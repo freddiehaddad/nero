@@ -1899,6 +1899,94 @@ mod tests {
         vterm_free(vt);
     }
 
+    /// A control sequence that `ESC [` starts within one write takes `csi_whole()`, which parses
+    /// it in one go (#886). With it switched off, every sequence takes the byte-by-byte states.
+    /// Both give the same callbacks and leave the parser the same, for complete, malformed, cut-off
+    /// and nested sequences, in and after strings, written whole and with a break after each ESC,
+    /// with UTF-8 off and on.
+    #[test]
+    fn csi_whole_parses_as_the_states_do() {
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut inputs: Vec<Vec<u8>> = [
+            &b"\x1b[m\x1b[0mx\x1b[1m\x1b[2m\x1b[3mabc"[..],
+            b"\x1b[38;5;123m\x1b[48;2;1;2;3mx\x1b[38:2::10:20:30mx",
+            b"\x1b[;;;Hx\x1b[15~\x1b[@\x1b[H",
+            b"\x1b[?25l\x1b[?1049h\x1b[>4;2m\x1b[=1c\x1b[<0;10;5M\x1b[??>?h",
+            b"\x1b[ q\x1b[2 q\x1b[!p\x1b[4$p\x1b[?1;2;3$p\x1b[1;2$rx",
+            b"\x1b[99999999999999999999H\x1b[65535;65536Hx",
+            b"\x1b[1 2q\x1b[1?h\x1b[ ?qx",
+            b"\x1b[1;2\n3H\x1b[1\x7f2H\x1b[1\x002H\x1b[1\x182Hx\x1b[1\x1a2Hx",
+            b"\x1b[1\x1b[2Jx\x1b\x1b[1mx\x1b(\x1b[1mx\x1b(0\x1b[1mq",
+            b"\x1b[1\xc3\xa92Cx\x1b[1\x85Jx\x1b[4$\xc3\x9cpx",
+            b"\x1b]0;title\x1b[1mx\x1bP1$q\x1b[mx\x1bP\x1b[mx\x1b_a\x1b[2mx",
+            b"\xe2\x82\x1b[mx\x9b1mx\x1b[",
+            b"abc\x1b[12",
+            b"\x1b[12;",
+            b"\x1b",
+        ]
+        .iter()
+        .map(|input| input.to_vec())
+        .collect();
+        let many = |part: &str, n: usize, end: &str| {
+            let mut seq = b"\x1b[".to_vec();
+            seq.extend(part.repeat(n).bytes());
+            seq.extend(end.bytes());
+            seq
+        };
+        inputs.extend([
+            many("?", 17, "hx"),
+            many("1", 1, &(" ".repeat(17) + "qx")),
+            many("1;", 25, "mx"),
+            many("1;", 23, "1mx"),
+            many("1:", 30, "mx"),
+            many(";", 30, "Hx"),
+        ]);
+        let parse = |input: &[u8], utf8: i32, split: bool, whole_off: bool| {
+            crate::vterm::parser::CSI_WHOLE_OFF.set(whole_off);
+            clear_test_output();
+            let vt = init();
+            vterm_set_utf8(vt, utf8);
+            wantparser(vt);
+            if split {
+                for part in input.split_inclusive(|&b| b == 0x1b) {
+                    push(part, vt);
+                }
+            } else {
+                push(input, vt);
+            }
+            let parser = TEST_VT.with_borrow(|vt| {
+                let p = &vt.as_ref().unwrap().parser;
+                format!(
+                    "{} {} {} {:?} {} {:?} {} {:?}",
+                    p.state,
+                    p.in_esc,
+                    p.intermedlen,
+                    p.intermed,
+                    p.csi.leaderlen,
+                    p.csi.leader,
+                    p.csi.argi,
+                    p.csi.args
+                )
+            });
+            vterm_free(vt);
+            crate::vterm::parser::CSI_WHOLE_OFF.set(false);
+            (
+                String::from_utf8_lossy(&take_test_output()).into_owned(),
+                parser,
+            )
+        };
+        for input in &inputs {
+            for utf8 in [0, 1] {
+                for split in [false, true] {
+                    let fast = parse(input, utf8, split, false);
+                    let states = parse(input, utf8, split, true);
+                    let input = input.escape_ascii().to_string();
+                    assert_eq!(fast, states, "utf8 {utf8}, split {split}, input {input}");
+                }
+            }
+        }
+    }
+
     /// With UTF-8 on, a byte from 0x80 to 0xFF inside a control sequence is part of a character,
     /// not a C1 control, and is ignored (#783).
     #[test]
