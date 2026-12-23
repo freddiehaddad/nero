@@ -3165,11 +3165,7 @@ fn enter_buffer(buf_in: &FileBuf) {
     curbuf().b_nwindows.set(curbuf().b_nwindows.get() + (1));
 
     buf_copy_options(&curbuf(), BCO_ENTER | BCO_NOHELP);
-    if !curbuf().b_help.get() {
-        get_winopts(&curbuf());
-    } else {
-        clear_folding(&curwin());
-    }
+    get_winopts(&curbuf());
     fold_update_all(&curwin());
 
     if curwin().w_onebuf_opt.wo_diff.get() {
