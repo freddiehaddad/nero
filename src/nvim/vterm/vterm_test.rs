@@ -9188,6 +9188,38 @@ mod tests {
         vterm_free(vt);
     }
 
+    /// A cell that EL or ECH erases on a double-width or double-height line keeps the line's
+    /// width and height, which the erase writes into each blank cell (#884).
+    #[test]
+    fn erase_keeps_line_size() {
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let screen = wantscreen(vt, ScreenOpts::default());
+        reset(None, Some(screen));
+        push(b"\x1b#3abcde\r\n\x1b#4abcde\r\n\x1b#6abcde", vt);
+        push(b"\x1b[1;3H\x1b[K\x1b[2;2H\x1b[2X\x1b[3;4H\x1b[1K", vt);
+        let fg_bg = "fg=rgb(240,240,240) bg=rgb(0,0,0)";
+        for (row, col, size) in [
+            (0, 2, "dwl dhl-top"),
+            (0, 30, "dwl dhl-top"),
+            (1, 1, "dwl dhl-bottom"),
+            (1, 2, "dwl dhl-bottom"),
+            (2, 0, "dwl"),
+            (2, 3, "dwl"),
+        ] {
+            let expected = format!("{{}} width=1 attrs={{}} {size} {fg_bg}");
+            screen_cell(row, col, expected.as_bytes(), screen);
+        }
+        screen_cell(
+            1,
+            3,
+            format!("{{64}} width=1 attrs={{}} dwl dhl-bottom {fg_bg}").as_bytes(),
+            screen,
+        );
+        vterm_free(vt);
+    }
+
     #[test]
     fn spec_68screen_termprops() {
         let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());

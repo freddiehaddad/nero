@@ -378,6 +378,13 @@ impl ScreenBuffer {
         self.cells.get(start..start + self.cols)
     }
 
+    /// The cells of `row` to change, or none outside the buffer.
+    #[inline]
+    fn row_mut(&mut self, row: usize) -> Option<&mut [ScreenCell]> {
+        let start = self.row_start(row)?;
+        self.cells.get_mut(start..start + self.cols)
+    }
+
     /// The rows' cells, from the top row down.
     #[cfg(test)]
     pub fn rows(&self) -> impl Iterator<Item = &[ScreenCell]> {
@@ -1303,6 +1310,38 @@ fn erase_internal(rect: VTermRect, selective: i32, screen: Option<&mut VTermScre
     let mut row = rect.start_row;
     let pen_fg = screen.pen.fg;
     let pen_bg = screen.pen.bg;
+    let blank_pen = |info: VTermLineInfo| {
+        let mut pen = ScreenPen {
+            fg: pen_fg,
+            bg: pen_bg,
+            uri: 0,
+            ul_rest: [0; 2],
+            flags: 0,
+        };
+        pen.set_dwl(info.doublewidth());
+        pen.set_dhl(info.doubleheight());
+        pen
+    };
+    if selective == 0 {
+        // Every cell of a row's part gets the same blank, so it is made once per row, not once
+        // per cell (#884).
+        let cols = rect.start_col.max(0) as usize..rect.end_col.min(screen.cols).max(0) as usize;
+        while row < screen.rows && row < rect.end_row {
+            let info = screen.lineinfos.borrow()[screen.bufidx][row as usize];
+            let blank = ScreenCell {
+                schar: 0,
+                pen: blank_pen(info),
+            };
+            if let Some(cells) = screen.buffers[screen.bufidx]
+                .row_mut(row as usize)
+                .and_then(|cells| cells.get_mut(cols.clone()))
+            {
+                cells.fill(blank);
+            }
+            row += 1;
+        }
+        return 1;
+    }
     while row < screen.rows && row < rect.end_row {
         let info = screen.lineinfos.borrow()[screen.bufidx][row as usize];
 
@@ -1311,32 +1350,22 @@ fn erase_internal(rect: VTermRect, selective: i32, screen: Option<&mut VTermScre
                 continue;
             };
 
-            if selective != 0 {
-                if cell.schar != u32::MAX {
-                    if cell.pen.protected_cell() != 0 {
-                        continue;
-                    }
-                } else {
-                    if is_protected(screen, row, col) {
-                        continue;
-                    }
-                    let Some(tail) = screen.cell_mut(row, col) else {
-                        continue;
-                    };
-                    cell = tail;
+            if cell.schar != u32::MAX {
+                if cell.pen.protected_cell() != 0 {
+                    continue;
                 }
+            } else {
+                if is_protected(screen, row, col) {
+                    continue;
+                }
+                let Some(tail) = screen.cell_mut(row, col) else {
+                    continue;
+                };
+                cell = tail;
             }
 
             cell.schar = 0;
-            cell.pen = ScreenPen {
-                fg: pen_fg,
-                bg: pen_bg,
-                uri: 0,
-                ul_rest: [0; 2],
-                flags: 0,
-            };
-            cell.pen.set_dwl(info.doublewidth());
-            cell.pen.set_dhl(info.doubleheight());
+            cell.pen = blank_pen(info);
         }
         row += 1;
     }
