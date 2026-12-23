@@ -293,16 +293,19 @@ pub fn ui_refresh() {
     }
 
     ui_default_colors_set();
+    // Before screen_resize(), so that its flush includes these.
+    ui_mode_info_set();
+    ui_state(|st| {
+        st.pending_mode_update.set(true);
+        st.pending_has_mouse.set(None);
+    });
 
     let save_p_lz = opt_vars().p_lz.get();
     opt_vars().p_lz.set(false);
     screen_resize(width, height);
     opt_vars().p_lz.set(save_p_lz);
 
-    ui_mode_info_set();
-    ui_state(|st| st.pending_mode_update.set(true));
     ui_cursor_shape();
-    ui_state(|st| st.pending_has_mouse.set(None));
 }
 
 pub fn ui_pum_get_height() -> i32 {
