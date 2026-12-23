@@ -2009,8 +2009,7 @@ pub fn ml_open(buf: &FileBuf) -> bool {
         set_b0_fname(&mut b0p, buf);
         os_get_username(&mut b0p.b0_uname);
         b0p.b0_uname[B0_UNAME_SIZE - 1] = 0;
-        os_get_hostname(&mut b0p.b0_hname);
-        b0p.b0_hname[B0_HNAME_SIZE - 1] = 0;
+        // The host name is added when the swap file is opened (ml_upd_block0()).
         long_to_char(os_get_pid(), &mut b0p.b0_pid);
     }
 
@@ -2272,6 +2271,12 @@ fn ml_upd_block0(buf: &FileBuf, what: UpdBlock0) {
             set_b0_fname(&mut b0p, buf);
         } else {
             set_b0_dir_flag(&mut b0p, buf);
+            // Only the swap file uses the host name, and the first lookup can take milliseconds
+            // (GetHostNameW() on Windows), so ml_open() leaves it for the swap file's first write.
+            if b0p.b0_hname[0] == 0 && !buf.b_spell.get() {
+                os_get_hostname(&mut b0p.b0_hname);
+                b0p.b0_hname[B0_HNAME_SIZE - 1] = 0;
+            }
         }
         b0p.write_to_bytes(&mut buf.b_ml.bhdr_mut(hp).bh_data);
     }
@@ -6363,5 +6368,31 @@ mod tests {
 
         ml_close(&buf, 1);
         workspace_state().curbuf.set(saved_curbuf);
+    }
+
+    #[test]
+    fn block0_gets_the_host_name_when_the_swap_file_is_opened() {
+        let _editor = crate::main_init::test_editor();
+        let buf = FileBuf::new_rc();
+        assert!(ml_open(&buf));
+        let host_name = || {
+            let hp = buf
+                .b_ml
+                .mfp_ref()
+                .and_then(|mfp| mfp.find_bhdr(0))
+                .expect("block 0 is in memory");
+            ZeroBlock::from_bytes(&buf.b_ml.bhdr(hp).bh_data).b0_hname
+        };
+        // A buffer without a swap file never looks it up (#870).
+        assert_eq!(host_name(), [0; B0_HNAME_SIZE]);
+
+        // ml_open_file() calls this when it opens the swap file, before writing block 0 to it.
+        ml_upd_block0(&buf, UpdBlock0::UbSameDir);
+        let mut expected = [0u8; B0_HNAME_SIZE];
+        os_get_hostname(&mut expected);
+        expected[B0_HNAME_SIZE - 1] = 0;
+        assert_ne!(expected[0], 0);
+        assert_eq!(host_name(), expected);
+        ml_close(&buf, 1);
     }
 }
