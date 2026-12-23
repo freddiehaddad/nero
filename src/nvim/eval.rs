@@ -210,9 +210,12 @@ pub(crate) const STR2NR_ALL: i32 = 0x7f;
 
 pub(crate) const AUTOLOAD_CHAR: u8 = b'#';
 
-#[cfg(target_env = "msvc")]
+// Limit expression nesting to 1000 levels, 300 on MS-Windows as documented
+// for E1169, so that a deeply nested expression gives an error instead of
+// running out of stack.
+#[cfg(windows)]
 const MAX_EVAL7_RECURSE: i32 = 300;
-#[cfg(not(target_env = "msvc"))]
+#[cfg(not(windows))]
 const MAX_EVAL7_RECURSE: i32 = 1000;
 
 const E_MISSBRAC: &CStr = c"E111: Missing ']'";
