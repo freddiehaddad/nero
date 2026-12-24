@@ -1,21 +1,9 @@
 name: test
 on:
-  push:
-    branches:
-      - 'master'
-      - 'release-[0-9]+.[0-9]+'
-  pull_request:
-    branches:
-      - 'master'
-      - 'release-[0-9]+.[0-9]+'
   workflow_dispatch:
 
 permissions:
   contents: read
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   BIN_DIR: ${{ github.workspace }}/target/nvim-build/bin
@@ -23,501 +11,50 @@ env:
   INSTALL_PREFIX: ${{ github.workspace }}/target/nvim-install
   LOG_DIR: ${{ github.workspace }}/target/nvim-build/log
   NVIM_LOG_FILE: ${{ github.workspace }}/target/nvim-build/nvim.log
-  # TEST_FILE: test/functional/core/startup_spec.lua
-  # TEST_FILTER: foo
 
 jobs:
-  changes:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    outputs:
-      lua: ${{ steps.filter.outputs.lua }}
-      errcodes: ${{ steps.filter.outputs.errcodes }}
-      docs: ${{ steps.filter.outputs.docs }}
-      rust: ${{ steps.filter.outputs.rust }}
-      test: ${{ steps.filter.outputs.test }}
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Classify changed files
-        id: filter
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          if [ "$EVENT_NAME" != "pull_request" ]; then
-            {
-              echo "lua=true"
-              echo "errcodes=true"
-              echo "docs=true"
-              echo "rust=true"
-              echo "test=true"
-            } >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          merge_base=$(git merge-base "$BASE_SHA" "$HEAD_SHA")
-          changed_files=$(git diff --name-only "$merge_base" "$HEAD_SHA")
-          printf 'Changed files:\n%s\n' "$changed_files"
-
-          run_lua=false
-          run_errcodes=false
-          run_docs=false
-          run_rust=false
-          run_test=false
-
-          while IFS= read -r file; do
-            [ -z "$file" ] && continue
-            case "$file" in
-              *.md|LICENSE.txt|*/LICENSE|*/LICENSE-*|*/COPYING|*/README|*/README.txt|\
-              .editorconfig|.emmyrc.json|.git-blame-ignore-revs|.gitattributes|\
-              .gitignore|.luarc.json|.mailmap|src/.valgrind.supp|\
-              .github/ISSUE_TEMPLATE/*|.github/dependabot.yml|\
-              .github/zizmor.yml|.github/workflows/zizmor.yml|.github/workflows/release.yml|\
-              contrib/*.svg|contrib/nero.bash|contrib/zsh-completion.zsh)
-                ;;
-              .stylua.toml|.stylua2.toml|.styluaignore|contrib/*.lua)
-                run_lua=true
-                ;;
-              runtime/doc/*)
-                run_errcodes=true
-                run_docs=true
-                ;;
-              src/gen/*|src/nvim/*.lua|runtime/lua/*|runtime/pack/*.lua)
-                run_lua=true
-                run_docs=true
-                run_test=true
-                ;;
-              runtime/*.lua|test/*.lua)
-                run_lua=true
-                run_test=true
-                ;;
-              test/*.rs|test/event-lifetimes/Cargo.toml)
-                run_rust=true
-                run_test=true
-                ;;
-              runtime/*|test/*|src/man/*|src/nvim/po/*)
-                run_test=true
-                ;;
-              src/nvim/api/private/*)
-                run_errcodes=true
-                run_rust=true
-                run_test=true
-                ;;
-              src/nvim/api/*.rs)
-                run_errcodes=true
-                run_docs=true
-                run_rust=true
-                run_test=true
-                ;;
-              src/xtask/bench.rs)
-                run_rust=true
-                ;;
-              src/xtask/*)
-                run_lua=true
-                run_errcodes=true
-                run_docs=true
-                run_rust=true
-                run_test=true
-                ;;
-              src/deps_build.rs)
-                run_docs=true
-                run_rust=true
-                run_test=true
-                ;;
-              src/*.rs)
-                run_errcodes=true
-                run_rust=true
-                run_test=true
-                ;;
-              *)
-                run_lua=true
-                run_errcodes=true
-                run_docs=true
-                run_rust=true
-                run_test=true
-                ;;
-            esac
-          done <<< "$changed_files"
-
-          {
-            echo "lua=$run_lua"
-            echo "errcodes=$run_errcodes"
-            echo "docs=$run_docs"
-            echo "rust=$run_rust"
-            echo "test=$run_test"
-          } >> "$GITHUB_OUTPUT"
-
-  lintrust:
-    needs: changes
-    if: needs.changes.outputs.rust == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
+  zoomdiag:
+    runs-on: macos-26
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-
-      - uses: ./.github/actions/setup
-
-      - name: lintrust
-        run: cargo xtask lintrust
-
-      - name: cargo test
-        run: cargo xtask unittest
-
-      - name: xtask tests
-        run: cargo test -p xtask
-
-  event-lifetimes:
-    needs: changes
-    if: needs.changes.outputs.rust == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Install Miri
-        run: rustup toolchain install nightly-2026-11-16 --profile minimal --component miri --component rust-src
-
-      - name: Check callback ownership
-        run: cargo +nightly-2026-11-16 miri test -p event-lifetimes-tests
-
-      - name: Check callback ownership with Tree Borrows
-        env:
-          MIRIFLAGS: -Zmiri-tree-borrows
-        run: cargo +nightly-2026-11-16 miri test -p event-lifetimes-tests
-
-  lint:
-    needs: changes
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - if: ${{ github.event_name == 'pull_request' }}
-        name: lintcommit
-        run: cargo xtask lintcommit
-
-      - if: needs.changes.outputs.errcodes == 'true'
-        name: linterrcodes
-        run: cargo xtask linterrcodes
-
-      - if: needs.changes.outputs.lua == 'true'
-        name: Install stylua
-        # Pinned so a StyLua release cannot fail commits that already passed.
-        # v2.7.0 cannot parse test/functional/options/defaults_spec.lua (#516).
-        env:
-          STYLUA_VERSION: v2.6.0
-          STYLUA_SHA256: 8e67539e5fdf7a81cd03cf592b0df18d3bb96ee17a5ea5d9bf67b86387b903b0
-        run: |
-          mkdir -p "$BIN_DIR"
-          wget --directory-prefix="$BIN_DIR" "https://github.com/JohnnyMorganz/StyLua/releases/download/$STYLUA_VERSION/stylua-linux-aarch64.zip"
-          echo "$STYLUA_SHA256  $BIN_DIR/stylua-linux-aarch64.zip" | sha256sum --check
-          (cd "$BIN_DIR"; unzip stylua-linux-aarch64.zip)
-
-      - if: needs.changes.outputs.lua == 'true'
-        name: stylua
-        env:
-          CI_LINT: 1
-        run: PATH="$BIN_DIR:$PATH" cargo xtask lintlua
-
-      - if: needs.changes.outputs.docs == 'true'
-        uses: ./.github/actions/setup
-
-      - if: needs.changes.outputs.docs == 'true'
-        name: Generate docs
-        run: |
-          cargo xtask doc
-          if [ -n "$(git status --porcelain)" ]; then
-            echo "::error::Job failed, run 'cargo xtask doc' and commit your doc changes."
-            git status --short
-            git diff --color --exit-code
-            exit 1
-          fi
-
-      - if: needs.changes.outputs.docs == 'true'
-        name: lintdoc
-        run: cargo xtask lintdoc
-
-  posix:
-    needs: changes
-    if: needs.changes.outputs.test == 'true'
-    name: ${{ matrix.build.os }} ${{ matrix.build.flavor }} ${{ matrix.test }}
-    strategy:
-      fail-fast: false
-      matrix:
-        build:
-          [
-            { runner: ubuntu-24.04, os: ubuntu, flavor: debug, flags: "--debug" },
-            { runner: ubuntu-24.04, os: ubuntu, flavor: release, flags: "--release" },
-            { runner: ubuntu-24.04-arm, os: ubuntu, flavor: arm, flags: "--release" },
-            { runner: macos-26, os: macos, flavor: arm, flags: "--release" },
-            { runner: ubuntu-24.04, os: ubuntu, flavor: puc-lua, flags: "--debug --prefer-lua" },
-          ]
-        test: [functionaltest, oldtest]
-        exclude:
-          - test: oldtest
-            build: { runner: ubuntu-24.04-arm }
-    runs-on: ${{ matrix.build.runner }}
-    timeout-minutes: 30
-    env:
-      # The setup action adds this to PATH for neovim-ruby-host.
-      BIN_DIR: ${{ github.workspace }}/.deps/bin
-      # Install and load locked Ruby gems from the dependency cache.
-      GEM_HOME: ${{ github.workspace }}/.deps/ruby
-      BUNDLE_GEMFILE: ${{ github.workspace }}/.github/ci/provider/Gemfile
-      BUNDLE_PATH: ${{ github.workspace }}/.deps/ruby
-      BUNDLE_FROZEN: 'true'
-      NPM_CONFIG_PREFIX: ${{ github.workspace }}/.deps/node
-      NODE_PATH: ${{ github.workspace }}/.deps/node/lib/node_modules
-      NVIM_TEST_INTEG: ${{ matrix.build.flavor == 'release' && '1' || '0' }}
-      # Add cached provider dependencies to Perl's module search path.
-      PERL5LIB: ${{ github.workspace }}/.deps/perl5/lib/perl5
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-
       - uses: ./.github/actions/setup
         with:
           install_flags: "--test"
-
-      - name: Create log dir
-        run: mkdir -p "$LOG_DIR"
-
-      - name: Set up interpreter packages
+      - run: mkdir -p "$LOG_DIR"
+      - name: System
         run: |
-          bundle install
-          bundle binstubs neovim --path "$BIN_DIR" --force
-
-          (
-            cd .github/ci/provider
-            PERL_CARTON_MIRROR=https://cpan.metacpan.org \
-              carton install --deployment --path "$GITHUB_WORKSPACE/.deps/perl5"
-          )
-          perl -W -e 'use Neovim::Ext; print $Neovim::Ext::VERSION'
-
-      - name: List runtime files
-        run: git -C runtime ls-files -z '*.vim' '*.ps' '*.dict' '*.py' '*.tutor' '*.awk' '*.sh' '*.bat' > "$RUNNER_TEMP/runtime-files"
-
-      - name: Remove .git directory
-        if: ${{ matrix.build.os == 'ubuntu' }}
-        run: rm -rf -- .git
-
-      - name: Build
-        env:
-          BUILD_FLAGS: ${{ matrix.build.flags }}
-        run: cargo xtask build $BUILD_FLAGS
-
-      - if: ${{ matrix.test == 'functionaltest' && matrix.build.flavor != 'puc-lua' }}
-        name: unittest
-        timeout-minutes: 10
-        env:
-          BUILD_FLAGS: ${{ matrix.build.flags }}
-        run: cargo xtask unittest $BUILD_FLAGS
-
-      - if: ${{ matrix.test == 'functionaltest' }}
-        name: functionaltest
-        timeout-minutes: 20
-        env:
-          BUILD_FLAGS: ${{ matrix.build.flags }}
-          TEST_JOBS: ${{ matrix.build.os == 'macos' && 2 || 3 }}
-          TEST_TIMEOUT: 600
-        run: cargo xtask functionaltest $BUILD_FLAGS
-
-      - if: ${{ matrix.test == 'oldtest' }}
-        name: oldtest
-        timeout-minutes: 20
-        env:
-          BUILD_FLAGS: ${{ matrix.build.flags }}
-        run: cargo xtask oldtest $BUILD_FLAGS
-
-      - name: Install
-        env:
-          BUILD_FLAGS: ${{ matrix.build.flags }}
-        run: |
-          cargo xtask install $BUILD_FLAGS --prefix "$INSTALL_PREFIX"
-          "$INSTALL_PREFIX/bin/nero" -V1 --version
-          if ! "$INSTALL_PREFIX/bin/nero" -u NONE -e -c ':help' -c ':qall'; then
-            echo "Running ':help' in the installed nero failed."
-            echo "Maybe the helptags have not been generated properly."
-            echo 'Failed running :help'
-            exit 1
-          fi
-
-          # Check that all runtime files were installed
-          while IFS= read -r -d '' file; do
-            if ! test -e "$INSTALL_PREFIX/share/nvim/runtime/$file"; then
-              printf "It appears that %s is not installed." "$file"
-              exit 1
-            fi
-          done < "$RUNNER_TEMP/runtime-files"
-
-          # Check that generated syntax file has function names, #5060.
-          genvimsynf=syntax/vim/generated.vim
-          gpat='syn keyword vimFuncName .*eval'
-          if ! grep -q "$gpat" "$INSTALL_PREFIX/share/nvim/runtime/$genvimsynf"; then
-            echo "It appears that $genvimsynf does not contain $gpat."
-            exit 1
-          fi
-
-      - if: '!cancelled()'
-        name: Show logs
-        run: |
-          files=$(find "$LOG_DIR" -type f 2>/dev/null || true)
-          if [ -n "$files" ]; then
-            cat $files
-          fi
-
-  windows:
-    needs: changes
-    if: needs.changes.outputs.test == 'true'
-    name: windows release ${{ matrix.test }}${{ matrix.shard != '' && format(' ({0})', matrix.shard) || '' }}
-    runs-on: windows-2025
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { test: functionaltest, shard: "1/3" }
-          - { test: functionaltest, shard: "2/3" }
-          - { test: functionaltest, shard: "3/3" }
-          - { test: oldtest, shard: "" }
-    env:
-      NPM_CONFIG_PREFIX: ${{ github.workspace }}/.deps/node
-      NODE_PATH: ${{ github.workspace }}/.deps/node/node_modules
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: ./.github/actions/setup
-
+          sysctl -n hw.ncpu hw.memsize machdep.cpu.brand_string || true
+          echo "SHELL=$SHELL"; bash --version | head -1; uptime
       - name: Build
         run: cargo xtask build --release
-
-      - name: Install test deps
-        run: |
-          $PSNativeCommandArgumentPassing = 'Legacy'
-
-          & target\nvim-build\bin\nero.exe "--version"
-
-          # Ensure that the "win32" feature is set.
-          & target\nvim-build\bin\nero.exe -u NONE --headless -c 'exe !has(\"win32\").\"cq\"'
-
-          python -m pip install --require-hashes -r .github\ci\provider\requirements.txt
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -c "import pynvim; print(str(pynvim))"
-
-          node --version
-          npm.cmd --version
-
-          New-Item -ItemType Directory -Force $env:NPM_CONFIG_PREFIX | Out-Null
-          Copy-Item .github\ci\provider\package.json,.github\ci\provider\package-lock.json $env:NPM_CONFIG_PREFIX
-          npm.cmd ci --prefix $env:NPM_CONFIG_PREFIX --no-audit --no-fund
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if (-not (Test-Path "$env:NPM_CONFIG_PREFIX\node_modules\.bin\neovim-node-host.cmd")) {
-            throw 'neovim-node-host.cmd was not installed'
-          }
-          "$env:NPM_CONFIG_PREFIX\node_modules\.bin" >> $env:GITHUB_PATH
-
-          # For nvim.zip (runner images no longer ship it).
-          choco install unzip --no-progress -y
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Get-Command -CommandType Application unzip.exe
-
-      - if: ${{ matrix.test == 'functionaltest' && matrix.shard == '1/3' }}
-        name: unittest
-        timeout-minutes: 10
-        run: cargo xtask unittest --release
-
-      # The 8.3 filename tests need a volume that creates 8.3 filenames, and
-      # the workspace volume doesn't by default.
-      - if: ${{ matrix.test == 'functionaltest' }}
-        name: Enable 8.3 filenames
-        run: |
-          $volume = Split-Path -Qualifier $env:GITHUB_WORKSPACE
-          fsutil 8dot3name set $volume 0
-          $probe = Join-Path $env:GITHUB_WORKSPACE Xprobe_8dot3_name
-          New-Item -ItemType Directory $probe | Out-Null
-          $short = cmd /d /c "for %I in ($probe) do @echo %~sI"
-          Remove-Item $probe
-          if ((Split-Path -Leaf $short) -eq (Split-Path -Leaf $probe)) {
-            fsutil 8dot3name query $volume
-            fsutil fsinfo volumeinfo $volume
-            Write-Output "::error::$volume does not create 8.3 filenames"
-            exit 1
-          }
-
-      - if: ${{ matrix.test == 'functionaltest' }}
-        name: functionaltest
+      - name: Probe alone
         env:
-          TEST_TIMEOUT: 600
-          TEST_SHARD: ${{ matrix.shard }}
-        run: |
-          $ErrorActionPreference = 'Continue'
-          function Show-RunnerResources {
-            try {
-              $processes = @(Get-Process -ErrorAction Stop)
-              $handles = ($processes | Measure-Object -Property HandleCount -Sum).Sum
-              $privateBytes = ($processes | Measure-Object -Property PrivateMemorySize64 -Sum).Sum
-              Write-Host ('Runner resources: processes={0}, handles={1}, privateMiB={2:N0}' -f $processes.Count, $handles, ($privateBytes / 1MB))
-              $processes | Where-Object { $_.ProcessName -in @('nero', 'conhost', 'OpenConsole', 'node', 'python', 'pwsh') } |
-                Group-Object ProcessName | ForEach-Object { Write-Host ('  {0}: {1}' -f $_.Name, $_.Count) }
-            } catch {
-              Write-Warning "Could not collect runner resources: $_"
-            }
-          }
-          Show-RunnerResources
-          $sleepProc = $null
-          $testExitCode = 1
-          try {
-            $sleepProc = Start-Process -PassThru -WindowStyle Hidden -ErrorAction Stop (Get-Command sleep.exe).Source infinity
-            if ($sleepProc.HasExited) { throw 'Console keepalive exited before tests started' }
-            cargo xtask functionaltest --release
-            $testExitCode = $LASTEXITCODE
-          } finally {
-            Show-RunnerResources
-            if ($sleepProc) { Stop-Process -Id $sleepProc.Id -Force -ErrorAction SilentlyContinue }
-          }
-          exit $testExitCode
-
-      - if: ${{ matrix.test == 'oldtest' }}
-        name: oldtest
-        run: cargo xtask oldtest --release
-
-  ci-gate:
-    needs: [changes, lint, lintrust, event-lifetimes, posix, windows]
-    if: always()
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 5
-    steps:
-      - name: Check CI status
+          ZREPS: "5"
+        run: cargo xtask functionaltest --release test/functional/terminal/zoomprobe_spec.lua 2>&1 | grep -E 'PROBE|RUN|PASSED|FAILED' || true
+      - name: Real test alone x10
         env:
-          CHANGES_RESULT: ${{ needs.changes.result }}
-          LINT_RESULT: ${{ needs.lint.result }}
-          LINTRUST_RESULT: ${{ needs.lintrust.result }}
-          EVENT_LIFETIMES_RESULT: ${{ needs.event-lifetimes.result }}
-          POSIX_RESULT: ${{ needs.posix.result }}
-          WINDOWS_RESULT: ${{ needs.windows.result }}
+          TEST_FILTER: zoomout
         run: |
-          if [ "$CHANGES_RESULT" != "success" ] || [ "$LINT_RESULT" != "success" ]; then
-            echo "::error::Required job failed (changes=$CHANGES_RESULT, lint=$LINT_RESULT)"
-            exit 1
-          fi
-          for result in "$LINTRUST_RESULT" "$EVENT_LIFETIMES_RESULT" "$POSIX_RESULT" "$WINDOWS_RESULT"; do
-            if [ "$result" != "success" ] && [ "$result" != "skipped" ]; then
-              echo "::error::CI job did not succeed (lintrust=$LINTRUST_RESULT, event-lifetimes=$EVENT_LIFETIMES_RESULT, posix=$POSIX_RESULT, windows=$WINDOWS_RESULT)"
-              exit 1
-            fi
+          for i in 1 2 3 4 5 6 7 8 9 10; do
+            cargo xtask functionaltest --release test/functional/terminal/highlight_spec.lua 2>&1 | grep -E 'RUN .*zoomout|FAILED  ' || true
           done
+      - name: Real test beside a busy core x5
+        env:
+          TEST_FILTER: zoomout
+        run: |
+          for i in 1 2 3 4 5; do
+            (yes > /dev/null & yes > /dev/null & yes > /dev/null & sleep 60; kill %1 %2 %3) &
+            sleep 1
+            cargo xtask functionaltest --release test/functional/terminal/highlight_spec.lua 2>&1 | grep -E 'RUN .*zoomout|FAILED  ' || true
+            wait
+          done
+      - name: Probe beside busy cores
+        env:
+          ZREPS: "3"
+        run: |
+          (yes > /dev/null & yes > /dev/null & yes > /dev/null & sleep 120; kill %1 %2 %3) &
+          sleep 1
+          cargo xtask functionaltest --release test/functional/terminal/zoomprobe_spec.lua 2>&1 | grep -E 'PROBE|RUN|PASSED|FAILED' || true
