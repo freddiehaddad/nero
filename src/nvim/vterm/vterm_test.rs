@@ -8200,6 +8200,76 @@ mod tests {
         vterm_free(vt);
     }
 
+    #[test]
+    fn spec_61screen_wide_in_one_column() {
+        // A wide character that can't fit between the left margin and the right limit, in a
+        // terminal one column wide or a double-width line of a terminal two columns wide, takes
+        // one blank column in the current pen, without skipping a column first, and the cursor
+        // moves on as after any character, as in libghostty-vt's `print`. A resize then re-wraps
+        // the line (#910). U+5B57 is 2 columns wide.
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let state = wantstate(vt, StateOpts::default());
+        let screen = wantscreen(
+            vt,
+            ScreenOpts {
+                r: true,
+                ..ScreenOpts::default()
+            },
+        );
+        let red_blank = b"{} width=1 attrs={} fg=rgb(240,240,240) bg=rgb(204,102,102)";
+        reset(Some(state), Some(screen));
+        resize(5, 1, vt);
+        push(b"\x1b[41m\xe5\xad\x97\x1b[my", vt);
+        screen_cell(0, 0, red_blank, screen);
+        screen_row(1, b"y", screen, vt.cols());
+        lineinfo(1, false, false, true, state);
+        cursor(1, 0, state);
+        resize(5, 23, vt);
+        screen_row(0, b" y", screen, vt.cols());
+        cursor(0, 2, state);
+        // After a pending wrap, and repeated by REP; a combining mark has no character to join.
+        reset(Some(state), Some(screen));
+        resize(5, 1, vt);
+        push(b"x\xe5\xad\x97\x1b[1b\xcc\x81z", vt);
+        screen_row(0, b"x", screen, vt.cols());
+        screen_row(1, b"", screen, vt.cols());
+        screen_row(2, b"", screen, vt.cols());
+        screen_row(3, b"z", screen, vt.cols());
+        lineinfo(1, false, false, true, state);
+        lineinfo(3, false, false, true, state);
+        // Without autowrap it takes the last column, also when a wrap was pending before autowrap
+        // was turned off.
+        for text in [&b"\x1b[?7lx\xe5\xad\x97"[..], b"x\x1b[?7l\xe5\xad\x97"] {
+            reset(Some(state), Some(screen));
+            resize(5, 1, vt);
+            push(text, vt);
+            screen_row(0, b"", screen, vt.cols());
+            screen_row(1, b"", screen, vt.cols());
+            cursor(0, 0, state);
+        }
+        // In a double-width line one column wide.
+        reset(Some(state), Some(screen));
+        resize(5, 2, vt);
+        push(b"\x1b#6\xe5\xad\x97y", vt);
+        screen_row(0, b"", screen, vt.cols());
+        screen_row(1, b"y", screen, vt.cols());
+        lineinfo(0, true, false, false, state);
+        // A wrap that DECRC restores away from the right limit is still pending, and the row it
+        // wraps to decides whether the character fits.
+        reset(Some(state), Some(screen));
+        resize(5, 2, vt);
+        push(
+            b"\x1b[2;1H\x1b#6\x1b[1;1H\x1b#6x\x1b7\x1b#5\x1b8\xe5\xad\x97",
+            vt,
+        );
+        screen_row(0, b"x", screen, vt.cols());
+        screen_row(1, b"", screen, vt.cols());
+        cursor(1, 0, state);
+        vterm_free(vt);
+    }
+
     /// `t/62screen_damage.test` from libvterm 0.3.3, the version Neovim vendored; upstream's
     /// `vterm_spec.lua` leaves it pending. libvterm's harness also prints the damaged cells from
     /// inside the damage callback, which can't read the screen here while a write holds it, so the

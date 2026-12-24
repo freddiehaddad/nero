@@ -1581,10 +1581,14 @@ fn decode_and_print(
         let ci = utf_ptr2_str_char_info_len(&state.grapheme_buf, scratch);
         let width = utf_cluster_info_len(ci, &mut scratch).cells;
 
-        let written = make_room(state, width, recombine, &mut right_limit);
+        let (cells, written) = make_room_for(state, width, recombine, &mut right_limit);
         if written {
-            let sc = schar_from_bytes(&state.grapheme_buf[..grapheme_len]);
-            putglyph(state, sc, width, state.pos);
+            let sc = if cells == width {
+                schar_from_bytes(&state.grapheme_buf[..grapheme_len])
+            } else {
+                0
+            };
+            putglyph(state, sc, cells, state.pos);
         }
 
         if i == codepoints.len()
@@ -1607,7 +1611,7 @@ fn decode_and_print(
             recombine = false;
         }
 
-        advance_cursor(state, width, right_limit);
+        advance_cursor(state, cells, right_limit);
     }
 
     updatecursor(state, &oldpos, 0);
@@ -1654,6 +1658,78 @@ fn put_ascii_run(
     }
     state.pos.col += n as i32;
     n
+}
+
+/// Whether a cluster `width` columns wide fits between the left margin and `right_limit`. Only a
+/// row one column wide is too narrow for a wide one: margins are at least two columns apart, a
+/// resize resets them, and DECLRMM makes every line single width.
+#[inline]
+fn fits_between_margins(state: &VTermStateFull, width: i32, right_limit: i32) -> bool {
+    width <= 1 || right_limit - scrollregion_left(state) >= width
+}
+
+/// Whether a cluster `width` columns wide fits at the cursor, with no wrap pending.
+#[inline(always)]
+fn fits_at_cursor(state: &VTermStateFull, width: i32, right_limit: i32) -> bool {
+    state.at_phantom == 0 && state.pos.col + width <= right_limit
+}
+
+/// Makes room for a cluster `width` columns wide, as `make_room` does, and returns the columns it
+/// takes, and whether to write it: `width`, unless `make_room_for_wide` makes it one.
+#[inline(always)]
+fn make_room_for(
+    state: &mut VTermStateFull,
+    width: i32,
+    recombine: bool,
+    right_limit: &mut i32,
+) -> (i32, bool) {
+    if fits_at_cursor(state, width, *right_limit) && (state.mode & MODE_INSERT) == 0 {
+        return (width, true);
+    }
+    make_room_for_slow(state, width, recombine, right_limit)
+}
+
+#[cold]
+#[inline(never)]
+fn make_room_for_slow(
+    state: &mut VTermStateFull,
+    width: i32,
+    recombine: bool,
+    right_limit: &mut i32,
+) -> (i32, bool) {
+    if width > 1 && !fits_at_cursor(state, width, *right_limit) {
+        return make_room_for_wide(state, width, recombine, right_limit);
+    }
+    (width, make_room_slow(state, width, recombine, right_limit))
+}
+
+/// Makes room for a cluster `width` columns wide that doesn't fit at the cursor, as `make_room`
+/// does, and returns the columns it takes, and whether to write it. A wide cluster that can't fit
+/// between the left margin and the right limit, in a terminal one column wide or a double-width
+/// line of a terminal two columns wide, takes one column, which is written blank, without first
+/// skipping the column; the cursor then moves on as after any character, as libghostty-vt's
+/// `print` does. The limit is the one after a pending wrap. Writing the cluster in two columns
+/// would put its second column past the row (#910).
+#[cold]
+#[inline(never)]
+fn make_room_for_wide(
+    state: &mut VTermStateFull,
+    width: i32,
+    recombine: bool,
+    right_limit: &mut i32,
+) -> (i32, bool) {
+    let wraps_first = state.at_phantom != 0 && (state.mode & MODE_AUTOWRAP) != 0;
+    let cells = if wraps_first || fits_between_margins(state, width, *right_limit) {
+        width
+    } else {
+        1
+    };
+    let written = make_room(state, cells, recombine, right_limit);
+    if written && !fits_between_margins(state, cells, *right_limit) {
+        (1, written)
+    } else {
+        (cells, written)
+    }
 }
 
 /// Prepares the cursor for a cluster `width` columns wide, as printed text does: wraps it to the
@@ -3262,13 +3338,13 @@ fn on_csi(
                 let sc = schar_from_bytes(&state.grapheme_buf[..state.grapheme_len]);
                 let mut right_limit = cursor_right_limit(state);
                 for _ in 0..count {
-                    let written = make_room(state, width, false, &mut right_limit);
+                    let (cells, written) = make_room_for(state, width, false, &mut right_limit);
                     if written {
-                        putglyph(state, sc, width, state.pos);
+                        putglyph(state, if cells == width { sc } else { 0 }, cells, state.pos);
                     }
                     state.combine_pos = state.pos;
                     state.combine_unwritten = !written;
-                    advance_cursor(state, width, right_limit);
+                    advance_cursor(state, cells, right_limit);
                 }
                 cancel_phantom = 0;
             }

@@ -5736,6 +5736,30 @@ describe('terminal saved cursor', function()
 end)
 
 describe('terminal resize', function()
+  -- A wide character in a terminal one column wide takes one blank column, as in libghostty-vt,
+  -- and the cursor goes on after it. Widening the terminal re-wraps the line.
+  it('re-wraps a wide character printed one column wide #910', function()
+    clear()
+    local win = exec_lua(function()
+      local buf = vim.api.nvim_create_buf(true, false)
+      local config = { relative = 'editor', row = 0, col = 0, width = 1, height = 5 }
+      return vim.api.nvim_open_win(buf, true, config)
+    end)
+    local chan = open_term_with_input()
+    wait_term_size(chan, 5, 1)
+    -- U+5B57, two columns wide, in UTF-8 bytes because PUC Lua 5.1 has no `\u{}` escape.
+    api.nvim_chan_send(chan, '\229\173\151y')
+    retry(nil, nil, function()
+      eq({ '', 'y', '', '', '' }, api.nvim_buf_get_lines(0, 0, -1, true))
+    end)
+    api.nvim_win_set_config(win, { width = 23 })
+    wait_term_size(chan, 5, 23)
+    api.nvim_chan_send(chan, 'z')
+    retry(nil, nil, function()
+      eq({ ' yz', '', '', '', '' }, api.nvim_buf_get_lines(0, 0, -1, true))
+    end)
+  end)
+
   -- When lines rewrap, the blanks up to a cursor after a line's text rewrap with the line, as in
   -- libghostty-vt, so the next character goes as far after the text as it would have without the
   -- resize instead of replacing the line's last character. That holds for the cursor of the
