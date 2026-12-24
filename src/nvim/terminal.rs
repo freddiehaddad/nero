@@ -582,10 +582,16 @@ pub fn emit_termrequest(req: Box<TermRequestEvent>) {
 
     set_vim_var_bytes(VV_TERMREQUEST, &req.sequence);
 
-    let mut cursor_items = [
-        integer_obj(i64::from(row) - (cur_sb_deleted.wrapping_sub(sb_deleted) as i64)),
-        integer_obj(i64::from(col)),
-    ];
+    // The line as it is now, and the column as a byte of its text, as for any buffer position
+    // (`:help TermRequest`). A line no longer in the buffer keeps the cell's column.
+    let line = i64::from(row) - (cur_sb_deleted.wrapping_sub(sb_deleted) as i64);
+    let col = match i32::try_from(line) {
+        Ok(linenr) if linenr > 0 => {
+            with_term(term_id, |t| linenr_byte_col(term_id, t, linenr, col))
+        }
+        _ => col,
+    };
+    let mut cursor_items = [integer_obj(line), integer_obj(i64::from(col))];
     let cursor = Array::from_slice(&mut cursor_items[..2]);
 
     let termrequest = NvimString::from_bytes(&req.sequence);
@@ -3099,6 +3105,69 @@ fn history_line(row: &HistoryRow) -> &[u8] {
         covered = usize::try_from(cell.width).unwrap_or(1).saturating_sub(1);
     }
     &text[..line_len]
+}
+
+/// The byte that cell `col` has in the text of its row, the text that `fetch_row()` and
+/// `history_line()` give: a cell of a wide character gives the character's first byte, and a cell
+/// past the text gives the text's length plus the cells between them. `cells` gives the row's
+/// cells as those functions read them, skipping the cells that a wide character covers.
+fn cell_byte_col(cells: impl Iterator<Item = VTermScreenCell>, col: i32) -> i32 {
+    let mut at = 0;
+    let mut pos = 0;
+    let mut line_len = 0;
+    let mut text_end = 0;
+    for cell in cells {
+        if pos >= TEXTBUF_LIMIT {
+            break;
+        }
+        let width = i32::from(cell.width).max(1);
+        if col < at + width {
+            return pos as i32;
+        }
+        if cell.schar != 0 {
+            pos += schar_len(cell.schar);
+            line_len = pos;
+            text_end = at + width;
+        } else {
+            pos += 1;
+        }
+        at += width;
+    }
+    line_len as i32 + (col - text_end)
+}
+
+/// The byte column, in buffer line `linenr`, of cell `col` of the row that the line shows, or
+/// `col` if the line shows no row.
+fn linenr_byte_col(term_id: TermId, term: &Terminal, linenr: i32, col: i32) -> i32 {
+    let row = linenr_to_row(term, linenr);
+    if row < 0 {
+        let Some(history) = term.sb_buffer.get((-row - 1) as usize) else {
+            return col;
+        };
+        let mut covered = 0;
+        let cells = history.cells().filter(|cell| {
+            if covered > 0 {
+                covered -= 1;
+                return false;
+            }
+            covered = usize::try_from(cell.width).unwrap_or(1).saturating_sub(1);
+            true
+        });
+        return cell_byte_col(cells, col);
+    }
+    // A row past the screen gives cells without text, so the column stays the same.
+    let mut cols = 0;
+    with_vterm(term_id, |vt| vterm_get_size(vt, &mut 0, &mut cols));
+    let mut at = 0;
+    let cells = std::iter::from_fn(|| {
+        (at < cols).then(|| {
+            let mut cell = VTermScreenCell::default();
+            fetch_cell(term_id, row, at, &mut cell);
+            at += i32::from(cell.width).max(1);
+            cell
+        })
+    });
+    cell_byte_col(cells, col)
 }
 
 /// Puts cell `col` of `row`, a row of the screen, in `cell`.

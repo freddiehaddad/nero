@@ -185,6 +185,8 @@ These existing features changed their behavior.
   |terminal-colors|
 • |:verbose| shows "Last set from API client" for settings and definitions
   invoked by non-UI |RPC|, e.g. by |nvim_command()| or |nvim_exec_lua()|.
+• |TermRequest| reports the cursor column in bytes, like other buffer
+  positions, instead of terminal cells.
 
 ==============================================================================
 REMOVED FEATURES                                                 *news-removed*

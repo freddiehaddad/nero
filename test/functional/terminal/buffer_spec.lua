@@ -1666,6 +1666,60 @@ describe(':terminal buffer', function()
       eq({ -2, 5 }, exec_lua('return _G.cursor'))
     end)
 
+    it('gives the cursor column in bytes #916', function()
+      command('autocmd! nvim.terminal TermRequest')
+      command('set columns=3000')
+      local term = exec_lua([[
+        _G.cursors = {}
+        local term = vim.api.nvim_open_term(0, {})
+        vim.api.nvim_create_autocmd('TermRequest', {
+          callback = function(ev)
+            table.insert(_G.cursors, ev.data.cursor)
+          end
+        })
+        return term
+      ]])
+      local osc = '\027]133;D\027\\'
+      -- 'e' and U+0301 share a cell; U+5B57 takes two.
+      local text = 'a\195\188\195\188\229\173\151be\204\129'
+      local function cursors(output, count)
+        exec_lua('_G.cursors = {}')
+        api.nvim_chan_send(term, output)
+        retry(nil, nil, function()
+          eq(count, exec_lua('return #_G.cursors'))
+        end)
+        return exec_lua('return _G.cursors')
+      end
+      eq({
+        -- After the text: 7 cells, 12 bytes.
+        { 1, 12 },
+        -- On the second cell of U+5B57: its first byte.
+        { 1, 5 },
+        -- Two cells past the text: 12 bytes and 2 cells.
+        { 1, 14 },
+      }, cursors(text .. osc .. '\r\027[4C' .. osc .. '\r\027[9C' .. osc, 3))
+      retry(nil, nil, function()
+        eq({ text, '' }, api.nvim_buf_get_lines(0, 0, 2, true))
+      end)
+      -- A row that moves into history before the request is handled. Erased cells count a byte each.
+      eq({ { 2, 6 } }, cursors('\r\n\229\173\151\027[2Cz' .. osc .. ('\r\n'):rep(30), 1))
+      retry(nil, nil, function()
+        eq('\229\173\151  z', api.nvim_buf_get_lines(0, 1, 2, true)[1])
+      end)
+      -- On the second cell of the second U+5B57 of a row in history.
+      local wide = '\195\188\229\173\151\229\173\151'
+      eq({ { 32, 5 } }, cursors(wide .. '\r\027[4C' .. osc .. ('\r\n'):rep(30), 1))
+      retry(nil, nil, function()
+        eq(wide, api.nvim_buf_get_lines(0, 31, 32, true)[1])
+      end)
+      -- Past the text that the line keeps: 2720 cells of 3 bytes, then 80 cells.
+      local long = ('e\204\129'):rep(2800)
+      eq({ { 62, 8240 } }, cursors(long .. osc, 1))
+      retry(nil, nil, function()
+        eq(long:sub(1, 8160), api.nvim_buf_get_lines(0, 61, 62, true)[1])
+      end)
+    end)
+
     it('does not cause hang in vim.wait() #32753', function()
       local screen = Screen.new(50, 10)
 

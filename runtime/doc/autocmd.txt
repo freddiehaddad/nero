@@ -1330,7 +1330,12 @@ TermRequest						*TermRequest*
 				- cursor: (1,0)-indexed, buffer-relative
 				  position of the cursor when the sequence was
 				  received (line number may be <= 0 if the
-				  position is no longer in the buffer)
+				  position is no longer in the buffer). The
+				  column is a byte index, as for
+				  |nvim_win_get_cursor()|: either cell of a
+				  wide character gives its first byte, and
+				  each cell past the end of the text counts
+				  as one byte.
 
 				This is triggered even when inside an
 				autocommand defined without |autocmd-nested|.
