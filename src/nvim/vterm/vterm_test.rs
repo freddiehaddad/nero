@@ -3828,6 +3828,14 @@ mod tests {
         push(b"AAAAAAAAB", vt);
         cursor(4, 1, state);
         lineinfo(4, false, false, true, state);
+        // A wide character that wraps in place doesn't mark its skipped column as padding, as the
+        // row continues no other row (#903). U+FF10 is 2 columns wide.
+        push(b"\x1b[2J\x1b[5;1HAAAAAAAAA\xef\xbc\x90", vt);
+        cursor(4, 2, state);
+        let spacer_head = TEST_VT.with_borrow(|v| {
+            vterm_state_get_lineinfo(v.as_ref().unwrap().state_ref(), 4).spacer_head()
+        });
+        assert!(!spacer_head);
         vterm_free(vt);
     }
 
@@ -10762,6 +10770,16 @@ mod tests {
         expect(b"sb_popline 10\nsb_popline 10\nsb_popline 10\nsb_popline 10");
         resize(6, 20, vt);
         let y = |n: usize| "y".repeat(n);
+        rows(
+            &["o1", &format!("{}\u{5b57}{}", x(9), y(9)), &y(20), &y(1)],
+            screen,
+        );
+        // On a screen of one row the row with the padding goes to history as the wide character
+        // wraps, and it keeps the padding too (#903).
+        let screen = run((1, 10), true, &wide);
+        resize(6, 10, vt);
+        expect(b"sb_popline 10\nsb_popline 10\nsb_popline 10\nsb_popline 10\nsb_popline 10");
+        resize(6, 20, vt);
         rows(
             &["o1", &format!("{}\u{5b57}{}", x(9), y(9)), &y(20), &y(1)],
             screen,

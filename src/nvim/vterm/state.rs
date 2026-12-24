@@ -1712,6 +1712,12 @@ fn make_room_slow(
             // input, and the cursor keeps writing what it wrote, as in libghostty-vt's
             // `printWrap` (#690).
             let semantic = state.semantic_cursor;
+            // On a screen of one row the line feed moves the row to history, so it is marked
+            // before; a line feed that leaves the cursor on the row takes the mark back (#903).
+            let wrapped_row = state.pos.row as usize;
+            if continues_row && spacer_head {
+                state.with_lineinfo_mut(|li| li[wrapped_row].set_spacer_head(true));
+            }
             let advanced = linefeed(state);
             state.semantic_cursor = semantic;
             state.pos.col = scrollregion_left(state);
@@ -1724,6 +1730,8 @@ fn make_room_slow(
                         li[row - 1].set_spacer_head(spacer_head);
                     }
                 });
+            } else if continues_row && spacer_head {
+                state.with_lineinfo_mut(|li| li[wrapped_row].set_spacer_head(false));
             }
             *right_limit = cursor_right_limit(state);
         } else {
