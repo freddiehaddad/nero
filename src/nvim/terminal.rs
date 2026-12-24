@@ -175,8 +175,6 @@ const VTERM_UNDERLINE_OFF: u32 = 0;
 const CTRL_AT: i32 = 0;
 const CTRL_M: i32 = 13;
 
-const TERM_ATTRS_MAX: i32 = 1024;
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TermId(u32);
 
@@ -2072,7 +2070,11 @@ const fn get_underline_hl_flag(attrs: VTermScreenCellAttrs) -> i32 {
     }
 }
 
-pub fn terminal_get_line_attributes(term_id: TermId, linenr: i32, term_attrs: &mut [i32]) {
+/// Puts the attributes of `linenr`'s row in `term_attrs`, keyed as the line's text is: one for each
+/// byte of the text that `fetch_row()` or `history_line()` gives the row, then one for each cell
+/// after that text, as `cell_byte_col()` counts them.
+pub fn terminal_get_line_attributes(term_id: TermId, linenr: i32, term_attrs: &mut Vec<i32>) {
+    term_attrs.clear();
     let mut height: i32 = 0;
     let mut width: i32 = 0;
     // With 'termguicolors', the colors that the program set draw the cells in the default colors,
@@ -2098,7 +2100,6 @@ pub fn terminal_get_line_attributes(term_id: TermId, linenr: i32, term_attrs: &m
             return;
         }
 
-        width = width.min(TERM_ATTRS_MAX);
         // Most terminals have no colors from the program, so they keep the loop without them.
         if default_fg == -1 && default_bg == -1 {
             put_line_attributes::<false>(term_id, term, row, width, [-1, -1], term_attrs);
@@ -2117,14 +2118,16 @@ fn put_program_line_attributes(
     row: i32,
     width: i32,
     program: [i32; 2],
-    term_attrs: &mut [i32],
+    term_attrs: &mut Vec<i32>,
 ) {
     put_line_attributes::<true>(term_id, term, row, width, program, term_attrs);
 }
 
-/// Puts the attributes of the first `width` cells of `row` in `term_attrs`. With `PROGRAM`, the
-/// cells in the default colors are drawn in `program`, the foreground and background that the
-/// program set, or -1 for one that it didn't set (#809).
+/// Puts the attributes of the cells of `row` in `term_attrs`, as `terminal_get_line_attributes()`
+/// keys them: a row of history gives all its cells, and blank ones up to `width`; a row of the
+/// screen gives its first `width` columns. With `PROGRAM`, the cells in the default colors are
+/// drawn in `program`, the foreground and background that the program set, or -1 for one that it
+/// didn't set (#809).
 #[inline(always)]
 fn put_line_attributes<const PROGRAM: bool>(
     term_id: TermId,
@@ -2132,15 +2135,20 @@ fn put_line_attributes<const PROGRAM: bool>(
     row: i32,
     width: i32,
     program: [i32; 2],
-    term_attrs: &mut [i32],
+    term_attrs: &mut Vec<i32>,
 ) {
     let [default_fg, default_bg] = if PROGRAM { program } else { [-1, -1] };
     // The attribute of a cell in the default colors without attributes, which most cells are,
     // looked up once per line (#809).
     let mut plain_attr = None;
-    // A row of history gives its cells in order, and none past its width.
+    // A row of history gives its cells in order.
     let mut history = (row < 0).then(|| term.sb_buffer[(-row - 1) as usize].cells());
-    for col in 0..width {
+    // The column of the next cell, and the length of the text before it, which stops growing at
+    // `TEXTBUF_LIMIT` as the text does.
+    let mut col = 0;
+    let mut pos = 0;
+    term_attrs.reserve(usize::try_from(width).unwrap_or(0));
+    loop {
         let mut cell = VTermScreenCell::default();
         let color_valid = match &mut history {
             Some(cells) => match cells.next() {
@@ -2148,13 +2156,23 @@ fn put_line_attributes<const PROGRAM: bool>(
                     cell = next;
                     true
                 }
-                None => {
+                None if col < width => {
                     cell.width = 1;
                     false
                 }
+                None => break,
             },
-            None => fetch_cell(term_id, row, col, &mut cell),
+            None if col < width => fetch_cell(term_id, row, col, &mut cell),
+            None => break,
         };
+        let cell_width = i32::from(cell.width).max(1);
+        if let Some(cells) = &mut history {
+            // The cells that a wide character covers have no text.
+            for _ in 1..cell_width {
+                cells.next();
+            }
+        }
+        col += cell_width;
         // As in upstream, a cell without text has only a background: the emulator also keeps
         // the foreground of the pen that erased it.
         let blank = cell.schar == 0;
@@ -2277,7 +2295,17 @@ fn put_line_attributes<const PROGRAM: bool>(
             attr_id = hl_combine_attr(attr_id, cell.uri);
         }
 
-        term_attrs[col as usize] = attr_id;
+        let bytes = if pos < TEXTBUF_LIMIT && cell.schar != 0 {
+            schar_len(cell.schar)
+        } else {
+            1
+        };
+        pos += bytes;
+        if bytes == 1 {
+            term_attrs.push(attr_id);
+        } else {
+            term_attrs.extend(std::iter::repeat_n(attr_id, bytes));
+        }
     }
 }
 

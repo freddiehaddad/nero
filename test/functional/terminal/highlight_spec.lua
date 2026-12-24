@@ -932,6 +932,29 @@ describe(':terminal default colors', function()
     ]])
   end)
 
+  it('draws them to the end of a history row narrower than the terminal #809', function()
+    command('set termguicolors')
+    api.nvim_chan_send(chan, '\027]10;#ff0000\007\027]11;#0000ff\007\r\n1\r\n2\r\n3')
+    retry(nil, nil, function()
+      eq({ 'abc', '1', '2', '3' }, api.nvim_buf_get_lines(0, 0, -1, false))
+    end)
+    -- History keeps the row's 20 cells; the rest of the row has the default colors too.
+    screen:try_resize(26, 4)
+    -- The terminal's own rows reach the new width once it has resized.
+    retry(nil, nil, function()
+      command('redraw')
+      eq(0x0000ff, api.nvim__inspect_cell(1, 1, 25)[2].background)
+    end)
+    -- History rows are not redrawn when the terminal widens (#920).
+    command('redraw!')
+    screen:expect([[
+      {100:^ab}{101:c}{100:                       }|
+      {100:1                         }|
+      {100:2                         }|
+                                |
+    ]])
+  end)
+
   it("takes precedence over the window's Normal #809", function()
     command('set termguicolors')
     command('highlight Foo guifg=#ffffff guibg=#008000')
@@ -1002,6 +1025,56 @@ describe(':terminal', function()
       {100:^L}ink                                              |
                                                         |*2
     ]])
+  end)
+
+  it('keeps the colors on their text with inline virtual text #914', function()
+    local screen = Screen.new(30, 4, { rgb = false })
+    screen:add_extra_attr_ids({ [100] = { foreground = 45 }, [101] = { background = 46 } })
+    local chan = api.nvim_open_term(0, {})
+    -- 'a', U+00FC (two bytes) and U+5B57 (three bytes, two cells), then red text and cells erased
+    -- with a background.
+    api.nvim_chan_send(chan, 'a\195\188\229\173\151\027[38;5;45mRED\027[48;5;46m\027[K\027[m')
+    screen:expect([[
+      ^aü字{100:RED}{101:                       }|
+                                    |*3
+    ]])
+    local ns = api.nvim_create_namespace('test')
+    api.nvim_buf_set_extmark(0, ns, 0, 0, { virt_text = { { 'XXXX' } }, virt_text_pos = 'inline' })
+    api.nvim_buf_set_extmark(0, ns, 0, 3, { virt_text = { { 'YY' } }, virt_text_pos = 'inline' })
+    screen:expect([[
+      XXXX^aüYY字{100:RED}{101:                 }|
+                                    |*3
+    ]])
+    -- The same row in history.
+    api.nvim_chan_send(chan, '\r\n\r\n\r\n')
+    retry(nil, nil, function()
+      eq(4, api.nvim_buf_line_count(0))
+    end)
+    screen:expect_unchanged()
+  end)
+
+  it('draws colors past column 1024 #915', function()
+    Screen.new(1100, 3, { rgb = false })
+    local chan = api.nvim_open_term(0, {})
+    -- Red text at columns 1 and 1050, and a cell erased with a background at column 1100.
+    api.nvim_chan_send(chan, '\027[38;5;45mR\027[1050GS\027[m\027[1100G\027[48;5;46m\027[K\027[m')
+    -- A row whose text the line cuts after 907 cells of 9 bytes ('e' and four combining
+    -- characters), the first to reach the line's limit, then cells erased with a background from
+    -- column 1001.
+    local cluster = 'e\204\129\204\128\204\130\204\131'
+    api.nvim_chan_send(chan, '\r\n' .. cluster:rep(1000) .. '\027[48;5;46m\027[K\027[m')
+    -- Colors 45 and 46 of the 256-color palette are #00d7ff and #00ff00.
+    local fg = { fg_indexed = true, foreground = 0x00d7ff }
+    local bg = { bg_indexed = true, background = 0x00ff00 }
+    retry(nil, nil, function()
+      command('redraw')
+      eq({ 'R', fg }, { unpack(api.nvim__inspect_cell(1, 0, 0), 1, 2) })
+      eq({ 'S', fg }, { unpack(api.nvim__inspect_cell(1, 0, 1049), 1, 2) })
+      eq({ ' ', bg }, { unpack(api.nvim__inspect_cell(1, 0, 1099), 1, 2) })
+      eq(907 * #cluster, #api.nvim_buf_get_lines(0, 1, 2, true)[1])
+      eq({ ' ', {} }, { unpack(api.nvim__inspect_cell(1, 1, 950), 1, 2) })
+      eq({ ' ', bg }, { unpack(api.nvim__inspect_cell(1, 1, 1050), 1, 2) })
+    end)
   end)
 
   it('zoomout with large horizontal output #30374', function()

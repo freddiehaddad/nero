@@ -83,14 +83,13 @@ use crate::strings::format_to_buf;
 use crate::syntax::{
     HL_CONCEAL, get_syntax_attr, get_syntax_info, syn_get_sub_char, syntax_present, syntax_start,
 };
-use crate::terminal::terminal_get_line_attributes;
+use crate::terminal::{TermId, terminal_get_line_attributes};
 use crate::ui::ui_rgb_attached;
 use crate::window::WinInfoInfo;
 
 type HlMode = u8;
 
 const MB_FILLER_CHAR: u8 = b'<';
-const TERM_ATTRS_MAX: usize = 1024;
 pub(crate) const MAX_STCWIDTH: i32 = 20 + 9 * SIGN_WIDTH + 9;
 const SPWORDLEN: usize = 150;
 pub(crate) const SMT_ALL: i32 = 0;
@@ -212,6 +211,9 @@ impl Winlinevars<'_> {
 
 struct DrawlineState {
     extra_buf: std::cell::RefCell<Vec<u8>>,
+    /// The allocation of a terminal line's attributes, which `TermAttrs` takes while a line is
+    /// drawn.
+    term_attrs: std::cell::Cell<Vec<i32>>,
     saved_w_virtcol: std::cell::Cell<i32>,
     margin_prev_wp: crate::globals::CloneCell<crate::globals::WinPtr>,
     prev_width1: std::cell::Cell<i32>,
@@ -228,6 +230,7 @@ impl DrawlineState {
     const fn new() -> Self {
         Self {
             extra_buf: std::cell::RefCell::new(Vec::new()),
+            term_attrs: std::cell::Cell::new(Vec::new()),
             saved_w_virtcol: std::cell::Cell::new(0),
             margin_prev_wp: crate::globals::CloneCell::new(crate::globals::WinPtr::NULL),
             prev_width1: std::cell::Cell::new(0),
@@ -249,6 +252,54 @@ std::thread_local! {
 #[inline]
 fn dl_st<R>(f: impl FnOnce(&DrawlineState) -> R) -> R {
     DL_STATE.with(f)
+}
+
+/// The attributes of a terminal line, keyed by the bytes of its text and then the cells after it
+/// (`terminal_get_line_attributes()`). It takes the module's allocation and gives it back when
+/// dropped, so a line drawn while another is drawn gets an allocation of its own.
+struct TermAttrs {
+    attrs: Vec<i32>,
+    /// The column and byte at which the end of the line was drawn, where the cells after the text
+    /// start.
+    eol: Option<(i32, usize)>,
+}
+
+impl TermAttrs {
+    fn get(term_id: TermId, lnum: Linenr) -> Self {
+        let mut attrs = dl_st(|s| s.term_attrs.take());
+        terminal_get_line_attributes(term_id, lnum, &mut attrs);
+        Self { attrs, eol: None }
+    }
+
+    /// The attribute of the character that starts at byte `byte` of the line, drawn at column
+    /// `vcol`. The end of the line is the first cell after the text.
+    #[inline]
+    fn at_byte(&mut self, byte: usize, vcol: i32, at_eol: bool) -> i32 {
+        if at_eol {
+            self.eol = Some((vcol, byte));
+        }
+        self.attrs.get(byte).copied().unwrap_or(0)
+    }
+
+    /// The attribute of the cell at column `vcol`, after the end of the line.
+    #[inline]
+    fn past_eol(&self, vcol: i32) -> i32 {
+        match self.eol {
+            Some((eol_vcol, eol_byte)) if vcol >= eol_vcol => self
+                .attrs
+                .get(eol_byte + (vcol - eol_vcol) as usize)
+                .copied()
+                .unwrap_or(0),
+            _ => 0,
+        }
+    }
+}
+
+impl Drop for TermAttrs {
+    fn drop(&mut self) {
+        let attrs = std::mem::take(&mut self.attrs);
+        dl_st(|s| s.term_attrs.set(attrs));
+    }
 }
 
 #[inline]
@@ -2108,10 +2159,10 @@ pub fn win_line(
     let mut draw_cols = true;
     let mut leftcols_width: i32 = 0;
 
-    let mut term_attrs = [0_i32; TERM_ATTRS_MAX];
     let has_terminal = !buf.terminal.get().is_null();
+    let mut term_attrs = None;
     if has_terminal {
-        terminal_get_line_attributes(buf.terminal.get(), lnum, &mut term_attrs);
+        term_attrs = Some(TermAttrs::get(buf.terminal.get(), lnum));
 
         extra_check = true;
     }
@@ -2811,13 +2862,12 @@ pub fn win_line(
                         wlv.char_attr = hl_combine_attr(char_attr_base, char_attr_pri);
                     }
 
-                    if has_terminal {
+                    if let Some(term_attrs) = &mut term_attrs {
+                        // The program's attributes belong to the text, wherever decorations put
+                        // it (#914).
+                        let byte = ((prev_ptr as isize) - (line as isize)) as usize;
                         wlv.char_attr = hl_combine_attr(
-                            if (wlv.vcol as usize) < TERM_ATTRS_MAX {
-                                term_attrs[wlv.vcol as usize]
-                            } else {
-                                0
-                            },
+                            term_attrs.at_byte(byte, wlv.vcol, ptr_byte!(prev_ptr) == 0),
                             wlv.char_attr,
                         );
                     }
@@ -3487,10 +3537,8 @@ pub fn win_line(
                             col_attr = hl_combine_attr(col_attr, mc_attr);
                         }
 
-                        if !wp.buf().terminal.get().is_null()
-                            && (wlv.vcol as usize) < TERM_ATTRS_MAX
-                        {
-                            col_attr = hl_combine_attr(col_attr, term_attrs[wlv.vcol as usize]);
+                        if let Some(term_attrs) = &term_attrs {
+                            col_attr = hl_combine_attr(col_attr, term_attrs.past_eol(wlv.vcol));
                         }
 
                         col_attr = hl_combine_attr(col_attr, wlv.line_attr);

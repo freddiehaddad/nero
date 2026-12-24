@@ -293,3 +293,41 @@ t.describe('terminal history memory', function()
     print(('\nterminal history of 100k 70-character lines: %.1f MiB RSS growth'):format(r.mib))
   end)
 end)
+
+t.describe('terminal drawing', function()
+  t.before_each(n.clear)
+
+  -- Every line of a 160x50 window, with a color change every 10 cells: what each redraw of a
+  -- terminal window costs to look up the program's attributes.
+  for _, kind in ipairs({ 'ASCII', 'CJK' }) do
+    t.it(('redraws a window of colored %s lines'):format(kind), function()
+      Screen.new(160, 51)
+      local ms = n.exec_lua(function(name)
+        local text = name == 'ASCII' and 'abcdefghij'
+          or '\229\173\151\229\173\151\229\173\151\229\173\151\229\173\151'
+        local rows = {}
+        for row = 1, 50 do
+          local seg = {}
+          for j = 1, 16 do
+            seg[j] = ('\27[38;5;%dm\27[48;5;%dm%s'):format((row + j) % 256, (row * j) % 256, text)
+          end
+          rows[row] = table.concat(seg) .. '\27[0m'
+        end
+        local buf = vim.api.nvim_get_current_buf()
+        local chan = vim.api.nvim_open_term(buf, {})
+        vim.api.nvim_chan_send(chan, table.concat(rows, '\r\n') .. '\r\nDONE')
+        assert(vim.wait(10000, function()
+          return vim.api.nvim_buf_get_lines(buf, -2, -1, false)[1] == 'DONE'
+        end))
+        vim.cmd('normal! gg')
+        vim.cmd('redraw!')
+        local start = vim.uv.hrtime()
+        for _ = 1, 100 do
+          vim.cmd('redraw!')
+        end
+        return (vim.uv.hrtime() - start) / 1e6
+      end, kind)
+      print(('\nterminal redraw of 160x50 colored %s lines, 100 times: %.1f ms'):format(kind, ms))
+    end)
+  end
+end)
