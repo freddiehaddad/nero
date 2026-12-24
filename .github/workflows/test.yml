@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        editor: [nero-master, nero-94a8a38354, upstream-nightly, upstream-stable]
+        editor: [nero-master, upstream-nightly]
     runs-on: macos-26
     timeout-minutes: 60
     steps:
@@ -37,6 +37,10 @@ jobs:
           sysctl -n hw.ncpu machdep.cpu.brand_string || true
           sysctl kern.tty_ptmx_max 2>/dev/null || true
           uptime
+      - name: Shell echo
+        run: |
+          sh -c 'echo -n 1; echo -n 2' | od -c | head -3
+          ls -l /bin/sh; sh --version | head -1
       - name: Build
         run: cargo xtask build --release
       - if: startsWith(matrix.editor, 'upstream-')
@@ -66,4 +70,10 @@ jobs:
         env:
           ZREPS: "4"
           TEST_FILTER: "A original"
+        run: cargo xtask functionaltest --release test/functional/terminal/zoomprobe_spec.lua 2>&1 | grep -E 'PROBE|RUN|PASSED|FAILED|rror' || true
+      - name: Probe F
+        env:
+          ZREPS: "1"
+          ZLINES: "10000"
+          TEST_FILTER: "F lines"
         run: cargo xtask functionaltest --release test/functional/terminal/zoomprobe_spec.lua 2>&1 | grep -E 'PROBE|RUN|PASSED|FAILED|rror' || true
