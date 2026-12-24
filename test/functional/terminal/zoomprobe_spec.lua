@@ -47,10 +47,56 @@ local function finish(job, t)
   t[#t + 1] = 'exit=' .. ms(t0) .. '(' .. tostring(r[1]) .. ')'
 end
 
+local prg = os.getenv('ZPRG')
+if prg and prg ~= '' then
+  n.nvim_argv[1] = prg
+  n.nvim_prog = prg
+end
+
 describe('zoomprobe', function()
-  before_each(n.clear)
+  before_each(function()
+    local rt = os.getenv('ZRT')
+    if rt and rt ~= '' then
+      n.clear({ env = { VIMRUNTIME = rt } })
+    else
+      n.clear()
+    end
+    io.stderr:write('\nPROBE version ' .. n.exec_lua('return tostring(vim.version())') .. '\n')
+  end)
   for rep = 1, tonumber(os.getenv('ZREPS') or '3') do
-    it('A original order ' .. rep, function()
+    for _, sz in ipairs({ 50, 5000 }) do
+      it('D slow writes at ' .. sz .. ' ' .. rep, function()
+        local t, t0 = {}, vim.uv.hrtime()
+        local screen = Screen.new(50, 50, { rgb = false })
+        feed([[:terminal<cr>]])
+        local job = eval('b:terminal_job_id')
+        screen:try_resize(sz, sz)
+        command('call jobresize(b:terminal_job_id, ' .. sz .. ', ' .. sz .. ')')
+        t[#t + 1] = 'big=' .. ms(t0)
+        feed('ifor i in $(seq 1 1000); do echo -n $i; sleep 0.001; done; echo; echo ZZ$((1+1))END\r\n')
+        t[#t + 1] = 'marker=' .. wait_marker()
+        screen:try_resize(50, 50)
+        command('call jobresize(b:terminal_job_id, 50, 50)')
+        finish(job, t)
+        io.stderr:write('\nPROBE D' .. sz .. ' ' .. table.concat(t, ' ') .. ' total=' .. ms(t0) .. '\n')
+      end)
+    end    for _, sz in ipairs({ 50, 1000, 5000 }) do
+      it('E big output at ' .. sz .. ' ' .. rep, function()
+        local t, t0 = {}, vim.uv.hrtime()
+        local screen = Screen.new(50, 50, { rgb = false })
+        feed([[:terminal<cr>]])
+        local job = eval('b:terminal_job_id')
+        screen:try_resize(sz, sz)
+        command('call jobresize(b:terminal_job_id, ' .. sz .. ', ' .. sz .. ')')
+        t[#t + 1] = 'big=' .. ms(t0)
+        feed('iseq 1 100000 | tr -d "\\n"; echo; echo ZZ$((1+1))END\r\n')
+        t[#t + 1] = 'marker=' .. wait_marker()
+        screen:try_resize(50, 50)
+        command('call jobresize(b:terminal_job_id, 50, 50)')
+        finish(job, t)
+        io.stderr:write('\nPROBE E' .. sz .. ' ' .. table.concat(t, ' ') .. ' total=' .. ms(t0) .. '\n')
+      end)
+    end    it('A original order ' .. rep, function()
       local t, t0 = {}, vim.uv.hrtime()
       local screen = Screen.new(50, 50, { rgb = false })
       feed([[:terminal<cr>]])
@@ -91,6 +137,13 @@ describe('zoomprobe', function()
       command('call jobresize(b:terminal_job_id, 5000, 5000)')
       t[#t + 1] = 'big=' .. ms(t0)
       feed(loop)
+      if os.getenv('ZSAMPLE') then
+        local pid = n.fn.getpid()
+        vim.uv.sleep(5000)
+        os.execute(
+          ('ps -axo pid,ppid,pcpu,state,etime,command | grep -E "nero|nvim|bash|seq" | grep -v grep >&2; sample %d 5 -file /tmp/zsample_%d.txt >/dev/null 2>&1'):format(pid, pid)
+        )
+      end
       t[#t + 1] = 'marker=' .. wait_marker()
       screen:try_resize(50, 50)
       command('call jobresize(b:terminal_job_id, 50, 50)')

@@ -14,47 +14,56 @@ env:
 
 jobs:
   zoomdiag:
+    strategy:
+      fail-fast: false
+      matrix:
+        editor: [nero-master, nero-94a8a38354, upstream-nightly, upstream-stable]
     runs-on: macos-26
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - if: matrix.editor == 'nero-94a8a38354'
+        name: Old editor source
+        run: git checkout 94a8a38354 -- src Cargo.toml Cargo.lock && git log -1 --format=%H 94a8a38354
       - uses: ./.github/actions/setup
         with:
           install_flags: "--test"
       - run: mkdir -p "$LOG_DIR"
       - name: System
         run: |
-          sysctl -n hw.ncpu hw.memsize machdep.cpu.brand_string || true
-          echo "SHELL=$SHELL"; bash --version | head -1; uptime
+          sysctl -n hw.ncpu machdep.cpu.brand_string || true
+          sysctl kern.tty_ptmx_max 2>/dev/null || true
+          uptime
       - name: Build
         run: cargo xtask build --release
-      - name: Probe alone
-        env:
-          ZREPS: "5"
-        run: cargo xtask functionaltest --release test/functional/terminal/zoomprobe_spec.lua 2>&1 | grep -E 'PROBE|RUN|PASSED|FAILED' || true
-      - name: Real test alone x10
-        env:
-          TEST_FILTER: zoomout
+      - if: startsWith(matrix.editor, 'upstream-')
+        name: Upstream editor
         run: |
-          for i in 1 2 3 4 5 6 7 8 9 10; do
-            cargo xtask functionaltest --release test/functional/terminal/highlight_spec.lua 2>&1 | grep -E 'RUN .*zoomout|FAILED  ' || true
+          tag=${{ matrix.editor == 'upstream-nightly' && 'nightly' || 'stable' }}
+          curl -sSL -o /tmp/nvim.tar.gz "https://github.com/neovim/neovim/releases/download/$tag/nvim-macos-arm64.tar.gz"
+          mkdir -p /tmp/up && tar -xzf /tmp/nvim.tar.gz -C /tmp/up
+          xattr -cr /tmp/up || true
+          /tmp/up/nvim-macos-arm64/bin/nvim --version | head -3
+          echo "ZPRG=/tmp/up/nvim-macos-arm64/bin/nvim" >> "$GITHUB_ENV"
+          echo "ZRT=/tmp/up/nvim-macos-arm64/share/nvim/runtime" >> "$GITHUB_ENV"
+      - name: Probe C with ps and sample
+        env:
+          ZREPS: "2"
+          ZSAMPLE: "1"
+          TEST_FILTER: "C output"
+        run: cargo xtask functionaltest --release test/functional/terminal/zoomprobe_spec.lua 2>&1 | grep -E 'PROBE|RUN|PASSED|FAILED|nero|nvim|bash|seq|rror' || true
+      - name: Sample
+        run: |
+          for f in /tmp/zsample_*.txt; do
+            echo "== $f"
+            sed -n '/Call graph:/,/Total number in stack/p' "$f" | head -120
+            sed -n '/Sort by top of stack/,$p' "$f" | head -40
           done
-      - name: Real test beside a busy core x5
+      - name: Probe A
         env:
-          TEST_FILTER: zoomout
-        run: |
-          for i in 1 2 3 4 5; do
-            (yes > /dev/null & yes > /dev/null & yes > /dev/null & sleep 60; kill %1 %2 %3) &
-            sleep 1
-            cargo xtask functionaltest --release test/functional/terminal/highlight_spec.lua 2>&1 | grep -E 'RUN .*zoomout|FAILED  ' || true
-            wait
-          done
-      - name: Probe beside busy cores
-        env:
-          ZREPS: "3"
-        run: |
-          (yes > /dev/null & yes > /dev/null & yes > /dev/null & sleep 120; kill %1 %2 %3) &
-          sleep 1
-          cargo xtask functionaltest --release test/functional/terminal/zoomprobe_spec.lua 2>&1 | grep -E 'PROBE|RUN|PASSED|FAILED' || true
+          ZREPS: "4"
+          TEST_FILTER: "A original"
+        run: cargo xtask functionaltest --release test/functional/terminal/zoomprobe_spec.lua 2>&1 | grep -E 'PROBE|RUN|PASSED|FAILED|rror' || true
