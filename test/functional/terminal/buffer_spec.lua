@@ -762,61 +762,67 @@ describe(':terminal buffer', function()
     assert_alive()
   end)
 
+  -- Waits until the terminal of `_G.chan` has the size of its window, which it takes after a
+  -- redraw.
+  local function wait_size(width, height)
+    local want = ('\27[%d;%dR'):format(height, width)
+    retry(nil, 5000, function()
+      eq(
+        want,
+        exec_lua(function()
+          _G.reply = nil
+          vim.cmd('redraw')
+          -- Asks for the bottom right cell's position, keeping the cursor where it is.
+          vim.api.nvim_chan_send(_G.chan, '\0277\27[999;999H\27[6n\0278')
+          vim.wait(100, function()
+            return _G.reply ~= nil
+          end)
+          return _G.reply
+        end)
+      )
+    end)
+  end
+  -- Opens a terminal in a `width` x `height` float, as `_G.chan` in `_G.win`.
+  local function float_term(width, height)
+    local buf = exec_lua(function(w, h)
+      local buf = vim.api.nvim_create_buf(true, false)
+      _G.win = vim.api.nvim_open_win(
+        buf,
+        true,
+        { relative = 'editor', row = 0, col = 0, width = w, height = h }
+      )
+      _G.chan = vim.api.nvim_open_term(buf, {
+        on_input = function(_, _, _, data)
+          _G.reply = data
+        end,
+      })
+      return buf
+    end, width, height)
+    wait_size(width, height)
+    return buf
+  end
+  local function send(text)
+    exec_lua(function(s)
+      vim.api.nvim_chan_send(_G.chan, s)
+    end, text)
+  end
+  local function size(width, height)
+    exec_lua(function(w, h)
+      vim.api.nvim_win_set_config(_G.win, { width = w, height = h })
+    end, width, height)
+    wait_size(width, height)
+  end
+  local function lines(buf, want)
+    retry(nil, 5000, function()
+      eq(want, api.nvim_buf_get_lines(buf, 0, -1, true))
+    end)
+  end
+
   it('counts the newest history line again after pops, clears and resets #908', function()
     -- In a debug build, each push checks the kept count against a new one.
     command('set columns=40 lines=20')
-    -- Waits until the terminal has the size of its window, which it takes after a redraw.
-    local function wait_size(width, height)
-      local want = ('\27[%d;%dR'):format(height, width)
-      retry(nil, 5000, function()
-        eq(
-          want,
-          exec_lua(function()
-            _G.reply = nil
-            vim.cmd('redraw')
-            -- Asks for the bottom right cell's position, keeping the cursor where it is.
-            vim.api.nvim_chan_send(_G.chan, '\0277\27[999;999H\27[6n\0278')
-            vim.wait(100, function()
-              return _G.reply ~= nil
-            end)
-            return _G.reply
-          end)
-        )
-      end)
-    end
     local function term(height)
-      local buf = exec_lua(function(h)
-        local buf = vim.api.nvim_create_buf(true, false)
-        _G.win = vim.api.nvim_open_win(
-          buf,
-          true,
-          { relative = 'editor', row = 0, col = 0, width = 10, height = h }
-        )
-        _G.chan = vim.api.nvim_open_term(buf, {
-          on_input = function(_, _, _, data)
-            _G.reply = data
-          end,
-        })
-        return buf
-      end, height)
-      wait_size(10, height)
-      return buf
-    end
-    local function send(text)
-      exec_lua(function(s)
-        vim.api.nvim_chan_send(_G.chan, s)
-      end, text)
-    end
-    local function size(width, height)
-      exec_lua(function(w, h)
-        vim.api.nvim_win_set_config(_G.win, { width = w, height = h })
-      end, width, height)
-      wait_size(width, height)
-    end
-    local function lines(buf, want)
-      retry(nil, 5000, function()
-        eq(want, api.nvim_buf_get_lines(buf, 0, -1, true))
-      end)
+      return float_term(10, height)
     end
     local x = ('x'):rep(10)
 
@@ -863,6 +869,29 @@ describe(':terminal buffer', function()
     retry(nil, 5000, function()
       eq('z', api.nvim_buf_get_lines(buf, -2, -1, true)[1])
     end)
+    command('bwipeout! ' .. buf)
+    assert_alive()
+  end)
+
+  it('re-wraps a line that straddles history and the screen #909', function()
+    command('set columns=40 lines=20')
+    local function x(n)
+      return ('x'):rep(n)
+    end
+    -- History holds `o1` and the line's first row; widening re-wraps the whole line.
+    local buf = float_term(10, 3)
+    send('o1\r\n' .. x(25) .. '\r\nab')
+    lines(buf, { 'o1', x(10), x(10), x(5), 'ab' })
+    size(20, 3)
+    lines(buf, { 'o1', x(20), x(5), 'ab' })
+    command('bwipeout! ' .. buf)
+
+    -- Narrowing re-wraps it too, and pushes back the rows that no longer fit.
+    buf = float_term(20, 3)
+    send('o1\r\n' .. x(45) .. '\r\nab')
+    lines(buf, { 'o1', x(20), x(20), x(5), 'ab' })
+    size(15, 3)
+    lines(buf, { 'o1', x(15), x(15), x(15), 'ab' })
     command('bwipeout! ' .. buf)
     assert_alive()
   end)

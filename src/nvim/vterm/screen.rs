@@ -2014,6 +2014,14 @@ impl MovingCells {
         }
     }
 
+    /// The row on the new screen of the last cell, once the resize has placed it.
+    fn last_placed_row(&self) -> Option<i32> {
+        match self.cells.last() {
+            Some(MovingCell::New(pos)) if pos.row >= 0 => Some(pos.row),
+            _ => None,
+        }
+    }
+
     fn finish(self, new_rows: i32, new_cols: i32) -> Vec<TrackedCell> {
         self.cells
             .into_iter()
@@ -2030,6 +2038,139 @@ impl MovingCells {
     }
 }
 
+/// The rows of history that the line on the screen's first row continues, taken back so that a
+/// re-wrap joins them with the line's rows on the screen, as libghostty-vt re-wraps a whole line
+/// (#900, layer B). They are laid out as rows of the screen's width above its first row, each
+/// filled up to `widths`, the cells of it that belong to the line.
+struct TakenBack {
+    /// The rows, `cols` cells each.
+    cells: Vec<ScreenCell>,
+    infos: Vec<VTermLineInfo>,
+    widths: Vec<i32>,
+    /// For each row taken back, the newest first, the cell where each of its laid-out rows starts
+    /// and that row's index.
+    starts: Vec<Vec<(usize, i32)>>,
+}
+
+impl TakenBack {
+    fn rows(&self) -> i32 {
+        self.infos.len() as i32
+    }
+
+    /// Where cell `col` of the `k`th row taken back, the newest first, now is. A cell past those
+    /// that belong to the line, the padding before a wide character, is the last row's next cell.
+    fn place(&self, k: usize, col: usize, cols: i32) -> VTermPos {
+        let starts = &self.starts[k];
+        let i = starts
+            .partition_point(|&(start, _)| start <= col)
+            .saturating_sub(1);
+        let (start, row) = starts[i];
+        VTermPos {
+            row,
+            col: ((col - start) as i32).min(cols - 1),
+        }
+    }
+}
+
+/// Takes back from history, newest first, the rows of the line that the screen's first row
+/// continues, up to the row that starts it, and lays them out at `cols` columns; `new_cols` is the
+/// width they return to. History holds at most a capped length of each line (#908), which bounds
+/// the rows taken back.
+fn take_back_line(
+    screen: &mut VTermScreen,
+    cols: i32,
+    new_cols: i32,
+    blank: ScreenCell,
+) -> Option<TakenBack> {
+    let sb_popline = screen.callbacks.and_then(|cbs| cbs.sb_popline)?;
+    let global_reverse = screen.global_reverse();
+    let mut popped = Vec::new();
+    loop {
+        let mut cells = Vec::new();
+        let mut info = VTermLineInfo::default();
+        let mut keep = |_: &[VTermScreenCell]| 0;
+        let mut term_opt = screen.term_opt();
+        if sb_popline(
+            new_cols,
+            &mut cells,
+            &mut info,
+            &mut keep,
+            term_opt.as_mut(),
+        ) == 0
+        {
+            break;
+        }
+        let starts_line = !info.continuation();
+        popped.push((cells, info));
+        if starts_line {
+            break;
+        }
+    }
+    if popped.is_empty() {
+        return None;
+    }
+
+    let mut taken = TakenBack {
+        cells: Vec::new(),
+        infos: Vec::new(),
+        widths: Vec::new(),
+        starts: vec![Vec::new(); popped.len()],
+    };
+    let cols_n = cols as usize;
+    // The oldest row first. Every row taken back continues onto the next one, so its cells are all
+    // of its columns but the padding before a wide character that wrapped.
+    for (k, (cells, info)) in popped.iter().enumerate().rev() {
+        let n = cells.len() - usize::from(info.spacer_head() && !cells.is_empty());
+        let mut i = 0;
+        loop {
+            let row = taken.rows();
+            taken.starts[k].push((i, row));
+            let mut out = vec![blank; cols_n];
+            let mut col = 0;
+            while i < n && col < cols_n {
+                let wide = cells[i].width == 2;
+                if wide && cols_n > 1 {
+                    if col + 2 > cols_n {
+                        break;
+                    }
+                    out[col] = screen_cell_from_sb(&cells[i], global_reverse);
+                    let second = cells.get(i + 1).unwrap_or(&cells[i]);
+                    out[col + 1] = ScreenCell {
+                        schar: u32::MAX,
+                        ..screen_cell_from_sb(second, global_reverse)
+                    };
+                    col += 2;
+                    i += 2;
+                } else if wide {
+                    // At width 1 a wide character becomes a blank, as a re-wrap leaves it.
+                    out[col] = blank;
+                    col += 1;
+                    i += 2;
+                } else {
+                    out[col] = screen_cell_from_sb(&cells[i], global_reverse);
+                    col += 1;
+                    i += 1;
+                }
+            }
+            let mut row_info = VTermLineInfo::default();
+            let first = taken.starts[k].len() == 1;
+            row_info.set_continuation(!first || info.continuation());
+            row_info.set_prompt_mark(if first {
+                info.prompt_mark()
+            } else {
+                info.prompt_mark().wrapped()
+            });
+            taken.cells.extend_from_slice(&out);
+            taken.infos.push(row_info);
+            taken.widths.push(col as i32);
+            if i >= n {
+                break;
+            }
+        }
+    }
+    Some(taken)
+}
+
 fn resize_buffer(
     screen: &mut VTermScreen,
     bufidx: usize,
@@ -2039,8 +2180,84 @@ fn resize_buffer(
     statefields: &mut VTermStateFields,
     clear: Option<&PromptClear>,
 ) {
-    let old_rows = screen.rows;
+    let screen_rows = screen.rows;
     let old_cols = screen.cols;
+
+    // The line on the screen's first row re-wraps with its rows in history, as libghostty-vt
+    // re-wraps a whole line: they come back above the screen as `ext` rows of the old width, and
+    // the rows that the line doesn't keep on the new screen go back into history (#909). The rows
+    // below are numbered from the first of them. A prompt that the resize clears in history, or
+    // from the first row, already ends the line there (#691).
+    let taken = if screen.reflow()
+        && bufidx == BUFIDX_PRIMARY
+        && new_cols != old_cols
+        && statefields.lineinfos[bufidx]
+            .first()
+            .is_some_and(VTermLineInfo::continuation)
+        && !clear.is_some_and(|clear| clear.history > 0 || clear.contains(0))
+        && screen
+            .callbacks
+            .is_some_and(|cbs| cbs.sb_pushline.is_some())
+    {
+        take_back_line(screen, old_cols, new_cols, resize_blank(statefields))
+    } else {
+        None
+    };
+    let ext = taken.as_ref().map_or(0, TakenBack::rows);
+    let shifted_clear;
+    let mut clear = clear;
+    let mut ext_widths = Vec::new();
+    if let Some(mut taken) = taken {
+        screen.buffers[bufidx].put_rows_in_order();
+        let mut cells = std::mem::take(&mut taken.cells);
+        cells.extend_from_slice(&screen.buffers[bufidx].cells);
+        screen.buffers[bufidx] =
+            ScreenBuffer::new(cells, (screen_rows + ext) as usize, old_cols as usize);
+        let lineinfo = &mut statefields.lineinfos[bufidx];
+        lineinfo.splice(0..0, std::mem::take(&mut taken.infos));
+        if active {
+            statefields.pos.row += ext;
+        } else {
+            statefields.inactive_pos.row += ext;
+        }
+        if let Some(saved) = statefields.saved[bufidx].as_mut() {
+            saved.pos.row += ext;
+        }
+        let popped = taken.starts.len();
+        for cell in &mut screen.tracked {
+            *cell = match *cell {
+                TrackedCell::Screen(pos) => TrackedCell::Screen(VTermPos {
+                    row: pos.row + ext,
+                    ..pos
+                }),
+                TrackedCell::History { row, col } if row < popped => {
+                    TrackedCell::Screen(taken.place(row, col, old_cols))
+                }
+                TrackedCell::History { row, col } => TrackedCell::History {
+                    row: row - popped,
+                    col,
+                },
+                TrackedCell::Gone => TrackedCell::Gone,
+            };
+        }
+        // Where the first cell of the screen's own rows goes, for the count of wraps below.
+        screen
+            .tracked
+            .push(TrackedCell::Screen(VTermPos { row: ext, col: 0 }));
+        shifted_clear = clear.map(|clear| PromptClear {
+            first: clear.first + ext,
+            last: clear.last + ext,
+            start: if clear.start >= 0 {
+                clear.start + ext
+            } else {
+                clear.start
+            },
+            history: clear.history,
+        });
+        clear = shifted_clear.as_ref();
+        ext_widths = taken.widths;
+    }
+    let old_rows = screen_rows + ext;
 
     let mut new_buffer_vec = vec![ScreenCell::default(); (new_rows as usize) * (new_cols as usize)];
     let mut new_lineinfo_vec = vec![VTermLineInfo::default(); new_rows as usize];
@@ -2100,6 +2317,9 @@ fn resize_buffer(
         // last one when a wide character skipped it to wrap, as libghostty-vt drops a spacer head
         // when it reflows (#592).
         let continued_cols = |row: i32| {
+            if row < ext {
+                return ext_widths[row as usize];
+            }
             old_cols
                 - i32::from(
                     old_lineinfo
@@ -2163,7 +2383,7 @@ fn resize_buffer(
                     if reflowing
                         && row_width == 0
                         && mark_of(row) != PromptMark::None
-                        && (row < new_rows || final_blank_row != new_row + 1)
+                        && (row - ext < new_rows || final_blank_row != new_row + 1)
                     {
                         row_width = 1;
                     }
@@ -2673,6 +2893,13 @@ fn resize_buffer(
                 // A cleared row goes into history blank (#691).
                 let pushed = if cleared(row) {
                     sb_pushline_blank(screen, &blank, info)
+                } else if ext > 0 {
+                    // The screen's buffer has the rows taken back too, past the screen's height.
+                    let cells = screen.buffers[bufidx]
+                        .row(row as usize)
+                        .unwrap_or(&[])
+                        .to_vec();
+                    sb_pushline_from_cells(screen, &cells, info)
                 } else {
                     sb_pushline_from_row(screen, bufidx, row, info)
                 };
@@ -2718,8 +2945,10 @@ fn resize_buffer(
     // below the cursor, as `resizeWithoutReflow` adds them with `grow()` rather than take lines
     // back from history. It decides by the cursor's row before the resize, whether the width
     // changes before the height or after it (#760).
-    let grown = if new_rows > old_rows && old_cursor.row < old_rows - 1 {
-        new_rows - old_rows
+    // Rows taken back from history count as neither rows nor wraps of the screen, so the rows of
+    // its line that hold only them count as the history rows that come back do (#909).
+    let grown = if new_rows > screen_rows && old_cursor.row < old_rows - 1 {
+        new_rows - screen_rows
     } else {
         0
     };
@@ -2727,17 +2956,25 @@ fn resize_buffer(
         && (reflowing || grown > 0)
         && new_row >= 0
         && new_cursor.row > new_row
-        && (0..old_rows).contains(&old_cursor.row)
+        && (ext..old_rows).contains(&old_cursor.row)
     {
         let wraps = |infos: &[VTermLineInfo]| {
             infos.iter().filter(|info| info.continuation()).count() as i32
         };
         let added_wraps = if reflowing {
             let wraps_before = statefields.lineinfos[bufidx]
-                .get(..=old_cursor.row as usize)
+                .get(ext as usize..=old_cursor.row as usize)
                 .map_or(0, wraps);
-            let wraps_after =
-                wraps(&new_lineinfo_vec[(new_row + 1) as usize..=new_cursor.row as usize]);
+            let own_start = if ext > 0 {
+                moving
+                    .last_placed_row()
+                    .map_or(new_row + 1, |row| row.max(new_row + 1))
+            } else {
+                new_row + 1
+            };
+            let wraps_after = new_lineinfo_vec
+                .get(own_start as usize..=new_cursor.row as usize)
+                .map_or(0, wraps);
             (wraps_after - wraps_before).max(0)
         } else {
             0
@@ -2940,6 +3177,9 @@ fn resize_buffer(
     statefields.lineinfos[bufidx] = new_lineinfo_vec;
     if bufidx == BUFIDX_PRIMARY {
         screen.tracked = moving.finish(new_rows, new_cols);
+        if ext > 0 {
+            screen.tracked.pop();
+        }
     }
 
     if active {

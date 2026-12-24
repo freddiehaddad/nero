@@ -195,6 +195,55 @@ t.describe('terminal resize', function()
     end)
     print(('\nterminal 20 width changes with 100k history lines: %.1f ms CPU'):format(ms))
   end)
+
+  for _, cells in ipairs({ 2000, 10000, 100000 }) do
+    t.it(('changes the width 20 times with a %d-cell line across history'):format(cells), function()
+      local ms = n.exec_lua(function(cells_)
+        vim.o.columns = 80
+        local buf = vim.api.nvim_get_current_buf()
+        local reply
+        local chan = vim.api.nvim_open_term(buf, {
+          on_input = function(_, _, _, data)
+            reply = data
+          end,
+        })
+        vim.bo[buf].scrollback = 100000
+        local lines = {}
+        for i = 1, 100000 do
+          lines[i] = ('line%06d'):format(i)
+        end
+        -- The long line has no line break, so its last rows stay on the screen. The terminal
+        -- answers the position request after it has processed the line.
+        vim.api.nvim_chan_send(
+          chan,
+          table.concat(lines, '\r\n') .. '\r\n' .. ('x'):rep(cells_) .. '\27[6n'
+        )
+        assert(vim.wait(20000, function()
+          return reply ~= nil
+        end, 10))
+        vim.wait(100)
+
+        local function cpu_ms()
+          local usage = vim.uv.getrusage()
+          return (usage.utime.sec + usage.stime.sec) * 1e3
+            + (usage.utime.usec + usage.stime.usec) / 1e3
+        end
+        local start = cpu_ms()
+        for i = 1, 20 do
+          vim.o.columns = i % 2 == 0 and 80 or 79
+          vim.wait(50)
+        end
+        vim.wait(500)
+        return cpu_ms() - start
+      end, cells)
+      print(
+        ('\nterminal 20 width changes with a %d-cell line across history: %.1f ms CPU'):format(
+          cells,
+          ms
+        )
+      )
+    end)
+  end
 end)
 
 t.describe('terminal history memory', function()

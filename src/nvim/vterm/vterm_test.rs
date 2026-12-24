@@ -10855,25 +10855,30 @@ mod tests {
             screen,
         );
 
-        // Rows of history 10 columns wide don't reach the right edge at 20 columns, so after a
-        // re-wrap they come back as lines of their own, and the row with the padding keeps none,
-        // as it no longer ends at the right edge.
+        // A re-wrap takes back the rows of history that the screen's first row continues and
+        // re-wraps them with it, as libghostty-vt re-wraps a whole line, so the line keeps its
+        // wraps at the new width and loses the padding before the wide character (#909). The row
+        // that doesn't fit goes back into history at the new width.
         let spacer = |row| {
             TEST_VT.with_borrow(|v| {
                 vterm_state_get_lineinfo(v.as_ref().unwrap().state_ref(), row).spacer_head()
             })
         };
-        run((2, 10), true, &wide);
+        let screen = run((2, 10), true, &wide);
         resize(2, 20, vt);
         resize(6, 20, vt);
-        wraps(&[false, false, false, false, false]);
+        rows(
+            &["o1", &format!("{}\u{5b57}{}", x(9), y(9)), &y(20), &y(1)],
+            screen,
+        );
+        wraps(&[false, false, true, true, false]);
         assert!(!spacer(1));
         let screen = run((2, 10), true, &long);
         resize(2, 20, vt);
         resize(5, 20, vt);
-        wraps(&[false, false, false, false]);
+        wraps(&[false, false, true, false]);
         resize(5, 30, vt);
-        rows(&["o1", &x(10), &x(10), &x(15)], screen);
+        rows(&["o1", &x(30), &x(5)], screen);
 
         // Without reflow a narrower screen cuts its rows and keeps their wraps, as
         // libghostty-vt's `resizeWithoutReflow` does, and so do the rows that come back.
@@ -10882,6 +10887,216 @@ mod tests {
         expect(b"sb_popline 5\nsb_popline 5\nsb_popline 5");
         wraps(&[false, false, true, true, true]);
         vterm_free(vt);
+    }
+
+    #[test]
+    fn spec_69screen_resize_rewraps_the_straddling_line() {
+        // A re-wrap takes back the rows of history that the screen's first row continues, up to
+        // the row that starts its line, re-wraps them with the line's rows on the screen and puts
+        // the rows that don't fit back into history, as libghostty-vt re-wraps a whole line. The
+        // rows of other lines in history stay as they are (#909).
+        use TrackedCell::{History, Screen};
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let at = |row, col| Screen(VTermPos { row, col });
+        let track = |cells: &[TrackedCell]| {
+            TEST_VT.with_borrow_mut(|vt| {
+                vterm_screen_track(vt.as_mut().unwrap().screen_mut(), cells.to_vec());
+            });
+        };
+        let tracked = || {
+            TEST_VT
+                .with_borrow_mut(|vt| vterm_screen_take_tracked(vt.as_mut().unwrap().screen_mut()))
+        };
+        let start = |rows: i32, cols: i32, output: &[u8]| {
+            let vt = init();
+            VT_TEST_STATE.with_borrow_mut(|st| {
+                st.sb_keep = true;
+                st.sb_lines.clear();
+            });
+            resize(rows, cols, vt);
+            let state = wantstate(vt, StateOpts::default());
+            let screen = wantscreen(
+                vt,
+                ScreenOpts {
+                    b: true,
+                    r: true,
+                    ..ScreenOpts::default()
+                },
+            );
+            reset(Some(state), Some(screen));
+            push(output, vt);
+            clear_test_output();
+            (vt, state, screen)
+        };
+        // The text of a row's cells, each character once, and whether the row continues a line.
+        let text = |cells: &[VTermScreenCell]| {
+            let mut out = Vec::new();
+            let mut col = 0;
+            while col < cells.len() {
+                let cell = &cells[col];
+                if cell.schar != 0 && cell.schar != u32::MAX {
+                    format_schar(&mut out, cell.schar);
+                    out.push(b' ');
+                }
+                col += cell.width.max(1) as usize;
+            }
+            String::from_utf8(out).unwrap()
+        };
+        // History, the oldest row first, then the screen's rows, without blank rows at the end.
+        let all_rows = |vt: TestVt, screen_rows: i32| {
+            let mut rows: Vec<(String, bool)> = VT_TEST_STATE.with_borrow(|st| {
+                st.sb_lines
+                    .iter()
+                    .map(|(cells, info)| (text(cells), info.continuation()))
+                    .collect()
+            });
+            for row in 0..screen_rows {
+                let cells: Vec<VTermScreenCell> = (0..vt.cols())
+                    .map(|col| {
+                        let mut cell = VTermScreenCell::default();
+                        TEST_VT.with_borrow(|v| {
+                            vterm_screen_get_cell(
+                                v.as_ref().unwrap().screen_ref(),
+                                VTermPos { row, col },
+                                &mut cell,
+                            );
+                        });
+                        cell
+                    })
+                    .collect();
+                let info = TEST_VT.with_borrow(|v| {
+                    vterm_state_get_lineinfo(v.as_ref().unwrap().state_ref(), row)
+                });
+                rows.push((text(&cells), info.continuation()));
+            }
+            while rows
+                .last()
+                .is_some_and(|(text, wrap)| text.is_empty() && !wrap)
+            {
+                rows.pop();
+            }
+            rows
+        };
+        let x = |n: usize| "x".repeat(n);
+        let xs = |n: usize| format!("sb_pushline 10 ={}", " 78".repeat(n));
+
+        // Wider: `o1` stays in history, and the line's first row comes back to join its other
+        // rows. Tracked cells and the saved cursor move with their text.
+        let (vt, state, screen) = start(3, 10, format!("o1\r\n{}\r\nab", x(25)).as_bytes());
+        track(&[
+            History { row: 0, col: 3 },
+            History { row: 1, col: 1 },
+            at(2, 1),
+        ]);
+        push(b"\x1b7\x1b[H", vt);
+        resize(3, 20, vt);
+        expect(b"sb_popline 20");
+        for (row, text) in [x(20), x(5), "ab".to_string()].iter().enumerate() {
+            screen_row(row as i32, text.as_bytes(), screen, vt.cols());
+        }
+        for (row, wrap) in [false, true, false].into_iter().enumerate() {
+            lineinfo(row as i32, false, false, wrap, state);
+        }
+        assert_eq!(VT_TEST_STATE.with_borrow(|st| st.sb_lines.len()), 1);
+        assert_eq!(tracked(), [at(0, 3), History { row: 0, col: 1 }, at(2, 1)]);
+        push(b"\x1b8", vt);
+        cursor(2, 2, state);
+        vterm_free(vt);
+
+        // Narrower: the rows of the line that don't fit go back into history at the new width.
+        let (vt, state, screen) = start(3, 20, format!("o1\r\n{}\r\nab", x(45)).as_bytes());
+        resize(3, 10, vt);
+        expect(format!("sb_popline 10\n{}\n{}\n{}", xs(10), xs(10), xs(10)).as_bytes());
+        for (row, text) in [x(10), x(5), "ab".to_string()].iter().enumerate() {
+            screen_row(row as i32, text.as_bytes(), screen, vt.cols());
+        }
+        let wraps: Vec<bool> = VT_TEST_STATE
+            .with_borrow(|st| st.sb_lines.iter().map(|(_, i)| i.continuation()).collect());
+        assert_eq!(wraps, [false, false, true, true]);
+        for (row, wrap) in [true, true, false].into_iter().enumerate() {
+            lineinfo(row as i32, false, false, wrap, state);
+        }
+        cursor(2, 2, state);
+        vterm_free(vt);
+
+        // Every row of a tall line comes back.
+        let (vt, state, screen) = start(2, 10, format!("o1\r\n{}", x(95)).as_bytes());
+        resize(2, 50, vt);
+        expect(&b"sb_popline 50\n".repeat(8)[..8 * 14 - 1]);
+        screen_row(0, x(50).as_bytes(), screen, vt.cols());
+        screen_row(1, x(45).as_bytes(), screen, vt.cols());
+        lineinfo(1, false, false, true, state);
+        cursor(1, 45, state);
+        vterm_free(vt);
+
+        // A line that starts on the screen's first row takes nothing back, and neither does a
+        // resize without reflow.
+        let (vt, _, _) = start(2, 10, format!("o1\r\n{}\r\nab", x(10)).as_bytes());
+        resize(2, 20, vt);
+        expect_nothing();
+        vterm_free(vt);
+        let (vt, _, _) = start(2, 10, format!("o1\r\n{}", x(25)).as_bytes());
+        TEST_VT.with_borrow_mut(|v| {
+            vterm_screen_enable_reflow(vterm_obtain_screen(v.as_mut().unwrap()), false);
+        });
+        resize(2, 20, vt);
+        expect_nothing();
+        vterm_free(vt);
+
+        // A taller screen whose cursor wasn't on its bottom row adds its new rows below the cursor:
+        // the straddling line comes back from history, and the empty line above it stays there.
+        let (vt, state, screen) = start(2, 22, format!("\r\n{}\x1b[1;8H", x(72)).as_bytes());
+        resize(9, 28, vt);
+        clear_test_output();
+        screen_row(0, x(28).as_bytes(), screen, vt.cols());
+        screen_row(1, x(28).as_bytes(), screen, vt.cols());
+        screen_row(2, x(16).as_bytes(), screen, vt.cols());
+        for (row, wrap) in [false, true, true, false].into_iter().enumerate() {
+            lineinfo(row as i32, false, false, wrap, state);
+        }
+        cursor(1, 23, state);
+        assert_eq!(VT_TEST_STATE.with_borrow(|st| st.sb_lines.len()), 1);
+        vterm_free(vt);
+
+        // The primary screen re-wraps while the alternate screen is shown, as libghostty-vt's
+        // `Terminal.resize` reflows the primary screen whichever is active, and the cursor that
+        // the primary screen saved moves with its text.
+        let (vt, state, screen) = start(2, 10, format!("o1\r\n{}\x1b[?1049h", x(25)).as_bytes());
+        resize(2, 20, vt);
+        expect(b"sb_popline 20");
+        push(b"\x1b[?1049l", vt);
+        screen_row(0, x(20).as_bytes(), screen, vt.cols());
+        screen_row(1, x(5).as_bytes(), screen, vt.cols());
+        cursor(1, 5, state);
+        vterm_free(vt);
+
+        // A line re-wrapped from history and a short screen has the rows and wraps it has when a
+        // tall screen holds all of it, with wide characters at the edge and at one column.
+        let wide = "\u{5b57}";
+        for line in [
+            x(23),
+            format!("ab{wide}cdefg{wide}{wide}hi{wide}jklmnopq{wide}r"),
+            format!("{}{wide}{}", x(9), x(12)),
+        ] {
+            for new_cols in [1, 2, 3, 7, 13, 30] {
+                for short in [1, 2] {
+                    let (vt, _, _) = start(20, 10, line.as_bytes());
+                    resize(20, new_cols, vt);
+                    let want = all_rows(vt, 20);
+                    vterm_free(vt);
+                    let (vt, _, _) = start(short, 10, line.as_bytes());
+                    resize(short, new_cols, vt);
+                    clear_test_output();
+                    assert_eq!(
+                        all_rows(vt, short),
+                        want,
+                        "{line} from 10 to {new_cols} columns with {short} rows"
+                    );
+                    vterm_free(vt);
+                }
+            }
+        }
     }
 
     #[test]
