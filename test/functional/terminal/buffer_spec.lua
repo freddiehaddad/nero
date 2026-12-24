@@ -726,6 +726,42 @@ end)
 describe(':terminal buffer', function()
   before_each(clear)
 
+  it('cuts a row whose text overflows the line buffer #904', function()
+    command('set columns=600')
+    local function check(cluster, row_cells, cells)
+      local buf = exec_lua(function(text)
+        local buf = vim.api.nvim_create_buf(true, false)
+        vim.api.nvim_open_win(
+          buf,
+          true,
+          { relative = 'editor', row = 0, col = 0, width = 600, height = 5 }
+        )
+        _G.chan = vim.api.nvim_open_term(buf, {})
+        vim.api.nvim_chan_send(_G.chan, text)
+        return buf
+      end, cluster:rep(row_cells))
+      -- The row stops before the cell that starts at or past 0x1fff - 32 bytes.
+      local want = cluster:rep(cells)
+      retry(nil, 5000, function()
+        eq(want, api.nvim_buf_get_lines(buf, 0, 1, true)[1])
+      end)
+      exec_lua(function()
+        vim.api.nvim_chan_send(_G.chan, ('\r\n'):rep(6))
+      end)
+      retry(nil, 5000, function()
+        eq(7, api.nvim_buf_line_count(buf))
+        eq(want, api.nvim_buf_get_lines(buf, 0, 1, true)[1])
+      end)
+      command('bwipeout! ' .. buf)
+    end
+    -- Written in UTF-8 bytes because PUC Lua 5.1 has no `\u{}` escape. U+20D0 is a combining mark;
+    -- one column, 31 bytes each.
+    check('e' .. ('\226\131\144'):rep(10), 600, 264)
+    -- Two columns, 30 bytes each.
+    check('\229\173\151' .. ('\226\131\144'):rep(9), 300, 272)
+    assert_alive()
+  end)
+
   it('exit emits FileChangedShell #41759', function()
     local path = t.tmpname()
     write_file(path, 'foo\n')

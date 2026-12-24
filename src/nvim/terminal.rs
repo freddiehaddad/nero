@@ -9,6 +9,7 @@ use crate::api::private::helpers::{
 };
 use crate::api::private::validate::{Array, Dict, KeyValuePair, NvimString, Object};
 use crate::api::tabpage::Buffer;
+use crate::api::ui::MAX_SCHAR_SIZE;
 use crate::autocmd::{
     AUGROUP_ALL, EVENT_TERMCLOSE, EVENT_TERMENTER, EVENT_TERMLEAVE, EVENT_TERMOPEN,
     EVENT_TERMREQUEST, EVENT_TEXTCHANGEDT, apply_autocmds, apply_autocmds_group, block_autocmds,
@@ -55,7 +56,7 @@ use crate::event::time::{
 };
 use crate::ex_docmd::do_cmdline;
 use crate::globals::*;
-use crate::grid::schar_get_bytes;
+use crate::grid::{schar_get_bytes, schar_len};
 use crate::highlight::HlAttrs;
 use crate::highlight::{
     HL_BG_INDEXED, HL_FG_INDEXED, RgbValue, hl_add_url, hl_combine_attr, hl_get_term_attr,
@@ -154,6 +155,9 @@ use crate::search::FORWARD;
 
 const REFRESH_DELAY: u64 = 10;
 const TEXTBUF_SIZE: usize = 0x1fff;
+/// A row's text stops before a cell once this much is written, so the cell's text and the NUL
+/// after it always fit in `textbuf`, as in upstream's `fetch_row_cells()` (#904).
+const TEXTBUF_LIMIT: usize = TEXTBUF_SIZE - MAX_SCHAR_SIZE;
 const SELECTIONBUF_SIZE: usize = 0x0400;
 
 const K_OPT_BO_FLAG_TERM: u32 = 0x40000;
@@ -2969,14 +2973,15 @@ fn terminal_cell_at(term_id: TermId, wp: &WinInfoInfo, row: i32, col: i32) -> Op
     (!below_last_line && (0..rows).contains(&row) && col < cols).then_some((row, col))
 }
 
-/// Puts the text of the first `end_col` columns of `row`, a row of the screen, in `textbuf`.
+/// Puts the text of the first `end_col` columns of `row`, a row of the screen, in `textbuf`,
+/// up to `TEXTBUF_LIMIT`.
 fn fetch_row(term_id: TermId, term: &mut Terminal, row: i32, end_col: i32) {
     debug_assert!(row >= 0);
     let mut col: i32 = 0;
     let mut pos: usize = 0;
     let mut line_len: usize = 0;
 
-    while col < end_col {
+    while col < end_col && pos < TEXTBUF_LIMIT {
         let mut cell = VTermScreenCell::default();
         fetch_cell(term_id, row, col, &mut cell);
         if cell.schar != 0 {
@@ -2990,6 +2995,36 @@ fn fetch_row(term_id: TermId, term: &mut Terminal, row: i32, end_col: i32) {
     }
 
     term.textbuf[line_len] = 0;
+}
+
+/// The buffer line of a history row: its text, cut where `fetch_row()` would stop, so a row reads
+/// the same on the screen and in history (#904).
+fn history_line(row: &HistoryRow) -> &[u8] {
+    let text = row.text();
+    // Every cell's text starts before the end of the row's text.
+    if text.len() <= TEXTBUF_LIMIT {
+        return text;
+    }
+    let mut pos = 0;
+    let mut line_len = 0;
+    let mut covered = 0;
+    for cell in row.cells() {
+        if covered > 0 {
+            covered -= 1;
+            continue;
+        }
+        if pos >= TEXTBUF_LIMIT {
+            break;
+        }
+        if cell.schar != 0 {
+            pos += schar_len(cell.schar);
+            line_len = pos;
+        } else {
+            pos += 1;
+        }
+        covered = usize::try_from(cell.width).unwrap_or(1).saturating_sub(1);
+    }
+    &text[..line_len]
 }
 
 /// Puts cell `col` of `row`, a row of the screen, in `cell`.
@@ -3372,7 +3407,7 @@ fn refresh_scrollback(term_id: TermId, buf: &FileBuf) {
         if lnum < 1 || idx >= term.sb_buffer.len() {
             return None;
         }
-        ml_replace_buf(buf, lnum, term.sb_buffer[idx].text(), true, false);
+        ml_replace_buf(buf, lnum, history_line(&term.sb_buffer[idx]), true, false);
         Some(lnum)
     });
     if let Some(lnum) = cut {
@@ -3392,7 +3427,7 @@ fn refresh_scrollback(term_id: TermId, buf: &FileBuf) {
             if lnum < 1 || idx >= term.sb_buffer.len() {
                 break;
             }
-            ml_replace_buf(buf, lnum, term.sb_buffer[idx].text(), true, false);
+            ml_replace_buf(buf, lnum, history_line(&term.sb_buffer[idx]), true, false);
             oldest = lnum;
         }
         (oldest <= newest).then_some((oldest, newest))
@@ -3436,7 +3471,7 @@ fn refresh_scrollback(term_id: TermId, buf: &FileBuf) {
         old_height = old_height.min(buf.b_ml.ml_line_count.get());
         while term.sb_pending > 0 {
             let buf_index = buf.b_ml.ml_line_count.get() - old_height;
-            let line_bytes = term.sb_buffer[(term.sb_pending - 1) as usize].text();
+            let line_bytes = history_line(&term.sb_buffer[(term.sb_pending - 1) as usize]);
             ml_append_buf(buf, buf_index, line_bytes, 0, false);
             appended_lines_buf(buf, buf_index, 1);
             term.sb_pending -= 1;
