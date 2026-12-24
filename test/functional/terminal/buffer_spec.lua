@@ -762,6 +762,111 @@ describe(':terminal buffer', function()
     assert_alive()
   end)
 
+  it('counts the newest history line again after pops, clears and resets #908', function()
+    -- In a debug build, each push checks the kept count against a new one.
+    command('set columns=40 lines=20')
+    -- Waits until the terminal has the size of its window, which it takes after a redraw.
+    local function wait_size(width, height)
+      local want = ('\27[%d;%dR'):format(height, width)
+      retry(nil, 5000, function()
+        eq(
+          want,
+          exec_lua(function()
+            _G.reply = nil
+            vim.cmd('redraw')
+            -- Asks for the bottom right cell's position, keeping the cursor where it is.
+            vim.api.nvim_chan_send(_G.chan, '\0277\27[999;999H\27[6n\0278')
+            vim.wait(100, function()
+              return _G.reply ~= nil
+            end)
+            return _G.reply
+          end)
+        )
+      end)
+    end
+    local function term(height)
+      local buf = exec_lua(function(h)
+        local buf = vim.api.nvim_create_buf(true, false)
+        _G.win = vim.api.nvim_open_win(
+          buf,
+          true,
+          { relative = 'editor', row = 0, col = 0, width = 10, height = h }
+        )
+        _G.chan = vim.api.nvim_open_term(buf, {
+          on_input = function(_, _, _, data)
+            _G.reply = data
+          end,
+        })
+        return buf
+      end, height)
+      wait_size(10, height)
+      return buf
+    end
+    local function send(text)
+      exec_lua(function(s)
+        vim.api.nvim_chan_send(_G.chan, s)
+      end, text)
+    end
+    local function size(width, height)
+      exec_lua(function(w, h)
+        vim.api.nvim_win_set_config(_G.win, { width = w, height = h })
+      end, width, height)
+      wait_size(width, height)
+    end
+    local function lines(buf, want)
+      retry(nil, 5000, function()
+        eq(want, api.nvim_buf_get_lines(buf, 0, -1, true))
+      end)
+    end
+    local x = ('x'):rep(10)
+
+    -- A taller screen takes back the newest row of history, the second row of a wrapped line, and
+    -- the next push continues that line.
+    local buf = term(3)
+    send(('x'):rep(40) .. '\r\na')
+    lines(buf, { x, x, x, x, 'a' })
+    size(10, 4)
+    send('\r\nb\r\nc')
+    lines(buf, { x, x, x, x, 'a', 'b', 'c' })
+    command('bwipeout! ' .. buf)
+
+    -- A lower 'scrollback' drops rows of a line that is all of history.
+    buf = term(3)
+    send(('x'):rep(50) .. '\r\na\r\nb')
+    lines(buf, { x, x, x, x, x, 'a', 'b' })
+    command('setlocal scrollback=2')
+    lines(buf, { x, x, x, 'a', 'b' })
+    send('\r\nc')
+    lines(buf, { x, x, 'a', 'b', 'c' })
+    command('bwipeout! ' .. buf)
+
+    -- ED 3 and RIS clear history.
+    for _, clear in ipairs({ '\27[3J', '\27c' }) do
+      buf = term(3)
+      send(('x'):rep(50) .. '\r\na\r\nb')
+      lines(buf, { x, x, x, x, x, 'a', 'b' })
+      send(clear .. 'p\r\nq\r\nr\r\ns')
+      retry(nil, 5000, function()
+        eq('s', api.nvim_buf_get_lines(buf, -2, -1, true)[1])
+      end)
+      command('bwipeout! ' .. buf)
+    end
+
+    -- A width change clears the rows in history of the line that a shell redraws, which become
+    -- lines of their own (#765).
+    buf = term(3)
+    local c = ('c'):rep(10)
+    send('o1\r\n\27]133;A;redraw=last\7p$ \27]133;B\7' .. ('c'):rep(46))
+    lines(buf, { 'o1', 'p$ ' .. ('c'):rep(7), c, c, c, ('c'):rep(9) })
+    size(20, 3)
+    send('\27]133;C\7\r\n\r\n\r\n\r\nz')
+    retry(nil, 5000, function()
+      eq('z', api.nvim_buf_get_lines(buf, -2, -1, true)[1])
+    end)
+    command('bwipeout! ' .. buf)
+    assert_alive()
+  end)
+
   it('exit emits FileChangedShell #41759', function()
     local path = t.tmpname()
     write_file(path, 'foo\n')

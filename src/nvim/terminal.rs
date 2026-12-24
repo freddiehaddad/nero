@@ -311,6 +311,9 @@ pub struct Terminal {
     /// it continues the row above it (#765) and whether its last column is the padding before a
     /// wide character that wrapped (#888), which it takes back onto the screen.
     sb_buffer: VecDeque<HistoryRow>,
+    /// The cells and rows of the newest line of history, which `term_sb_push` keeps; `None` after
+    /// another change, until the next push counts them again.
+    sb_line: Option<HistoryLine>,
     sb_allocated: bool,
     sb_size: usize,
     sb_pending: i32,
@@ -849,6 +852,7 @@ pub fn terminal_alloc(buf: &FileBuf, mut opts: TerminalOptions) -> TermId {
         opts,
         textbuf: [0; TEXTBUF_SIZE],
         sb_buffer: VecDeque::new(),
+        sb_line: None,
         sb_allocated: false,
         sb_size: 0,
         sb_pending: 0,
@@ -2458,19 +2462,20 @@ fn term_sb_push(row: SbRow<'_>, info: VTermLineInfo, term_id: Option<&mut TermId
         }
         debug_assert!(term.sb_size > 0);
 
-        let mut sbrow = if term.sb_buffer.len() == term.sb_size {
+        if term.sb_buffer.len() == term.sb_size {
             term.sb_deleted += 1;
             // The newest line that the buffer has goes if it is also the oldest left.
             if term.sb_pending as usize + 1 == term.sb_buffer.len() {
                 term.sb_newest_cut = false;
             }
-            term.sb_buffer.pop_back().expect("full nonempty scrollback")
-        } else {
-            HistoryRow::default()
-        };
-
-        sbrow.encode_row(row, info);
-        term.sb_buffer.push_front(sbrow);
+        }
+        push_history_row(
+            &mut term.sb_buffer,
+            &mut term.sb_line,
+            term.sb_size,
+            info,
+            |sbrow, info| sbrow.encode_row(row, info),
+        );
 
         if term.sb_pending < term.sb_size as i32 {
             term.sb_pending += 1;
@@ -2482,6 +2487,69 @@ fn term_sb_push(row: SbRow<'_>, info: VTermLineInfo, term_id: Option<&mut TermId
 
         1
     })
+}
+
+/// A printed line in history ends once it has this many cells: the row that reaches the count is
+/// its last, and the next row pushed starts another line. Taking the line back onto the screen and
+/// re-wrapping it then cost at most that much (#900, decision 4).
+const HISTORY_LINE_CELLS: usize = 10_000;
+
+/// The cells and rows of the newest line of history.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct HistoryLine {
+    cells: usize,
+    rows: usize,
+}
+
+impl HistoryLine {
+    /// Counts the newest line of `history`, whose newest row is first.
+    fn newest(history: &VecDeque<HistoryRow>) -> Self {
+        let mut line = Self::default();
+        for row in history {
+            line.cells += row.cols();
+            line.rows += 1;
+            if !row.info().continuation() {
+                break;
+            }
+        }
+        line
+    }
+}
+
+/// Puts a row with `info`, written by `encode`, at the front of `history`, which holds at most
+/// `size` rows, reusing the oldest row when it is full, and keeps `line` the count of the newest
+/// line, or counts it first when it is `None`. The row starts a line of its own if the line it
+/// continues already has `HISTORY_LINE_CELLS` cells.
+fn push_history_row(
+    history: &mut VecDeque<HistoryRow>,
+    line: &mut Option<HistoryLine>,
+    size: usize,
+    mut info: VTermLineInfo,
+    encode: impl FnOnce(&mut HistoryRow, VTermLineInfo),
+) {
+    let mut newest = line.unwrap_or_else(|| HistoryLine::newest(history));
+    debug_assert_eq!(newest, HistoryLine::newest(history));
+    let mut row = if history.len() == size {
+        let oldest = history.pop_back().expect("full nonempty history");
+        // The newest line loses its first row when it was all of history.
+        if newest.rows > history.len() {
+            newest.cells -= oldest.cols();
+            newest.rows -= 1;
+        }
+        oldest
+    } else {
+        HistoryRow::default()
+    };
+    let continues = info.continuation() && newest.cells < HISTORY_LINE_CELLS;
+    info.set_continuation(continues);
+    encode(&mut row, info);
+    if !continues {
+        newest = HistoryLine::default();
+    }
+    newest.cells += row.cols();
+    newest.rows += 1;
+    history.push_front(row);
+    *line = Some(newest);
 }
 
 fn term_sb_pop(
@@ -2496,6 +2564,7 @@ fn term_sb_pop(
         let Some(sbrow) = term.sb_buffer.front_mut() else {
             return 0;
         };
+        term.sb_line = None;
 
         sbrow.decode_into(cells);
         let kept = keep(cells).min(cells.len());
@@ -2539,6 +2608,7 @@ fn term_sb_clear(term_id: Option<&mut TermId>) -> i32 {
 
         let deleted_len = term.sb_buffer.len();
         term.sb_buffer.clear();
+        term.sb_line = None;
 
         term.sb_deleted += deleted_len;
         term.sb_pending = 0;
@@ -2556,6 +2626,7 @@ fn term_full_reset(term_id: Option<&mut TermId>) -> i32 {
     with_term_mut(term_id, |term| {
         term.sb_deleted += term.sb_buffer.len();
         term.sb_buffer.clear();
+        term.sb_line = None;
         term.sb_pending = 0;
         term.sb_newest_cut = false;
         term.full_reset = true;
@@ -2588,6 +2659,9 @@ fn term_sb_blank(
     let term_id = *term_id.unwrap();
     with_term_mut(term_id, |term| {
         let rows = rows.min(term.sb_buffer.len());
+        if own_lines {
+            term.sb_line = None;
+        }
         for row in term.sb_buffer.iter_mut().take(rows) {
             row.fill(blank);
             row.info_mut().set_spacer_head(false);
@@ -3371,6 +3445,7 @@ fn adjust_scrollback(term: &mut Terminal, buf: &FileBuf) {
             ml_delete_buf(buf, 1, false);
             term.sb_buffer.pop_back();
         }
+        term.sb_line = None;
         mark_adjust_buf(
             buf,
             1,
@@ -3777,6 +3852,95 @@ mod tests {
                 assert_eq!(&*got, &want[..], "{data:?}");
                 // Output that needs no CR is not copied.
                 assert_eq!(matches!(got, Cow::Borrowed(_)), want == data, "{data:?}");
+            }
+        }
+    }
+
+    /// Pushes a row of `cols` blank cells, continuing the row before it if `continues`, and
+    /// returns whether history kept it as a continuation.
+    fn push(
+        history: &mut VecDeque<HistoryRow>,
+        line: &mut Option<HistoryLine>,
+        size: usize,
+        cols: usize,
+        continues: bool,
+    ) -> bool {
+        let mut info = VTermLineInfo::default();
+        info.set_continuation(continues);
+        let cells = vec![VTermScreenCell::default(); cols];
+        push_history_row(history, line, size, info, |row, info| {
+            row.encode_cells(&cells, info);
+        });
+        history[0].info().continuation()
+    }
+
+    #[test]
+    fn history_ends_a_line_at_the_cap() {
+        let mut history = VecDeque::new();
+        let mut line = None;
+        // 125 rows of 80 cells reach 10,000; the 126th starts another line, which the 127th
+        // continues.
+        assert!(!push(&mut history, &mut line, 1000, 80, false));
+        for _ in 1..125 {
+            assert!(push(&mut history, &mut line, 1000, 80, true));
+        }
+        assert!(!push(&mut history, &mut line, 1000, 80, true));
+        assert!(push(&mut history, &mut line, 1000, 80, true));
+        assert_eq!(
+            line,
+            Some(HistoryLine {
+                cells: 160,
+                rows: 2
+            })
+        );
+        // 102 rows of 99 cells pass 10,000 by 98; the 103rd starts another line.
+        let mut history = VecDeque::new();
+        let mut line = None;
+        for k in 0..102 {
+            assert_eq!(push(&mut history, &mut line, 1000, 99, k > 0), k > 0);
+        }
+        assert!(!push(&mut history, &mut line, 1000, 99, true));
+    }
+
+    #[test]
+    fn history_line_loses_the_rows_that_history_drops() {
+        // A line that is all of a short history never reaches the cap.
+        let mut history = VecDeque::new();
+        let mut line = None;
+        for k in 0..1000 {
+            assert_eq!(push(&mut history, &mut line, 10, 80, k > 0), k > 0);
+        }
+        assert_eq!(
+            line,
+            Some(HistoryLine {
+                cells: 800,
+                rows: 10
+            })
+        );
+    }
+
+    #[test]
+    fn history_line_count_matches_a_recount() {
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        for size in [1, 3, 50, 200] {
+            let mut history = VecDeque::new();
+            let mut line = None;
+            for _ in 0..3000 {
+                let cols = 1 + next(300) as usize;
+                let continues = next(10) > 0;
+                push(&mut history, &mut line, size, cols, continues);
+                assert_eq!(line, Some(HistoryLine::newest(&history)));
+                assert!(line.unwrap().cells < HISTORY_LINE_CELLS + 300);
+                // Another change makes the next push count again.
+                if next(50) == 0 {
+                    line = None;
+                }
             }
         }
     }
