@@ -96,6 +96,7 @@ use crate::strings::format_to_buf;
 use crate::ui::{
     ui_busy_start, ui_busy_stop, ui_cursor_shape, ui_flush, ui_mode_info_set, vim_beep,
 };
+use crate::vterm::history::{HistoryRow, SbRow};
 use crate::vterm::key_encode::{self, Key, KeyEvent, Mods};
 use crate::vterm::keyboard::{
     VTermColor, VTermStateFull, vterm_keyboard_end_paste, vterm_keyboard_start_paste,
@@ -299,18 +300,13 @@ impl Default for TermPending {
     }
 }
 
-/// A row of history, with the line info that it takes back onto the screen: its OSC 133 prompt mark
-/// (#756), whether it continues the row above it (#765) and whether its last column is the padding
-/// before a wide character that wrapped (#888).
-struct SbRow {
-    cells: Vec<VTermScreenCell>,
-    info: VTermLineInfo,
-}
-
 pub struct Terminal {
     opts: TerminalOptions,
     textbuf: [u8; TEXTBUF_SIZE],
-    sb_buffer: VecDeque<SbRow>,
+    /// The rows of history, the newest first. Each keeps its OSC 133 prompt mark (#756), whether
+    /// it continues the row above it (#765) and whether its last column is the padding before a
+    /// wide character that wrapped (#888), which it takes back onto the screen.
+    sb_buffer: VecDeque<HistoryRow>,
     sb_allocated: bool,
     sb_size: usize,
     sb_pending: i32,
@@ -2128,9 +2124,23 @@ fn put_line_attributes<const PROGRAM: bool>(
     // The attribute of a cell in the default colors without attributes, which most cells are,
     // looked up once per line (#809).
     let mut plain_attr = None;
+    // A row of history gives its cells in order, and none past its width.
+    let mut history = (row < 0).then(|| term.sb_buffer[(-row - 1) as usize].cells());
     for col in 0..width {
         let mut cell = VTermScreenCell::default();
-        let color_valid = fetch_cell(term_id, term, row, col, &mut cell);
+        let color_valid = match &mut history {
+            Some(cells) => match cells.next() {
+                Some(next) => {
+                    cell = next;
+                    true
+                }
+                None => {
+                    cell.width = 1;
+                    false
+                }
+            },
+            None => fetch_cell(term_id, row, col, &mut cell),
+        };
         // As in upstream, a cell without text has only a background: the emulator also keeps
         // the foreground of the pen that erased it.
         let blank = cell.schar == 0;
@@ -2434,11 +2444,7 @@ fn term_theme(dark: &mut bool, _data: Option<&mut TermId>) -> i32 {
     1
 }
 
-fn term_sb_push(
-    cells: &[VTermScreenCell],
-    info: VTermLineInfo,
-    term_id: Option<&mut TermId>,
-) -> i32 {
+fn term_sb_push(row: SbRow<'_>, info: VTermLineInfo, term_id: Option<&mut TermId>) -> i32 {
     let term_id = *term_id.unwrap();
     with_term_mut(term_id, |term| {
         // The row leaves the screen, into history or, without it, out of the terminal.
@@ -2448,24 +2454,19 @@ fn term_sb_push(
         }
         debug_assert!(term.sb_size > 0);
 
-        let c = cells.len();
         let mut sbrow = if term.sb_buffer.len() == term.sb_size {
             term.sb_deleted += 1;
             // The newest line that the buffer has goes if it is also the oldest left.
             if term.sb_pending as usize + 1 == term.sb_buffer.len() {
                 term.sb_newest_cut = false;
             }
-            term.sb_buffer
-                .pop_back()
-                .expect("full nonempty scrollback")
-                .cells
+            term.sb_buffer.pop_back().expect("full nonempty scrollback")
         } else {
-            Vec::with_capacity(c)
+            HistoryRow::default()
         };
 
-        sbrow.clear();
-        sbrow.extend_from_slice(cells);
-        term.sb_buffer.push_front(SbRow { cells: sbrow, info });
+        sbrow.encode_row(row, info);
+        term.sb_buffer.push_front(sbrow);
 
         if term.sb_pending < term.sb_size as i32 {
             term.sb_pending += 1;
@@ -2492,15 +2493,16 @@ fn term_sb_pop(
             return 0;
         };
 
-        let kept = keep(&sbrow.cells).min(sbrow.cells.len());
-        cells.clear();
-        cells.extend_from_slice(&sbrow.cells[kept..]);
-        *info = sbrow.info;
+        sbrow.decode_into(cells);
+        let kept = keep(cells).min(cells.len());
+        *info = sbrow.info();
         if kept > 0 {
             // The line's first rows stay in history, without the padding at its end (#888). The
             // buffer has the line unless it is pending, so the next refresh rewrites it (#595).
-            sbrow.cells.truncate(kept);
-            sbrow.info.set_spacer_head(false);
+            let mut kept_info = sbrow.info();
+            kept_info.set_spacer_head(false);
+            sbrow.encode_cells(&cells[..kept], kept_info);
+            cells.drain(..kept);
             if term.sb_pending == 0 {
                 term.sb_newest_cut = true;
             }
@@ -2563,7 +2565,7 @@ fn term_sb_marks(each: &mut dyn FnMut(VTermLineInfo) -> bool, term_id: Option<&m
     let term_id = *term_id.unwrap();
     with_term(term_id, |term| {
         for row in &term.sb_buffer {
-            if !each(row.info) {
+            if !each(row.info()) {
                 break;
             }
         }
@@ -2583,10 +2585,10 @@ fn term_sb_blank(
     with_term_mut(term_id, |term| {
         let rows = rows.min(term.sb_buffer.len());
         for row in term.sb_buffer.iter_mut().take(rows) {
-            row.cells.fill(*blank);
-            row.info.set_spacer_head(false);
+            row.fill(blank);
+            row.info_mut().set_spacer_head(false);
             if own_lines {
-                row.info.set_continuation(false);
+                row.info_mut().set_continuation(false);
             }
         }
         let in_buffer = rows.saturating_sub(term.sb_pending as usize);
@@ -2967,14 +2969,16 @@ fn terminal_cell_at(term_id: TermId, wp: &WinInfoInfo, row: i32, col: i32) -> Op
     (!below_last_line && (0..rows).contains(&row) && col < cols).then_some((row, col))
 }
 
+/// Puts the text of the first `end_col` columns of `row`, a row of the screen, in `textbuf`.
 fn fetch_row(term_id: TermId, term: &mut Terminal, row: i32, end_col: i32) {
+    debug_assert!(row >= 0);
     let mut col: i32 = 0;
     let mut pos: usize = 0;
     let mut line_len: usize = 0;
 
     while col < end_col {
         let mut cell = VTermScreenCell::default();
-        fetch_cell(term_id, term, row, col, &mut cell);
+        fetch_cell(term_id, row, col, &mut cell);
         if cell.schar != 0 {
             pos += schar_get_bytes(&mut term.textbuf[pos..], cell.schar);
             line_len = pos;
@@ -2988,27 +2992,11 @@ fn fetch_row(term_id: TermId, term: &mut Terminal, row: i32, end_col: i32) {
     term.textbuf[line_len] = 0;
 }
 
-fn fetch_cell(
-    term_id: TermId,
-    term: &Terminal,
-    row: i32,
-    col: i32,
-    cell: &mut VTermScreenCell,
-) -> bool {
-    if row < 0 {
-        let sbrow = &term.sb_buffer[(-row - 1) as usize].cells;
-        if (col as usize) < sbrow.len() {
-            *cell = sbrow[col as usize];
-        } else {
-            *cell = VTermScreenCell::default();
-            cell.width = 1;
-            return false;
-        }
-    } else {
-        with_vterm(term_id, |vt| {
-            vterm_screen_get_cell(vt.screen_ref(), VTermPos { row, col }, cell);
-        });
-    }
+/// Puts cell `col` of `row`, a row of the screen, in `cell`.
+fn fetch_cell(term_id: TermId, row: i32, col: i32, cell: &mut VTermScreenCell) -> bool {
+    with_vterm(term_id, |vt| {
+        vterm_screen_get_cell(vt.screen_ref(), VTermPos { row, col }, cell);
+    });
     true
 }
 
@@ -3384,10 +3372,7 @@ fn refresh_scrollback(term_id: TermId, buf: &FileBuf) {
         if lnum < 1 || idx >= term.sb_buffer.len() {
             return None;
         }
-        let row_cols = term.sb_buffer[idx].cells.len() as i32;
-        fetch_row(term_id, term, -(idx as i32) - 1, row_cols);
-        let line_bytes = crate::memory::bytes_until_nul(&term.textbuf);
-        ml_replace_buf(buf, lnum, line_bytes, true, false);
+        ml_replace_buf(buf, lnum, term.sb_buffer[idx].text(), true, false);
         Some(lnum)
     });
     if let Some(lnum) = cut {
@@ -3407,10 +3392,7 @@ fn refresh_scrollback(term_id: TermId, buf: &FileBuf) {
             if lnum < 1 || idx >= term.sb_buffer.len() {
                 break;
             }
-            let row_cols = term.sb_buffer[idx].cells.len() as i32;
-            fetch_row(term_id, term, -(idx as i32) - 1, row_cols);
-            let line_bytes = crate::memory::bytes_until_nul(&term.textbuf);
-            ml_replace_buf(buf, lnum, line_bytes, true, false);
+            ml_replace_buf(buf, lnum, term.sb_buffer[idx].text(), true, false);
             oldest = lnum;
         }
         (oldest <= newest).then_some((oldest, newest))
@@ -3453,12 +3435,8 @@ fn refresh_scrollback(term_id: TermId, buf: &FileBuf) {
 
         old_height = old_height.min(buf.b_ml.ml_line_count.get());
         while term.sb_pending > 0 {
-            // A pending row keeps every cell it was pushed with; a resize since
-            // then may have made the terminal narrower.
-            let row_cols = term.sb_buffer[(term.sb_pending - 1) as usize].cells.len() as i32;
-            fetch_row(term_id, term, -term.sb_pending, row_cols);
             let buf_index = buf.b_ml.ml_line_count.get() - old_height;
-            let line_bytes = crate::memory::bytes_until_nul(&term.textbuf);
+            let line_bytes = term.sb_buffer[(term.sb_pending - 1) as usize].text();
             ml_append_buf(buf, buf_index, line_bytes, 0, false);
             appended_lines_buf(buf, buf_index, 1);
             term.sb_pending -= 1;
@@ -3596,7 +3574,7 @@ fn buffer_cell(
     let history = term.sb_buffer.len();
     if index < history {
         let row = history - 1 - index;
-        let width = term.sb_buffer[row].cells.len();
+        let width = term.sb_buffer[row].cols();
         Some(TrackedCell::History {
             row,
             col: (vcol.max(0) as usize).min(width.saturating_sub(1)),

@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 use crate::terminal::TermId;
+use crate::vterm::history::SbRow;
 use crate::vterm::keyboard::{BUFIDX_ALTSCREEN, BUFIDX_PRIMARY, VTermColor, VTermPen};
 use crate::vterm::mouse::{VTerm, VTermOutput, VTermPos};
 use crate::vterm::pen::{
@@ -30,7 +31,7 @@ pub(crate) const VTERM_PROP_REVERSE: VTermProp = 6;
 
 /// A cell's attributes, in the bits of `ScreenPen::flags`, so `vterm_screen_get_cell` copies
 /// them in one step. Bit 17, the pen's protection, is always clear.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct VTermScreenCellAttrs {
     pub flags: u32,
 }
@@ -131,7 +132,7 @@ const fn store_ul_color(flags: &mut u32, ul: &mut [u8; 3], color: Option<VTermCo
     *flags = (*flags & !(0x03 << UL_KIND_SHIFT)) | (kind << UL_KIND_SHIFT);
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct VTermScreenCell {
     pub schar: Schar,
     pub width: i8,
@@ -141,11 +142,11 @@ pub struct VTermScreenCell {
     pub uri: i32,
     /// The underline color's value, read through `ul_color()`. Its kind is in `attrs`, so the
     /// color fits in the padding after the other fields (#614).
-    ul: [u8; 3],
+    pub(super) ul: [u8; 3],
 }
 
-// The history keeps a cell for each column of each line, so an underline color must not make
-// the cell larger.
+// A cell is read for each column of each line that is drawn or comes back from history, so an
+// underline color must not make the cell larger.
 const _: () = assert!(std::mem::size_of::<VTermScreenCell>() == 24);
 
 impl VTermScreenCell {
@@ -583,9 +584,10 @@ pub struct VTermSavedPos {
 /// screen, as libghostty-vt's history rows keep theirs: its OSC 133 prompt mark (#756), whether it
 /// continues the row above it, so that a prompt that the shell redraws is followed up through
 /// history (#765), and whether its last column is the padding before a wide character that wrapped
-/// (#888). `sb_lineinfo` gives that line info.
+/// (#888). `sb_lineinfo` gives that line info. The row is lent: `row.cell(col)` gives each cell as
+/// `vterm_screen_get_cell` would.
 pub type VTermSbPushLineFn =
-    fn(cells: &[VTermScreenCell], info: VTermLineInfo, user: Option<&mut TermId>) -> i32;
+    fn(row: SbRow<'_>, info: VTermLineInfo, user: Option<&mut TermId>) -> i32;
 /// Takes the newest line of history back onto the screen, whose rows are `cols` columns wide.
 /// `keep` is given the line's cells and returns how many of them, from its start, stay in history
 /// because the rows they fill don't fit; the callback puts the others in `cells`, and the line
@@ -654,7 +656,6 @@ pub struct VTermScreen {
     pub flags: u32,
     pub buffers: [ScreenBuffer; 2],
     pub bufidx: usize,
-    pub sb_buffer: Vec<VTermScreenCell>,
     pub pen: ScreenPen,
     /// The cells that the next resize moves with their text (#759).
     tracked: Vec<TrackedCell>,
@@ -1129,29 +1130,20 @@ fn sb_pushline_from_row(
     row: i32,
     info: VTermLineInfo,
 ) -> bool {
-    // Read the line once and write each cell in place, as `vterm_screen_get_cell` would.
-    if (0..screen.rows).contains(&row) && screen.cols > 0 {
-        let cols = screen.cols as usize;
-        let global_reverse = screen.global_reverse();
-        if let Some(line) = screen.buffers[bufidx].row(row as usize) {
-            for (col, cell) in screen.sb_buffer[..cols].iter_mut().enumerate() {
-                let wide = line.get(col + 1).is_some_and(|next| next.schar == u32::MAX);
-                fill_cell(cell, &line[col], wide, global_reverse);
-            }
-        }
-    }
-
-    if let Some(callbacks) = screen.callbacks
-        && let Some(cb) = callbacks.sb_pushline
-    {
-        cb(
-            &screen.sb_buffer[..screen.cols as usize],
-            sb_lineinfo(info),
-            screen.term_opt().as_mut(),
-        ) != 0
+    let Some(callbacks) = screen.callbacks else {
+        return false;
+    };
+    let Some(cb) = callbacks.sb_pushline else {
+        return false;
+    };
+    let line = if (0..screen.rows).contains(&row) {
+        screen.buffers[bufidx].row(row as usize).unwrap_or(&[])
     } else {
-        false
-    }
+        &[]
+    };
+    let line = &line[..line.len().min(screen.cols.max(0) as usize)];
+    let sb_row = SbRow::new(line, screen.global_reverse());
+    cb(sb_row, sb_lineinfo(info), screen.term_opt().as_mut()) != 0
 }
 
 /// Pushes `row`, a row of the screen that `resize_buffer` builds, into history with what history
@@ -1161,20 +1153,11 @@ fn sb_pushline_from_cells(
     row: &[ScreenCell],
     info: VTermLineInfo,
 ) -> bool {
-    let global_reverse = screen.global_reverse();
-    for (col, cell) in screen.sb_buffer[..row.len()].iter_mut().enumerate() {
-        let wide = row.get(col + 1).is_some_and(|next| next.schar == u32::MAX);
-        fill_cell(cell, &row[col], wide, global_reverse);
-    }
-
     if let Some(callbacks) = screen.callbacks
         && let Some(cb) = callbacks.sb_pushline
     {
-        cb(
-            &screen.sb_buffer[..row.len()],
-            sb_lineinfo(info),
-            screen.term_opt().as_mut(),
-        ) != 0
+        let sb_row = SbRow::new(row, screen.global_reverse());
+        cb(sb_row, sb_lineinfo(info), screen.term_opt().as_mut()) != 0
     } else {
         false
     }
@@ -1188,21 +1171,16 @@ fn sb_pushline_blank(
     blank: &ScreenCell,
     mut info: VTermLineInfo,
 ) -> bool {
-    let cols = screen.cols as usize;
-    let global_reverse = screen.global_reverse();
-    for cell in &mut screen.sb_buffer[..cols] {
-        fill_cell(cell, blank, false, global_reverse);
-    }
     info.set_spacer_head(false);
 
     if let Some(callbacks) = screen.callbacks
         && let Some(cb) = callbacks.sb_pushline
     {
-        cb(
-            &screen.sb_buffer[..cols],
-            sb_lineinfo(info),
-            screen.term_opt().as_mut(),
-        ) != 0
+        // A cleared cell has no character, so no cell is the second half of a wide one.
+        debug_assert_ne!(blank.schar, u32::MAX);
+        let cells = vec![*blank; screen.cols.max(0) as usize];
+        let sb_row = SbRow::new(&cells, screen.global_reverse());
+        cb(sb_row, sb_lineinfo(info), screen.term_opt().as_mut()) != 0
     } else {
         false
     }
@@ -3004,10 +2982,6 @@ fn resize(
     let old_rows = screen.rows;
     let old_cols = screen.cols;
 
-    if new_cols > old_cols {
-        screen.sb_buffer = vec![VTermScreenCell::default(); new_cols as usize];
-    }
-
     // A change of size clears the primary screen's prompt for a shell that redraws it, as
     // libghostty-vt resizes the primary screen with `prompt_redraw`. History doesn't re-wrap, so
     // its rows are cleared first, and a re-wrap brings them back blank (#691).
@@ -3067,10 +3041,6 @@ fn resize(
 
     screen.rows = new_rows;
     screen.cols = new_cols;
-
-    if new_cols <= old_cols {
-        screen.sb_buffer = vec![VTermScreenCell::default(); new_cols as usize];
-    }
 
     damagescreen(screen);
 
@@ -3215,7 +3185,6 @@ fn screen_new(vt: &mut VTerm) -> Option<Box<VTermScreen>> {
         flags: 0,
         buffers: [ScreenBuffer::default(), ScreenBuffer::default()],
         bufidx: BUFIDX_PRIMARY,
-        sb_buffer: vec![VTermScreenCell::default(); cols as usize],
         pen: ScreenPen::default(),
         tracked: Vec::new(),
     });
@@ -3241,7 +3210,12 @@ pub fn vterm_screen_reset(vt: &mut VTerm, hard: i32) {
 
 /// Fills `cell` from the screen cell `intcell`, which the next cell continues if `wide`.
 #[inline(always)]
-fn fill_cell(cell: &mut VTermScreenCell, intcell: &ScreenCell, wide: bool, global_reverse: u32) {
+pub(super) fn fill_cell(
+    cell: &mut VTermScreenCell,
+    intcell: &ScreenCell,
+    wide: bool,
+    global_reverse: u32,
+) {
     cell.schar = if intcell.schar == u32::MAX {
         0
     } else {

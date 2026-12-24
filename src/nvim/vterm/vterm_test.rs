@@ -9,6 +9,7 @@ use std::sync::Mutex;
 use crate::api::ui::MAX_SCHAR_SIZE;
 use crate::grid::{Schar, schar_get_bytes};
 use crate::mbyte::utf_slice2_char_info;
+use crate::vterm::history::{HistoryRow, SbRow};
 use crate::vterm::keyboard::{VTermColor, VTermStateFull};
 use crate::vterm::mouse::VTermPos;
 use crate::vterm::pen::{
@@ -569,15 +570,49 @@ pub fn screen_damage(rect: VTermRect, _user: Option<&mut TermId>) -> i32 {
     1
 }
 
+/// Checks that a row of history made of `cells`, and of `row` if the screen lent it, gives back
+/// `cells` and has the text that the terminal's buffer showed for them before history kept rows
+/// compactly (#523).
+fn check_history_row(row: Option<SbRow<'_>>, cells: &[VTermScreenCell], info: VTermLineInfo) {
+    let mut kept = HistoryRow::default();
+    match row {
+        Some(row) => kept.encode_row(row, info),
+        None => kept.encode_cells(cells, info),
+    }
+    assert!(
+        kept.cells().eq(cells.iter().copied()),
+        "a row of history doesn't give back its cells"
+    );
+    assert_eq!(kept.cols(), cells.len());
+    let mut text = Vec::new();
+    let mut line_len = 0;
+    let mut col = 0;
+    let mut glyph = [0u8; MAX_SCHAR_SIZE];
+    while col < cells.len() {
+        let cell = cells[col];
+        if cell.schar != 0 {
+            let len = crate::grid::schar_get_adv(&mut glyph, cell.schar);
+            text.extend_from_slice(&glyph[..len]);
+            line_len = text.len();
+        } else {
+            text.push(b' ');
+        }
+        col += cell.width as usize;
+    }
+    text.truncate(line_len);
+    assert_eq!(kept.text(), &text[..]);
+}
+
 /// Prints `sb_pushline`, the line's width, its prompt mark if it has one, and its characters.
-pub fn screen_sb_pushline(
-    cells: &[VTermScreenCell],
-    info: VTermLineInfo,
-    _user: Option<&mut TermId>,
-) -> i32 {
+/// Checks that a row of history gives back the line's cells and the text that the terminal's
+/// buffer showed for them.
+pub fn screen_sb_pushline(row: SbRow<'_>, info: VTermLineInfo, _user: Option<&mut TermId>) -> i32 {
+    let cells: Vec<VTermScreenCell> = (0..row.cols()).map(|col| row.cell(col)).collect();
+    check_history_row(Some(row), &cells, info);
     if !VT_TEST_STATE.with_borrow(|st| st.want_screen_scrollback) {
         return 1;
     }
+    let cells = &cells[..];
     let cols = cells.len() as i32;
     let mut eol = cells.len();
     while eol > 0 && cells[eol - 1].schar == 0 {
@@ -627,11 +662,10 @@ pub fn screen_sb_popline(
         Some(None) => return 0,
         None => (
             (0..5u8)
-                .map(|col| {
-                    let mut cell = VTermScreenCell::default();
-                    cell.schar = Schar::from(b'A' + col);
-                    cell.width = 1;
-                    cell
+                .map(|col| VTermScreenCell {
+                    schar: Schar::from(b'A' + col),
+                    width: 1,
+                    ..VTermScreenCell::default()
                 })
                 .collect(),
             VTermLineInfo::default(),
@@ -643,10 +677,11 @@ pub fn screen_sb_popline(
     *info = line_info;
     let mut out = Vec::new();
     if kept > 0 {
+        let mut kept_info = line_info;
+        kept_info.set_spacer_head(false);
+        check_history_row(None, &line[..kept], kept_info);
         VT_TEST_STATE.with_borrow_mut(|st| {
             if st.sb_keep {
-                let mut kept_info = line_info;
-                kept_info.set_spacer_head(false);
                 st.sb_lines.push((line[..kept].to_vec(), kept_info));
             }
         });
@@ -702,17 +737,33 @@ pub fn screen_sb_blank(
         return;
     }
     append_test_output(format!("sb_blank {rows}\n").as_bytes());
-    VT_TEST_STATE.with_borrow_mut(|st| {
-        if st.sb_keep {
-            for (cells, info) in st.sb_lines.iter_mut().rev().take(rows) {
+    let blanked: Vec<Vec<VTermScreenCell>> = VT_TEST_STATE.with_borrow_mut(|st| {
+        if !st.sb_keep {
+            return Vec::new();
+        }
+        st.sb_lines
+            .iter_mut()
+            .rev()
+            .take(rows)
+            .map(|(cells, info)| {
+                let before = cells.clone();
                 cells.fill(*blank);
                 info.set_spacer_head(false);
                 if own_lines {
                     info.set_continuation(false);
                 }
-            }
-        }
+                before
+            })
+            .collect()
     });
+    for before in blanked {
+        let mut kept = HistoryRow::default();
+        kept.encode_cells(&before, VTermLineInfo::default());
+        kept.fill(blank);
+        assert_eq!(kept.cols(), before.len());
+        assert!(kept.cells().all(|cell| cell == *blank));
+        check_history_row(None, &vec![*blank; before.len()], VTermLineInfo::default());
+    }
 }
 
 pub fn term_output(s: &[u8], _user: Option<&mut TermId>) {
