@@ -26,7 +26,7 @@ use crate::context::{
     CtxSwitch, ctx_restore, ctx_switch, handle_get_buffer, handle_get_buffer_opt,
     handle_get_window_opt, is_ctx_win,
 };
-use crate::cursor::{Colnr, CursorPos, Linenr, coladvance};
+use crate::cursor::{Colnr, CursorPos, Linenr, check_cursor_col};
 use crate::cursor_shape::{
     CursorShape, SHAPE_CURSOR, SHAPE_IDX_TERM, parse_shape_opt, shape_table_entry,
     shape_table_with_mut,
@@ -79,7 +79,7 @@ use crate::keycodes::{
 };
 use crate::mark::{K_MARK_ADJUST_TERM, mark_adjust_buf};
 use crate::mbyte::{mb_check_adjust_col, utf_char2slice, utf_slice2char, utf_slice2len};
-use crate::memline::{ml_append_buf, ml_delete_buf, ml_replace_buf};
+use crate::memline::{ml_append_buf, ml_delete_buf, ml_get_buf_len, ml_replace_buf};
 use crate::mouse::{
     MSCR_DOWN, MSCR_LEFT, MSCR_RIGHT, MSCR_UP, do_mousescroll, mouse_comp_pos,
     mouse_find_win_inner, vcol2col,
@@ -91,7 +91,7 @@ use crate::plines::getvcol;
 
 use crate::state::{
     EditorState, MODE_TERMINAL, SaveVEvent, may_trigger_modechanged, state_enter,
-    state_handle_k_event,
+    state_handle_k_event, virtual_active,
 };
 use crate::strings::format_to_buf;
 use crate::ui::{
@@ -1474,16 +1474,16 @@ pub fn terminal_enter() -> bool {
 
 fn terminal_check_cursor() {
     let term_id = curbuf().terminal.get();
-    let (lnum_target, suspended, cursor_col) = with_term_mut(term_id, |term| {
+    let (lnum_target, suspended, cursor_row, cursor_col) = with_term_mut(term_id, |term| {
         (
             row_to_linenr(term, term.cursor.row),
             term.suspended,
+            term.cursor.row,
             term.cursor.col,
         )
     });
-    curwin()
-        .w_cursor
-        .set_lnum(curbuf().b_ml.ml_line_count.get().min(lnum_target));
+    let lnum = curbuf().b_ml.ml_line_count.get().min(lnum_target);
+    curwin().w_cursor.set_lnum(lnum);
     let topline = (curbuf().b_ml.ml_line_count.get() - curwin().w_view_height.get() + 1).max(1);
     if topline != curwin().w_topline.get() {
         set_topline(&curwin(), topline);
@@ -1502,7 +1502,30 @@ fn terminal_check_cursor() {
         } else {
             -1
         };
-        coladvance(&curwin(), (cursor_col + off).max(0));
+        let cell = (cursor_col + off).max(0);
+        // Put the cursor on the cell's character, not at the cell's column on the screen, which a
+        // character drawn wider than its cell moves (#924). A line that the user changed with
+        // 'modifiable' doesn't show the row: count the cells of its own text as the terminal does.
+        let byte = if line_shows_row(term_id, &curbuf(), lnum, cursor_row) {
+            with_term(term_id, |term| linenr_byte_col(term_id, term, lnum, cell))
+        } else {
+            crate::memline::with_ml_buf_line(&curbuf(), lnum, |line| {
+                cell_byte_col(text_cells(line), cell, usize::MAX)
+            })
+        };
+        // Cells past the text become columns past the end of the line in Terminal mode or with
+        // 'virtualedit'.
+        let len = ml_get_buf_len(&curbuf(), lnum);
+        curwin().w_cursor.set(CursorPos {
+            lnum,
+            col: byte.min(len),
+            coladd: if virtual_active(&curwin()) {
+                (byte - len).max(0)
+            } else {
+                0
+            },
+        });
+        check_cursor_col(&curwin());
     }
 }
 
@@ -3135,31 +3158,60 @@ fn history_line(row: &HistoryRow) -> &[u8] {
     &text[..line_len]
 }
 
+/// A cell as the position mapping reads it: the bytes of its text, 0 for a blank cell, which a line
+/// shows as a space, and the columns it takes.
+#[derive(Clone, Copy)]
+struct CellSpan {
+    bytes: usize,
+    width: i32,
+}
+
+impl From<VTermScreenCell> for CellSpan {
+    fn from(cell: VTermScreenCell) -> Self {
+        CellSpan {
+            bytes: if cell.schar != 0 {
+                schar_len(cell.schar)
+            } else {
+                0
+            },
+            width: i32::from(cell.width).max(1),
+        }
+    }
+}
+
+/// The cells that the terminal gives `text`, the text of a line that the user changed, as
+/// `vterm::state::text_cells()` measures them.
+fn text_cells(text: &[u8]) -> impl Iterator<Item = CellSpan> {
+    let mut cells = Vec::new();
+    crate::vterm::state::text_cells(text, |bytes, width| cells.push(CellSpan { bytes, width }));
+    cells.into_iter()
+}
+
 /// The byte that cell `col` has in the text of its row, the text that `fetch_row()` and
 /// `history_line()` give: a cell of a wide character gives the character's first byte, and a cell
 /// past the text gives the text's length plus the cells between them. `cells` gives the row's
-/// cells as those functions read them, skipping the cells that a wide character covers.
-fn cell_byte_col(cells: impl Iterator<Item = VTermScreenCell>, col: i32) -> i32 {
+/// cells as those functions read them, skipping the cells that a wide character covers, and the
+/// text stops at `limit` bytes, as theirs does at `TEXTBUF_LIMIT`.
+fn cell_byte_col(cells: impl Iterator<Item = CellSpan>, col: i32, limit: usize) -> i32 {
     let mut at = 0;
     let mut pos = 0;
     let mut line_len = 0;
     let mut text_end = 0;
     for cell in cells {
-        if pos >= TEXTBUF_LIMIT {
+        if pos >= limit {
             break;
         }
-        let width = i32::from(cell.width).max(1);
-        if col < at + width {
+        if col < at + cell.width {
             return pos as i32;
         }
-        if cell.schar != 0 {
-            pos += schar_len(cell.schar);
+        if cell.bytes != 0 {
+            pos += cell.bytes;
             line_len = pos;
-            text_end = at + width;
+            text_end = at + cell.width;
         } else {
             pos += 1;
         }
-        at += width;
+        at += cell.width;
     }
     line_len as i32 + (col - text_end)
 }
@@ -3181,7 +3233,7 @@ fn linenr_byte_col(term_id: TermId, term: &Terminal, linenr: i32, col: i32) -> i
             covered = usize::try_from(cell.width).unwrap_or(1).saturating_sub(1);
             true
         });
-        return cell_byte_col(cells, col);
+        return cell_byte_col(cells.map(CellSpan::from), col, TEXTBUF_LIMIT);
     }
     // A row past the screen gives cells without text, so the column stays the same.
     let mut cols = 0;
@@ -3195,7 +3247,19 @@ fn linenr_byte_col(term_id: TermId, term: &Terminal, linenr: i32, col: i32) -> i
             cell
         })
     });
-    cell_byte_col(cells, col)
+    cell_byte_col(cells.map(CellSpan::from), col, TEXTBUF_LIMIT)
+}
+
+/// Whether buffer line `lnum` of `buf` shows `row`, a row of the screen, as the terminal wrote it:
+/// with 'modifiable' the user can change the line.
+fn line_shows_row(term_id: TermId, buf: &FileBuf, lnum: Linenr, row: i32) -> bool {
+    with_term_mut(term_id, |term| {
+        let mut cols = 0;
+        with_vterm(term_id, |vt| vterm_get_size(vt, &mut 0, &mut cols));
+        fetch_row(term_id, term, row, cols);
+        let text = crate::memory::bytes_until_nul(&term.textbuf);
+        crate::memline::with_ml_buf_line(buf, lnum, |line| line == text)
+    })
 }
 
 /// Puts cell `col` of `row`, a row of the screen, in `cell`.

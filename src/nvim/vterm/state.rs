@@ -6,7 +6,7 @@ use crate::api::ui::MAX_SCHAR_SIZE;
 use crate::arabic::arabic_combine;
 use crate::grid::{Schar, schar_from_ascii, schar_from_bytes, schar_get_adv, schar_get_ascii};
 use crate::mbyte::{
-    utf_char2len, utf_char2slice, utf_cluster_info_len, utf_iscomposing,
+    utf_char2len, utf_char2slice, utf_cluster_info_len, utf_iscomposing, utf_printable,
     utf_ptr2_str_char_info_len, utf_ptr2len_len, utf_slice2char,
 };
 use crate::regexp::GRAPHEME_STATE_INIT;
@@ -1228,7 +1228,11 @@ fn continues_cluster(codepoints: &[u32], i: &mut usize, last: u32, gstate: &mut 
             || arabic_combine(last as i32, c as i32)
         {
             *gstate = next;
-            return true;
+            // A character that the editor can't print takes a cell of its own (#924), so a
+            // character after a prepended one, U+070F, that takes a column starts a cluster.
+            return utf_printable(last as i32)
+                || utf8proc_get_property(last as i32).boundclass() != UTF8PROC_BOUNDCLASS_PREPEND
+                || takes_no_column(c, || prop);
         }
         if !takes_no_column(c, || prop) {
             *gstate = next;
@@ -1237,6 +1241,49 @@ fn continues_cluster(codepoints: &[u32], i: &mut usize, last: u32, gstate: &mut 
         *i += 1;
     }
     false
+}
+
+/// Calls `cell` with the bytes and the columns of each cell that the terminal gives `text` when a
+/// program prints it from the start of a row: the clusters that `decode_and_print()` makes, each
+/// as wide as the editor draws it, or one column if that is more than two (#924). A character that
+/// takes no column and continues no cluster gets no column, as the terminal drops it. This measures
+/// the text of a terminal line that the user changed with 'modifiable'.
+pub(crate) fn text_cells(text: &[u8], mut cell: impl FnMut(usize, i32)) {
+    let mut starts = Vec::new();
+    let mut codepoints = Vec::new();
+    let mut pos = 0;
+    while pos < text.len() {
+        starts.push(pos);
+        codepoints.push(utf_slice2char(&text[pos..]) as u32);
+        pos += utf_ptr2len_len(&text[pos..]).max(1);
+    }
+    starts.push(text.len());
+    let mut gstate = GRAPHEME_STATE_INIT;
+    let mut i = 0;
+    while i < codepoints.len() {
+        let start = i;
+        let c = codepoints[i];
+        if takes_no_column(c, || utf8proc_get_property(c as i32)) {
+            i += 1;
+            cell(starts[i] - starts[start], 0);
+            continue;
+        }
+        loop {
+            let last = codepoints[i];
+            i += 1;
+            if !continues_cluster(&codepoints, &mut i, last, &mut gstate) {
+                break;
+            }
+        }
+        let bytes = starts[i] - starts[start];
+        let mut size = bytes as i32;
+        let ci = utf_ptr2_str_char_info_len(&text[starts[start]..], size);
+        let width = match utf_cluster_info_len(ci, &mut size).cells {
+            cells @ 1..=2 => cells,
+            _ => 1,
+        };
+        cell(bytes, width);
+    }
 }
 
 /// The last cluster printed, which REP repeats, saved while a character extends the cluster of
@@ -1579,7 +1626,14 @@ fn decode_and_print(
 
         let mut scratch = grapheme_len as i32;
         let ci = utf_ptr2_str_char_info_len(&state.grapheme_buf, scratch);
-        let width = utf_cluster_info_len(ci, &mut scratch).cells;
+        // A character that the editor can't print is drawn as its code, like `<ffff>`, wider than
+        // any character's cells. It takes one cell, as in libghostty-vt, in libvterm's own width
+        // table for U+FFFF and in glibc's `wcwidth()` for U+FFF9 and U+070F, so that the program
+        // and the terminal agree where the text after it goes (#924).
+        let width = match utf_cluster_info_len(ci, &mut scratch).cells {
+            cells @ 0..=2 => cells,
+            _ => 1,
+        };
 
         let (cells, written) = make_room_for(state, width, recombine, &mut right_limit);
         if written {

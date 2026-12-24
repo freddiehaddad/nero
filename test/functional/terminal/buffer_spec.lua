@@ -726,6 +726,110 @@ end)
 describe(':terminal buffer', function()
   before_each(clear)
 
+  -- A character that the editor can't print takes one cell, though the editor draws it as its
+  -- code, so the program and the terminal agree where the text after it goes (#924).
+  it('gives a character drawn as its code one cell #924', function()
+    local screen = Screen.new(30, 4)
+    local chan = open_term_with_input()
+    -- U+FFFF, U+FFF9 and U+070F, each drawn 6 columns wide. U+070F is prepended, which would join d.
+    local text = 'a\239\191\191b\239\191\185c\220\143d'
+    api.nvim_chan_send(chan, text .. '\027[6n')
+    retry(nil, nil, function()
+      eq('\027[1;8R', exec_lua('return _G.input_data'))
+      eq({ text }, api.nvim_buf_get_lines(0, 0, 1, true))
+    end)
+    screen:expect([[
+      ^a{18:<ffff>}b{18:<fff9>}c{18:<070f>}d        |
+                                    |*3
+    ]])
+    -- In Terminal mode the cursor is on the character of the program's cursor, b in cell 2.
+    feed('i')
+    api.nvim_chan_send(chan, '\027[3G')
+    screen:expect([[
+      a{18:<ffff>}^b{18:<fff9>}c{18:<070f>}d        |
+                                    |*2
+      {5:-- TERMINAL --}                |
+    ]])
+    eq({ 1, 4 }, api.nvim_win_get_cursor(0))
+    -- A combining mark still joins U+070F, U+0600, a printable prepended character, still joins
+    -- the character after it, and U+200D still joins an emoji sequence: 1, 1, 1, 2 and 1 cells.
+    exec_lua('_G.input_data = ""')
+    api.nvim_chan_send(
+      chan,
+      '\r\n\220\143\204\129x\216\1281\240\159\145\168\226\128\141\240\159\145\169y\027[6n'
+    )
+    retry(nil, nil, function()
+      eq('\027[2;7R', exec_lua('return _G.input_data'))
+    end)
+    -- A cell past the text is past the end of the line in Terminal mode, on its last character in
+    -- Normal mode, and in the cell before it with 'virtualedit'.
+    api.nvim_chan_send(chan, '\r\nab\027[6G')
+    retry(nil, nil, function()
+      eq({ 'ab' }, api.nvim_buf_get_lines(0, 2, 3, true))
+      eq({ 0, 3, 3, 3 }, { unpack(fn.getcurpos(), 1, 4) })
+    end)
+    feed([[<C-\><C-N>]])
+    eq({ 0, 3, 2, 0 }, { unpack(fn.getcurpos(), 1, 4) })
+    command('set virtualedit=all')
+    feed([[i<C-\><C-N>]])
+    eq({ 0, 3, 3, 2 }, { unpack(fn.getcurpos(), 1, 4) })
+    command('set virtualedit&')
+    -- On a line that the user changed, the cursor goes to the character in the program's cell,
+    -- counting the cells of the line's own text as the terminal does: b in cell 1 of ébc, and b
+    -- in cell 2 of x<ffff>b, after a character drawn as its code.
+    feed('i')
+    api.nvim_chan_send(chan, '\r\nabc\027[2G')
+    retry(nil, nil, function()
+      eq({ 'abc' }, api.nvim_buf_get_lines(0, 3, 4, true))
+    end)
+    feed([[<C-\><C-N>]])
+    command('setlocal modifiable')
+    api.nvim_buf_set_lines(0, 3, 4, true, { '\195\169bc' })
+    feed('i')
+    eq({ 4, 2 }, api.nvim_win_get_cursor(0))
+    api.nvim_chan_send(chan, '\r\na\239\191\191b\027[3G')
+    retry(nil, nil, function()
+      eq({ 'a\239\191\191b' }, api.nvim_buf_get_lines(0, 4, 5, true))
+    end)
+    feed([[<C-\><C-N>]])
+    api.nvim_buf_set_lines(0, 4, 5, true, { 'x\239\191\191b' })
+    feed('i')
+    eq({ 5, 4 }, api.nvim_win_get_cursor(0))
+    -- In Normal mode, the cell before: U+FFFF.
+    feed([[<C-\><C-N>]])
+    eq({ 5, 1 }, api.nvim_win_get_cursor(0))
+    -- A wide character takes two cells, and lam and alef, which the terminal combines, one.
+    feed('i')
+    api.nvim_chan_send(chan, '\r\n\229\173\151b\027[3G')
+    retry(nil, nil, function()
+      eq({ '\229\173\151b' }, api.nvim_buf_get_lines(0, 5, 6, true))
+    end)
+    feed([[<C-\><C-N>]])
+    api.nvim_buf_set_lines(0, 5, 6, true, { '\229\173\151c' })
+    feed('i')
+    eq({ 6, 3 }, api.nvim_win_get_cursor(0))
+    api.nvim_chan_send(chan, '\r\n\217\132\216\167b\027[2G')
+    retry(nil, nil, function()
+      eq({ '\217\132\216\167b' }, api.nvim_buf_get_lines(0, 6, 7, true))
+      eq({ 7, 4 }, api.nvim_win_get_cursor(0))
+    end)
+    feed([[<C-\><C-N>]])
+    api.nvim_buf_set_lines(0, 6, 7, true, { '\217\132\216\167c' })
+    feed('i')
+    eq({ 7, 4 }, api.nvim_win_get_cursor(0))
+    -- A line that the user didn't change keeps the cells that the program's characters took when
+    -- it wrote them: U+03B1 took one cell, so b is in cell 1, though U+03B1 then takes two.
+    api.nvim_chan_send(chan, '\r\n\206\177b')
+    retry(nil, nil, function()
+      eq({ '\206\177b' }, api.nvim_buf_get_lines(0, 7, 8, true))
+    end)
+    fn.setcellwidths({ { 0x3b1, 0x3b1, 2 } })
+    eq(3, fn.strdisplaywidth('\206\177b'))
+    api.nvim_chan_send(chan, '\027[2G')
+    retry(nil, nil, function()
+      eq({ 8, 2 }, api.nvim_win_get_cursor(0))
+    end)
+  end)
   it('cuts a row whose text overflows the line buffer #904', function()
     command('set columns=600')
     local function check(cluster, row_cells, cells)
