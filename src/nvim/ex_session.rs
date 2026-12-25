@@ -339,11 +339,16 @@ fn put_view(
         } else if (*wp).buf().b_ffname.get().is_some()
             && (!bt_nofilename(wp.buf_opt().as_deref()) || !(*wp).buf().terminal.get().is_null())
         {
+            // Editing a file in this buffer: use ":edit file".
+            // This may have side effects! (e.g., compressed or network file).
+            //
+            // Reuse the existing buffer by number: :edit resets folds and :buffer would interpret
+            // the file name as a pattern.
             let fesc = cstr_to_str(&fname_esc);
             if !write_fmt(
                 fd,
                 format!(
-                    "if bufexists(fnamemodify(\"{fesc}\", \":p\")) | buffer {fesc} | else | edit {fesc} | endif\nif &buftype ==# 'terminal'\n  silent file {fesc}\nendif\n"
+                    "if bufexists(fnamemodify(\"{fesc}\", \":p\")) | execute 'buffer' bufadd(fnamemodify(\"{fesc}\", \":p\")) | else | edit {fesc} | endif\nif &buftype ==# 'terminal'\n  silent file {fesc}\nendif\n"
                 ),
             ) {
                 return false;
