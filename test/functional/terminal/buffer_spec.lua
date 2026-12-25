@@ -830,6 +830,62 @@ describe(':terminal buffer', function()
       eq({ 8, 2 }, api.nvim_win_get_cursor(0))
     end)
   end)
+
+  -- The cursor goes to the character that the program's cursor is on, after any inline virtual
+  -- text before it, in Terminal mode and, a cell to the left, in Normal mode (#922).
+  it('puts the cursor on its character after inline virtual text #922', function()
+    local screen = Screen.new(30, 5)
+    local chan = api.nvim_open_term(0, {})
+    -- U+5B57 takes cells 1 and 2.
+    local text = 'a\229\173\151bc'
+    api.nvim_chan_send(chan, text)
+    retry(nil, nil, function()
+      eq({ text }, api.nvim_buf_get_lines(0, 0, 1, true))
+    end)
+    local ns = api.nvim_create_namespace('test')
+    for _, mark in ipairs({ { 0, 'XXXX' }, { 1, 'YY' }, { 6, 'Z' } }) do
+      api.nvim_buf_set_extmark(0, ns, 0, mark[1], {
+        virt_text = { { mark[2] } },
+        virt_text_pos = 'inline',
+      })
+    end
+    feed('i')
+    local function cursor(output, pos, row)
+      api.nvim_chan_send(chan, output)
+      screen:expect({
+        grid = ([[
+        %s|
+                                      |*3
+        {5:-- TERMINAL --}                |
+      ]]):format(row),
+      })
+      eq(pos, api.nvim_win_get_cursor(0))
+    end
+    -- On c, cell 4.
+    cursor('\027[5G', { 1, 5 }, 'XXXXaYY字b^cZ                  ')
+    -- On the second cell of U+5B57.
+    cursor('\027[3G', { 1, 1 }, 'XXXXaYY^字bcZ                  ')
+    -- Two cells past the text.
+    cursor('\027[8G', { 1, 6 }, 'XXXXaYY字bcZ  ^                ')
+    -- In Normal mode, the cell before the program's cursor: from the second cell of U+5B57, its
+    -- first cell, so the cursor stays. 'cursorcolumn' is drawn at the cursor, also after output
+    -- that leaves the cursor in place.
+    api.nvim_chan_send(chan, '\027[3G')
+    feed([[<C-\><C-N>]])
+    command('setlocal cursorcolumn')
+    screen:expect([[
+      XXXXaYY^字bcZ                  |
+             {21: }                      |*3
+                                    |
+    ]])
+    eq({ 1, 1 }, api.nvim_win_get_cursor(0))
+    api.nvim_chan_send(chan, '\027[5GQ\027[3G')
+    screen:expect([[
+      XXXXaYY^字bQZ                  |
+             {21: }                      |*3
+                                    |
+    ]])
+  end)
   it('cuts a row whose text overflows the line buffer #904', function()
     command('set columns=600')
     local function check(cluster, row_cells, cells)

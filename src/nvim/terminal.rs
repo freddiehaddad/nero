@@ -1503,9 +1503,10 @@ fn terminal_check_cursor() {
             -1
         };
         let cell = (cursor_col + off).max(0);
-        // Put the cursor on the cell's character, not at the cell's column on the screen, which a
-        // character drawn wider than its cell moves (#924). A line that the user changed with
-        // 'modifiable' doesn't show the row: count the cells of its own text as the terminal does.
+        // Put the cursor on the cell's character, not at the cell's column on the screen, which
+        // inline virtual text (#922) or a character drawn wider than its cell (#924) moves. A line
+        // that the user changed with 'modifiable' doesn't show the row: count the cells of its own
+        // text as the terminal does.
         let byte = if line_shows_row(term_id, &curbuf(), lnum, cursor_row) {
             with_term(term_id, |term| linenr_byte_col(term_id, term, lnum, cell))
         } else {

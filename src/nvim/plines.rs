@@ -31,7 +31,7 @@ use crate::memline::{ml_get_buf, ml_get_buf_len};
 use crate::r#move::{win_col_off, win_col_off2};
 use crate::option::get_showbreak_value;
 use crate::option_vars::*;
-use crate::state::{MODE_NORMAL, virtual_active};
+use crate::state::{MODE_NORMAL, MODE_TERMINAL, virtual_active};
 use crate::window::WinInfoInfo;
 
 use crate::insert::K_CHARSIZE_FAST;
@@ -1288,6 +1288,12 @@ pub fn linesize_fast(csarg: &CharsizeArg<'_>, mut vcol_arg: i32, len: Colnr) -> 
 }
 
 fn virt_text_cursor_off(csarg: &CharsizeArg<'_>, on_nul: bool) -> i32 {
+    // In Terminal mode the cursor shows the program's cursor, on its cell, so it goes after all
+    // the virtual text before the cell, as for a character in Normal mode, even past the end of
+    // the line (#922).
+    if (edit_state().state_global.get() & MODE_TERMINAL) != 0 {
+        return csarg.cur_text_width_left + csarg.cur_text_width_right;
+    }
     let mut off = 0;
     if !on_nul || (edit_state().state_global.get() & MODE_NORMAL) == 0 {
         off += csarg.cur_text_width_left;
@@ -1462,7 +1468,17 @@ pub fn getvvcol(
     let mut col: Colnr = 0;
 
     if virtual_active(wp) {
-        getvcol(wp, pos, Some(&mut col), None, None, flags);
+        // In Terminal mode the cursor goes after the virtual text before its cell (#922).
+        let terminal = (edit_state().state_global.get() & MODE_TERMINAL) != 0;
+        let mut cursor_col: Colnr = 0;
+        getvcol(
+            wp,
+            pos,
+            Some(&mut col),
+            terminal.then_some(&mut cursor_col),
+            None,
+            flags,
+        );
         let mut coladd = pos.coladd;
         let mut endadd: Colnr = 0;
 
@@ -1488,7 +1504,7 @@ pub fn getvvcol(
             **p = col;
         }
         if let Some(ref mut p) = cursor {
-            **p = col;
+            **p = if terminal { cursor_col + coladd } else { col };
         }
         if let Some(ref mut p) = end {
             **p = col + endadd;
