@@ -282,6 +282,24 @@ fn scrolloffpad_eof_pressure(wp: &WinInfoInfo, lnum: Linenr, so: OptInt) -> bool
 
 /// Update `wp->w_topline` to move the cursor onto the screen.
 pub fn update_topline(wp: &WinInfoInfo) {
+    // Until a terminal's resize is refreshed, its windows show the lines of its old size, which
+    // the resize may re-wrap so that the cursor is in view without this scroll. The terminal notes
+    // the scroll, so that the resize keeps the window's view from before it. Not in upstream
+    // (#947).
+    let Some(term_id) = wp.with_buf(crate::terminal::resize_pending_terminal) else {
+        update_topline_view(wp);
+        return;
+    };
+    let view = || (wp.w_topline.get(), wp.w_topfill.get(), wp.w_skipcol.get());
+    let before = view();
+    update_topline_view(wp);
+    let after = view();
+    if after != before {
+        crate::terminal::note_cursor_scroll(term_id, wp, before, after);
+    }
+}
+
+fn update_topline_view(wp: &WinInfoInfo) {
     if workspace_state().skip_update_topline.get() {
         return;
     }

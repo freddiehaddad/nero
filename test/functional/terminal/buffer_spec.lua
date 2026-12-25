@@ -7641,7 +7641,11 @@ describe('terminal resize', function()
 
   -- A window that shows the terminal without following its output keeps its top line and its
   -- cursor on the text they were on when a resize re-wraps lines or takes them back from history,
-  -- as upstream's `anchor_window_views()` keeps them (#759).
+  -- as upstream's `anchor_window_views()` keeps them (#759). Until the terminal's next refresh
+  -- re-wraps its lines, the window shows the old ones, with 'wrap' each in more rows at a smaller
+  -- width, and the editor scrolls it to keep the cursor in view on them. The resize keeps the view
+  -- from before that scroll, where upstream keeps the scrolled one, but keeps a scroll by a command,
+  -- and then scrolls to the cursor on the new lines (#947).
   it('keeps the view of a window on the same text through a resize #759', function()
     local alpha = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'
     --- 100 characters of `alpha`, starting at character `shift`.
@@ -7665,35 +7669,56 @@ describe('terminal resize', function()
       { 8, on_screen, nil, { 22, 2 }, 'set columns=120', { 17, 21, 82 } },
       { 8, on_screen, 22, { 22, 2 }, 'set columns=120', { 21, 21, 82 } },
       { 8, on_screen, nil, { 23, 10 }, 'set columns=40', { 17, 24, 10 } },
+      { 8, on_screen, nil, { 23, 10 }, 'set columns=40 | normal! zt', { 24, 24, 10 } },
+      -- Two resizes before the refresh each scroll on the old lines; the window keeps its view
+      -- from before both, as after one resize to the final width.
+      { 8, on_screen, nil, { 23, 10 }, 'set columns=60 | set columns=35', { 17, 24, 10 } },
+      -- The cursor ends below the window, which scrolls just enough to show it.
+      { 8, on_screen, nil, { 23, 70 }, 'set columns=20', { 22, 29, 10 } },
       { 8, on_screen, nil, { 21, 50 }, 'set columns=40', { 17, 22, 10 } },
       { 8, on_screen, 22, { 22, 5 }, 'set columns=40', { 23, 23, 5 } },
-      { 4, on_screen, nil, { 22, 19 }, 'set columns=40 | resize 8', { 20, 23, 19 } },
+      -- A window that gets taller keeps the cursor at about the same height, measured on the old
+      -- lines. With 'nowrap' the cursor is a row higher on them than on the re-wrapped lines, and
+      -- the window ends a line lower than when the terminal refreshes between the commands (#948).
+      {
+        4,
+        on_screen,
+        nil,
+        { 22, 19 },
+        'set columns=40 | resize 8',
+        { 20, 23, 19 },
+        wrap = { 19, 23, 19 },
+      },
       -- History keeps its width, so its lines differ from upstream's, which re-wraps it.
       { 8, in_history, nil, { 3, 50 }, 'set columns=40 | resize 10', { 1, 4, 10 } },
       { 8, in_history, nil, { 2, 5 }, 'set columns=40 | resize 12', { 1, 3, 5 } },
     }) do
-      clear()
-      command('set laststatus=0 scrolloff=0')
-      command('resize ' .. case[1])
-      local chan = open_term_with_input()
-      api.nvim_chan_send(chan, case[2][1])
-      retry(nil, nil, function()
-        eq(case[2].last, api.nvim_buf_get_lines(0, -2, -1, true)[1])
-      end)
-      if case[3] then
-        fn.winrestview({ topline = case[3], lnum = case[4][1], col = case[4][2] })
-      else
-        api.nvim_win_set_cursor(0, case[4])
+      for _, wrap in ipairs({ 'nowrap', 'wrap' }) do
+        clear()
+        command('set laststatus=0 scrolloff=0')
+        command('resize ' .. case[1])
+        local chan = open_term_with_input()
+        command('setlocal ' .. wrap)
+        api.nvim_chan_send(chan, case[2][1])
+        retry(nil, nil, function()
+          eq(case[2].last, api.nvim_buf_get_lines(0, -2, -1, true)[1])
+        end)
+        if case[3] then
+          fn.winrestview({ topline = case[3], lnum = case[4][1], col = case[4][2] })
+        else
+          api.nvim_win_set_cursor(0, case[4])
+        end
+        local function view()
+          local cursor = api.nvim_win_get_cursor(0)
+          local line = api.nvim_buf_get_lines(0, cursor[1] - 1, cursor[1], true)[1]
+          return { fn.line('w0'), cursor[1], cursor[2], line:sub(cursor[2] + 1, cursor[2] + 5) }
+        end
+        local before = view()
+        command(case[5])
+        wait_term_size(chan, api.nvim_win_get_height(0), api.nvim_win_get_width(0))
+        local want = wrap == 'wrap' and case.wrap or case[6]
+        eq({ want[1], want[2], want[3], before[4] }, view(), wrap .. ': ' .. case[5])
       end
-      local function view()
-        local cursor = api.nvim_win_get_cursor(0)
-        local line = api.nvim_buf_get_lines(0, cursor[1] - 1, cursor[1], true)[1]
-        return { fn.line('w0'), cursor[1], cursor[2], line:sub(cursor[2] + 1, cursor[2] + 5) }
-      end
-      local before = view()
-      command(case[5])
-      wait_term_size(chan, api.nvim_win_get_height(0), api.nvim_win_get_width(0))
-      eq({ case[6][1], case[6][2], case[6][3], before[4] }, view(), case[5])
     end
   end)
 end)

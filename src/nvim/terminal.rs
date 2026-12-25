@@ -84,7 +84,9 @@ use crate::mouse::{
     MSCR_DOWN, MSCR_LEFT, MSCR_RIGHT, MSCR_UP, do_mousescroll, mouse_comp_pos,
     mouse_find_win_inner, vcol2col,
 };
-use crate::r#move::{curs_columns, set_topline, validate_cursor, win_col_off};
+use crate::r#move::{
+    curs_columns, invalidate_botline_win, set_topline, validate_cursor, win_col_off,
+};
 use crate::msgpack_rpc::packer::ObjHandle;
 use crate::option_vars::*;
 use crate::plines::{disp_vcol2vcol, getvcol, getvvcol, linetabsize_disp_eol, vcol2disp_vcol};
@@ -408,6 +410,24 @@ thread_local! {
     static PENDING_TERM_EFFECTS: std::cell::RefCell<Vec<TermEffect>> = const {
         std::cell::RefCell::new(Vec::new())
     };
+    /// The scrolls that `update_topline()` made only to keep the cursor in view on the lines of a
+    /// terminal whose resize waits for its refresh, one per window (#947). Kept apart from
+    /// `TERMINALS`, which may be borrowed while a window's view is updated.
+    static CURSOR_SCROLLS: std::cell::RefCell<Vec<CursorScroll>> = const {
+        std::cell::RefCell::new(Vec::new())
+    };
+}
+
+/// A window's top line, its filler lines above that line and the columns of it that it skips.
+pub type WinView = (Linenr, i32, Colnr);
+
+/// The view of window `win` before and after the scrolls that `update_topline()` made in it, one
+/// after another, while a resize of terminal `term` waited for its refresh (#947).
+struct CursorScroll {
+    term: TermId,
+    win: ObjHandle,
+    before: WinView,
+    after: WinView,
 }
 
 /// Work of an emulator callback that runs editor code, which can reach the terminals again.
@@ -1218,6 +1238,50 @@ pub fn terminal_check_size(term_id: TermId) {
     });
 }
 
+/// The terminal of `buf` while a resize of it waits for its next refresh. Until then the terminal's
+/// windows show the lines of its old size (#947).
+#[inline]
+pub fn resize_pending_terminal(buf: &FileBuf) -> Option<TermId> {
+    let term_id = buf.terminal_opt()?;
+    with_term(term_id, |t| t.pending.size.is_some() && !t.closed).then_some(term_id)
+}
+
+/// Notes that `update_topline()` scrolled `wp`, a window of terminal `term_id`, from view `before`
+/// to view `after` to keep the cursor in view on the lines of the terminal's old size (#947). A
+/// scroll that starts where the window's last noted one ended continues it; one that starts
+/// elsewhere replaces it, since something else scrolled the window in between.
+pub fn note_cursor_scroll(term_id: TermId, wp: &WinInfoInfo, before: WinView, after: WinView) {
+    CURSOR_SCROLLS.with(|scrolls| {
+        let mut scrolls = scrolls.borrow_mut();
+        let scroll = CursorScroll {
+            term: term_id,
+            win: wp.handle,
+            before,
+            after,
+        };
+        match scrolls
+            .iter_mut()
+            .find(|s| s.term == term_id && s.win == wp.handle)
+        {
+            Some(noted) if noted.after == before => noted.after = after,
+            Some(noted) => *noted = scroll,
+            None => scrolls.push(scroll),
+        }
+    });
+}
+
+/// Takes the scrolls noted in the windows of terminal `term_id`.
+fn take_cursor_scrolls(term_id: TermId) -> Vec<CursorScroll> {
+    CURSOR_SCROLLS.with(|scrolls| {
+        let mut scrolls = scrolls.borrow_mut();
+        let (taken, kept) = std::mem::take(&mut *scrolls)
+            .into_iter()
+            .partition(|s| s.term == term_id);
+        *scrolls = kept;
+        taken
+    })
+}
+
 /// The terminals that a UI may show: those whose buffer a window in the current tab page shows,
 /// unless it is a hidden floating window or has no rows or columns. None while no UI is attached,
 /// such as while the only UI, Nvim's TUI, is suspended, which detaches it (#645).
@@ -1770,6 +1834,8 @@ pub fn terminal_destroy(chan: &crate::channel::Channel) {
         let idx = (term_id.0 - 1) as usize;
         let removed_term = TERMINALS.with(|terms| terms.borrow_mut()[idx].take());
         let removed_vt = VTERMS.with(|vts| vts.borrow_mut()[idx].take());
+        // A terminal that reuses the ID must not find this one's scrolls.
+        CURSOR_SCROLLS.with(|scrolls| scrolls.borrow_mut().retain(|s| s.term != term_id));
         FREE_TERM_IDS.with(|free| free.borrow_mut().push(idx));
         drop(removed_vt);
         drop(removed_term);
@@ -3766,10 +3832,15 @@ fn refresh_terminal(term_id: TermId) {
     if resized {
         for tp in for_all_tabpages_ptr() {
             for wp in for_all_windows_in_tab_ptr(&tp) {
-                if !wp.w_buffer.get().is_null()
-                    && (*wp).buf().b_fnum.get() == buf_handle
-                    && wp.w_leftcol.get() != 0
-                {
+                if wp.w_buffer.get().is_null() || (*wp).buf().b_fnum.get() != buf_handle {
+                    continue;
+                }
+                // The resize may have re-wrapped the lines. `set_topline()` keeps an approximate
+                // bottom line, moved as far as the top line, which on the old lines' rows can be
+                // far off, so that `update_topline()` centers the cursor instead of scrolling to
+                // it. Not in upstream (#947).
+                invalidate_botline_win(&wp);
+                if wp.w_leftcol.get() != 0 {
                     wp.w_leftcol.set(0);
                     curs_columns(&wp, true);
                 }
@@ -3968,12 +4039,13 @@ fn refresh_size(term_id: TermId, buf: &FileBuf, anchors: &mut Vec<ViewAnchor>) -
     // Give the emulator the size that the windows gave the terminal since the last refresh. Its
     // resize callback, `term_resize()`, then sets `pending.resize` (#758).
     if let Some((rows, cols)) = with_term_mut(term_id, |t| t.pending.size.take()) {
+        let scrolls = take_cursor_scrolls(term_id);
         let (mut currows, mut curcols) = (0, 0);
         with_vterm(term_id, |vt| {
             vterm_get_requested_size(vt, &mut currows, &mut curcols);
         });
         if (currows, curcols) != (i32::from(rows), i32::from(cols)) {
-            let (wins, cells) = anchor_window_views(term_id, buf);
+            let (wins, cells) = anchor_window_views(term_id, buf, &scrolls);
             let moved = with_vterm_mut(term_id, |vt| {
                 vterm_screen_track(vt.screen_mut(), cells);
                 vterm_set_size(vt, i32::from(rows), i32::from(cols));
@@ -4234,8 +4306,14 @@ struct ViewAnchor {
 /// The windows that show the terminal without following its output, and the cells at the start
 /// of the top line and under the cursor of each, two per window, as upstream's
 /// `anchor_window_views()` (#759). It skips the alternate screen, the current window in Terminal
-/// mode and a window whose cursor is on the last line.
-fn anchor_window_views(term_id: TermId, buf: &FileBuf) -> (Vec<ObjHandle>, Vec<TrackedCell>) {
+/// mode and a window whose cursor is on the last line. A window that `scrolls` shows scrolled only
+/// to keep its cursor in view on the old lines, and that nothing scrolled since, is anchored at its
+/// view before those scrolls, which the new lines may not need (#947).
+fn anchor_window_views(
+    term_id: TermId,
+    buf: &FileBuf,
+    scrolls: &[CursorScroll],
+) -> (Vec<ObjHandle>, Vec<TrackedCell>) {
     // After RIS no line shows what it showed (#556).
     if with_term(term_id, |t| t.in_altscreen || t.full_reset) {
         return (Vec::new(), Vec::new());
@@ -4251,10 +4329,15 @@ fn anchor_window_views(term_id: TermId, buf: &FileBuf) -> (Vec<ObjHandle>, Vec<T
             {
                 continue;
             }
+            let view = (wp.w_topline.get(), wp.w_topfill.get(), wp.w_skipcol.get());
+            let topline = scrolls
+                .iter()
+                .find(|s| s.win == wp.handle && s.after == view)
+                .map_or(view.0, |s| s.before.0);
             let mut cursor = wp.w_cursor.get();
             let mut vcol: Colnr = 0;
             getvcol(&wp, &mut cursor, Some(&mut vcol), None, None, 0);
-            views.push((wp.handle, wp.w_topline.get(), cursor.lnum, vcol));
+            views.push((wp.handle, topline, cursor.lnum, vcol));
         }
     }
     if views.is_empty() {

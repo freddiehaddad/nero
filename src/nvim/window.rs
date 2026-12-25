@@ -8042,6 +8042,12 @@ pub fn win_set_inner_size(wp: &WinInfoInfo, valid_cursor: bool) {
     if width != wp.w_view_width.get() {
         wp.w_view_width.set(width);
         wp.w_lines_valid.set(0);
+        // A terminal's lines keep their old width until its next refresh. Give it its new size
+        // before `curs_columns()` scrolls to the cursor on those lines at this width, so that the
+        // terminal notes the scroll (#947). Not in upstream.
+        if let Some(term) = wp.buf().terminal_opt() {
+            terminal_check_size(term);
+        }
         if valid_cursor {
             changed_line_abv_curs_win(wp);
             invalidate_botline_win(wp);
