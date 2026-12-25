@@ -7476,12 +7476,12 @@ describe('terminal mouse input', function()
     poke_eventloop()
   end
 
-  --- Opens a terminal 250 columns wide, so that events can be past column 223, enters Terminal
-  --- mode and sends `modes`.
-  local function open_term(modes)
+  --- Opens a terminal `width` columns wide, 250 by default, so that events can be past column
+  --- 223, enters Terminal mode and sends `modes`.
+  local function open_term(modes, width)
     -- No clipboard provider: a click that the editor handles must not paste the user's clipboard.
     clear({ args = { '--cmd', 'let g:loaded_clipboard_provider = 1' } })
-    screen = Screen.new(250, 8)
+    screen = Screen.new(width or 250, 8)
     command('set mouse=a mousemodel=extend')
     chan = exec_lua(function()
       _G.input_data = ''
@@ -7864,6 +7864,104 @@ describe('terminal mouse input', function()
     eq({ '\027[<0;101;1M', 't' }, { mouse('left', 'press', 0, 100) })
     eq({ '\027[<0;101;1m', 't' }, { mouse('left', 'release', 0, 100) })
     eq({ '', 'nt' }, { mouse('left', 'press', 0, 200) })
+  end)
+
+  -- A click goes to the character under it, and a click on inline virtual text to the character
+  -- after the text, as in a buffer. The program gets that character's cell (#923).
+  it('reports the cell of the character under the mouse after inline virtual text #923', function()
+    open_term('\027[?1000h\027[?1006h')
+    -- U+5B57 takes cells 1 and 2, and cells 5 and 6 are erased.
+    local text = 'a\229\173\151bc  d'
+    send('a\229\173\151bc\027[2Cd')
+    retry(nil, nil, function()
+      eq({ text }, api.nvim_buf_get_lines(0, 0, 1, true))
+    end)
+    local ns = api.nvim_create_namespace('test')
+    for _, mark in ipairs({ { 0, 'XXXX' }, { 1, 'YY' } }) do
+      api.nvim_buf_set_extmark(0, ns, 0, mark[1], {
+        virt_text = { { mark[2] } },
+        virt_text_pos = 'inline',
+      })
+    end
+    screen:expect({ any = 'YY字bc  d' })
+    -- The window shows XXXX in columns 0-3, a in 4, YY in 5-6, U+5B57 in 7-8, b in 9, c in 10,
+    -- the erased cells in 11-12 and d in 13.
+    for _, click in ipairs({
+      { 4, 1 }, -- a
+      { 0, 1 }, -- XXXX, before a
+      { 5, 2 }, -- YY, before U+5B57
+      { 8, 3 }, -- the second cell of U+5B57
+      { 10, 5 }, -- c
+      { 12, 7 }, -- the second erased cell
+      { 13, 8 }, -- d
+      { 16, 11 }, -- two cells past the text
+    }) do
+      eq(
+        { ('\027[<0;%d;1M'):format(click[2]), 't' },
+        { mouse('left', 'press', 0, click[1]) },
+        'column ' .. click[1]
+      )
+      eq({ ('\027[<0;%d;1m'):format(click[2]), 't' }, { mouse('left', 'release', 0, click[1]) })
+    end
+
+    -- On a line that the user changed, a click also gives the cell of the character under it,
+    -- counting the cells of the line's own text as the terminal does (#924).
+    api.nvim_buf_clear_namespace(0, ns, 0, -1)
+    api.nvim_set_option_value('modifiable', true, { buf = 0 })
+    api.nvim_buf_set_lines(0, 0, 1, true, { 'x\239\191\191b' })
+    api.nvim_buf_set_extmark(0, ns, 0, 0, { virt_text = { { 'XXXX' } }, virt_text_pos = 'inline' })
+    screen:expect({ any = 'XXXXx{%d+:<ffff>}b' })
+    -- The window shows XXXX in columns 0-3, x in 4, U+FFFF as <ffff> in 5-10 and b in 11. U+FFFF
+    -- takes one cell.
+    for _, click in ipairs({
+      { 4, 1 }, -- x
+      { 0, 1 }, -- XXXX, before x
+      { 7, 2 }, -- <ffff>
+      { 11, 3 }, -- b
+      { 13, 5 }, -- two cells past the text
+    }) do
+      eq(
+        { ('\027[<0;%d;1M'):format(click[2]), 't' },
+        { mouse('left', 'press', 0, click[1]) },
+        'column ' .. click[1]
+      )
+      eq({ ('\027[<0;%d;1m'):format(click[2]), 't' }, { mouse('left', 'release', 0, click[1]) })
+    end
+
+    -- A row keeps the cells that the program's characters took when it wrote them: U+03B1 took one
+    -- cell, so b is in cell 1, though the window then draws U+03B1 in two columns.
+    open_term('\027[?1000h\027[?1006h')
+    send('\206\177b')
+    retry(nil, nil, function()
+      eq({ '\206\177b' }, api.nvim_buf_get_lines(0, 0, 1, true))
+    end)
+    fn.setcellwidths({ { 0x3b1, 0x3b1, 2 } })
+    eq(3, fn.strdisplaywidth('\206\177b'))
+    eq({ '\027[<0;2;1M', 't' }, { mouse('left', 'press', 0, 2) })
+    eq({ '\027[<0;2;1m', 't' }, { mouse('left', 'release', 0, 2) })
+
+    -- A row whose text overflows the line buffer stops after 272 characters of 30 bytes that take
+    -- two cells each, in cell 544 (#904). Past the text, a click counts the cells from the end of
+    -- the text, as the cursor does, not from the next character in the row.
+    open_term('\027[?1000h\027[?1006h', 600)
+    wait_term_size(chan, 7, 600)
+    local cluster = '\229\173\151' .. ('\226\131\144'):rep(9)
+    send(cluster:rep(300))
+    retry(nil, 5000, function()
+      eq({ cluster:rep(272) }, api.nvim_buf_get_lines(0, 0, 1, true))
+    end)
+    eq({ '\027[<0;546;1M', 't' }, { mouse('left', 'press', 0, 545) })
+    eq({ '\027[<0;546;1m', 't' }, { mouse('left', 'release', 0, 545) })
+
+    -- Past a row whose text fills a 132-column terminal, a click is outside the terminal.
+    open_term('\027[?1000h\027[?1006h\027[?40h\027[?3h')
+    send(('x'):rep(132))
+    retry(nil, nil, function()
+      eq({ ('x'):rep(132) }, api.nvim_buf_get_lines(0, 0, 1, true))
+    end)
+    eq({ '\027[<0;132;1M', 't' }, { mouse('left', 'press', 0, 131) })
+    eq({ '\027[<0;132;1m', 't' }, { mouse('left', 'release', 0, 131) })
+    eq({ '', 'nt' }, { mouse('left', 'press', 0, 140) })
   end)
 end)
 

@@ -3102,7 +3102,32 @@ fn terminal_cell_at(term_id: TermId, wp: &WinInfoInfo, row: i32, col: i32) -> Op
     let screen_rows = with_term(term_id, |term| term.old_height);
     let history = (wp.buf().b_ml.ml_line_count.get() - screen_rows).max(0);
     let row = lnum - 1 - history;
-    (!below_last_line && (0..rows).contains(&row) && col < cols).then_some((row, col))
+    if below_last_line || !(0..rows).contains(&row) {
+        return None;
+    }
+    // `col` is a screen column of the line. Find the character there as a click in a buffer does,
+    // so a click on inline virtual text gives the character after it, then the character's cell
+    // (#923): in the row, or, on a line that the user changed with 'modifiable', counting the
+    // cells of its own text as the terminal does.
+    let byte = vcol2col(wp, lnum, col, None);
+    let mut pos = CursorPos {
+        lnum,
+        col: byte,
+        coladd: 0,
+    };
+    let mut end = 0;
+    getvcol(wp, &mut pos, None, None, Some(&mut end), 0);
+    let (first, width) = if line_shows_row(term_id, &wp.buf(), lnum, row) {
+        byte_cell_pos(screen_row_cells(term_id, row), byte, TEXTBUF_LIMIT)
+    } else {
+        crate::memline::with_ml_buf_line(&wp.buf(), lnum, |line| {
+            byte_cell_pos(text_cells(line), byte, usize::MAX)
+        })
+    };
+    // The character's own columns end its screen columns; a column past the text counts from the
+    // end of the text.
+    let col = first + (col - (end + 1 - width)).max(0);
+    (col < cols).then_some((row, col))
 }
 
 /// Puts the text of the first `end_col` columns of `row`, a row of the screen, in `textbuf`,
@@ -3237,18 +3262,44 @@ fn linenr_byte_col(term_id: TermId, term: &Terminal, linenr: i32, col: i32) -> i
         return cell_byte_col(cells.map(CellSpan::from), col, TEXTBUF_LIMIT);
     }
     // A row past the screen gives cells without text, so the column stays the same.
+    cell_byte_col(screen_row_cells(term_id, row), col, TEXTBUF_LIMIT)
+}
+
+/// The cells of `row`, a row of the screen, as `cell_byte_col()` reads them.
+fn screen_row_cells(term_id: TermId, row: i32) -> impl Iterator<Item = CellSpan> {
     let mut cols = 0;
     with_vterm(term_id, |vt| vterm_get_size(vt, &mut 0, &mut cols));
     let mut at = 0;
-    let cells = std::iter::from_fn(|| {
+    std::iter::from_fn(move || {
         (at < cols).then(|| {
             let mut cell = VTermScreenCell::default();
             fetch_cell(term_id, row, at, &mut cell);
             at += i32::from(cell.width).max(1);
-            cell
+            CellSpan::from(cell)
         })
-    });
-    cell_byte_col(cells.map(CellSpan::from), col, TEXTBUF_LIMIT)
+    })
+}
+
+/// The first cell, and the number of cells, of the character at `byte` in a text whose cells
+/// `cells` gives as `cell_byte_col()` reads them, the inverse of `cell_byte_col()`. The end of a
+/// text that fills the row, or stops at `limit` bytes, gives the cell after it, one cell wide; a
+/// shorter row ends in blank cells.
+fn byte_cell_pos(cells: impl Iterator<Item = CellSpan>, byte: i32, limit: usize) -> (i32, i32) {
+    let mut at = 0;
+    let mut pos = 0;
+    for cell in cells {
+        if pos >= limit {
+            break;
+        }
+        // A blank cell is a space in the text.
+        let bytes = cell.bytes.max(1);
+        if byte < (pos + bytes) as i32 {
+            return (at, cell.width);
+        }
+        pos += bytes;
+        at += cell.width;
+    }
+    (at, 1)
 }
 
 /// Whether buffer line `lnum` of `buf` shows `row`, a row of the screen, as the terminal wrote it:
