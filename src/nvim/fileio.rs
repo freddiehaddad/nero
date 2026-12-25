@@ -517,7 +517,7 @@ pub fn readfile(
                 fname_ptr == old_b_ffname.cast() || sfname_ptr == old_b_ffname.cast();
             let using_b_fname = fname_ptr == old_b_fname_ptr || sfname_ptr == old_b_fname_ptr;
 
-            msg_state().need_fileinfo.set(false);
+            crate::globals::set_need_fileinfo(false);
 
             if sfname.is_none() {
                 sfname = fname;

@@ -2646,9 +2646,9 @@ fn empty_curbuf(close_others: bool, forceit: i32, action: i32) -> bool {
     }
 
     if !close_others {
-        msg_state().need_fileinfo.set(false);
-    } else if retval && !shortmess(K_SHM_FILEINFO) {
-        msg_state().need_fileinfo.set(true);
+        crate::globals::set_need_fileinfo(false);
+    } else if retval && msg_state().msg_silent.get() == 0 && !shortmess(K_SHM_FILEINFO) {
+        crate::globals::set_need_fileinfo(true);
     }
 
     retval
@@ -3189,7 +3189,7 @@ fn enter_buffer(buf_in: &FileBuf) {
         open_buffer(false, None, 0);
     } else {
         if msg_state().msg_silent.get() == 0 && !shortmess(K_SHM_FILEINFO) {
-            msg_state().need_fileinfo.set(true);
+            crate::globals::set_need_fileinfo(true);
         }
         buf_check_timestamp(&curbuf());
 

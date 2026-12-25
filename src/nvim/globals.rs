@@ -1286,6 +1286,24 @@ pub const fn hlf_name_ptr(idx: usize) -> Option<&'static std::ffi::CStr> {
 #[unsafe(no_mangle)]
 pub static test_disable_char_avail: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+
+/// Whether to show the file info after the next redraw. Exported, as upstream's global, so that
+/// oldtests can read it through LuaJIT's FFI (`Ntest_getvalue()` in
+/// `test/old/testdir/runtest.vim`).
+#[allow(non_upper_case_globals, unsafe_code)]
+#[unsafe(no_mangle)]
+pub static need_fileinfo: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[inline(always)]
+pub fn need_fileinfo_val() -> bool {
+    need_fileinfo.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[inline(always)]
+pub fn set_need_fileinfo(v: bool) {
+    need_fileinfo.store(v, std::sync::atomic::Ordering::Relaxed);
+}
+
 pub const FLOAT_ANCHOR_STR: [&std::ffi::CStr; 4] = [c"NW", c"NE", c"SW", c"SE"];
 
 #[cfg(test)]

@@ -66,7 +66,6 @@ pub struct MessageGlobalState {
     pub msg_did_scroll: std::cell::Cell<bool>,
     pub keep_msg: CloneCell<Option<std::ffi::CString>>,
     pub keep_msg_hl_id: std::cell::Cell<i32>,
-    pub need_fileinfo: std::cell::Cell<bool>,
     pub msg_scroll: std::cell::Cell<i32>,
     pub msg_didout: std::cell::Cell<bool>,
     pub msg_didany: std::cell::Cell<bool>,
@@ -123,7 +122,6 @@ impl MessageGlobalState {
             msg_did_scroll: std::cell::Cell::new(false),
             keep_msg: CloneCell::new(None),
             keep_msg_hl_id: std::cell::Cell::new(0),
-            need_fileinfo: std::cell::Cell::new(false),
             msg_scroll: std::cell::Cell::new(0),
             msg_didout: std::cell::Cell::new(false),
             msg_didany: std::cell::Cell::new(false),
@@ -1030,7 +1028,7 @@ pub fn msg_keep(s_in: &std::ffi::CStr, hl_id: i32, keep: bool, multiline: bool) 
             set_keep_msg(Some(s), 0);
         }
 
-        msg_state().need_fileinfo.set(false);
+        crate::globals::set_need_fileinfo(false);
 
         drop(buf);
         MSG_STATE.with(|s| s.msg_keep_entered.set(s.msg_keep_entered.get() - (1)));
@@ -2313,7 +2311,7 @@ pub fn msg_start() {
 
     if msg_state().msg_silent.get() == 0 {
         msg_state().keep_msg.set(None);
-        msg_state().need_fileinfo.set(false);
+        crate::globals::set_need_fileinfo(false);
     }
 
     if screen_state().need_highlight_changed.get() {
@@ -2971,7 +2969,7 @@ fn msg_puts_part(text: &[u8], piece: bool, hl_id: i32, hist: bool) {
         msg_puts_display(text, hl_id, 0);
     }
 
-    msg_state().need_fileinfo.set(false);
+    crate::globals::set_need_fileinfo(false);
 }
 
 /// Whether the current ext message has chunks not yet flushed.

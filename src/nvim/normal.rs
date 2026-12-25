@@ -2729,9 +2729,9 @@ fn normal_redraw(_s: &mut NormalState) {
         msg_state().msg_hist_off.set(false);
     }
 
-    if msg_state().need_fileinfo.get() && !shortmess(K_SHM_FILEINFO) {
+    if crate::globals::need_fileinfo_val() && !shortmess(K_SHM_FILEINFO) {
         fileinfo(0, 1, false);
-        msg_state().need_fileinfo.set(false);
+        crate::globals::set_need_fileinfo(false);
     }
 
     msg_state().emsg_on_display.set(false);

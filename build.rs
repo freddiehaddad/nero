@@ -532,6 +532,7 @@ fn main() {
             "starting",
             "display_tick",
             "test_disable_char_avail",
+            "need_fileinfo",
             "find_window_by_handle",
             "win_col_off",
             "build_stl_str_hl",
