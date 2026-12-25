@@ -1,13 +1,15 @@
 name: test
+# No push trigger: branch protection requires a pull request to be up to date
+# with its base, so a landed commit is the one its pull request run tested.
 on:
-  push:
-    branches:
-      - 'master'
-      - 'release-[0-9]+.[0-9]+'
   pull_request:
     branches:
       - 'master'
       - 'release-[0-9]+.[0-9]+'
+  # Pull request runs restore dependency caches saved on master, keyed by the
+  # runner image version; this run saves new ones and checks new images.
+  schedule:
+    - cron: '17 9 * * 1'
   workflow_dispatch:
 
 permissions:

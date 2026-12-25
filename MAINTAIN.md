@@ -450,9 +450,12 @@ versions. An MSI administrative extraction tests the payload, not a desktop
 install/upgrade. Check the notices in `share/licenses/nero` before distributing;
 packagers supplying their own dependencies must also supply their notices.
 
-Land the complete PR stack first. Wait for the final `master` commit's CI
-and rehearse that exact tip (`gh workflow run release.yml --ref master`,
-leaving `publish_nightly` false). Verify the run SHA and candidate before
+Land the complete PR stack first. Make sure the final `master` commit passed
+CI. If landing kept the tested commits, the top PR's run is that commit's CI;
+if it created new commits (a squash merge does), run
+`gh workflow run test.yml --ref master` and wait for it. Then rehearse that
+exact tip (`gh workflow run release.yml --ref master`, leaving
+`publish_nightly` false). Verify the run SHA and candidate before
 tagging. Then use a clean checkout of that exact commit. Confirm `cargo metadata`
 reports `nero` version `0.13.0`, `nero --version` reports `Nero v0.13.0`, and
 `nvim_get_api_info()` reports `api_level = 15`, `api_prerelease = false`.
@@ -549,6 +552,7 @@ Automation (CI)
 
 * CI jobs are defined in `.github/workflows/`:
     * `test.yml`: Runs `cargo fmt --check`, `cargo xtask lintrust`, `cargo xtask unittest`, `cargo xtask lintlua`, `cargo xtask linterrcodes`, `cargo xtask lintcommit`, `cargo xtask doc`, `cargo xtask lintdoc`, and full functional/legacy/install test suites across Linux, macOS, and Windows.
+    * `test.yml` runs for pull requests, weekly on `master` and when started by hand, but not on pushes. Branch protection requires a pull request to be up to date with `master` before it lands, so the landed code is the code its pull request run tested. Keep that setting, and set it on any protected release branch, while pushes run no tests. The weekly run saves the dependency caches that pull request runs restore and checks new runner images ([#954](https://github.com/freddiehaddad/nero/issues/954)).
     * `test.yml` also checks the FFI-free event lifetime package under a pinned Miri toolchain; the CI gate requires that job when Rust changes.
     * `test.yml` installs a pinned StyLua release and checks its SHA-256. Update both values together, after `cargo xtask lintlua` passes with the new release.
     * `release.yml`: Builds and publishes Linux `.tar.gz`/`.appimage`, macOS `.tar.gz`, and Windows `.zip`/`.msi` release assets via `cargo xtask dist`.
