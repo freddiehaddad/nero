@@ -339,6 +339,12 @@ pub struct Terminal {
     /// gets it at the next refresh (#931).
     written_tick: i64,
     edited: bool,
+    /// The terminal is writing its rows into its buffer, which can run buffer-update callbacks.
+    /// Output sent to it meanwhile waits in `held_output`, and a refresh asked for meanwhile runs
+    /// after the one under way (`held_refresh`) (#950).
+    writing_buffer: bool,
+    held_output: Vec<u8>,
+    held_refresh: bool,
     title: Vec<u8>,
     buf_handle: ObjHandle,
     in_altscreen: bool,
@@ -899,6 +905,9 @@ pub fn terminal_alloc(buf: &FileBuf, mut opts: TerminalOptions) -> TermId {
         full_reset: false,
         written_tick: 0,
         edited: false,
+        writing_buffer: false,
+        held_output: Vec::new(),
+        held_refresh: false,
         title: Vec::new(),
         buf_handle: buf.b_fnum.get(),
         in_altscreen: false,
@@ -999,13 +1008,17 @@ pub fn terminal_open(term_id: TermId, buf: &FileBuf) {
     ctx_switch(&mut aco, None, None, Some(buf), 0);
 
     if with_term(term_id, |t| t.sb_allocated) {
-        refresh_scrollback(term_id, buf);
+        writing_buffer(term_id, || {
+            refresh_scrollback(term_id, buf);
+            refresh_screen(term_id, buf);
+        });
     } else {
         debug_assert!(with_term(term_id, |t| t.invalid_start >= 0));
+        writing_buffer(term_id, || refresh_screen(term_id, buf));
     }
-    refresh_screen(term_id, buf);
     let tick = buf_get_changedtick(buf);
     with_term_mut(term_id, |t| t.written_tick = tick);
+    release_held_work(term_id);
     buf.b_locked.set(buf.b_locked.get() + (1));
     set_option_value(
         K_OPT_BUFTYPE,
@@ -2152,14 +2165,26 @@ fn crlf_output(data: &[u8]) -> Cow<'_, [u8]> {
 }
 
 pub fn terminal_receive(term_id: TermId, data_bytes: &[u8]) {
-    let (force_crlf, chan_id) = with_term(term_id, |t| (t.opts.force_crlf, t.opts.chan_id));
+    let (force_crlf, chan_id, held) = with_term(term_id, |t| {
+        (t.opts.force_crlf, t.opts.chan_id, t.writing_buffer)
+    });
     let data = if force_crlf {
         crlf_output(data_bytes)
     } else {
         Cow::Borrowed(data_bytes)
     };
+    if held {
+        with_term_mut(term_id, |t| t.held_output.extend_from_slice(&data));
+    } else {
+        write_output(term_id, chan_id, &data);
+    }
+}
+
+/// Writes `data`, output for terminal `term_id` of channel `chan_id` that `terminal_receive()`
+/// prepared, into its emulator.
+fn write_output(term_id: TermId, chan_id: u64, data: &[u8]) {
     with_vterm_mut(term_id, |vt| {
-        vterm_input_write(vt, &data);
+        vterm_input_write(vt, data);
         vterm_screen_flush_damage(vt.screen_mut());
     });
 
@@ -3804,6 +3829,14 @@ pub fn terminal_check_refresh() {
 }
 
 fn refresh_terminal(term_id: TermId) {
+    // A refresh that the buffer-update callbacks of this terminal's refresh ask for runs after it
+    // (#950).
+    if with_term_mut(term_id, |t| {
+        t.held_refresh |= t.writing_buffer;
+        t.writing_buffer
+    }) {
+        return;
+    }
     let buf_handle = with_term(term_id, |t| t.buf_handle);
     let Some(buf) = handle_get_buffer_opt(buf_handle) else {
         return;
@@ -3816,8 +3849,10 @@ fn refresh_terminal(term_id: TermId) {
     // the editor code that the resize above can run, before the terminal writes it again.
     let tick = buf_get_changedtick(&buf);
     with_term_mut(term_id, |t| t.edited |= tick != t.written_tick);
-    refresh_scrollback(term_id, &buf);
-    refresh_screen(term_id, &buf);
+    writing_buffer(term_id, || {
+        refresh_scrollback(term_id, &buf);
+        refresh_screen(term_id, &buf);
+    });
     let tick = buf_get_changedtick(&buf);
     with_term_mut(term_id, |t| t.written_tick = tick);
 
@@ -3850,6 +3885,40 @@ fn refresh_terminal(term_id: TermId) {
 
     let pending_events = with_term(term_id, |t| t.pending_events());
     multiqueue_move_events(main_loop_events(), pending_events);
+    release_held_work(term_id);
+}
+
+/// Runs `f`, which writes the rows of terminal `term_id` into its buffer. Reporting the changed
+/// lines can run buffer-update callbacks, and through them any editor code. `f` counts the rows
+/// that history gained and dropped when it starts, which output from the callbacks would change,
+/// so output that they send to the terminal waits until `f` returns, and a refresh that they ask
+/// for runs after the one under way (`release_held_work()`). Upstream writes such output at once
+/// (#950).
+fn writing_buffer<R>(term_id: TermId, f: impl FnOnce() -> R) -> R {
+    with_term_mut(term_id, |t| t.writing_buffer = true);
+    let rv = f();
+    with_term_mut(term_id, |t| t.writing_buffer = false);
+    rv
+}
+
+/// Writes the output that terminal `term_id` held while it wrote its buffer, then runs the refresh
+/// asked for meanwhile (#950).
+fn release_held_work(term_id: TermId) {
+    let (chan_id, output, refresh) = with_term_mut(term_id, |t| {
+        (
+            t.opts.chan_id,
+            std::mem::take(&mut t.held_output),
+            std::mem::take(&mut t.held_refresh),
+        )
+    });
+    if !output.is_empty() {
+        write_output(term_id, chan_id, &output);
+    }
+    // The `b:term_title` watchers that ran after the write can free this terminal, and a new one
+    // can take its ID.
+    if refresh && with_term_opt(term_id, |t| t.opts.chan_id == chan_id) == Some(true) {
+        refresh_terminal(term_id);
+    }
 }
 
 /// Returns the cursor shape and blink of the terminal mode of 'guicursor', which the emulator
@@ -4110,37 +4179,41 @@ pub fn on_scrollback_option_changed(term_id: TermId, limit: usize, decreased: bo
     }
 }
 
-fn adjust_scrollback(term: &mut Terminal, buf: &FileBuf) {
+fn adjust_scrollback(term_id: TermId, buf: &FileBuf) {
     if buf.b_p_scbk.get() < 1 {
         buf.b_p_scbk.set(SB_MAX);
     }
     let scbk = buf.b_p_scbk.get() as usize;
-    debug_assert!(term.sb_buffer.len() < usize::MAX);
-    if term.sb_pending > 0 {
-        std::process::abort();
-    }
-
-    if scbk < term.sb_buffer.len() {
-        let diff = term.sb_buffer.len() - scbk;
+    let dropped = with_term_mut(term_id, |term| {
+        debug_assert!(term.sb_buffer.len() < usize::MAX);
+        if term.sb_pending > 0 {
+            std::process::abort();
+        }
+        let diff = term.sb_buffer.len().saturating_sub(scbk);
         for _ in 0..diff {
             ml_delete_buf(buf, 1, false);
             term.sb_buffer.pop_back();
         }
-        term.sb_line = None;
+        if diff > 0 {
+            term.sb_line = None;
+        }
+        term.sb_size = scbk;
+        diff as Linenr
+    });
+    // As in refresh_scrollback, after the borrow.
+    if dropped > 0 {
         mark_adjust_buf(
             buf,
             1,
-            diff as Linenr,
+            dropped,
             MAXLNUM,
-            -(diff as Linenr),
+            -dropped,
             true,
             K_MARK_ADJUST_TERM,
             K_EXTMARK_UNDO,
         );
-        deleted_lines_buf(buf, 1, diff as Linenr);
+        deleted_lines_buf(buf, 1, dropped);
     }
-
-    term.sb_size = scbk;
 }
 
 fn refresh_scrollback(term_id: TermId, buf: &FileBuf) {
@@ -4192,10 +4265,13 @@ fn refresh_scrollback(term_id: TermId, buf: &FileBuf) {
         changed_lines(buf, oldest, 0, newest + 1, 0, true);
     }
 
-    with_term_mut(term_id, |term| {
+    // Moving marks and reporting changed lines can run buffer-update callbacks, and through them
+    // any editor code, which can read this terminal or draw its windows. They run outside the
+    // borrow of the terminal, which upstream does not have. Output that they send to the terminal
+    // waits for the refresh to end (`writing_buffer()`), so the rows counted here stay (#950).
+    let (mut deleted, unmarked, old_height) = with_term_mut(term_id, |term| {
         let line_count = buf.b_ml.ml_line_count.get();
-        let mut deleted = (term.sb_deleted - term.old_sb_deleted) as Linenr;
-        deleted = deleted.min(line_count);
+        let deleted = ((term.sb_deleted - term.old_sb_deleted) as Linenr).min(line_count);
         // After a full reset, the screen's lines stay for refresh_screen to rewrite, but they no
         // longer show what their marks were set on, so every mark goes, as with `:%d`. Upstream
         // deletes every line but one and moves that line's marks to line 1 (#556).
@@ -4204,46 +4280,51 @@ fn refresh_scrollback(term_id: TermId, buf: &FileBuf) {
         } else {
             deleted
         };
-        mark_adjust_buf(
-            buf,
-            1,
-            unmarked,
-            MAXLNUM,
-            -unmarked,
-            true,
-            K_MARK_ADJUST_TERM,
-            K_EXTMARK_UNDO,
-        );
         term.old_sb_deleted = term.sb_deleted;
+        (deleted, unmarked, term.old_height)
+    });
+    mark_adjust_buf(
+        buf,
+        1,
+        unmarked,
+        MAXLNUM,
+        -unmarked,
+        true,
+        K_MARK_ADJUST_TERM,
+        K_EXTMARK_UNDO,
+    );
 
-        let mut old_height = term.old_height;
+    while deleted > 0 && buf.b_ml.ml_line_count.get() > old_height {
+        ml_delete_buf(buf, 1, false);
+        deleted_lines_buf(buf, 1, 1);
+        deleted -= 1;
+    }
 
-        while deleted > 0 && buf.b_ml.ml_line_count.get() > old_height {
-            ml_delete_buf(buf, 1, false);
-            deleted_lines_buf(buf, 1, 1);
-            deleted -= 1;
-        }
-
-        old_height = old_height.min(buf.b_ml.ml_line_count.get());
-        while term.sb_pending > 0 {
-            let buf_index = buf.b_ml.ml_line_count.get() - old_height;
+    let old_height = old_height.min(buf.b_ml.ml_line_count.get());
+    loop {
+        let buf_index = buf.b_ml.ml_line_count.get() - old_height;
+        let appended = with_term_mut(term_id, |term| {
+            if term.sb_pending <= 0 {
+                return false;
+            }
             let line_bytes = history_line(&term.sb_buffer[(term.sb_pending - 1) as usize]);
             ml_append_buf(buf, buf_index, line_bytes, 0, false);
-            appended_lines_buf(buf, buf_index, 1);
             term.sb_pending -= 1;
+            true
+        });
+        if !appended {
+            break;
         }
+        appended_lines_buf(buf, buf_index, 1);
+    }
 
-        let max_line_count = term.sb_buffer.len() as i32 + height;
-        loop {
-            if buf.b_ml.ml_line_count.get() <= max_line_count {
-                break;
-            }
-            ml_delete_buf(buf, buf.b_ml.ml_line_count.get(), false);
-            deleted_lines_buf(buf, buf.b_ml.ml_line_count.get(), 1);
-        }
+    let max_line_count = with_term(term_id, |t| t.sb_buffer.len()) as i32 + height;
+    while buf.b_ml.ml_line_count.get() > max_line_count {
+        ml_delete_buf(buf, buf.b_ml.ml_line_count.get(), false);
+        deleted_lines_buf(buf, buf.b_ml.ml_line_count.get(), 1);
+    }
 
-        adjust_scrollback(term, buf);
-    });
+    adjust_scrollback(term_id, buf);
 
     let chan = with_term(term_id, |t| t.channel_mut());
     channel_term_read_pause(false, &chan);

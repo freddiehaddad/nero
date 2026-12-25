@@ -2411,6 +2411,218 @@ describe(':terminal buffer', function()
     end
   end)
 
+  describe('lets buffer update callbacks run any code while it writes its lines #950', function()
+    local function rows(first, last)
+      local l = {}
+      for i = first, last do
+        l[#l + 1] = ('row%d'):format(i)
+      end
+      return l
+    end
+
+    it('such as a redraw', function()
+      local screen = Screen.new(30, 7)
+      local chan = api.nvim_open_term(0, {})
+      exec_lua(function()
+        vim.api.nvim_buf_attach(0, false, {
+          on_lines = function()
+            vim.cmd.redraw()
+          end,
+          on_bytes = function()
+            vim.cmd.redraw()
+          end,
+        })
+      end)
+      api.nvim_chan_send(chan, 'row1\r\nrow2')
+      screen:expect([[
+        ^row1                          |
+        row2                          |
+                                      |*5
+      ]])
+      -- A shrink deletes the empty lines at the bottom. The window shows the same rows before
+      -- and after, so wait for the lines.
+      screen:try_resize(30, 4)
+      retry(nil, nil, function()
+        eq({ 'row1', 'row2', '' }, api.nvim_buf_get_lines(0, 0, -1, true))
+      end)
+      screen:try_resize(30, 7)
+      retry(nil, nil, function()
+        eq({ 'row1', 'row2', '', '', '', '' }, api.nvim_buf_get_lines(0, 0, -1, true))
+      end)
+      -- History drops its oldest lines when it gets more than 'scrollback'.
+      command('setlocal scrollback=3')
+      api.nvim_chan_send(chan, '\r\n' .. table.concat(rows(3, 12), '\r\n'))
+      screen:expect([[
+        ^row4                          |
+        row5                          |
+        row6                          |
+        row7                          |
+        row8                          |
+        row9                          |
+                                      |
+      ]])
+      eq(rows(4, 12), api.nvim_buf_get_lines(0, 0, -1, true))
+      -- And when 'scrollback' gets lower.
+      command('setlocal scrollback=1')
+      screen:expect([[
+        ^row6                          |
+        row7                          |
+        row8                          |
+        row9                          |
+        row10                         |
+        row11                         |
+                                      |
+      ]])
+      eq(rows(6, 12), api.nvim_buf_get_lines(0, 0, -1, true))
+      -- And when it gets another line from the screen. A redraw while the terminal writes its
+      -- lines can draw the same screen as at the end.
+      api.nvim_chan_send(chan, '\r\nrow13')
+      retry(nil, nil, function()
+        eq(rows(7, 13), api.nvim_buf_get_lines(0, 0, -1, true))
+      end)
+    end)
+
+    -- The terminal writes such output after it writes its lines, so that its lines match the
+    -- rows that it counted when it started.
+    it('such as output to the terminal', function()
+      local screen = Screen.new(30, 7)
+      local chan = api.nvim_open_term(0, {})
+      command('setlocal scrollback=1')
+      api.nvim_chan_send(chan, table.concat(rows(1, 12), '\r\n'))
+      retry(nil, nil, function()
+        eq(rows(6, 12), api.nvim_buf_get_lines(0, 0, -1, true))
+      end)
+      exec_lua(function(c)
+        local sent = false
+        vim.api.nvim_buf_attach(0, false, {
+          on_lines = function()
+            if not sent then
+              sent = true
+              vim.api.nvim_chan_send(c, '\r\nnested')
+            end
+          end,
+        })
+      end, chan)
+      -- Adds row7 to history and drops row6, then the output adds row8 and drops row7.
+      api.nvim_chan_send(chan, '\r\nrow13')
+      screen:expect([[
+        ^row8                          |
+        row9                          |
+        row10                         |
+        row11                         |
+        row12                         |
+        row13                         |
+                                      |
+      ]])
+      -- The end of a synchronized update refreshes the terminal before the next request, so a
+      -- refresh still to come would change the lines first.
+      api.nvim_chan_send(chan, '\027[?2026h\027[?2026l')
+      local expected = rows(8, 13)
+      expected[#expected + 1] = 'nested'
+      eq(expected, api.nvim_buf_get_lines(0, 0, -1, true))
+
+      -- While a shrink deletes the empty lines at the bottom.
+      clear()
+      screen = Screen.new(30, 7)
+      chan = api.nvim_open_term(0, {})
+      api.nvim_chan_send(chan, 'row1\r\nrow2')
+      retry(nil, nil, function()
+        eq({ 'row1', 'row2', '', '', '', '' }, api.nvim_buf_get_lines(0, 0, -1, true))
+      end)
+      exec_lua(function(c)
+        local sent = false
+        vim.api.nvim_buf_attach(0, false, {
+          on_lines = function()
+            if not sent then
+              sent = true
+              vim.api.nvim_chan_send(c, '\r\nrow3')
+            end
+          end,
+        })
+      end, chan)
+      screen:try_resize(30, 4)
+      screen:expect([[
+        ^row1                          |
+        row2                          |
+        row3                          |
+                                      |
+      ]])
+      eq({ 'row1', 'row2', 'row3' }, api.nvim_buf_get_lines(0, 0, -1, true))
+    end)
+
+    -- The terminal refreshes again after it writes its lines.
+    for _, case in ipairs({ { 'adds lines to history', false }, { 'rewrites its screen', true } }) do
+      it(("such as lowering 'scrollback' while it %s"):format(case[1]), function()
+        local screen = Screen.new(30, 7)
+        local chan = api.nvim_open_term(0, {})
+        api.nvim_chan_send(chan, table.concat(rows(1, 12), '\r\n'))
+        retry(nil, nil, function()
+          eq(rows(1, 12), api.nvim_buf_get_lines(0, 0, -1, true))
+        end)
+        exec_lua(function(rewrite)
+          local lowered = false
+          vim.api.nvim_buf_attach(0, false, {
+            on_lines = function(_, buf, _, _, last, new_last)
+              -- A rewrite of the screen, after history is trimmed, keeps the number of lines.
+              if not lowered and (last == new_last) == rewrite then
+                lowered = true
+                vim.bo[buf].scrollback = 2
+              end
+            end,
+          })
+        end, case[2])
+        api.nvim_chan_send(chan, '\r\nrow13')
+        screen:expect([[
+          ^row6                          |
+          row7                          |
+          row8                          |
+          row9                          |
+          row10                         |
+          row11                         |
+                                        |
+        ]])
+        eq(rows(6, 13), api.nvim_buf_get_lines(0, 0, -1, true))
+      end)
+    end
+
+    -- A refresh that ran at once would write the output in the middle of this one.
+    it("such as output to the terminal and lowering 'scrollback'", function()
+      local screen = Screen.new(30, 7)
+      local chan = api.nvim_open_term(0, {})
+      api.nvim_chan_send(chan, table.concat(rows(1, 12), '\r\n'))
+      retry(nil, nil, function()
+        eq(rows(1, 12), api.nvim_buf_get_lines(0, 0, -1, true))
+      end)
+      exec_lua(function(c)
+        local done = false
+        vim.api.nvim_buf_attach(0, false, {
+          on_lines = function(_, buf)
+            if not done then
+              done = true
+              vim.api.nvim_chan_send(c, '\r\nnested')
+              vim.bo[buf].scrollback = 2
+            end
+          end,
+        })
+      end, chan)
+      -- Adds row7 to history and keeps row6 and row7, then the output adds row8 and drops row6.
+      api.nvim_chan_send(chan, '\r\nrow13')
+      screen:expect([[
+        ^row7                          |
+        row8                          |
+        row9                          |
+        row10                         |
+        row11                         |
+        row12                         |
+                                      |
+      ]])
+      api.nvim_chan_send(chan, '\027[?2026h\027[?2026l')
+      local expected = rows(7, 13)
+      expected[#expected + 1] = 'nested'
+      eq(expected, api.nvim_buf_get_lines(0, 0, -1, true))
+    end)
+  end)
+
   it('handles unprintable chars', function()
     local screen = Screen.new(50, 7)
     feed 'i'
