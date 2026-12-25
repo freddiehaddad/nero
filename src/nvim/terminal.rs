@@ -26,7 +26,7 @@ use crate::context::{
     CtxSwitch, ctx_restore, ctx_switch, handle_get_buffer, handle_get_buffer_opt,
     handle_get_window_opt, is_ctx_win,
 };
-use crate::cursor::{Colnr, CursorPos, Linenr, check_cursor_col};
+use crate::cursor::{Colnr, CursorPos, Linenr, check_cursor_col, coladvance};
 use crate::cursor_shape::{
     CursorShape, SHAPE_CURSOR, SHAPE_IDX_TERM, parse_shape_opt, shape_table_entry,
     shape_table_with_mut,
@@ -87,7 +87,7 @@ use crate::mouse::{
 use crate::r#move::{curs_columns, set_topline, validate_cursor, win_col_off};
 use crate::msgpack_rpc::packer::ObjHandle;
 use crate::option_vars::*;
-use crate::plines::getvcol;
+use crate::plines::{disp_vcol2vcol, getvcol, getvvcol, linetabsize_disp_eol, vcol2disp_vcol};
 
 use crate::state::{
     EditorState, MODE_TERMINAL, SaveVEvent, may_trigger_modechanged, state_enter,
@@ -1538,16 +1538,37 @@ fn terminal_check_cursor() {
         // Cells past the text become columns past the end of the line in Terminal mode or with
         // 'virtualedit'.
         let len = ml_get_buf_len(&curbuf(), lnum);
+        let virtual_cell = virtual_active(&curwin());
         curwin().w_cursor.set(CursorPos {
             lnum,
             col: byte.min(len),
-            coladd: if virtual_active(&curwin()) {
-                (byte - len).max(0)
-            } else {
-                0
-            },
+            coladd: if virtual_cell { (byte - len).max(0) } else { 0 },
         });
+        if virtual_cell && byte >= len {
+            keep_cursor_on_line_rows(&curwin());
+        }
         check_cursor_col(&curwin());
+    }
+}
+
+/// Keeps the cursor of `wp`, which is at or past the end of its line, on the rows of the line with
+/// 'wrap', as `coladvance()` keeps it: no further than the right edge of the line's last row,
+/// where a terminal as wide as the window shows a cursor that waits to wrap (#944). In Terminal
+/// mode the cursor is drawn after virtual text at the end of the line (#922), so it is the drawn
+/// cursor that stays on the rows.
+fn keep_cursor_on_line_rows(wp: &WinInfoInfo) {
+    let width = wp.w_view_width.get() - win_col_off(wp);
+    if !wp.w_onebuf_opt.wo_wrap.get() || width <= 0 {
+        return;
+    }
+    let mut pos = wp.w_cursor.get();
+    let mut vcol: Colnr = 0;
+    let mut drawn: Colnr = 0;
+    getvvcol(wp, &mut pos, Some(&mut vcol), Some(&mut drawn), None, 0);
+    let csize = (linetabsize_disp_eol(wp, pos.lnum) - 1).max(0);
+    if vcol2disp_vcol(wp, pos.lnum, drawn) / width > csize / width {
+        let edge = disp_vcol2vcol(wp, pos.lnum, (csize / width + 1) * width - 1);
+        coladvance(wp, (edge - (drawn - vcol)).max(0));
     }
 }
 

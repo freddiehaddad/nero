@@ -832,6 +832,84 @@ describe(':terminal buffer', function()
     end)
   end)
 
+  -- With 'wrap', a cursor past the end of a line stays on the rows of the line, no further than
+  -- the right edge of its last row, as with 'virtualedit' in any buffer (#944).
+  it('keeps a cursor past a line on its rows with wrap #944', function()
+    local screen = Screen.new(41, 7)
+    local chan = api.nvim_open_term(0, {})
+    command('setlocal wrap')
+    command('vsplit')
+    command('vertical resize 10')
+    feed('i')
+    -- Window row, window column, virtcol('.') and the columns past the end of the line.
+    local function pos()
+      return exec_lua(function()
+        return { vim.fn.winline(), vim.fn.wincol(), vim.fn.virtcol('.'), vim.fn.getcurpos()[4] }
+      end)
+    end
+    local function cursor(output, expected)
+      api.nvim_chan_send(chan, output)
+      retry(nil, nil, function()
+        eq(expected, pos())
+      end)
+    end
+    -- Cell 24 is on the right edge of the first row.
+    cursor('$ \027[25G', { 1, 10, 10, 7 })
+    screen:add_extra_attr_ids({
+      [100] = {
+        background = Screen.colors.DarkGreen,
+        foreground = Screen.colors.White,
+        bold = true,
+      },
+      [101] = { background = Screen.colors.DarkGreen, foreground = Screen.colors.White },
+    })
+    screen:expect([[
+      $        ^ │$                             |
+                │                              |*4
+      {100:<tch] [-]  }{101:[Scratch] [-]                 }|
+      {5:-- TERMINAL --}                           |
+    ]])
+    -- Cell 5 is on the row.
+    cursor('\027[6G', { 1, 6, 6, 3 })
+    -- A line of 15 cells takes two rows: cell 18 is on the second row, and cell 25 is on its right
+    -- edge.
+    cursor('\r\n' .. ('x'):rep(15) .. '\027[19G', { 3, 9, 19, 3 })
+    cursor('\027[26G', { 3, 10, 20, 4 })
+    -- After a line that fills a row, the cursor is on its last character.
+    cursor('\r\n' .. ('y'):rep(10), { 4, 10, 10, 0 })
+    -- The columns of 'number' are not on the row.
+    command('setlocal number')
+    cursor('\027[1;25H', { 1, 10, 6, 3 })
+    command('setlocal nonumber')
+    -- Without 'wrap', the cursor stays in its cell, and the window scrolls sideways.
+    command('setlocal nowrap')
+    cursor('\027[1;25H', { 1, 6, 25, 22 })
+    -- In Normal mode with 'virtualedit', the cell before the cursor, cell 23, is on the right edge.
+    command('setlocal wrap virtualedit=all')
+    cursor('\027[1;25H', { 1, 10, 10, 7 })
+    feed([[<C-\><C-N>]])
+    eq({ 1, 10, 10, 7 }, pos())
+    -- In Terminal mode the cursor is drawn after virtual text at the end of the line (#922), and
+    -- it is the drawn cursor that stays on the rows: cell 8, after ZZ, is on the right edge.
+    command('setlocal virtualedit&')
+    feed('i')
+    local ns = api.nvim_create_namespace('test')
+    api.nvim_buf_set_extmark(0, ns, 0, 2, { virt_text = { { 'ZZ' } }, virt_text_pos = 'inline' })
+    cursor('\027[1;9H', { 1, 10, 8, 5 })
+    screen:expect([[
+      $ ZZ     ^ │$ ZZ                          |
+      xxxxxxxxxx│xxxxxxxxxxxxxxx               |
+      xxxxx     │yyyyyyyyyy                    |
+      yyyyyyyyyy│                              |
+                │                              |
+      {100:<tch] [-]  }{101:[Scratch] [-]                 }|
+      {5:-- TERMINAL --}                           |
+    ]])
+    cursor('\027[1;7H', { 1, 9, 7, 4 })
+    command('setlocal number')
+    cursor('\027[1;9H', { 1, 10, 4, 1 })
+  end)
+
   -- The cursor goes to the character that the program's cursor is on, after any inline virtual
   -- text before it, in Terminal mode and, a cell to the left, in Normal mode (#922).
   it('puts the cursor on its character after inline virtual text #922', function()
