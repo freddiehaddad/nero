@@ -6977,6 +6977,15 @@ pub fn set_ref_in_quickfix(copy_id: i64) -> bool {
         return true;
     }
 
+    // Location list stacks that are waiting to be freed are no longer used by a window, but they
+    // are still freed later.
+    let queued = QF_DELQ.with(|cell| cell.borrow().clone());
+    for qi in queued.into_iter().filter_map(QfInfoId::rc) {
+        if mark_quickfix_ctx(&qi, copy_id) || mark_quickfix_user_data(&qi, copy_id) {
+            return true;
+        }
+    }
+
     for tp in for_all_tabpages_ptr() {
         for win in win_iter_ptr(tab_firstwin(&tp)) {
             if let Some(ll) = win.w_llist.get().rc()
