@@ -731,7 +731,8 @@ describe(':terminal buffer', function()
   it('gives a character drawn as its code one cell #924', function()
     local screen = Screen.new(30, 4)
     local chan = open_term_with_input()
-    -- U+FFFF, U+FFF9 and U+070F, each drawn 6 columns wide. U+070F is prepended, which would join d.
+    -- U+FFFF, U+FFF9 and U+070F, which the terminal draws as one mark each (#874). U+070F is
+    -- prepended, which would join d.
     local text = 'a\239\191\191b\239\191\185c\220\143d'
     api.nvim_chan_send(chan, text .. '\027[6n')
     retry(nil, nil, function()
@@ -739,14 +740,14 @@ describe(':terminal buffer', function()
       eq({ text }, api.nvim_buf_get_lines(0, 0, 1, true))
     end)
     screen:expect([[
-      ^a{18:<ffff>}b{18:<fff9>}c{18:<070f>}d        |
+      ^a{18:?}b{18:?}c{18:?}d                       |
                                     |*3
     ]])
     -- In Terminal mode the cursor is on the character of the program's cursor, b in cell 2.
     feed('i')
     api.nvim_chan_send(chan, '\027[3G')
     screen:expect([[
-      a{18:<ffff>}^b{18:<fff9>}c{18:<070f>}d        |
+      a{18:?}^b{18:?}c{18:?}d                       |
                                     |*2
       {5:-- TERMINAL --}                |
     ]])
@@ -776,7 +777,7 @@ describe(':terminal buffer', function()
     command('set virtualedit&')
     -- On a line that the user changed, the cursor goes to the character in the program's cell,
     -- counting the cells of the line's own text as the terminal does: b in cell 1 of ébc, and b
-    -- in cell 2 of x<ffff>b, after a character drawn as its code.
+    -- in cell 2 of x<U+FFFF>b.
     feed('i')
     api.nvim_chan_send(chan, '\r\nabc\027[2G')
     retry(nil, nil, function()
@@ -886,6 +887,57 @@ describe(':terminal buffer', function()
                                     |
     ]])
   end)
+  -- The terminal draws a character that the editor can't print, which takes one cell, as one
+  -- highlighted mark, so the text after it stays in the program's columns and a row that fills the
+  -- terminal fits its window. Other buffers draw its code (#874).
+  it('draws a character that the editor cannot print as one mark #874', function()
+    local screen = Screen.new(20, 5)
+    local chan = open_term_with_input()
+    -- The program puts b in cell 2 and X in cell 9, then fills the next row with U+FFF9 and 19 x.
+    local rows = { 'a\239\191\185b      X', '\239\191\185' .. ('x'):rep(19), 'NEXT' }
+    api.nvim_chan_send(chan, 'a\239\191\185b\027[10GX\r\n' .. rows[2] .. '\r\nNEXT')
+    retry(nil, nil, function()
+      eq(rows, api.nvim_buf_get_lines(0, 0, 3, true))
+    end)
+    screen:expect([[
+      ^a{18:?}b      X          |
+      {18:?}xxxxxxxxxxxxxxxxxxx|
+      NEXT                |
+                          |
+                          |
+    ]])
+    -- Scrolling sideways past the end of the cursor's line moves the cursor to the longest line on
+    -- the screen, measured with one column for each mark: three marks are shorter than 10 x.
+    local marks = ('\239\191\185'):rep(3)
+    api.nvim_chan_send(chan, '\027[H\027[2J' .. marks .. '\r\n' .. ('x'):rep(10))
+    local first = api.nvim_buf_line_count(0) - 3
+    retry(nil, nil, function()
+      eq({ marks, ('x'):rep(10) }, api.nvim_buf_get_lines(0, first - 1, first + 1, true))
+    end)
+    command('setlocal nowrap')
+    api.nvim_win_set_cursor(0, { first, 0 })
+    api.nvim_input_mouse('wheel', 'right', '', 0, 0, 0)
+    poke_eventloop()
+    eq(6, fn.winsaveview().leftcol)
+    eq(first + 1, fn.line('.'))
+    -- A character that the editor can't print and the terminal gives no column, which only an edit
+    -- can put in the line, is drawn as its code.
+    fn.winrestview({ leftcol = 0 })
+    command('setlocal wrap modifiable')
+    api.nvim_buf_set_lines(0, first - 1, first, true, { 'a\226\128\139b' })
+    screen:expect({ any = 'a{18:<200b>}b' })
+    -- strdisplaywidth() measures as the current window draws.
+    eq(1, fn.strdisplaywidth('\239\191\185'))
+    command('enew')
+    api.nvim_buf_set_lines(0, 0, -1, true, { 'a\239\191\185b' })
+    screen:expect([[
+      ^a{18:<fff9>}b            |
+      {1:~                   }|*3
+                          |
+    ]])
+    eq(6, fn.strdisplaywidth('\239\191\185'))
+  end)
+
   it('cuts a row whose text overflows the line buffer #904', function()
     command('set columns=600')
     local function check(cluster, row_cells, cells)
@@ -2179,8 +2231,9 @@ describe(':terminal buffer', function()
     feed 'i'
     local chan = api.nvim_open_term(0, {})
     api.nvim_chan_send(chan, '\239\191\191') -- U+FFFF
+    -- Drawn as one mark, in the one cell that the terminal gives it (#874).
     screen:expect([[
-      {18:<ffff>}^                                            |
+      {18:?}^                                                 |
                                                         |*5
       {5:-- TERMINAL --}                                    |
     ]])
@@ -7910,15 +7963,14 @@ describe('terminal mouse input', function()
     api.nvim_set_option_value('modifiable', true, { buf = 0 })
     api.nvim_buf_set_lines(0, 0, 1, true, { 'x\239\191\191b' })
     api.nvim_buf_set_extmark(0, ns, 0, 0, { virt_text = { { 'XXXX' } }, virt_text_pos = 'inline' })
-    screen:expect({ any = 'XXXXx{%d+:<ffff>}b' })
-    -- The window shows XXXX in columns 0-3, x in 4, U+FFFF as <ffff> in 5-10 and b in 11. U+FFFF
-    -- takes one cell.
+    screen:expect({ any = 'XXXXx{%d+:%?}b' })
+    -- The window shows XXXX in columns 0-3, x in 4, U+FFFF as a mark in 5 and b in 6.
     for _, click in ipairs({
       { 4, 1 }, -- x
       { 0, 1 }, -- XXXX, before x
-      { 7, 2 }, -- <ffff>
-      { 11, 3 }, -- b
-      { 13, 5 }, -- two cells past the text
+      { 5, 2 }, -- U+FFFF
+      { 6, 3 }, -- b
+      { 8, 5 }, -- two cells past the text
     }) do
       eq(
         { ('\027[<0;%d;1M'):format(click[2]), 't' },

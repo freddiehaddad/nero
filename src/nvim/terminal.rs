@@ -2094,6 +2094,13 @@ const fn get_underline_hl_flag(attrs: VTermScreenCellAttrs) -> i32 {
     }
 }
 
+/// Whether `buf` draws `c`, a character above U+00FF that the editor can't print, as one mark in one
+/// column instead of its code (`<ffff>`, six columns): in a terminal, which gives it one cell,
+/// the text after it stays in the program's columns (#874).
+pub(crate) fn draws_unprintable_as_mark(buf: &FileBuf, c: i32) -> bool {
+    !buf.terminal.get().is_null() && crate::vterm::state::unprintable_takes_column(c)
+}
+
 /// Puts the attributes of `linenr`'s row in `term_attrs`, keyed as the line's text is: one for each
 /// byte of the text that `fetch_row()` or `history_line()` gives the row, then one for each cell
 /// after that text, as `cell_byte_col()` counts them.

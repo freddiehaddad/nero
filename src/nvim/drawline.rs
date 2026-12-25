@@ -2661,30 +2661,43 @@ pub fn win_line(
                 let mut unprintable_ascii = false;
 
                 if mb_c < 0 || (mb_l >= 1 && mb_c == 0) || (mb_l > 1 && !vim_isprintc(mb_c)) {
-                    transchar_hex(
-                        &mut wlv.extra,
-                        if mb_c < 0 {
-                            i32::from(ptr_byte!(ptr))
-                        } else {
-                            mb_c
-                        },
-                    );
-                    if wp.w_onebuf_opt.wo_rl.get() {
-                        rl_mirror_ascii(&mut wlv.extra);
-                    }
-                    let p_extra_cstr = &crate::memory::bytes_as_cstr(&wlv.extra)[1..];
-                    let p_extra_len = p_extra_cstr.to_bytes().len() as i32;
-                    let p_extra_owned = p_extra_cstr.to_owned();
-                    wlv.set_p_extra_owned(p_extra_owned);
-                    mb_schar = schar_from_ascii(wlv.extra[0]);
-                    mb_schar_width = 1;
-                    wlv.n_extra = p_extra_len;
-                    wlv.sc_extra = 0;
-                    wlv.sc_final = 0;
-                    if area_attr == 0 && search_attr == 0 {
-                        wlv.n_attr = wlv.n_extra + 1;
-                        wlv.extra_attr = win_hl_attr(wp, HLF_8);
-                        saved_attr2 = wlv.char_attr;
+                    if mb_c > 0xff
+                        && wp.with_buf(|buf| crate::terminal::draws_unprintable_as_mark(buf, mb_c))
+                    {
+                        // A terminal gives the character one cell; draw it as one mark (#874).
+                        mb_schar = schar_from_ascii(b'?');
+                        mb_schar_width = 1;
+                        if area_attr == 0 && search_attr == 0 {
+                            wlv.n_attr = 1;
+                            wlv.extra_attr = win_hl_attr(wp, HLF_8);
+                            saved_attr2 = wlv.char_attr;
+                        }
+                    } else {
+                        transchar_hex(
+                            &mut wlv.extra,
+                            if mb_c < 0 {
+                                i32::from(ptr_byte!(ptr))
+                            } else {
+                                mb_c
+                            },
+                        );
+                        if wp.w_onebuf_opt.wo_rl.get() {
+                            rl_mirror_ascii(&mut wlv.extra);
+                        }
+                        let p_extra_cstr = &crate::memory::bytes_as_cstr(&wlv.extra)[1..];
+                        let p_extra_len = p_extra_cstr.to_bytes().len() as i32;
+                        let p_extra_owned = p_extra_cstr.to_owned();
+                        wlv.set_p_extra_owned(p_extra_owned);
+                        mb_schar = schar_from_ascii(wlv.extra[0]);
+                        mb_schar_width = 1;
+                        wlv.n_extra = p_extra_len;
+                        wlv.sc_extra = 0;
+                        wlv.sc_final = 0;
+                        if area_attr == 0 && search_attr == 0 {
+                            wlv.n_attr = wlv.n_extra + 1;
+                            wlv.extra_attr = win_hl_attr(wp, HLF_8);
+                            saved_attr2 = wlv.char_attr;
+                        }
                     }
                 } else if mb_l == 0 {
                     mb_l = 1;

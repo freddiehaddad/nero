@@ -229,6 +229,34 @@ pub fn vim_isbreak(c: i32) -> bool {
     opt_vars().breakat_flags[(c as u8) as usize].get()
 }
 
+/// The columns that the editor gives a character above U+00FF that it can't print and draws as its
+/// code (`<ffff>`).
+const UNPRINTABLE_CELLS: i32 = 6;
+
+/// The width of `chr`, which the editor measures as `mb_width` columns, in the buffer of `wp`: a
+/// terminal draws a character that the editor can't print as one mark if the terminal gives it a
+/// column (#874).
+#[inline(always)]
+fn win_char_width(wp: &WinInfoInfo, chr: i32, mb_width: i32) -> i32 {
+    if mb_width == UNPRINTABLE_CELLS {
+        unprintable_width(wp, chr)
+    } else {
+        mb_width
+    }
+}
+
+/// `win_char_width()` of a character that the editor can't print, kept out of the loops that
+/// measure text.
+#[cold]
+#[inline(never)]
+fn unprintable_width(wp: &WinInfoInfo, chr: i32) -> i32 {
+    if wp.with_buf(|buf| crate::terminal::draws_unprintable_as_mark(buf, chr)) {
+        1
+    } else {
+        UNPRINTABLE_CELLS
+    }
+}
+
 #[inline]
 pub(crate) fn win_charsize(
     cstype: CSType,
@@ -268,7 +296,8 @@ pub fn win_chartabsize(wp: &WinInfoInfo, p: impl crate::mbyte::AsMbyteSlice, col
         {
             return wp.with_buf(|buf| tabstop_padding(col, buf.b_p_ts.get(), &buf.vts_array()));
         }
-        crate::mbyte::ptr2cells(p)
+        let cells = crate::mbyte::ptr2cells(p);
+        win_char_width(wp, crate::mbyte::utf_slice2char(p), cells)
     })
 }
 
@@ -629,7 +658,7 @@ pub fn charsize_regular(
         } else if cur_char < 0 {
             size = K_INVALID_BYTE_CELLS;
         } else {
-            size = mb_width;
+            size = win_char_width(wp, cur_char, mb_width);
             is_doublewidth = size == 2 && cur_char >= 0x80;
         }
 
@@ -968,7 +997,7 @@ fn charsize_fast_impl(
         let width = if cur_char < 0 {
             K_INVALID_BYTE_CELLS
         } else {
-            mb_width
+            win_char_width(wp, cur_char, mb_width)
         };
         if width == 2
             && cur_char >= 0x80

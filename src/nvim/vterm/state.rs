@@ -1212,6 +1212,13 @@ fn takes_no_column(c: u32, prop: impl FnOnce() -> &'static utf8proc_property_t) 
             ))
 }
 
+/// Whether the terminal gives a column to `c`, a character above U+00FF that the editor can't
+/// print and draws as its code (`<ffff>`): U+070F, U+FFF9 to U+FFFB, U+FFFE and U+FFFF. A terminal
+/// buffer draws such a character as one mark (#874).
+pub(crate) fn unprintable_takes_column(c: i32) -> bool {
+    c > 0xff && !takes_no_column(c as u32, || utf8proc_get_property(c))
+}
+
 /// Whether the character at `*i` continues the cluster that ends with `last`, given the
 /// grapheme-break state `gstate` after `last`. A character that takes no column and doesn't
 /// continue the cluster is skipped, so the character after it may still continue the cluster:
