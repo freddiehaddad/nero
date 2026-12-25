@@ -332,6 +332,11 @@ pub struct Terminal {
     /// RIS discarded every row since the last refresh, so no line shows the text that its marks
     /// were set on (#556).
     full_reset: bool,
+    /// The buffer's changedtick when the terminal last wrote its lines, and whether anything else
+    /// changed its text since the terminal opened. While nothing did, each line shows its row or
+    /// gets it at the next refresh (#931).
+    written_tick: i64,
+    edited: bool,
     title: Vec<u8>,
     buf_handle: ObjHandle,
     in_altscreen: bool,
@@ -580,13 +585,18 @@ pub fn emit_termrequest(req: Box<TermRequestEvent>) {
 
     set_vim_var_bytes(VV_TERMREQUEST, &req.sequence);
 
-    // The line as it is now, and the column as a byte of its text, as for any buffer position
-    // (`:help TermRequest`). A line no longer in the buffer keeps the cell's column.
+    // The line as it is after the next refresh, and the column as a byte of its text, as for any
+    // buffer position (`:help TermRequest`): through the row that it shows, or, on a line that the
+    // user changed with 'modifiable', counting the cells of its own text as the cursor does. A line
+    // no longer in the buffer keeps the cell's column.
     let line = i64::from(row) - (cur_sb_deleted.wrapping_sub(sb_deleted) as i64);
     let col = match i32::try_from(line) {
-        Ok(linenr) if linenr > 0 => {
-            with_term(term_id, |t| linenr_byte_col(term_id, t, linenr, col))
-        }
+        Ok(linenr) if linenr > 0 => match changed_line(term_id, &buf, linenr) {
+            Some(lnum) => crate::memline::with_ml_buf_line(&buf, lnum, |text| {
+                cell_byte_col(text_cells(text), col, usize::MAX)
+            }),
+            None => with_term(term_id, |t| linenr_byte_col(term_id, t, linenr, col)),
+        },
         _ => col,
     };
     let mut cursor_items = [integer_obj(line), integer_obj(i64::from(col))];
@@ -867,6 +877,8 @@ pub fn terminal_alloc(buf: &FileBuf, mut opts: TerminalOptions) -> TermId {
         sb_newest_cut: false,
         sb_blanked: 0,
         full_reset: false,
+        written_tick: 0,
+        edited: false,
         title: Vec::new(),
         buf_handle: buf.b_fnum.get(),
         in_altscreen: false,
@@ -954,6 +966,8 @@ pub fn terminal_alloc(buf: &FileBuf, mut opts: TerminalOptions) -> TermId {
         }
         deleted_lines_buf(buf, 1, line_count);
     }
+    let tick = buf_get_changedtick(buf);
+    with_term_mut(term_id, |t| t.written_tick = tick);
 
     term_id
 }
@@ -970,6 +984,8 @@ pub fn terminal_open(term_id: TermId, buf: &FileBuf) {
         debug_assert!(with_term(term_id, |t| t.invalid_start >= 0));
     }
     refresh_screen(term_id, buf);
+    let tick = buf_get_changedtick(buf);
+    with_term_mut(term_id, |t| t.written_tick = tick);
     buf.b_locked.set(buf.b_locked.get() + (1));
     set_option_value(
         K_OPT_BUFTYPE,
@@ -3321,6 +3337,56 @@ fn line_shows_row(term_id: TermId, buf: &FileBuf, lnum: Linenr, row: i32) -> boo
     })
 }
 
+/// The buffer line that becomes line `linenr` of `buf` at the next refresh, if the user changed it
+/// with 'modifiable' since its row was last refreshed, or `None` if it shows its row or the refresh
+/// writes the row in it; always `None` while only the terminal has written the buffer. That
+/// refresh rewrites the lines of the rows of history that a resize cut or cleared, deletes the
+/// lines of the history that the terminal dropped (CSI 3 J, RIS), then writes the rows of the
+/// screen that the terminal changed since the last one, or all of them after a resize or at the
+/// end of a synchronized update (mode 2026). A resize of the windows that waits for the refresh
+/// can also take rows of history back onto the screen, which this doesn't foresee.
+fn changed_line(term_id: TermId, buf: &FileBuf, linenr: Linenr) -> Option<Linenr> {
+    let tick = buf_get_changedtick(buf);
+    if with_term(term_id, |term| !term.edited && tick == term.written_tick) {
+        return None;
+    }
+    let line_count = buf.b_ml.ml_line_count.get();
+    let (lnum, row, rewritten) = with_term(term_id, |term| {
+        // As refresh_scrollback() deletes them, from the first line.
+        let dropped = Linenr::try_from(term.sb_deleted.saturating_sub(term.old_sb_deleted))
+            .unwrap_or(Linenr::MAX)
+            .min((line_count - term.old_height).max(0));
+        let row = linenr_to_row(term, linenr);
+        let rewritten = if row >= 0 {
+            term.pending.size.is_some()
+                || term.pending.resize
+                || term.synchronized_output
+                || (term.invalid_start..term.invalid_end).contains(&row)
+        } else {
+            let newest = usize::try_from(-row - 1).unwrap_or(usize::MAX);
+            (term.sb_newest_cut && newest == 0) || newest < term.sb_blanked
+        };
+        (linenr.saturating_add(dropped), row, rewritten)
+    });
+    if rewritten || lnum > line_count {
+        return None;
+    }
+    let shows_row = if row >= 0 {
+        line_shows_row(term_id, buf, lnum, row)
+    } else {
+        with_term(term_id, |term| {
+            term.sb_buffer
+                .get(usize::try_from(-row - 1).unwrap_or(usize::MAX))
+                .is_none_or(|history| {
+                    crate::memline::with_ml_buf_line(buf, lnum, |line| {
+                        line == history_line(history)
+                    })
+                })
+        })
+    };
+    (!shows_row).then_some(lnum)
+}
+
 /// Puts cell `col` of `row`, a row of the screen, in `cell`.
 fn fetch_cell(term_id: TermId, row: i32, col: i32, cell: &mut VTermScreenCell) -> bool {
     with_vterm(term_id, |vt| {
@@ -3363,8 +3429,14 @@ fn refresh_terminal(term_id: TermId) {
 
     let mut anchors = Vec::new();
     let resized = refresh_size(term_id, &buf, &mut anchors);
+    // Anything else that changed the buffer's text since the terminal last wrote it, including
+    // the editor code that the resize above can run, before the terminal writes it again.
+    let tick = buf_get_changedtick(&buf);
+    with_term_mut(term_id, |t| t.edited |= tick != t.written_tick);
     refresh_scrollback(term_id, &buf);
     refresh_screen(term_id, &buf);
+    let tick = buf_get_changedtick(&buf);
+    with_term_mut(term_id, |t| t.written_tick = tick);
 
     let ml_added = buf.b_ml.ml_line_count.get() - ml_before;
     adjust_topline_cursor(term_id, &buf, ml_added);

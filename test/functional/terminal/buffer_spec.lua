@@ -1932,6 +1932,113 @@ describe(':terminal buffer', function()
       end)
     end)
 
+    it('gives a byte of a line that the user changed #931', function()
+      command('autocmd! nvim.terminal TermRequest')
+      local term = exec_lua([[
+        _G.cursors = {}
+        local term = vim.api.nvim_open_term(0, {})
+        vim.api.nvim_create_autocmd('TermRequest', {
+          callback = function(ev)
+            table.insert(_G.cursors, ev.data.cursor)
+            -- Changes the line before the next request on it is handled.
+            if ev.data.sequence:find('change', 1, true) then
+              local lnum = ev.data.cursor[1]
+              vim.api.nvim_buf_set_lines(ev.buf, lnum - 1, lnum, true, { 'XY\229\173\151Z' })
+            end
+            -- Switches to 132 columns (DECCOLM), a resize that waits for the next refresh.
+            if ev.data.sequence:find('deccolm', 1, true) then
+              vim.api.nvim_chan_send(term, '\027[?40h\027[?3h')
+            end
+          end
+        })
+        return term
+      ]])
+      local osc = '\027]133;D\027\\'
+      local wide = '\229\173\151'
+      local changed = 'XY' .. wide .. 'Z'
+      local function cursors(output, count)
+        exec_lua('_G.cursors = {}')
+        api.nvim_chan_send(term, output)
+        retry(nil, nil, function()
+          eq(count, exec_lua('return #_G.cursors'))
+        end)
+        return exec_lua('return _G.cursors')
+      end
+      local function line_becomes(lnum, text)
+        retry(nil, nil, function()
+          eq({ text }, api.nvim_buf_get_lines(0, lnum - 1, lnum, true))
+        end)
+      end
+      api.nvim_chan_send(term, 'a' .. wide .. 'b')
+      line_becomes(1, 'a' .. wide .. 'b')
+      api.nvim_set_option_value('modifiable', true, { buf = 0 })
+      api.nvim_buf_set_lines(0, 0, 1, true, { changed })
+      -- Output on another row, refreshed after the change.
+      api.nvim_chan_send(term, '\r\nzz')
+      line_becomes(2, 'zz')
+      -- Cell 3 is the second cell of U+5B57 in the changed line, counting its cells as the terminal
+      -- does: its first byte, where the cursor goes, not b, the character in the row's cell 3.
+      eq({ { 1, 2 } }, cursors('\027[1;4H' .. osc, 1))
+      feed('i')
+      eq({ 1, 2 }, api.nvim_win_get_cursor(0))
+      feed([[<C-\><C-N>]])
+      -- The request is handled before the refresh of the output that comes with it, which rewrites
+      -- the row, so the row gives the byte: a blank cell after U+5B57.
+      eq({ { 1, 3 } }, cursors('\r' .. wide .. osc, 1))
+      line_becomes(1, wide .. ' b')
+      -- The end of a synchronized update rewrites every row, so the row gives the byte: b.
+      api.nvim_buf_set_lines(0, 0, 1, true, { changed })
+      eq({ { 1, 4 } }, cursors('\027[?2026h\r\027[3C' .. osc, 1))
+      eq({ changed }, api.nvim_buf_get_lines(0, 0, 1, true))
+      api.nvim_chan_send(term, '\027[?2026l')
+      line_becomes(1, wide .. ' b')
+      -- So does the refresh after a resize.
+      api.nvim_buf_set_lines(0, 0, 1, true, { changed })
+      exec_lua(function(chan, output)
+        _G.cursors = {}
+        vim.api.nvim_chan_send(chan, output)
+        vim.o.columns = 70
+      end, term, '\r\027[3C' .. osc)
+      retry(nil, nil, function()
+        eq({ { 1, 4 } }, exec_lua('return _G.cursors'))
+      end)
+      line_becomes(1, wide .. ' b')
+      -- A line in history that the first request's handler changes before the second is handled.
+      eq(
+        { { 2, 5 }, { 2, 2 } },
+        cursors('\r\na' .. wide .. 'b\027]1337;change\027\\\r\027[3C' .. osc .. ('\r\n'):rep(30), 2)
+      )
+      eq({ changed }, api.nvim_buf_get_lines(0, 1, 2, true))
+      -- While the buffer still has the history that the program cleared (CSI 3 J), which the
+      -- refresh deletes before the lines that the requests name: a changed line and one that isn't.
+      api.nvim_chan_send(term, '\r\na' .. wide .. 'b\r\na' .. wide .. 'b')
+      retry(nil, nil, function()
+        eq({ 'a' .. wide .. 'b', 'a' .. wide .. 'b' }, api.nvim_buf_get_lines(0, -3, -1, true))
+      end)
+      api.nvim_buf_set_lines(0, -3, -2, true, { changed })
+      local both = cursors('\027[A\r\027[3C' .. osc .. '\027[B\r\027[3C' .. osc .. '\027[3J', 2)
+      local last = both[2][1]
+      eq({ { last - 1, 2 }, { last, 4 } }, both)
+      retry(nil, nil, function()
+        eq(last, api.nvim_buf_line_count(0))
+        eq({ changed, 'a' .. wide .. 'b' }, api.nvim_buf_get_lines(0, -3, -1, true))
+      end)
+      -- A changed line in history while the resize that 132-column mode makes waits for its
+      -- refresh, which keeps the line.
+      both = cursors(
+        '\r\na' .. wide .. 'b\027]1337;change;deccolm\027\\\r\027[3C' .. osc .. ('\r\n'):rep(30),
+        2
+      )
+      local lnum = both[1][1]
+      eq({ { lnum, 5 }, { lnum, 2 } }, both)
+      local long = ('x'):rep(100)
+      api.nvim_chan_send(term, long)
+      retry(nil, nil, function()
+        eq({ changed }, api.nvim_buf_get_lines(0, lnum - 1, lnum, true))
+        eq(true, vim.tbl_contains(api.nvim_buf_get_lines(0, 0, -1, true), long))
+      end)
+    end)
+
     it('does not cause hang in vim.wait() #32753', function()
       local screen = Screen.new(50, 10)
 
