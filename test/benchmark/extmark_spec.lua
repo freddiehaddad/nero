@@ -181,7 +181,9 @@ describe('diagnostic editing perf', function()
       screen:expect({ any = 'value_00999', mode = 'normal' })
       local start = vim.uv.hrtime()
       n.feed('Olocal inserted = 42<Esc>')
-      screen:expect({ any = 'local inserted', mode = 'normal' })
+      -- Normal mode means every typed key was handled. The rows that `any` searches include
+      -- highlights, so wait for a word that tree-sitter highlights as one run (#936).
+      screen:expect({ any = 'inserted', mode = 'normal' })
       local elapsed = (vim.uv.hrtime() - start) / 1e6
       t.eq('local inserted = 42', n.api.nvim_get_current_line())
       t.eq(2000, exec_lua('return #vim.diagnostic.get(0)'))
