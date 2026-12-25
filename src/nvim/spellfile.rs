@@ -730,6 +730,11 @@ fn spell_load_file_into(fname_cstr: &std::ffi::CStr, lp: &mut Slang, silent: boo
 }
 
 fn tree_count_words(byts: &[u8], idxs: &mut [Idx]) {
+    // A tree with zero length is skipped while reading, see spell_read_tree(), in which case
+    // "byts" and "idxs" are empty.
+    if byts.is_empty() {
+        return;
+    }
     let byts_len = byts.len() as i32;
     let mut arridx = [0 as Idx; MAXWLEN];
     let mut curi = [0_i32; MAXWLEN];
