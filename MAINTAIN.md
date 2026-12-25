@@ -17,7 +17,7 @@ Syncing with Upstream (`neovim/neovim`)
 
 This repository tracks upstream [`neovim/neovim`](https://github.com/neovim/neovim) to stay 100% feature-, runtime-, and bugfix-compatible. Compatibility means upstream's intended behavior: the upstream bugs Nero fixes are listed in [Intentional differences from upstream](#4-intentional-differences-from-upstream).
 
-* **Last synced upstream commit**: `27b9b65f1c` (`master`)
+* **Last synced upstream commit**: `eb2e20ec92` (`master`)
 * **Deferred upstream commits**: the libvterm to libghostty-vt `:terminal` migration is not ported yet ([#519](https://github.com/freddiehaddad/nero/issues/519)). Port these with it; `git log` from the marker does not list them. The `8a7d6a827f..37e2ee4b26` sync deferred the first five; the `f6ee388dae..27b9b65f1c` sync deferred the next two ([#709](https://github.com/freddiehaddad/nero/issues/709)). Record later deferrals here and in #519:
   * neovim/neovim#43184 (`c6486bec6d`): `ca06828e94`, `bfaf60e5a9`, `35fe5de41d`, `275016ee7a`, `0828fb2061`, `2c4b5ae31e`, `e2a8b98b26`, `0fd7924fbd`
   * neovim/neovim#43212 (`dfaf02f128`): `d1773d627b`, `46f29475d9`, `393c765080`, `dc8d80626b`, `a91807ef09`
@@ -52,7 +52,7 @@ Ensure the `upstream` remote points to `https://github.com/neovim/neovim.git`:
 ```bash
 git remote add upstream https://github.com/neovim/neovim.git 2>/dev/null || true
 git fetch upstream master
-git log --oneline 27b9b65f1c..upstream/master
+git log --oneline eb2e20ec92..upstream/master
 ```
 
 ### 2. Mapping upstream files to this repository
