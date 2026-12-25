@@ -97,7 +97,7 @@ use crate::strings::format_to_buf;
 use crate::ui::{
     ui_busy_start, ui_busy_stop, ui_cursor_shape, ui_flush, ui_mode_info_set, vim_beep,
 };
-use crate::vterm::history::{HistoryRow, SbRow};
+use crate::vterm::history::{HistoryCells, HistoryRow, SbRow};
 use crate::vterm::key_encode::{self, Key, KeyEvent, Mods};
 use crate::vterm::keyboard::{
     VTermColor, VTermStateFull, vterm_keyboard_end_paste, vterm_keyboard_start_paste,
@@ -115,7 +115,7 @@ use crate::vterm::pen::{
 };
 use crate::vterm::screen::{
     TrackedCell, VTERM_DAMAGE_SCROLL, VTERM_PROP_ALTSCREEN, VTERM_PROP_REVERSE, VTermLineInfo,
-    VTermScreenCallbacks, VTermScreenCell, VTermScreenCellAttrs, vterm_obtain_screen,
+    VTermScreen, VTermScreenCallbacks, VTermScreenCell, VTermScreenCellAttrs, vterm_obtain_screen,
     vterm_screen_enable_altscreen, vterm_screen_enable_reflow, vterm_screen_flush_damage,
     vterm_screen_get_cell, vterm_screen_reset, vterm_screen_set_callbacks,
     vterm_screen_set_damage_merge, vterm_screen_set_unrecognised_fallbacks,
@@ -593,9 +593,9 @@ pub fn emit_termrequest(req: Box<TermRequestEvent>) {
     let col = match i32::try_from(line) {
         Ok(linenr) if linenr > 0 => match changed_line(term_id, &buf, linenr) {
             Some(lnum) => crate::memline::with_ml_buf_line(&buf, lnum, |text| {
-                cell_byte_col(text_cells(text), col, usize::MAX)
+                cell_byte_col(text_cells(text), col)
             }),
-            None => with_term(term_id, |t| linenr_byte_col(term_id, t, linenr, col)),
+            None => line_byte_col(term_id, linenr, col),
         },
         _ => col,
     };
@@ -671,7 +671,7 @@ fn schedule_termrequest(term: &mut Terminal) {
     let pending_send = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     term.pending.send = Some(pending_send.clone());
 
-    let line = row_to_linenr(term, term.cursor.row);
+    let line = row_line(term, term.cursor.row);
     let req = Box::new(TermRequestEvent {
         buf_handle: term.buf_handle,
         sequence: term.termrequest_buffer.clone(),
@@ -1109,9 +1109,7 @@ pub fn terminal_close(term_id: TermId, status: i32) {
                 wp.w_redr_status.set(true);
             }
         }
-        pos = with_term_mut(term_id, |term| {
-            row_to_linenr(term, term.cursor.row).min(pos)
-        });
+        pos = with_term(term_id, |term| row_line(term, term.cursor.row).min(pos));
     }
 
     if only_destroy {
@@ -1490,13 +1488,8 @@ pub fn terminal_enter() -> bool {
 
 fn terminal_check_cursor() {
     let term_id = curbuf().terminal.get();
-    let (lnum_target, suspended, cursor_row, cursor_col) = with_term_mut(term_id, |term| {
-        (
-            row_to_linenr(term, term.cursor.row),
-            term.suspended,
-            term.cursor.row,
-            term.cursor.col,
-        )
+    let (lnum_target, suspended) = with_term(term_id, |term| {
+        (row_line(term, term.cursor.row), term.suspended)
     });
     let lnum = curbuf().b_ml.ml_line_count.get().min(lnum_target);
     curwin().w_cursor.set_lnum(lnum);
@@ -1518,16 +1511,28 @@ fn terminal_check_cursor() {
         } else {
             -1
         };
-        let cell = (cursor_col + off).max(0);
         // Put the cursor on the cell's character, not at the cell's column on the screen, which
         // inline virtual text (#922) or a character drawn wider than its cell (#924) moves. A line
-        // that the user changed with 'modifiable' doesn't show the row: count the cells of its own
-        // text as the terminal does.
-        let byte = if line_shows_row(term_id, &curbuf(), lnum, cursor_row) {
-            with_term(term_id, |term| linenr_byte_col(term_id, term, lnum, cell))
+        // that the user changed with 'modifiable' doesn't show the cursor's rows: count the cells
+        // of its own text as the terminal does.
+        let (line, cell) = with_term(term_id, |term| {
+            with_vterm(term_id, |vt| {
+                let line = line_rows(term, lnum_target);
+                let cell = line_cell(
+                    TermRows::new(&term.sb_buffer, vt),
+                    line,
+                    term.cursor.row,
+                    term.cursor.col,
+                );
+                (line, cell)
+            })
+        });
+        let cell = (cell + off).max(0);
+        let byte = if line_shows_rows(term_id, &curbuf(), lnum, line) {
+            line_byte_col(term_id, lnum, cell)
         } else {
             crate::memline::with_ml_buf_line(&curbuf(), lnum, |line| {
-                cell_byte_col(text_cells(line), cell, usize::MAX)
+                cell_byte_col(text_cells(line), cell)
             })
         };
         // Cells past the text become columns past the end of the line in Terminal mode or with
@@ -2142,7 +2147,9 @@ pub fn terminal_get_line_attributes(term_id: TermId, linenr: i32, term_attrs: &m
     });
     debug_assert!(linenr != 0);
     with_term(term_id, |term| {
-        let row = linenr_to_row(term, linenr);
+        let line = line_rows(term, linenr);
+        debug_assert_eq!(line.first, line.last, "the attributes of one row");
+        let row = line.first;
         if row >= height {
             return;
         }
@@ -3124,14 +3131,14 @@ fn terminal_cell_at(term_id: TermId, wp: &WinInfoInfo, row: i32, col: i32) -> Op
     // lines before them are history.
     let screen_rows = with_term(term_id, |term| term.old_height);
     let history = (wp.buf().b_ml.ml_line_count.get() - screen_rows).max(0);
-    let row = lnum - 1 - history;
-    if below_last_line || !(0..rows).contains(&row) {
+    let line = LineRows::one(lnum - 1 - history);
+    if below_last_line || !(0..rows).contains(&line.last) {
         return None;
     }
     // `col` is a screen column of the line. Find the character there as a click in a buffer does,
     // so a click on inline virtual text gives the character after it, then the character's cell
-    // (#923): in the row, or, on a line that the user changed with 'modifiable', counting the
-    // cells of its own text as the terminal does.
+    // (#923): in the line's rows, or, on a line that the user changed with 'modifiable', counting
+    // the cells of its own text as the terminal does.
     let byte = vcol2col(wp, lnum, col, None);
     let mut pos = CursorPos {
         lnum,
@@ -3140,41 +3147,70 @@ fn terminal_cell_at(term_id: TermId, wp: &WinInfoInfo, row: i32, col: i32) -> Op
     };
     let mut end = 0;
     getvcol(wp, &mut pos, None, None, Some(&mut end), 0);
-    let (first, width) = if line_shows_row(term_id, &wp.buf(), lnum, row) {
-        byte_cell_pos(screen_row_cells(term_id, row), byte, TEXTBUF_LIMIT)
+    let (first, width) = if line_shows_rows(term_id, &wp.buf(), lnum, line) {
+        with_term(term_id, |term| {
+            with_vterm(term_id, |vt| {
+                byte_cell_pos(line_cells(TermRows::new(&term.sb_buffer, vt), line), byte)
+            })
+        })
     } else {
         crate::memline::with_ml_buf_line(&wp.buf(), lnum, |line| {
-            byte_cell_pos(text_cells(line), byte, usize::MAX)
+            byte_cell_pos(text_cells(line), byte)
         })
     };
     // The character's own columns end its screen columns; a column past the text counts from the
     // end of the text.
-    let col = first + (col - (end + 1 - width)).max(0);
-    (col < cols).then_some((row, col))
+    let cell = first + (col - (end + 1 - width)).max(0);
+    let (row, col) = with_term(term_id, |term| {
+        with_vterm(term_id, |vt| {
+            line_cell_pos(TermRows::new(&term.sb_buffer, vt), line, cell)
+        })
+    });
+    ((0..rows).contains(&row) && col < cols).then_some((row, col))
 }
 
 /// Puts the text of the first `end_col` columns of `row`, a row of the screen, in `textbuf`,
 /// up to `TEXTBUF_LIMIT`.
 fn fetch_row(term_id: TermId, term: &mut Terminal, row: i32, end_col: i32) {
     debug_assert!(row >= 0);
+    let line_len = with_vterm(term_id, |vt| {
+        screen_row_text(vt.screen_ref(), row, end_col, false, &mut term.textbuf)
+    });
+    term.textbuf[line_len] = 0;
+}
+
+/// Puts the text of the first `end_col` columns of `row`, a row of `screen`, in `out`, which has
+/// room for `TEXTBUF_SIZE` bytes, and returns its length: each character, and a space for each
+/// cell without one before the last character, or before `end_col` if `joined`. The text stops
+/// once it has `TEXTBUF_LIMIT` bytes.
+fn screen_row_text(
+    screen: &VTermScreen,
+    row: i32,
+    end_col: i32,
+    joined: bool,
+    out: &mut [u8],
+) -> usize {
     let mut col: i32 = 0;
     let mut pos: usize = 0;
     let mut line_len: usize = 0;
 
     while col < end_col && pos < TEXTBUF_LIMIT {
         let mut cell = VTermScreenCell::default();
-        fetch_cell(term_id, row, col, &mut cell);
+        vterm_screen_get_cell(screen, VTermPos { row, col }, &mut cell);
         if cell.schar != 0 {
-            pos += schar_get_bytes(&mut term.textbuf[pos..], cell.schar);
+            pos += schar_get_bytes(&mut out[pos..], cell.schar);
             line_len = pos;
         } else {
-            term.textbuf[pos] = b' ';
+            out[pos] = b' ';
             pos += 1;
+            if joined {
+                line_len = pos;
+            }
         }
         col += i32::from(cell.width);
     }
 
-    term.textbuf[line_len] = 0;
+    line_len
 }
 
 /// The buffer line of a history row: its text, cut where `fetch_row()` would stop, so a row reads
@@ -3236,20 +3272,15 @@ fn text_cells(text: &[u8]) -> impl Iterator<Item = CellSpan> {
     cells.into_iter()
 }
 
-/// The byte that cell `col` has in the text of its row, the text that `fetch_row()` and
-/// `history_line()` give: a cell of a wide character gives the character's first byte, and a cell
-/// past the text gives the text's length plus the cells between them. `cells` gives the row's
-/// cells as those functions read them, skipping the cells that a wide character covers, and the
-/// text stops at `limit` bytes, as theirs does at `TEXTBUF_LIMIT`.
-fn cell_byte_col(cells: impl Iterator<Item = CellSpan>, col: i32, limit: usize) -> i32 {
+/// The byte that cell `col` has in a text whose cells `cells` gives, skipping the cells that a wide
+/// character covers: a cell of a wide character gives the character's first byte, and a cell past
+/// the text gives the text's length plus the cells between them.
+fn cell_byte_col(cells: impl Iterator<Item = CellSpan>, col: i32) -> i32 {
     let mut at = 0;
     let mut pos = 0;
     let mut line_len = 0;
     let mut text_end = 0;
     for cell in cells {
-        if pos >= limit {
-            break;
-        }
         if col < at + cell.width {
             return pos as i32;
         }
@@ -3265,55 +3296,13 @@ fn cell_byte_col(cells: impl Iterator<Item = CellSpan>, col: i32, limit: usize) 
     line_len as i32 + (col - text_end)
 }
 
-/// The byte column, in buffer line `linenr`, of cell `col` of the row that the line shows, or
-/// `col` if the line shows no row.
-fn linenr_byte_col(term_id: TermId, term: &Terminal, linenr: i32, col: i32) -> i32 {
-    let row = linenr_to_row(term, linenr);
-    if row < 0 {
-        let Some(history) = term.sb_buffer.get((-row - 1) as usize) else {
-            return col;
-        };
-        let mut covered = 0;
-        let cells = history.cells().filter(|cell| {
-            if covered > 0 {
-                covered -= 1;
-                return false;
-            }
-            covered = usize::try_from(cell.width).unwrap_or(1).saturating_sub(1);
-            true
-        });
-        return cell_byte_col(cells.map(CellSpan::from), col, TEXTBUF_LIMIT);
-    }
-    // A row past the screen gives cells without text, so the column stays the same.
-    cell_byte_col(screen_row_cells(term_id, row), col, TEXTBUF_LIMIT)
-}
-
-/// The cells of `row`, a row of the screen, as `cell_byte_col()` reads them.
-fn screen_row_cells(term_id: TermId, row: i32) -> impl Iterator<Item = CellSpan> {
-    let mut cols = 0;
-    with_vterm(term_id, |vt| vterm_get_size(vt, &mut 0, &mut cols));
-    let mut at = 0;
-    std::iter::from_fn(move || {
-        (at < cols).then(|| {
-            let mut cell = VTermScreenCell::default();
-            fetch_cell(term_id, row, at, &mut cell);
-            at += i32::from(cell.width).max(1);
-            CellSpan::from(cell)
-        })
-    })
-}
-
 /// The first cell, and the number of cells, of the character at `byte` in a text whose cells
-/// `cells` gives as `cell_byte_col()` reads them, the inverse of `cell_byte_col()`. The end of a
-/// text that fills the row, or stops at `limit` bytes, gives the cell after it, one cell wide; a
-/// shorter row ends in blank cells.
-fn byte_cell_pos(cells: impl Iterator<Item = CellSpan>, byte: i32, limit: usize) -> (i32, i32) {
+/// `cells` gives as `cell_byte_col()` reads them, the inverse of `cell_byte_col()`. The end of the
+/// cells gives the cell after them, one cell wide; a shorter row ends in blank cells.
+fn byte_cell_pos(cells: impl Iterator<Item = CellSpan>, byte: i32) -> (i32, i32) {
     let mut at = 0;
     let mut pos = 0;
     for cell in cells {
-        if pos >= limit {
-            break;
-        }
         // A blank cell is a space in the text.
         let bytes = cell.bytes.max(1);
         if byte < (pos + bytes) as i32 {
@@ -3325,21 +3314,336 @@ fn byte_cell_pos(cells: impl Iterator<Item = CellSpan>, byte: i32, limit: usize)
     (at, 1)
 }
 
-/// Whether buffer line `lnum` of `buf` shows `row`, a row of the screen, as the terminal wrote it:
-/// with 'modifiable' the user can change the line.
-fn line_shows_row(term_id: TermId, buf: &FileBuf, lnum: Linenr, row: i32) -> bool {
-    with_term_mut(term_id, |term| {
-        let mut cols = 0;
-        with_vterm(term_id, |vt| vterm_get_size(vt, &mut 0, &mut cols));
-        fetch_row(term_id, term, row, cols);
-        let text = crate::memory::bytes_until_nul(&term.textbuf);
-        crate::memline::with_ml_buf_line(buf, lnum, |line| line == text)
+/// A terminal's rows as the row map reads them: its history, the newest row first, and its
+/// emulator's screen. Rows are numbered as `LineRows` numbers them.
+#[derive(Clone, Copy)]
+struct TermRows<'a> {
+    history: &'a VecDeque<HistoryRow>,
+    vt: &'a VTerm,
+    height: i32,
+    width: i32,
+}
+
+impl<'a> TermRows<'a> {
+    fn new(history: &'a VecDeque<HistoryRow>, vt: &'a VTerm) -> Self {
+        let (mut height, mut width) = (0, 0);
+        vterm_get_size(vt, &mut height, &mut width);
+        Self {
+            history,
+            vt,
+            height,
+            width,
+        }
+    }
+
+    /// The row of history that `row` is, if it is one.
+    fn history_row(self, row: i32) -> Option<&'a HistoryRow> {
+        let index = usize::try_from(-1 - i64::from(row)).ok()?;
+        self.history.get(index)
+    }
+
+    /// Whether `row` is a row of history or of the screen.
+    fn has_row(self, row: i32) -> bool {
+        if row < 0 {
+            self.history_row(row).is_some()
+        } else {
+            row < self.height
+        }
+    }
+
+    /// The columns of `row`: a row of history has the width that the screen had when it left.
+    fn cols(self, row: i32) -> i32 {
+        if row < 0 {
+            self.history_row(row).map_or(0, |history| {
+                i32::try_from(history.cols()).unwrap_or(i32::MAX)
+            })
+        } else if row < self.height {
+            self.width
+        } else {
+            0
+        }
+    }
+
+    /// Whether the last column of `row` is the one that a wide character skipped when it wrapped
+    /// to the next row (#888).
+    fn spacer_head(self, row: i32) -> bool {
+        if row < 0 {
+            self.history_row(row)
+                .is_some_and(|history| history.info().spacer_head())
+        } else {
+            row < self.height && self.vt.state_ref().lineinfo_at(row as usize).spacer_head()
+        }
+    }
+
+    /// The columns that `row` gives a line that it doesn't end: all of them but the one that a
+    /// wide character skipped when it wrapped.
+    fn joined_cols(self, row: i32) -> i32 {
+        self.cols(row) - i32::from(self.spacer_head(row))
+    }
+
+    /// The cells of `row` as `cell_byte_col()` reads them; none for a row that doesn't exist.
+    fn row_cells(self, row: i32) -> RowCells<'a> {
+        if row < 0 {
+            match self.history_row(row) {
+                Some(history) => RowCells::History {
+                    cells: history.cells(),
+                    covered: 0,
+                },
+                None => RowCells::None,
+            }
+        } else if row < self.height {
+            RowCells::Screen {
+                screen: self.vt.screen_ref(),
+                row,
+                at: 0,
+                cols: self.width,
+            }
+        } else {
+            RowCells::None
+        }
+    }
+}
+
+/// The cells of a row, as `TermRows::row_cells()` gives them.
+enum RowCells<'a> {
+    History {
+        cells: HistoryCells<'a>,
+        /// The cells left that the last wide character covers.
+        covered: usize,
+    },
+    Screen {
+        screen: &'a VTermScreen,
+        row: i32,
+        at: i32,
+        cols: i32,
+    },
+    None,
+}
+
+impl Iterator for RowCells<'_> {
+    type Item = CellSpan;
+
+    fn next(&mut self) -> Option<CellSpan> {
+        match self {
+            RowCells::History { cells, covered } => loop {
+                let cell = cells.next()?;
+                if *covered > 0 {
+                    *covered -= 1;
+                    continue;
+                }
+                *covered = usize::try_from(cell.width).unwrap_or(1).saturating_sub(1);
+                return Some(CellSpan::from(cell));
+            },
+            RowCells::Screen {
+                screen,
+                row,
+                at,
+                cols,
+            } => (*at < *cols).then(|| {
+                let mut cell = VTermScreenCell::default();
+                vterm_screen_get_cell(
+                    screen,
+                    VTermPos {
+                        row: *row,
+                        col: *at,
+                    },
+                    &mut cell,
+                );
+                *at += i32::from(cell.width).max(1);
+                CellSpan::from(cell)
+            }),
+            RowCells::None => None,
+        }
+    }
+}
+
+/// The cells of a line, as `line_cells()` gives them.
+struct LineCells<'a> {
+    rows: TermRows<'a>,
+    last: i32,
+    row: i32,
+    cells: RowCells<'a>,
+    /// Whether the row isn't the line's last, so its blank cells are spaces.
+    joined: bool,
+    /// The columns of the row that give cells, and the column of its next cell.
+    end: i32,
+    at: i32,
+    /// The bytes of the row's text before its next cell.
+    pos: usize,
+}
+
+impl LineCells<'_> {
+    fn start_row(&mut self, row: i32) {
+        self.row = row;
+        self.cells = self.rows.row_cells(row);
+        self.joined = row != self.last;
+        self.end = if self.joined {
+            self.rows.joined_cols(row)
+        } else {
+            i32::MAX
+        };
+        self.at = 0;
+        self.pos = 0;
+    }
+}
+
+impl Iterator for LineCells<'_> {
+    type Item = CellSpan;
+
+    fn next(&mut self) -> Option<CellSpan> {
+        loop {
+            if self.at < self.end
+                && self.pos < TEXTBUF_LIMIT
+                && let Some(mut cell) = self.cells.next()
+            {
+                if self.joined && cell.bytes == 0 {
+                    cell.bytes = 1;
+                }
+                self.at += cell.width;
+                self.pos += cell.bytes.max(1);
+                return Some(cell);
+            }
+            if self.row >= self.last {
+                return None;
+            }
+            self.start_row(self.row + 1);
+        }
+    }
+}
+
+/// The cells of `line`, as `cell_byte_col()` reads them and as `line_text()` gives their text:
+/// every row but the last gives all its columns, a cell without a character as a space, except the
+/// column that a wide character skipped when it wrapped (#888); the last row gives its cells. Each
+/// row's cells stop where its text reaches `TEXTBUF_LIMIT` bytes, as `fetch_row()` stops.
+fn line_cells(rows: TermRows<'_>, line: LineRows) -> LineCells<'_> {
+    let mut cells = LineCells {
+        rows,
+        last: line.last,
+        row: line.first,
+        cells: RowCells::None,
+        joined: false,
+        end: 0,
+        at: 0,
+        pos: 0,
+    };
+    cells.start_row(line.first);
+    cells
+}
+
+/// The cell at column `col` of `row`, one of the rows of `line`, counting the line's cells from 0
+/// as `line_cells()` gives them.
+fn line_cell(rows: TermRows<'_>, line: LineRows, row: i32, col: i32) -> i32 {
+    (line.first..row)
+        .map(|row| rows.joined_cols(row))
+        .sum::<i32>()
+        + col
+}
+
+/// The row and column of cell `cell` of `line`, the inverse of `line_cell()`. A cell past the
+/// line's last row is in that row, past its columns.
+fn line_cell_pos(rows: TermRows<'_>, line: LineRows, mut cell: i32) -> (i32, i32) {
+    for row in line.first..line.last {
+        let cols = rows.joined_cols(row);
+        if cell < cols {
+            return (row, cell);
+        }
+        cell -= cols;
+    }
+    (line.last, cell)
+}
+
+/// Puts the text of `line` in `out`, as the buffer shows the line: the text of the cells that
+/// `line_cells()` gives, which the last row gives up to its last character, as `fetch_row()` and
+/// `history_line()` give a row's text.
+fn line_text(rows: TermRows<'_>, line: LineRows, out: &mut Vec<u8>) {
+    out.clear();
+    for row in line.rows() {
+        let joined = row != line.last;
+        if let Some(history) = rows.history_row(row) {
+            if joined {
+                push_joined_history_text(history, rows.joined_cols(row), out);
+            } else {
+                out.extend_from_slice(history_line(history));
+            }
+        } else if rows.has_row(row) {
+            let end = if joined {
+                rows.joined_cols(row)
+            } else {
+                rows.width
+            };
+            let mut text = [0u8; TEXTBUF_SIZE];
+            let len = screen_row_text(rows.vt.screen_ref(), row, end, joined, &mut text);
+            out.extend_from_slice(&text[..len]);
+        }
+    }
+}
+
+/// Appends the text of the first `end` columns of `row`, a row of history that the line doesn't
+/// end, to `out`: its text, and a space for each cell after it, up to `TEXTBUF_LIMIT` bytes.
+fn push_joined_history_text(row: &HistoryRow, end: i32, out: &mut Vec<u8>) {
+    let text = row.text();
+    let mut taken = 0;
+    let mut pos = 0;
+    let mut at = 0;
+    let mut covered = 0;
+    for cell in row.cells() {
+        if covered > 0 {
+            covered -= 1;
+            continue;
+        }
+        if at >= end || pos >= TEXTBUF_LIMIT {
+            break;
+        }
+        let bytes = CellSpan::from(cell).bytes.max(1);
+        match text.get(taken..taken + bytes) {
+            Some(cell_text) => {
+                out.extend_from_slice(cell_text);
+                taken += bytes;
+            }
+            _ => {
+                // Every cell's text starts before the end of the row's text.
+                debug_assert!(taken >= text.len(), "cell {at} has no text in its row");
+                out.push(b' ');
+            }
+        }
+        pos += bytes;
+        let width = i32::from(cell.width).max(1);
+        covered = (width - 1) as usize;
+        at += width;
+    }
+}
+
+/// The byte column, in buffer line `lnum`, of cell `cell` of the line, counting its cells from 0
+/// as `line_cells()` gives them, or `cell` if the line shows no row.
+fn line_byte_col(term_id: TermId, lnum: Linenr, cell: i32) -> i32 {
+    with_term(term_id, |term| {
+        with_vterm(term_id, |vt| {
+            let rows = TermRows::new(&term.sb_buffer, vt);
+            let line = line_rows(term, lnum);
+            // A row past the screen gives cells without text, so the column stays the same.
+            if !rows.has_row(line.first) {
+                return cell;
+            }
+            cell_byte_col(line_cells(rows, line), cell)
+        })
     })
 }
 
+/// Whether buffer line `lnum` of `buf` shows the text of `line` as the terminal wrote it: with
+/// 'modifiable' the user can change the line.
+fn line_shows_rows(term_id: TermId, buf: &FileBuf, lnum: Linenr, line: LineRows) -> bool {
+    let mut text = Vec::new();
+    with_term(term_id, |term| {
+        with_vterm(term_id, |vt| {
+            line_text(TermRows::new(&term.sb_buffer, vt), line, &mut text);
+        });
+    });
+    crate::memline::with_ml_buf_line(buf, lnum, |buffer_line| buffer_line == text)
+}
+
 /// The buffer line that becomes line `linenr` of `buf` at the next refresh, if the user changed it
-/// with 'modifiable' since its row was last refreshed, or `None` if it shows its row or the refresh
-/// writes the row in it; always `None` while only the terminal has written the buffer. That
+/// with 'modifiable' since its rows were last refreshed, or `None` if it shows its rows or the
+/// refresh writes them in it; always `None` while only the terminal has written the buffer. That
 /// refresh rewrites the lines of the rows of history that a resize cut or cleared, deletes the
 /// lines of the history that the terminal dropped (CSI 3 J, RIS), then writes the rows of the
 /// screen that the terminal changed since the last one, or all of them after a resize or at the
@@ -3351,40 +3655,32 @@ fn changed_line(term_id: TermId, buf: &FileBuf, linenr: Linenr) -> Option<Linenr
         return None;
     }
     let line_count = buf.b_ml.ml_line_count.get();
-    let (lnum, row, rewritten) = with_term(term_id, |term| {
+    let (lnum, line, rewritten) = with_term(term_id, |term| {
         // As refresh_scrollback() deletes them, from the first line.
         let dropped = Linenr::try_from(term.sb_deleted.saturating_sub(term.old_sb_deleted))
             .unwrap_or(Linenr::MAX)
             .min((line_count - term.old_height).max(0));
-        let row = linenr_to_row(term, linenr);
-        let rewritten = if row >= 0 {
-            term.pending.size.is_some()
+        let line = line_rows(term, linenr);
+        let screen_rewritten = line.last >= 0
+            && (term.pending.size.is_some()
                 || term.pending.resize
                 || term.synchronized_output
-                || (term.invalid_start..term.invalid_end).contains(&row)
-        } else {
-            let newest = usize::try_from(-row - 1).unwrap_or(usize::MAX);
+                || (line.first.max(0) < term.invalid_end && term.invalid_start <= line.last));
+        // The line's newest row of history has the lowest index.
+        let history_rewritten = line.first < 0 && {
+            let newest = usize::try_from(-1 - line.last.min(-1)).unwrap_or(usize::MAX);
             (term.sb_newest_cut && newest == 0) || newest < term.sb_blanked
         };
-        (linenr.saturating_add(dropped), row, rewritten)
+        (
+            linenr.saturating_add(dropped),
+            line,
+            screen_rewritten || history_rewritten,
+        )
     });
     if rewritten || lnum > line_count {
         return None;
     }
-    let shows_row = if row >= 0 {
-        line_shows_row(term_id, buf, lnum, row)
-    } else {
-        with_term(term_id, |term| {
-            term.sb_buffer
-                .get(usize::try_from(-row - 1).unwrap_or(usize::MAX))
-                .is_none_or(|history| {
-                    crate::memline::with_ml_buf_line(buf, lnum, |line| {
-                        line == history_line(history)
-                    })
-                })
-        })
-    };
-    (!shows_row).then_some(lnum)
+    (!line_shows_rows(term_id, buf, lnum, line)).then_some(lnum)
 }
 
 /// Puts cell `col` of `row`, a row of the screen, in `cell`.
@@ -3877,7 +4173,7 @@ fn refresh_screen(term_id: TermId, buf: &FileBuf) {
         }
 
         let mut r = term.invalid_start;
-        let mut linenr = row_to_linenr(term, r);
+        let mut linenr = row_line(term, r);
         while r < term.invalid_end {
             fetch_row(term_id, term, r, width);
             let line_bytes = crate::memory::bytes_until_nul(&term.textbuf);
@@ -3894,7 +4190,7 @@ fn refresh_screen(term_id: TermId, buf: &FileBuf) {
         }
         term.old_height = height;
 
-        let change_start = row_to_linenr(term, term.invalid_start);
+        let change_start = row_line(term, term.invalid_start);
         let change_end = change_start + changed;
         term.invalid_start = i32::MAX;
         term.invalid_end = -1;
@@ -3943,21 +4239,22 @@ fn anchor_window_views(term_id: TermId, buf: &FileBuf) -> (Vec<ObjHandle>, Vec<T
     if views.is_empty() {
         return (Vec::new(), Vec::new());
     }
-    let (mut rows, mut cols) = (0, 0);
-    with_vterm(term_id, |vt| vterm_get_size(vt, &mut rows, &mut cols));
     with_term(term_id, |term| {
-        let mut wins = Vec::new();
-        let mut cells = Vec::new();
-        for (win, topline, lnum, vcol) in views {
-            if let (Some(top), Some(cursor)) = (
-                buffer_cell(term, rows, cols, topline, 0),
-                buffer_cell(term, rows, cols, lnum, vcol),
-            ) {
-                wins.push(win);
-                cells.extend([top, cursor]);
+        with_vterm(term_id, |vt| {
+            let rows = TermRows::new(&term.sb_buffer, vt);
+            let mut wins = Vec::new();
+            let mut cells = Vec::new();
+            for (win, topline, lnum, vcol) in views {
+                if let (Some(top), Some(cursor)) = (
+                    buffer_cell(term, rows, topline, 0),
+                    buffer_cell(term, rows, lnum, vcol),
+                ) {
+                    wins.push(win);
+                    cells.extend([top, cursor]);
+                }
             }
-        }
-        (wins, cells)
+            (wins, cells)
+        })
     })
 }
 
@@ -3965,30 +4262,26 @@ fn anchor_window_views(term_id: TermId, buf: &FileBuf) -> (Vec<ObjHandle>, Vec<T
 /// none if its row left the terminal since then.
 fn buffer_cell(
     term: &Terminal,
-    rows: i32,
-    cols: i32,
+    rows: TermRows<'_>,
     lnum: Linenr,
     vcol: Colnr,
 ) -> Option<TrackedCell> {
     // The rows that history dropped since the last refresh are still the buffer's first lines.
-    let dropped = term.sb_deleted - term.old_sb_deleted;
-    let index = usize::try_from(lnum - 1).ok()?.checked_sub(dropped)?;
-    let history = term.sb_buffer.len();
-    if index < history {
-        let row = history - 1 - index;
-        let width = term.sb_buffer[row].cols();
+    let dropped = Linenr::try_from(term.sb_deleted - term.old_sb_deleted).ok()?;
+    let lnum = lnum.checked_sub(dropped).filter(|&lnum| lnum >= 1)?;
+    let (row, col) = line_cell_pos(rows, line_rows(term, lnum), vcol.max(0));
+    if let Some(history) = rows.history_row(row) {
         Some(TrackedCell::History {
-            row,
-            col: (vcol.max(0) as usize).min(width.saturating_sub(1)),
+            row: usize::try_from(-1 - row).ok()?,
+            col: (col as usize).min(history.cols().saturating_sub(1)),
         })
     } else {
-        let row = i32::try_from(index - history)
-            .ok()
-            .filter(|&row| row < rows)?;
-        Some(TrackedCell::Screen(VTermPos {
-            row,
-            col: vcol.clamp(0, cols - 1),
-        }))
+        (0..rows.height).contains(&row).then(|| {
+            TrackedCell::Screen(VTermPos {
+                row,
+                col: col.clamp(0, rows.width - 1),
+            })
+        })
     }
 }
 
@@ -4009,28 +4302,39 @@ fn restore_window_views(term_id: TermId, buf: &FileBuf, anchors: Vec<ViewAnchor>
     if anchors.is_empty() {
         return;
     }
-    // The number of the oldest row of history, the buffer's first line.
-    let first = with_term(term_id, |t| t.sb_rows - t.sb_buffer.len() as u64);
     let line_count = buf.b_ml.ml_line_count.get();
-    let lnum = |row: u64| {
-        row.checked_sub(first)
-            .and_then(|index| Linenr::try_from(index + 1).ok())
-            .map(|lnum| lnum.min(line_count))
-    };
-    for anchor in anchors {
-        let Some(wp) = handle_get_window_opt(anchor.win) else {
+    // The line of each anchor's top line, and the line and virtual column of its cursor.
+    let views = with_term(term_id, |term| {
+        with_vterm(term_id, |vt| {
+            let rows = TermRows::new(&term.sb_buffer, vt);
+            let line_vcol = |(number, col): (u64, Colnr)| {
+                let row = i32::try_from(i128::from(number) - i128::from(term.sb_rows)).ok()?;
+                let lnum = row_line(term, row);
+                (lnum >= 1).then(|| {
+                    let vcol = line_cell(rows, line_rows(term, lnum), row, col);
+                    (lnum.min(line_count), vcol)
+                })
+            };
+            anchors
+                .iter()
+                .filter_map(|anchor| {
+                    let (topline, _) = line_vcol(anchor.topline)?;
+                    Some((anchor.win, topline, line_vcol(anchor.cursor)?))
+                })
+                .collect::<Vec<_>>()
+        })
+    });
+    for (win, topline, (cursor, vcol)) in views {
+        let Some(wp) = handle_get_window_opt(win) else {
             continue;
         };
         if wp.w_buffer.get() != buf {
             continue;
         }
-        let (Some(topline), Some(cursor)) = (lnum(anchor.topline.0), lnum(anchor.cursor.0)) else {
-            continue;
-        };
         set_topline(&wp, topline);
         wp.w_cursor.set(CursorPos {
             lnum: cursor,
-            col: vcol2col(&wp, cursor, anchor.cursor.1, None),
+            col: vcol2col(&wp, cursor, vcol, None),
             coladd: 0,
         });
         wp.w_set_curswant.set(true);
@@ -4077,18 +4381,40 @@ fn adjust_topline_cursor(term_id: TermId, buf: &FileBuf, added: i32) {
     });
 }
 
-#[inline]
-fn row_to_linenr(term: &Terminal, row: i32) -> i32 {
-    if row != i32::MAX {
-        row + term.sb_buffer.len() as i32 + 1
-    } else {
-        i32::MAX
+/// The rows that a buffer line shows, `first..=last`, the oldest first. A row of the screen is
+/// numbered from 0 at the top, and the rows of history before it from -1 for the newest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LineRows {
+    first: i32,
+    last: i32,
+}
+
+impl LineRows {
+    #[inline]
+    const fn one(row: i32) -> Self {
+        Self {
+            first: row,
+            last: row,
+        }
+    }
+
+    #[inline]
+    fn rows(self) -> std::ops::RangeInclusive<i32> {
+        self.first..=self.last
     }
 }
 
+/// The rows of buffer line `lnum` as the next refresh writes them: the lines of history, the
+/// pending rows included, then the lines of the screen. Each row is a line of its own.
 #[inline]
-fn linenr_to_row(term: &Terminal, linenr: i32) -> i32 {
-    linenr - term.sb_buffer.len() as i32 - 1
+fn line_rows(term: &Terminal, lnum: Linenr) -> LineRows {
+    LineRows::one(lnum - term.sb_buffer.len() as i32 - 1)
+}
+
+/// The buffer line that the next refresh writes `row` in, as `line_rows()` numbers lines.
+#[inline]
+fn row_line(term: &Terminal, row: i32) -> Linenr {
+    row + term.sb_buffer.len() as i32 + 1
 }
 
 #[inline]
@@ -4235,5 +4561,237 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// An emulator of `rows` by `cols` that was given `input`.
+    fn emulator(rows: i32, cols: i32, input: &[u8]) -> VTerm {
+        let mut vt = vterm_new(rows, cols);
+        vterm_set_utf8(&mut vt, 1);
+        vterm_obtain_screen(&mut vt);
+        vterm_screen_reset(&mut vt, 1);
+        vterm_input_write(&mut vt, input);
+        vt
+    }
+
+    /// A row of history with the cells of `row`, a row of `vt`'s screen, and `info`.
+    fn history_row(vt: &VTerm, row: i32, info: VTermLineInfo) -> HistoryRow {
+        let (mut rows, mut cols) = (0, 0);
+        vterm_get_size(vt, &mut rows, &mut cols);
+        let cells: Vec<_> = (0..cols)
+            .map(|col| {
+                let mut cell = VTermScreenCell::default();
+                vterm_screen_get_cell(vt.screen_ref(), VTermPos { row, col }, &mut cell);
+                cell
+            })
+            .collect();
+        let mut history = HistoryRow::default();
+        history.encode_cells(&cells, info);
+        history
+    }
+
+    fn text(rows: TermRows<'_>, line: LineRows) -> String {
+        let mut out = Vec::new();
+        line_text(rows, line, &mut out);
+        String::from_utf8(out).unwrap()
+    }
+
+    /// The bytes and columns of the cells that `line_cells()` gives.
+    fn cells(rows: TermRows<'_>, line: LineRows) -> Vec<(usize, i32)> {
+        line_cells(rows, line)
+            .map(|cell| (cell.bytes, cell.width))
+            .collect()
+    }
+
+    #[test]
+    fn wrapped_rows_read_as_one_line() {
+        let vt = emulator(3, 5, b"abcdefgh");
+        let history = VecDeque::new();
+        let rows = TermRows::new(&history, &vt);
+        let line = LineRows { first: 0, last: 1 };
+        assert!(vt.state_ref().lineinfo_at(1).continuation());
+        assert_eq!(text(rows, line), "abcdefgh");
+        // The last row's blank cells after its text have no bytes.
+        assert_eq!(
+            cells(rows, line),
+            [[(1, 1); 8].as_slice(), &[(0, 1); 2]].concat()
+        );
+        // Each cell has the byte of its character; past the text, a cell is the text's length
+        // plus the cells between them.
+        for cell in 0..12 {
+            assert_eq!(cell_byte_col(line_cells(rows, line), cell), cell);
+        }
+        assert_eq!(byte_cell_pos(line_cells(rows, line), 6), (6, 1));
+        assert_eq!(byte_cell_pos(line_cells(rows, line), 9), (9, 1));
+        assert_eq!(byte_cell_pos(line_cells(rows, line), 12), (10, 1));
+        // The second row's cells follow the first row's five.
+        assert_eq!(line_cell(rows, line, 0, 4), 4);
+        assert_eq!(line_cell(rows, line, 1, 0), 5);
+        assert_eq!(line_cell(rows, line, 1, 2), 7);
+        for cell in 0..12 {
+            let (row, col) = line_cell_pos(rows, line, cell);
+            assert_eq!(line_cell(rows, line, row, col), cell);
+        }
+        assert_eq!(line_cell_pos(rows, line, 4), (0, 4));
+        assert_eq!(line_cell_pos(rows, line, 5), (1, 0));
+        // A cell past the last row's columns stays in that row.
+        assert_eq!(line_cell_pos(rows, line, 11), (1, 6));
+        // Each row alone is a line of its own.
+        assert_eq!(text(rows, LineRows::one(0)), "abcde");
+        assert_eq!(text(rows, LineRows::one(1)), "fgh");
+    }
+
+    #[test]
+    fn wrapped_wide_character_skips_the_padding() {
+        // The wide character doesn't fit in the first row's last column, which stays blank.
+        let vt = emulator(3, 5, "abcd字e".as_bytes());
+        let history = VecDeque::new();
+        let rows = TermRows::new(&history, &vt);
+        let line = LineRows { first: 0, last: 1 };
+        assert!(rows.spacer_head(0));
+        assert_eq!(text(rows, line), "abcd字e");
+        assert_eq!(
+            cells(rows, line),
+            [
+                (1, 1),
+                (1, 1),
+                (1, 1),
+                (1, 1),
+                (3, 2),
+                (1, 1),
+                (0, 1),
+                (0, 1)
+            ]
+        );
+        assert_eq!(line_cell(rows, line, 1, 0), 4);
+        assert_eq!(line_cell(rows, line, 1, 2), 6);
+        assert_eq!(line_cell_pos(rows, line, 3), (0, 3));
+        assert_eq!(line_cell_pos(rows, line, 4), (1, 0));
+        assert_eq!(line_cell_pos(rows, line, 6), (1, 2));
+        // Both cells of the wide character give its first byte.
+        assert_eq!(cell_byte_col(line_cells(rows, line), 4), 4);
+        assert_eq!(cell_byte_col(line_cells(rows, line), 5), 4);
+        assert_eq!(cell_byte_col(line_cells(rows, line), 6), 7);
+        assert_eq!(byte_cell_pos(line_cells(rows, line), 5), (4, 2));
+        // Alone, the first row ends with its blank padding.
+        assert_eq!(text(rows, LineRows::one(0)), "abcd");
+        assert_eq!(cells(rows, LineRows::one(0)).len(), 5);
+    }
+
+    #[test]
+    fn history_rows_read_as_one_line() {
+        // Rows of two cells of text and three blank cells, the second continuing the first.
+        let vt = emulator(3, 5, b"ab\r\ncd\r\nxyz");
+        let mut continues = VTermLineInfo::default();
+        continues.set_continuation(true);
+        let mut history: VecDeque<_> = [
+            history_row(&vt, 1, continues),
+            history_row(&vt, 0, VTermLineInfo::default()),
+        ]
+        .into();
+        let rows = TermRows::new(&history, &vt);
+        // A row that the line doesn't end gives its blank cells as spaces.
+        let line = LineRows {
+            first: -2,
+            last: -1,
+        };
+        assert_eq!(text(rows, line), "ab   cd");
+        assert_eq!(
+            cells(rows, line),
+            [[(1, 1); 7].as_slice(), &[(0, 1); 3]].concat()
+        );
+        assert_eq!(line_cell(rows, line, -1, 1), 6);
+        assert_eq!(line_cell_pos(rows, line, 6), (-1, 1));
+        assert_eq!(cell_byte_col(line_cells(rows, line), 9), 9);
+        // A line goes on from history onto the screen.
+        let straddling = LineRows { first: -1, last: 2 };
+        assert_eq!(text(rows, straddling), "cd   ab   cd   xyz");
+        assert_eq!(line_cell_pos(rows, straddling, 16), (2, 1));
+        assert_eq!(line_cell(rows, straddling, 2, 1), 16);
+        // Without the column of the padding before a wide character that wrapped.
+        history[1].info_mut().set_spacer_head(true);
+        let rows = TermRows::new(&history, &vt);
+        assert_eq!(text(rows, line), "ab  cd");
+        assert_eq!(line_cell(rows, line, -1, 1), 5);
+        assert_eq!(line_cell_pos(rows, line, 4), (-1, 0));
+        // Each row alone, and a row that history doesn't have.
+        assert_eq!(text(rows, LineRows::one(-2)), "ab");
+        assert_eq!(text(rows, LineRows::one(-3)), "");
+        assert!(!rows.has_row(-3));
+        assert_eq!(cell_byte_col(line_cells(rows, LineRows::one(-3)), 4), 4);
+    }
+
+    #[test]
+    fn history_wide_character_takes_two_cells() {
+        let vt = emulator(3, 5, "a字bé\r\ncd".as_bytes());
+        let mut continues = VTermLineInfo::default();
+        continues.set_continuation(true);
+        let history: VecDeque<_> = [
+            history_row(&vt, 1, continues),
+            history_row(&vt, 0, VTermLineInfo::default()),
+        ]
+        .into();
+        let rows = TermRows::new(&history, &vt);
+        let last = LineRows::one(-2);
+        assert_eq!(text(rows, last), "a字bé");
+        assert_eq!(cells(rows, last), [(1, 1), (3, 2), (1, 1), (2, 1)]);
+        // Both cells of the wide character give its first byte.
+        assert_eq!(cell_byte_col(line_cells(rows, last), 2), 1);
+        assert_eq!(cell_byte_col(line_cells(rows, last), 4), 5);
+        // The same in a row that the line doesn't end.
+        let line = LineRows {
+            first: -2,
+            last: -1,
+        };
+        assert_eq!(text(rows, line), "a字bécd");
+        assert_eq!(
+            cells(rows, line),
+            [
+                (1, 1),
+                (3, 2),
+                (1, 1),
+                (2, 1),
+                (1, 1),
+                (1, 1),
+                (0, 1),
+                (0, 1),
+                (0, 1)
+            ]
+        );
+        assert_eq!(cell_byte_col(line_cells(rows, line), 2), 1);
+        assert_eq!(cell_byte_col(line_cells(rows, line), 5), 7);
+    }
+
+    #[test]
+    fn rows_stop_at_the_text_limit() {
+        // Two bytes a cell: a row's text stops once it reaches the limit, as fetch_row() stops.
+        let vt = emulator(1, 5000, "é".repeat(5000).as_bytes());
+        let chars = TEXTBUF_LIMIT.div_ceil(2) as i32;
+        let mut history: VecDeque<_> = [history_row(&vt, 0, VTermLineInfo::default())].into();
+        for row in [0, -1] {
+            let rows = TermRows::new(&history, &vt);
+            let line = LineRows::one(row);
+            assert_eq!(text(rows, line), "é".repeat(chars as usize), "row {row}");
+            assert_eq!(line_cells(rows, line).count(), chars as usize, "row {row}");
+            assert_eq!(
+                cell_byte_col(line_cells(rows, line), chars - 1),
+                2 * chars - 2
+            );
+            assert_eq!(
+                cell_byte_col(line_cells(rows, line), chars + 5),
+                2 * chars + 5
+            );
+            assert_eq!(byte_cell_pos(line_cells(rows, line), 2 * chars), (chars, 1));
+        }
+        // A row that the line doesn't end stops at the limit too.
+        let mut continues = VTermLineInfo::default();
+        continues.set_continuation(true);
+        history.push_front(history_row(&vt, 0, continues));
+        let rows = TermRows::new(&history, &vt);
+        let line = LineRows {
+            first: -2,
+            last: -1,
+        };
+        assert_eq!(text(rows, line), "é".repeat(2 * chars as usize));
+        assert_eq!(line_cells(rows, line).count(), 2 * chars as usize);
     }
 }

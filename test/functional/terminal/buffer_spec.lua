@@ -8026,6 +8026,40 @@ describe('terminal mouse input', function()
     eq({ '', 'nt' }, { mouse('left', 'press', 0, 200) })
   end)
 
+  -- Until the next refresh, the window draws the screen's rows as the buffer had them at the last
+  -- one, so a click reports the position that the window draws under the mouse, not the row where
+  -- the program has since moved that text (#940).
+  it('reports the cell that the window draws while output waits for a refresh #940', function()
+    open_term('\027[?1000h\027[?1006h')
+    send('\027[999;1H\027[6n')
+    local height = tonumber(take_input():match('^\027%[(%d+);1R$'))
+    local lines = {}
+    for i = 1, height do
+      lines[i] = 'r' .. i
+    end
+    send('\027[H' .. table.concat(lines, '\r\n'))
+    retry(nil, nil, function()
+      eq(lines, api.nvim_buf_get_lines(0, 0, -1, false))
+    end)
+    -- A synchronized update holds the refresh while two more lines scroll r1 and r2 into history.
+    send('\027[?2026h\r\nx1\r\nx2')
+    eq(lines, api.nvim_buf_get_lines(0, 0, -1, false))
+    eq(1, fn.line('w0'))
+    -- The window's first row draws r1, in the screen's first row as of the last refresh.
+    eq({ '\027[<0;2;1M', 't' }, { mouse('left', 'press', 0, 1) })
+    eq({ '\027[<0;2;1m', 't' }, { mouse('left', 'release', 0, 1) })
+    eq({ '\027[<0;1;3M', 't' }, { mouse('left', 'press', 2, 0) })
+    eq({ '\027[<0;1;3m', 't' }, { mouse('left', 'release', 2, 0) })
+    -- After the update, the window draws r3 in its first row, in the screen's first row.
+    send('\027[?2026l')
+    retry(nil, nil, function()
+      eq('x2', api.nvim_buf_get_lines(0, -2, -1, true)[1])
+      eq(3, fn.line('w0'))
+    end)
+    eq({ '\027[<0;1;1M', 't' }, { mouse('left', 'press', 0, 0) })
+    eq({ '\027[<0;1;1m', 't' }, { mouse('left', 'release', 0, 0) })
+  end)
+
   -- A click goes to the character under it, and a click on inline virtual text to the character
   -- after the text, as in a buffer. The program gets that character's cell (#923).
   it('reports the cell of the character under the mouse after inline virtual text #923', function()
