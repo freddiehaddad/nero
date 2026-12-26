@@ -5361,6 +5361,55 @@ describe('terminal saved cursor', function()
     end
   end)
 
+  -- The default handler marks a prompt at the request's column, a byte of its line (#916). After the
+  -- fresh line, that is the first column: 0, or the left margin. A prompt whose text comes in a
+  -- later write than OSC 133;A is marked at the end of the line as the handler sees it, as an
+  -- extmark can't be past it, and refreshes don't move the mark. Upstream marks column 0 (#966).
+  it('marks a prompt at its column #966', function()
+    local A = osc133('A')
+    local margin = '\027[?69h\027[11;80s'
+    local pad = (' '):rep(10)
+    local wide = ('字'):rep(5)
+    for _, case in ipairs({
+      -- In the first column.
+      { { 'out' .. A .. '$ ' }, { 'out', '$ ' }, { 1, 0 } },
+      -- At a left margin, in the same write as its text.
+      { { margin .. '\027[1;11Hout' .. A .. '$ ' }, { pad .. 'out', pad .. '$ ' }, { 1, 10 } },
+      -- After five characters of two cells and three bytes left of the margin.
+      {
+        { margin .. '\027[2;1H' .. wide .. '\027[1;11Hout' .. A .. '$ ' },
+        { pad .. 'out', wide .. '$ ' },
+        { 1, 15 },
+      },
+      -- At a left margin, with its text in a later write.
+      { { margin .. '\027[1;11Hout' .. A, '$ ' }, { pad .. 'out', pad .. '$ ' }, { 1, 0 } },
+    }) do
+      clear()
+      local term = api.nvim_open_term(0, {})
+      local ns = api.nvim_get_namespaces()['nvim.terminal.prompt']
+      local function marks()
+        return vim.tbl_map(function(mark)
+          return { mark[2], mark[3] }
+        end, api.nvim_buf_get_extmarks(0, ns, 0, -1, {}))
+      end
+      for _, output in ipairs(case[1]) do
+        api.nvim_chan_send(term, output)
+        -- The handler has run before the next write.
+        retry(nil, nil, function()
+          eq(1, #marks(), vim.inspect(case[1]))
+        end)
+      end
+      retry(nil, nil, function()
+        eq(case[2], api.nvim_buf_get_lines(0, 0, 2, true), vim.inspect(case[1]))
+      end)
+      eq({ case[3] }, marks(), vim.inspect(case[1]))
+      -- `]]` goes to the mark.
+      api.nvim_win_set_cursor(0, { 1, 0 })
+      feed(']]')
+      eq({ case[3][1] + 1, case[3][2] }, api.nvim_win_get_cursor(0), vim.inspect(case[1]))
+    end
+  end)
+
   -- `]]` and `[[` go to the nearest prompt on a line after or before the cursor's, wherever the
   -- cursor and the mark are in their lines. Upstream searches from the cursor's column of the next
   -- or previous line, so `]]` skips a prompt left of that column and `[[` one right of it (#963).

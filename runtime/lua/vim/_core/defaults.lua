@@ -651,11 +651,14 @@ do
     if string.match(ev.data.sequence, '^\027]133;A') then
       local lnum = ev.data.cursor[1] ---@type integer
       if lnum >= 1 then
+        -- The prompt starts at the request's column: 0, or the left margin. An extmark can't be
+        -- past the end of the line, which is shorter while the prompt's text hasn't been written.
+        local line = vim.api.nvim_buf_get_lines(ev.buf, lnum - 1, lnum, false)[1] or ''
         vim.api.nvim_buf_set_extmark(
           ev.buf,
           nvim_terminal_prompt_ns,
           lnum - 1,
-          0,
+          math.min(ev.data.cursor[2], #line),
           { right_gravity = false }
         )
       end
