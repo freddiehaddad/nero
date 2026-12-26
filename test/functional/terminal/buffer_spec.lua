@@ -965,6 +965,88 @@ describe(':terminal buffer', function()
                                     |
     ]])
   end)
+
+  -- Leaving Terminal mode refreshes the buffer first, so the cursor goes after output that is
+  -- still waiting for the refresh timer (#957).
+  it(
+    'puts the cursor after output that waits for a refresh when Terminal mode ends #957',
+    function()
+      exec_lua(function()
+        _G.chan = vim.api.nvim_open_term(0, {})
+        vim.api.nvim_chan_send(_G.chan, 'first')
+      end)
+      retry(nil, nil, function()
+        eq({ 'first' }, api.nvim_buf_get_lines(0, 0, 1, true))
+      end)
+      feed('i')
+      -- The keys of a mapping run without a refresh between them.
+      command(
+        [[tnoremap <F2> <Cmd>lua vim.api.nvim_chan_send(_G.chan, '\r\nsecond\r\nthird')<CR><C-\><C-N>]]
+      )
+      feed('<F2>')
+      eq({ 'first', 'second', 'third' }, api.nvim_buf_get_lines(0, 0, 3, true))
+      -- The cell before the program's cursor, d.
+      eq({ 3, 4 }, api.nvim_win_get_cursor(0))
+    end
+  )
+
+  -- Output that the buffer-update callbacks of that refresh send reaches the buffer at the next
+  -- refresh, as during any refresh (#950). Upstream takes the terminal off the list of terminals
+  -- that wait for the refresh timer only after that refresh, which drops the refresh that the
+  -- output asks for, so the output doesn't reach the buffer (#957).
+  it('keeps output that callbacks send while Terminal mode ends #957', function()
+    exec_lua(function()
+      _G.chan = vim.api.nvim_open_term(0, {})
+      vim.api.nvim_chan_send(_G.chan, 'first')
+    end)
+    retry(nil, nil, function()
+      eq({ 'first' }, api.nvim_buf_get_lines(0, 0, 1, true))
+    end)
+    exec_lua(function()
+      vim.api.nvim_buf_attach(0, false, {
+        on_lines = function()
+          if _G.armed then
+            _G.armed = false
+            vim.api.nvim_chan_send(_G.chan, '\r\nnested')
+          end
+        end,
+      })
+    end)
+    feed('i')
+    -- The keys of a mapping run without a refresh between them, so the callback runs in the
+    -- refresh when Terminal mode ends.
+    command(
+      [[tnoremap <F2> <Cmd>lua _G.armed = true; vim.api.nvim_chan_send(_G.chan, '\r\nsecond')<CR><C-\><C-N>]]
+    )
+    feed('<F2>')
+    eq({ 'first', 'second' }, api.nvim_buf_get_lines(0, 0, 2, true))
+    eq(false, exec_lua('return _G.armed'))
+    retry(nil, nil, function()
+      eq({ 'first', 'second', 'nested' }, api.nvim_buf_get_lines(0, 0, 3, true))
+    end)
+  end)
+
+  -- Leaving Terminal mode refreshes the terminal at the window's size, 24 columns, so 25| goes to
+  -- the end of the first row of line 1, as the window shows it, and the resizes that follow keep
+  -- line 1, which has the cursor, at the window's top. Before, a scroll noted in Terminal mode
+  -- moved the window down to line 3, below its cursor (#956, #957).
+  it('keeps a window on its cursor after Terminal mode ends before a resize #956', function()
+    tt.setup_screen(0, { testprg('shell-test'), 'INTERACT' })
+    command('set splitright')
+    tt.feed_data(('A'):rep(30))
+    retry(nil, nil, function()
+      eq('interact $ ' .. ('A'):rep(30), api.nvim_buf_get_lines(0, 0, 1, true)[1])
+    end)
+    local win = api.nvim_get_current_win()
+    feed([[<C-\><C-O>:vnew|wincmd p<CR><C-\><C-N><C-W>ogg25|20<C-W>v]])
+    -- The refresh at 29 columns.
+    retry(nil, nil, function()
+      eq(29, #api.nvim_buf_get_lines(api.nvim_win_get_buf(win), 0, 1, true)[1])
+    end)
+    eq(1, fn.getwininfo(win)[1].topline)
+    eq({ 1, 23 }, api.nvim_win_get_cursor(win))
+  end)
+
   -- The terminal draws a character that the editor can't print, which takes one cell, as one
   -- highlighted mark, so the text after it stays in the program's columns and a row that fills the
   -- terminal fits its window. Other buffers draw its code (#874).
