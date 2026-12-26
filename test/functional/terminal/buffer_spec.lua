@@ -543,12 +543,14 @@ describe(':terminal buffer', function()
       {119:foo [-]              }{120:foo [-]              }{119:bar [-] }|
       {5:-- TERMINAL --}                                    |
     ]])
-    -- Next window has a different terminal; expect new unfocus and focus notifications.
+    -- Next window has a different terminal; expect new unfocus and focus notifications. The middle
+    -- window, narrower than its terminal, wraps the line (#943).
     command('wincmd w')
     screen:expect([[
       focused             │focused │focused             |
       unfocused           │unfocuse│^                    |
-                          │        │                    |*3
+                          │d       │                    |
+                          │        │                    |*2
       {119:foo [-]              foo [-]  }{120:bar [-]             }|
       {5:-- TERMINAL --}                                    |
     ]])
@@ -557,7 +559,7 @@ describe(':terminal buffer', function()
     screen:expect([[
       focused             │focused │focused             |
       unfocused           │unfocuse│unfocused           |
-                          │        │^                    |
+                          │d       │^                    |
                           │        │                    |*2
       {119:foo [-]              foo [-]  }{120:bar [-]             }|
                                                         |
@@ -872,11 +874,12 @@ describe(':terminal buffer', function()
     -- Cell 5 is on the row.
     cursor('\027[6G', { 1, 6, 6, 3 })
     -- A line of 15 cells takes two rows: cell 18 is on the second row, and cell 25 is on its right
-    -- edge.
-    cursor('\r\n' .. ('x'):rep(15) .. '\027[19G', { 3, 9, 19, 3 })
-    cursor('\027[26G', { 3, 10, 20, 4 })
+    -- edge. The window keeps the terminal's last row at its bottom, so the first line is above it
+    -- (#943).
+    cursor('\r\n' .. ('x'):rep(15) .. '\027[19G', { 2, 9, 19, 3 })
+    cursor('\027[26G', { 2, 10, 20, 4 })
     -- After a line that fills a row, the cursor is on its last character.
-    cursor('\r\n' .. ('y'):rep(10), { 4, 10, 10, 0 })
+    cursor('\r\n' .. ('y'):rep(10), { 3, 10, 10, 0 })
     -- The columns of 'number' are not on the row.
     command('setlocal number')
     cursor('\027[1;25H', { 1, 10, 6, 3 })
@@ -7987,12 +7990,12 @@ describe('terminal resize', function()
       { 8, in_history, nil, { 3, 50 }, 'set columns=40 | resize 10', { 1, 4, 10 } },
       { 8, in_history, nil, { 2, 5 }, 'set columns=40 | resize 12', { 1, 3, 5 } },
     }) do
-      for _, wrap in ipairs({ 'nowrap', 'wrap' }) do
+      for _, opts in ipairs({ 'nowrap', 'wrap nosmoothscroll', 'wrap smoothscroll' }) do
         clear()
         command('set laststatus=0 scrolloff=0')
         command('resize ' .. case[1])
         local chan = open_term_with_input()
-        command('setlocal ' .. wrap)
+        command('setlocal ' .. opts)
         api.nvim_chan_send(chan, case[2][1])
         retry(nil, nil, function()
           eq(case[2].last, api.nvim_buf_get_lines(0, -2, -1, true)[1])
@@ -8010,19 +8013,20 @@ describe('terminal resize', function()
         local before = view()
         command(case[5])
         wait_term_size(chan, api.nvim_win_get_height(0), api.nvim_win_get_width(0))
-        local want = wrap == 'wrap' and case.wrap or case[6]
-        eq({ want[1], want[2], want[3], before[4] }, view(), wrap .. ': ' .. case[5])
+        local want = opts ~= 'nowrap' and case.wrap or case[6]
+        eq({ want[1], want[2], want[3], before[4] }, view(), opts .. ': ' .. case[5])
       end
     end
   end)
 
-  --- Opens a terminal in an 80-column window of 8 rows with `wrap` set, as `'wrap'` or
-  --- `'nowrap'`, and writes `l1` to `l20` and two lines of 100 characters, x and y, as the test
-  --- above does: lines 1 to 16 are history, 21 and 22 the rows of x and 23 and 24 those of y.
+  --- Opens a terminal in an 80-column window of 8 rows with the options `opts` set, such as
+  --- `'nowrap'` or `'wrap smoothscroll'`, and writes `l1` to `l20` and two lines of 100
+  --- characters, x and y, as the test above does: lines 1 to 16 are history, 21 and 22 the rows
+  --- of x and 23 and 24 those of y.
   --- With `layout` 'above', the window is below an empty one. With 'number', it is below a window
   --- of 14 rows that shows the terminal too, and has 'number', so that its text is 4 columns
   --- narrower than the terminal. Returns the terminal's channel.
-  local function open_lines_term(wrap, layout)
+  local function open_lines_term(opts, layout)
     clear()
     command('set laststatus=0 scrolloff=0')
     if layout == 'above' then
@@ -8036,7 +8040,7 @@ describe('terminal resize', function()
       command('split | wincmd j | setlocal number | resize 8')
       wait_term_size(chan, 14, 80)
     end
-    command('setlocal ' .. wrap)
+    command('setlocal ' .. opts)
     local alpha = ('0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'):rep(3)
     local l = {}
     for i = 1, 20 do
@@ -8079,7 +8083,8 @@ describe('terminal resize', function()
   -- it (#956).
   it('keeps the view of a window through a resize back to its size #956', function()
     for _, case in ipairs({
-      -- { top line, cursor, keys, top line and cursor after }
+      -- { top line, cursor, keys, top line and cursor after }, and after with 'wrap' in `wrap`
+      -- and with 'smoothscroll' too in `sms`, where they differ.
       -- At 40 columns the editor scrolls from l17 to keep the cursor on y in view.
       { 17, { 23, 10 }, { ':set columns=40 | set columns=80<CR>' }, { 17, 23, 10 } },
       {
@@ -8155,12 +8160,15 @@ describe('terminal resize', function()
       },
       -- A scroll that the new lines would not need, at 40 columns, continued by one that they
       -- would, at 20: the whole scroll stays. A refresh at each size ends on l19 instead (#958).
+      -- With 'smoothscroll' the scroll at 20 columns ends a row into line 21, which at 80 columns
+      -- is one row, so the window ends on line 21.
       {
         17,
         { 23, 10 },
         { ':set columns=40 | set columns=20 | set columns=80<CR>' },
         { 17, 23, 10 },
         wrap = { 22, 23, 10 },
+        sms = { 21, 23, 10 },
       },
       -- One that they would need, at 20 columns, then, after the cursor moves, one that they
       -- would not, at 30: the whole scroll stays.
@@ -8197,13 +8205,16 @@ describe('terminal resize', function()
       },
       -- At 40 columns :redraw scrolls the window up to center the cursor, which moved above it, on
       -- the old lines. The new lines need a scroll too, so it stays, as with a refresh at 40
-      -- columns. With 'nowrap' that refresh ends on l18 instead (#958).
+      -- columns. With 'nowrap' that refresh ends on l18 instead (#958). With 'smoothscroll'
+      -- centering on the old lines, of which the 80-column ones take two rows, ends on l19, and on
+      -- the new ones on l18, where a refresh at 40 columns ends (#958).
       {
         24,
         { 24, 0 },
         { ':set columns=40 | call cursor(21, 1) | redraw | set columns=80<CR>' },
         { 17, 21, 0 },
         wrap = { 18, 21, 0 },
+        sms = { 19, 21, 0 },
       },
       -- With 'scrolloff' 3, the cursor that moves to the window's first row at 40 columns is three
       -- lines short of it, and :redraw centers it. The new lines need that scroll too, since the
@@ -8230,8 +8241,8 @@ describe('terminal resize', function()
         layout = 'number',
       },
     }) do
-      for _, wrap in ipairs({ 'nowrap', 'wrap' }) do
-        local chan = open_lines_term(wrap, case.layout)
+      for _, opts in ipairs({ 'nowrap', 'wrap nosmoothscroll', 'wrap smoothscroll' }) do
+        local chan = open_lines_term(opts, case.layout)
         if case.so then
           command('set scrolloff=' .. case.so)
         end
@@ -8252,8 +8263,11 @@ describe('terminal resize', function()
           feed(keys)
           wait_refresh(chan, win)
         end
-        local want = wrap == 'wrap' and case.wrap or case[4]
-        eq(want, view_of(win), wrap .. ': ' .. table.concat(case[3], ', '))
+        local want = opts == 'nowrap' and case[4]
+          or opts == 'wrap smoothscroll' and case.sms
+          or case.wrap
+          or case[4]
+        eq(want, view_of(win), opts .. ': ' .. table.concat(case[3], ', '))
       end
     end
   end)
@@ -8266,47 +8280,51 @@ describe('terminal resize', function()
       { ':set columns=20 | wincmd w<CR>' },
       { ':set columns=20<CR>', ':wincmd w<CR>' },
     }) do
-      local chan = open_lines_term('wrap', 'above')
-      local win = api.nvim_get_current_win()
-      api.nvim_win_set_cursor(win, { 23, 70 })
-      for _, key in ipairs(keys) do
-        feed(key)
-        wait_refresh(chan, win)
+      for _, opts in ipairs({ 'wrap nosmoothscroll', 'wrap smoothscroll' }) do
+        local chan = open_lines_term(opts, 'above')
+        local win = api.nvim_get_current_win()
+        api.nvim_win_set_cursor(win, { 23, 70 })
+        for _, key in ipairs(keys) do
+          feed(key)
+          wait_refresh(chan, win)
+        end
+        neq(win, api.nvim_get_current_win())
+        eq({ 22, 29, 10 }, view_of(win), opts .. ': ' .. table.concat(keys, ', '))
       end
-      neq(win, api.nvim_get_current_win())
-      eq({ 22, 29, 10 }, view_of(win), table.concat(keys, ', '))
     end
 
     -- A window narrower than the terminal, which wraps its lines, scrolls only as far as its
     -- own rows need: it is current while it scrolls, as the cursor's scroll counts the rows of
     -- the current window.
-    clear()
-    command('set laststatus=0 scrolloff=0 noequalalways')
-    command('resize 8')
-    local chan = open_term_with_input()
-    command('vsplit | vertical resize 20 | setlocal wrap')
-    local win = api.nvim_get_current_win()
-    wait_term_size(chan, 8, 59)
-    local alpha = ('0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'):rep(3)
-    local lens =
-      { 5, 49, 5, 45, 5, 40, 5, 49, 5, 47, 5, 44, 5, 49, 5, 46, 5, 49, 5, 45, 49, 5, 47, 5 }
-    local l = {}
-    for i, len in ipairs(lens) do
-      l[i] = ('L%02d'):format(i) .. alpha:sub(1, len - 3)
+    for _, opts in ipairs({ 'nosmoothscroll', 'smoothscroll' }) do
+      clear()
+      command('set laststatus=0 scrolloff=0 noequalalways')
+      command('resize 8')
+      local chan = open_term_with_input()
+      command('vsplit | vertical resize 20 | setlocal wrap ' .. opts)
+      local win = api.nvim_get_current_win()
+      wait_term_size(chan, 8, 59)
+      local alpha = ('0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'):rep(3)
+      local lens =
+        { 5, 49, 5, 45, 5, 40, 5, 49, 5, 47, 5, 44, 5, 49, 5, 46, 5, 49, 5, 45, 49, 5, 47, 5 }
+      local l = {}
+      for i, len in ipairs(lens) do
+        l[i] = ('L%02d'):format(i) .. alpha:sub(1, len - 3)
+      end
+      api.nvim_chan_send(chan, table.concat(l, '\r\n') .. '\r\n$ ')
+      retry(nil, nil, function()
+        eq('$ ', api.nvim_buf_get_lines(0, -2, -1, true)[1])
+      end)
+      command('wincmd l | normal! G')
+      command('wincmd h')
+      api.nvim_win_set_cursor(win, { 21, 30 })
+      command('normal! zz')
+      -- At 62 columns, L21 to L24 take the window's 8 rows of 17 columns.
+      feed(':vertical resize -3<CR>3j<C-W>l')
+      wait_refresh(chan, win)
+      neq(win, api.nvim_get_current_win())
+      eq({ 21, 24, 4 }, view_of(win), opts)
     end
-    api.nvim_chan_send(chan, table.concat(l, '\r\n') .. '\r\n$ ')
-    retry(nil, nil, function()
-      eq('$ ', api.nvim_buf_get_lines(0, -2, -1, true)[1])
-    end)
-    command('wincmd l | normal! G')
-    command('wincmd h')
-    api.nvim_win_set_cursor(win, { 21, 30 })
-    command('normal! zz')
-    -- At 62 columns, L21 to L24 take the window's 8 rows of 17 columns.
-    feed(':vertical resize -3<CR>3j<C-W>l')
-    wait_refresh(chan, win)
-    neq(win, api.nvim_get_current_win())
-    eq({ 21, 24, 4 }, view_of(win))
   end)
 
   -- A resize re-wraps only the lines that keep a row on the new screen: it moves the others into
@@ -8351,7 +8369,7 @@ describe('terminal resize', function()
       command('set laststatus=0 scrolloff=0')
       command('resize 8')
       local chan = open_term_with_input()
-      command('setlocal wrap' .. (case.deccolm and '' or ' smoothscroll'))
+      command('setlocal wrap ' .. (case.deccolm and 'nosmoothscroll' or 'smoothscroll'))
       if case.deccolm then
         api.nvim_chan_send(
           chan,
@@ -8390,7 +8408,8 @@ describe('terminal resize', function()
   -- resize would re-wrap that line, and otherwise stays, as with a refresh in between (#956).
   it("counts the rows that a resize leaves the cursor's line #956", function()
     for _, case in ipairs({
-      -- { terminal rows, top line, cursor line, columns, top line and cursor after }
+      -- { terminal rows, top line, cursor line, columns, top line and cursor after }, and after
+      -- with 'smoothscroll' in `sms`, where it differs.
       -- A to H each fill a row of 80 columns, and X five, lines 9 to 13. At 40 columns the
       -- window scrolls to show all of X's second row. X then takes 10 rows, and the prompt one, so
       -- X keeps rows on the screen of 7, and its second row would be a line of one row.
@@ -8404,82 +8423,87 @@ describe('terminal resize', function()
       -- two rows above its last. The window of 9 rows scrolls to show all of e. A taller screen
       -- then adds rows below the cursor, and doesn't take e back from history (#760), so e stays a
       -- line of 80 columns and the scroll stays. 'splitkeep' keeps the top line when the window
-      -- gets its height back.
-      { 7, 1, 5, 40, { 2, 5, 0 }, grow = 9 },
+      -- gets its height back. With 'smoothscroll' the window scrolls by a row of a, which at 80
+      -- columns is one row, so the window stays on a.
+      { 7, 1, 5, 40, { 2, 5, 0 }, grow = 9, sms = { 1, 5, 0 } },
       -- a to j each fill a row. At 20 columns the window scrolls to show all of i, and j takes 4
       -- rows. The prompt takes one, so i keeps rows on the screen of 7.
       { 7, 8, 9, 20, { 8, 9, 0 }, lines = '' },
       -- With the cursor at column 39, the prompt's row takes 2, which leaves i one.
       { 7, 8, 9, 20, { 8, 9, 0 }, lines = '\027[37C' },
       -- At column 40 it takes 3, and with the cursor or the saved cursor at 60 it takes 4, which
-      -- leave i none, so the scroll stays.
-      { 7, 8, 9, 20, { 9, 9, 0 }, lines = '\027[38C' },
-      { 7, 8, 9, 20, { 9, 9, 0 }, lines = '\027[58C' },
-      { 7, 8, 9, 20, { 9, 9, 0 }, lines = '\027[58C\0277\027[58D' },
+      -- leave i none, so the scroll stays. With 'smoothscroll' the window scrolls by a row of h,
+      -- which at 80 columns is one row, so the window stays on h.
+      { 7, 8, 9, 20, { 9, 9, 0 }, lines = '\027[38C', sms = { 8, 9, 0 } },
+      { 7, 8, 9, 20, { 9, 9, 0 }, lines = '\027[58C', sms = { 8, 9, 0 } },
+      { 7, 8, 9, 20, { 9, 9, 0 }, lines = '\027[58C\0277\027[58D', sms = { 8, 9, 0 } },
       -- History holds 4 rows, and two lines that come with the command, before the refresh, drop a
       -- and b from it. The buffer has them until the refresh, so the cursor's line i is line 9
       -- until then and line 7 after it. j, the prompt and the two lines would take the screen of 7,
-      -- so the scroll stays.
-      { 7, 8, 9, 20, { 7, 7, 0 }, lines = '', output = '\r\nX\r\nY' },
+      -- so the scroll stays. With 'smoothscroll' it is a row of h, line 6 after the refresh.
+      { 7, 8, 9, 20, { 7, 7, 0 }, lines = '', output = '\r\nX\r\nY', sms = { 6, 7, 0 } },
     }) do
-      for _, refresh in ipairs(case.output and { false } or { false, true }) do
-        clear()
-        command('set laststatus=0 scrolloff=0' .. (case.grow and ' splitkeep=topline' or ''))
-        command('resize ' .. case[1])
-        local chan = open_term_with_input()
-        command('setlocal wrap' .. (case.output and ' scrollback=4' or ''))
-        local l = {}
-        if case.grow then
-          for i = 1, 5 do
-            l[i] = string.char(96 + i):rep(80)
+      for _, mode in ipairs({ 'nosmoothscroll', 'smoothscroll' }) do
+        for _, refresh in ipairs(case.output and { false } or { false, true }) do
+          clear()
+          command('set laststatus=0 scrolloff=0' .. (case.grow and ' splitkeep=topline' or ''))
+          command('resize ' .. case[1])
+          local chan = open_term_with_input()
+          command('setlocal wrap ' .. mode .. (case.output and ' scrollback=4' or ''))
+          local l = {}
+          if case.grow then
+            for i = 1, 5 do
+              l[i] = string.char(96 + i):rep(80)
+            end
+            for i = 1, 6 do
+              table.insert(l, 's' .. i)
+            end
+            table.insert(l, '$ \027[2A')
+          elseif case.lines then
+            for i = 1, 10 do
+              l[i] = string.char(96 + i):rep(80)
+            end
+            table.insert(l, '$ ' .. case.lines)
+          else
+            for i = 1, 8 do
+              l[i] = string.char(64 + i):rep(80)
+            end
+            table.insert(l, ('0123456789'):rep(40))
+            table.insert(l, '$ ')
           end
-          for i = 1, 6 do
-            table.insert(l, 's' .. i)
+          api.nvim_chan_send(chan, table.concat(l, '\r\n'))
+          local prompt = case.grow and 12 or case.lines and 11 or 14
+          retry(nil, nil, function()
+            eq('$ ', api.nvim_buf_get_lines(0, prompt - 1, prompt, true)[1])
+          end)
+          local win = api.nvim_get_current_win()
+          fn.winrestview({ topline = case[2], lnum = case[2], col = 0, curswant = 0 })
+          local keys = ('set columns=%d%s | call cursor(%d, 1) | redraw'):format(
+            case[4],
+            case.grow and (' | resize %d'):format(case.grow) or '',
+            case[3]
+          )
+          local back = 'set columns=80' .. (case.grow and (' | resize %d'):format(case[1]) or '')
+          if case.output then
+            exec_lua(function(ch, output, cmd)
+              vim.api.nvim_chan_send(ch, output)
+              vim.cmd(cmd)
+            end, chan, case.output, keys .. ' | ' .. back)
+          elseif refresh then
+            feed(':' .. keys .. '<CR>')
+            wait_term_size(chan, case.grow or case[1], case[4])
+            feed(':' .. back .. '<CR>')
+          else
+            feed(':' .. keys .. ' | ' .. back .. '<CR>')
           end
-          table.insert(l, '$ \027[2A')
-        elseif case.lines then
-          for i = 1, 10 do
-            l[i] = string.char(96 + i):rep(80)
-          end
-          table.insert(l, '$ ' .. case.lines)
-        else
-          for i = 1, 8 do
-            l[i] = string.char(64 + i):rep(80)
-          end
-          table.insert(l, ('0123456789'):rep(40))
-          table.insert(l, '$ ')
+          wait_refresh(chan, win)
+          local want = mode == 'smoothscroll' and case.sms or case[5]
+          eq(
+            want,
+            view_of(win),
+            ('%d rows, %s: %s, refresh %s'):format(case[1], mode, keys, tostring(refresh))
+          )
         end
-        api.nvim_chan_send(chan, table.concat(l, '\r\n'))
-        local prompt = case.grow and 12 or case.lines and 11 or 14
-        retry(nil, nil, function()
-          eq('$ ', api.nvim_buf_get_lines(0, prompt - 1, prompt, true)[1])
-        end)
-        local win = api.nvim_get_current_win()
-        fn.winrestview({ topline = case[2], lnum = case[2], col = 0, curswant = 0 })
-        local keys = ('set columns=%d%s | call cursor(%d, 1) | redraw'):format(
-          case[4],
-          case.grow and (' | resize %d'):format(case.grow) or '',
-          case[3]
-        )
-        local back = 'set columns=80' .. (case.grow and (' | resize %d'):format(case[1]) or '')
-        if case.output then
-          exec_lua(function(ch, output, cmd)
-            vim.api.nvim_chan_send(ch, output)
-            vim.cmd(cmd)
-          end, chan, case.output, keys .. ' | ' .. back)
-        elseif refresh then
-          feed(':' .. keys .. '<CR>')
-          wait_term_size(chan, case.grow or case[1], case[4])
-          feed(':' .. back .. '<CR>')
-        else
-          feed(':' .. keys .. ' | ' .. back .. '<CR>')
-        end
-        wait_refresh(chan, win)
-        eq(
-          case[5],
-          view_of(win),
-          ('%d rows: %s, refresh %s'):format(case[1], keys, tostring(refresh))
-        )
       end
     end
   end)
@@ -8845,12 +8869,12 @@ describe('terminal mouse input', function()
   -- terminal, as the number column is, so the editor handles the click (#655).
   it('reports the cell under the mouse in a window that shows part of the terminal #655', function()
     local sgr = '\027[?1000h\027[?1006h'
-    -- A 40-column window, scrolled sideways to the cursor in column 100 of a terminal as wide as
-    -- the other window.
+    -- A 40-column window without 'wrap', scrolled sideways to the cursor in column 100 of a
+    -- terminal as wide as the other window.
     open_term(sgr)
     send(('0123456789'):rep(10) .. '\027[1;100H')
     feed([[<C-\><C-N>]])
-    command('vsplit | vertical resize 40')
+    command('vsplit | vertical resize 40 | setlocal nowrap')
     feed('i')
     poke_eventloop()
     local leftcol = fn.winsaveview().leftcol
@@ -8889,6 +8913,46 @@ describe('terminal mouse input', function()
     eq({ '\027[<0;101;1M', 't' }, { mouse('left', 'press', 0, 100) })
     eq({ '\027[<0;101;1m', 't' }, { mouse('left', 'release', 0, 100) })
     eq({ '', 'nt' }, { mouse('left', 'press', 0, 200) })
+  end)
+
+  -- A window narrower than the terminal wraps its lines, and its top row can start in the middle
+  -- of a line. The program gets the cell that the row draws under the mouse, counted from the
+  -- start of the line. A position past the terminal's last column is outside it (#943).
+  it('reports the cell under the mouse on wrapped rows #943', function()
+    local sgr = '\027[?1000h\027[?1006h'
+    open_term(sgr, 50)
+    feed([[<C-\><C-N>]])
+    command('vsplit | vertical resize 20')
+    wait_term_size(chan, 6, 29)
+    local lines = {}
+    for i = 1, 5 do
+      lines[i] = ('row%d:abcdefghijklmnopqrstuvwx'):format(i)
+    end
+    send(table.concat(lines, '\r\n') .. '\r\n$ ')
+    retry(nil, nil, function()
+      eq('$ ', api.nvim_buf_get_lines(0, -2, -1, true)[1])
+    end)
+    -- Terminal mode shows the prompt on the last row, so the top row shows line 3 from cell 20.
+    feed('i')
+    poke_eventloop()
+    local v = fn.winsaveview()
+    eq({ 3, 20 }, { v.topline, v.skipcol })
+    eq({ '\027[<0;21;3M', 't' }, { mouse('left', 'press', 0, 0) })
+    eq({ '\027[<0;21;3m', 't' }, { mouse('left', 'release', 0, 0) })
+    local function click(row, col)
+      local press, mode = mouse('left', 'press', row, col)
+      mouse('left', 'release', row, col)
+      return press, mode
+    end
+    eq({ '\027[<0;22;3M', 't' }, { click(0, 1) })
+    -- Past the end of the line's text, in the terminal's last column.
+    eq({ '\027[<0;29;3M', 't' }, { click(0, 8) })
+    eq({ '\027[<0;1;4M', 't' }, { click(1, 0) })
+    eq({ '\027[<0;25;4M', 't' }, { click(2, 4) })
+    eq({ '\027[<0;4;6M', 't' }, { click(5, 3) })
+    -- The other window shows whole lines.
+    eq({ '\027[<0;5;1M', 't' }, { click(0, 25) })
+    eq({ '', 'nt' }, { click(0, 9) })
   end)
 
   -- Until the next refresh, the window draws the screen's rows as the buffer had them at the last

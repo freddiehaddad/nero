@@ -237,6 +237,11 @@ pub fn sms_marker_overlap(wp: &WinInfoInfo, mut extra2: i32) -> i32 {
         return 1;
     }
 
+    // Terminal mode draws no marker (#943).
+    if crate::terminal::terminal_mode_window(wp) {
+        return 0;
+    }
+
     if extra2 > 3 { 0 } else { 3 - extra2 }
 }
 
@@ -2151,6 +2156,67 @@ pub fn set_empty_rows(wp: &WinInfoInfo, used: i32) {
                 wp.w_empty_rows.set(0);
             }
         }
+    }
+}
+
+/// Scrolls `wp` so that the end of the buffer's last line is at the bottom of the window, adding up
+/// the lines' screen rows as `zb` does, without moving the cursor. With 'smoothscroll' a top line
+/// that doesn't fit shows only its end. The editor then scrolls further only to keep the cursor in
+/// view. Not in upstream: a terminal window follows its program's output with it (#943).
+///
+/// `scroll_cursor_bot()` isn't used: called again on an unchanged view, it resets a nonzero
+/// `w_skipcol` and relies on the next redraw to scroll the cursor line back into view, but the
+/// cursor need not be on the last line.
+pub fn scroll_end_to_bot(wp: &WinInfoInfo) {
+    let height = wp.w_view_height.get();
+    let line_count = wp.buf().b_ml.ml_line_count.get();
+    let do_sms = wp.w_onebuf_opt.wo_wrap.get() && wp.w_onebuf_opt.wo_sms.get();
+
+    // The top line, its filler rows and the columns that it skips. When not even the last line
+    // fits, the window starts at the last line.
+    let (mut topline, mut topfill, mut skipcol) = (line_count, 0, None);
+    let mut loff = Lineoff {
+        lnum: line_count + 1,
+        ..Lineoff::default()
+    };
+    let mut used = 0;
+    loop {
+        topline_back_winheight(wp, &mut loff, false);
+        if loff.height == MAXCOL {
+            break;
+        }
+        if used + loff.height > height {
+            if do_sms && used < height && loff.lnum <= line_count {
+                topline = loff.lnum;
+                topfill = loff.fill;
+                skipcol = Some(skipcol_from_plines(wp, used + loff.height - height));
+            }
+            break;
+        }
+        if loff.lnum <= line_count {
+            topline = loff.lnum;
+            topfill = loff.fill;
+            skipcol = Some(0);
+        }
+        used += loff.height;
+    }
+    // Without 'smoothscroll' the editor sets `w_skipcol` only for a cursor line taller than the
+    // window; keep it while that line stays on top.
+    let old_skipcol = wp.w_skipcol.get();
+    let skipcol = match skipcol {
+        Some(skipcol) if do_sms => skipcol,
+        _ if topline == wp.w_topline.get() => old_skipcol,
+        _ => 0,
+    };
+
+    if topline == wp.w_topline.get() && topfill == wp.w_topfill.get() && skipcol == old_skipcol {
+        return;
+    }
+    set_topline(wp, topline);
+    wp.w_topfill.set(topfill);
+    wp.w_skipcol.set(skipcol);
+    if old_skipcol > 0 || skipcol > 0 {
+        redraw_later(Some(wp), UPD_NOT_VALID);
     }
 }
 

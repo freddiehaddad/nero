@@ -22,19 +22,24 @@ local fn = n.fn
 describe(':terminal window', function()
   before_each(clear)
 
+  -- A terminal window sets 'wrap' and 'smoothscroll', where upstream sets 'nowrap' (#943).
   it('sets local values of window options #29325', function()
-    command('setglobal wrap list')
+    command('setglobal nowrap nosmoothscroll list')
     command('terminal')
-    eq({ 0, 0, 1 }, eval('[&l:wrap, &wrap, &g:wrap]'))
+    eq({ 1, 1, 0 }, eval('[&l:wrap, &wrap, &g:wrap]'))
+    eq({ 1, 1, 0 }, eval('[&l:smoothscroll, &smoothscroll, &g:smoothscroll]'))
     eq({ 0, 0, 1 }, eval('[&l:list, &list, &g:list]'))
     command('enew')
-    eq({ 1, 1, 1 }, eval('[&l:wrap, &wrap, &g:wrap]'))
+    eq({ 0, 0, 0 }, eval('[&l:wrap, &wrap, &g:wrap]'))
+    eq({ 0, 0, 0 }, eval('[&l:smoothscroll, &smoothscroll, &g:smoothscroll]'))
     eq({ 1, 1, 1 }, eval('[&l:list, &list, &g:list]'))
     command('buffer #')
-    eq({ 0, 0, 1 }, eval('[&l:wrap, &wrap, &g:wrap]'))
+    eq({ 1, 1, 0 }, eval('[&l:wrap, &wrap, &g:wrap]'))
+    eq({ 1, 1, 0 }, eval('[&l:smoothscroll, &smoothscroll, &g:smoothscroll]'))
     eq({ 0, 0, 1 }, eval('[&l:list, &list, &g:list]'))
     command('new')
-    eq({ 1, 1, 1 }, eval('[&l:wrap, &wrap, &g:wrap]'))
+    eq({ 0, 0, 0 }, eval('[&l:wrap, &wrap, &g:wrap]'))
+    eq({ 0, 0, 0 }, eval('[&l:smoothscroll, &smoothscroll, &g:smoothscroll]'))
     eq({ 1, 1, 1 }, eval('[&l:list, &list, &g:list]'))
   end)
 
@@ -68,6 +73,9 @@ describe(':terminal window', function()
   it('resets horizontal scroll on resize #35331', function()
     skip(is_os('win'), 'Too flaky on Windows')
     local screen = tt.setup_screen(0, { testprg('shell-test'), 'INTERACT' })
+    -- Upstream's terminal windows set 'nowrap', which this horizontal scroll needs; Nero's set
+    -- 'wrap' (#943).
+    command('setlocal nowrap')
     command('set statusline=%{win_getid()} splitright')
     screen:expect([[
       interact $ ^                                       |
@@ -143,6 +151,1088 @@ describe(':terminal window', function()
     command('close')
     wait_last_line_wrapped(false)
     eq({ 'L10', 'L12' }, view_ids())
+  end)
+end)
+
+-- A window narrower than its terminal wraps the terminal's rows. With 'smoothscroll' its top line
+-- can show only its end, so that the window is full. Terminal mode doesn't draw the `<<<` marker
+-- over that line, so the window shows the program's screen as it is (#943).
+describe(':terminal window narrower than its terminal #943', function()
+  local screen --- @type test.functional.ui.screen
+  local chan --- @type integer
+
+  local function row(i)
+    return ('row%d:abcdefghijklmnopqrstuvwx'):format(i)
+  end
+
+  --- The top line of the current window, the columns of it scrolled off, and the cursor.
+  local function view()
+    local v = fn.winsaveview()
+    return { v.topline, v.skipcol, v.lnum, v.col }
+  end
+
+  --- `view()` of window `nr`, without making it the current window for the editor.
+  local function view_of(nr)
+    return exec_lua(function(win)
+      return vim.api.nvim_win_call(win, function()
+        local v = vim.fn.winsaveview()
+        return { v.topline, v.skipcol, v.lnum, v.col }
+      end)
+    end, fn.win_getid(nr))
+  end
+
+  --- `view_of(nr)` without the cursor, as buffer-update callbacks of the terminal see it at each
+  --- write: `{firstline, lastline, new_lastline, topline, skipcol}`, in `_G.views`.
+  local function record_views(nr)
+    exec_lua(function(win)
+      _G.views = {}
+      vim.api.nvim_buf_attach(vim.api.nvim_win_get_buf(win), false, {
+        on_lines = function(_, _, _, first, last, new_last)
+          local v = vim.api.nvim_win_call(win, vim.fn.winsaveview)
+          table.insert(_G.views, { first, last, new_last, v.topline, v.skipcol })
+        end,
+      })
+    end, fn.win_getid(nr))
+  end
+
+  -- A terminal as wide as the 29-column window on the right, with 5 lines of 29 characters and a
+  -- prompt. The 20-column window on the left shows each line in two rows. Without 'redrawdebug',
+  -- the screen shows only what the editor redraws. The ruler shows the cursor line and the line
+  -- count, so that the screen changes at each refresh.
+  before_each(function()
+    clear()
+    command('set laststatus=0 redrawdebug= ruler rulerformat=%l/%L')
+    screen = Screen.new(50, 7)
+    screen:add_extra_attr_ids({
+      [100] = {
+        bold = true,
+        foreground = Screen.colors.White,
+        background = Screen.colors.DarkGreen,
+      },
+      [101] = { foreground = Screen.colors.White, background = Screen.colors.DarkGreen },
+    })
+    chan = api.nvim_open_term(0, {})
+    command('vsplit | vertical resize 20')
+    local lines = {}
+    for i = 1, 5 do
+      lines[i] = row(i)
+    end
+    api.nvim_chan_send(chan, table.concat(lines, '\r\n') .. '\r\n$ ')
+    screen:expect([[
+      ^row1:abcdefghijklmno│row1:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │row2:abcdefghijklmnopqrstuvwx|
+      row2:abcdefghijklmno│row3:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │row4:abcdefghijklmnopqrstuvwx|
+      row3:abcdefghijklmno│row5:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │$                            |
+                                      1/6               |
+    ]])
+  end)
+
+  it('shows the end of the screen in Terminal mode and keeps that view in Normal mode', function()
+    -- The window starts in the middle of line 3, so that the prompt is on its last row.
+    local terminal_view = [[
+      pqrstuvwx           │row1:abcdefghijklmnopqrstuvwx|
+      row4:abcdefghijklmno│row2:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │row3:abcdefghijklmnopqrstuvwx|
+      row5:abcdefghijklmno│row4:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │row5:abcdefghijklmnopqrstuvwx|
+      $ ^                  │$                            |
+      {5:-- TERMINAL --}                  6/6               |
+    ]]
+    feed('i')
+    screen:expect(terminal_view)
+    eq({ 3, 20, 6, 2 }, view())
+    -- Normal mode draws the marker, as in any buffer. The cursor moves back a cell, as upstream's
+    -- does, and the view stays.
+    feed([[<C-\><C-N>]])
+    screen:expect([[
+      {1:<<<}stuvwx           │row1:abcdefghijklmnopqrstuvwx|
+      row4:abcdefghijklmno│row2:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │row3:abcdefghijklmnopqrstuvwx|
+      row5:abcdefghijklmno│row4:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │row5:abcdefghijklmnopqrstuvwx|
+      $^                   │$                            |
+                                      6/6               |
+    ]])
+    eq({ 3, 20, 6, 1 }, view())
+    feed('i')
+    screen:expect(terminal_view)
+    eq({ 3, 20, 6, 2 }, view())
+    -- The program's cursor on the cells under the marker.
+    api.nvim_chan_send(chan, '\027[3;22H')
+    screen:expect([[
+      p^qrstuvwx           │row1:abcdefghijklmnopqrstuvwx|
+      row4:abcdefghijklmno│row2:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │row3:abcdefghijklmnopqrstuvwx|
+      row5:abcdefghijklmno│row4:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │row5:abcdefghijklmnopqrstuvwx|
+      $                   │$                            |
+      {5:-- TERMINAL --}                  3/6               |
+    ]])
+    eq({ 3, 20, 3, 21 }, view())
+    -- Leaving Terminal mode keeps the view and puts the cursor under the marker, as a jump there
+    -- does in any buffer (#952).
+    feed([[<C-\><C-N>]])
+    screen:expect([[
+      {1:^<<<}stuvwx           │row1:abcdefghijklmnopqrstuvwx|
+      row4:abcdefghijklmno│row2:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │row3:abcdefghijklmnopqrstuvwx|
+      row5:abcdefghijklmno│row4:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │row5:abcdefghijklmnopqrstuvwx|
+      $                   │$                            |
+                                      3/6               |
+    ]])
+    eq({ 3, 20, 3, 20 }, view())
+  end)
+
+  it('draws the marker in the other windows of the terminal', function()
+    command('split')
+    fn.winrestview({ topline = 3, skipcol = 20, lnum = 4, col = 0 })
+    screen:expect([[
+      {1:<<<}stuvwx           │row1:abcdefghijklmnopqrstuvwx|
+      ^row4:abcdefghijklmno│row2:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │row3:abcdefghijklmnopqrstuvwx|
+      {100:[Scratch] [-]    4/6}│row4:abcdefghijklmnopqrstuvwx|
+      row1:abcdefghijklmno│row5:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │$                            |
+                                      1/6               |
+    ]])
+    command('wincmd j')
+    feed('i')
+    screen:expect([[
+      {1:<<<}stuvwx           │row1:abcdefghijklmnopqrstuvwx|
+      row4:abcdefghijklmno│row2:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │row3:abcdefghijklmnopqrstuvwx|
+      {101:[Scratch] [-]    4/6}│row4:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │row5:abcdefghijklmnopqrstuvwx|
+      $ ^                  │$                            |
+      {5:-- TERMINAL --}                  6/6               |
+    ]])
+    eq({ 5, 20, 6, 2 }, view())
+    -- Output that changes the top line of the window above draws its marker again.
+    api.nvim_chan_send(chan, '\0277\027[3;1HROW3\0278')
+    screen:expect([[
+      {1:<<<}stuvwx           │row1:abcdefghijklmnopqrstuvwx|
+      row4:abcdefghijklmno│row2:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │ROW3:abcdefghijklmnopqrstuvwx|
+      {101:[Scratch] [-]    4/6}│row4:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │row5:abcdefghijklmnopqrstuvwx|
+      $ ^                  │$                            |
+      {5:-- TERMINAL --}                  6/6               |
+    ]])
+    feed([[<C-\><C-N>]])
+    screen:expect([[
+      {1:<<<}stuvwx           │row1:abcdefghijklmnopqrstuvwx|
+      row4:abcdefghijklmno│row2:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │ROW3:abcdefghijklmnopqrstuvwx|
+      {101:[Scratch] [-]    4/6}│row4:abcdefghijklmnopqrstuvwx|
+      {1:<<<}stuvwx           │row5:abcdefghijklmnopqrstuvwx|
+      $^                   │$                            |
+                                      6/6               |
+    ]])
+  end)
+
+  it('keeps the end of the last line at the bottom of a window that follows the output', function()
+    feed('G')
+    screen:expect([[
+      {1:<<<}stuvwx           │row1:abcdefghijklmnopqrstuvwx|
+      row4:abcdefghijklmno│row2:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │row3:abcdefghijklmnopqrstuvwx|
+      row5:abcdefghijklmno│row4:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │row5:abcdefghijklmnopqrstuvwx|
+      ^$                   │$                            |
+                                      6/6               |
+    ]])
+    api.nvim_chan_send(chan, '\r\n' .. row(6))
+    screen:expect([[
+      {1:<<<}stuvwx           │row1:abcdefghijklmnopqrstuvwx|
+      row5:abcdefghijklmno│row2:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │row3:abcdefghijklmnopqrstuvwx|
+      $                   │row4:abcdefghijklmnopqrstuvwx|
+      ^row6:abcdefghijklmno│row5:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │$                            |
+                                      7/7               |
+    ]])
+    eq({ 4, 20, 7, 0 }, view())
+  end)
+
+  it('keeps the view of a window that does not follow the output', function()
+    command('setlocal scrollback=1')
+    fn.winrestview({ topline = 3, skipcol = 20, lnum = 4, col = 0 })
+    screen:expect([[
+      {1:<<<}stuvwx           │row1:abcdefghijklmnopqrstuvwx|
+      ^row4:abcdefghijklmno│row2:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │row3:abcdefghijklmnopqrstuvwx|
+      row5:abcdefghijklmno│row4:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │row5:abcdefghijklmnopqrstuvwx|
+      $                   │$                            |
+                                      4/6               |
+    ]])
+    -- The output moves row1 into history.
+    api.nvim_chan_send(chan, '\r\n' .. row(6))
+    screen:expect([[
+      {1:<<<}stuvwx           │row1:abcdefghijklmnopqrstuvwx|
+      ^row4:abcdefghijklmno│row2:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │row3:abcdefghijklmnopqrstuvwx|
+      row5:abcdefghijklmno│row4:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │row5:abcdefghijklmnopqrstuvwx|
+      $                   │$                            |
+                                      4/7               |
+    ]])
+    eq({ 3, 20, 4, 0 }, view())
+    -- History drops row1, above the top line.
+    api.nvim_chan_send(chan, '\r\n' .. row(7))
+    screen:expect([[
+      {1:<<<}stuvwx           │row2:abcdefghijklmnopqrstuvwx|
+      ^row4:abcdefghijklmno│row3:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │row4:abcdefghijklmnopqrstuvwx|
+      row5:abcdefghijklmno│row5:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │$                            |
+      $                   │row6:abcdefghijklmnopqrstuvwx|
+                                      3/7               |
+    ]])
+    eq({ 2, 20, 3, 0 }, view())
+    -- A resize keeps the cell at the start of the top row in that row.
+    command('vertical resize 15')
+    screen:expect([[
+      {1:<<<}nopqrstuvwx │row2:abcdefghijklmnopqrstuvwx     |
+      ^row4:abcdefghij│row3:abcdefghijklmnopqrstuvwx     |
+      klmnopqrstuvwx │row4:abcdefghijklmnopqrstuvwx     |
+      row5:abcdefghij│row5:abcdefghijklmnopqrstuvwx     |
+      klmnopqrstuvwx │$                                 |
+      $              │row6:abcdefghijklmnopqrstuvwx     |
+                                      3/7               |
+    ]])
+    eq({ 2, 15, 3, 0 }, view())
+  end)
+
+  it('keeps the start of the top row on the top row through a resize', function()
+    fn.winrestview({ topline = 3, skipcol = 20, lnum = 4, col = 0 })
+    command('vertical resize 15')
+    screen:expect([[
+      {1:<<<}nopqrstuvwx │row1:abcdefghijklmnopqrstuvwx     |
+      ^row4:abcdefghij│row2:abcdefghijklmnopqrstuvwx     |
+      klmnopqrstuvwx │row3:abcdefghijklmnopqrstuvwx     |
+      row5:abcdefghij│row4:abcdefghijklmnopqrstuvwx     |
+      klmnopqrstuvwx │row5:abcdefghijklmnopqrstuvwx     |
+      $              │$                                 |
+                                      4/6               |
+    ]])
+    eq({ 3, 15, 4, 0 }, view())
+    -- At 20 columns that cell is on the first row of the line.
+    command('vertical resize 20')
+    screen:expect([[
+      row3:abcdefghijklmno│row1:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │row2:abcdefghijklmnopqrstuvwx|
+      ^row4:abcdefghijklmno│row3:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │row4:abcdefghijklmnopqrstuvwx|
+      row5:abcdefghijklmno│row5:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │$                            |
+                                      4/6               |
+    ]])
+    eq({ 3, 0, 4, 0 }, view())
+  end)
+
+  -- Narrowing the terminal splits each line into two; widening it joins those on its screen again.
+  it('keeps the first cell of the top row when a resize joins rows', function()
+    command('vertical resize 24')
+    screen:expect([[
+      ^row1:abcdefghijklmnopqrs│row1:abcdefghijklmnopqrst|
+      tuvwx                   │uvwx                     |
+      row2:abcdefghijklmnopqrs│row2:abcdefghijklmnopqrst|
+      tuvwx                   │uvwx                     |
+      row3:abcdefghijklmnopqrs│row3:abcdefghijklmnopqrst|
+      t                       │uvwx                     |
+                                      1/9               |
+    ]])
+    -- The top line is the end of row5.
+    fn.winrestview({ topline = 8, skipcol = 0, lnum = 8, col = 0 })
+    screen:expect([[
+      ^uvwx                    │row1:abcdefghijklmnopqrst|
+      $                       │uvwx                     |
+      {1:~                       }│row2:abcdefghijklmnopqrst|
+      {1:~                       }│uvwx                     |
+      {1:~                       }│row3:abcdefghijklmnopqrst|
+      {1:~                       }│uvwx                     |
+                                      8/9               |
+    ]])
+    command('vertical resize 20')
+    screen:expect([[
+      {1:<<<}st^uvwx           │row1:abcdefghijklmnopqrstuvwx|
+      $                   │row2:abcdefghijklmnopqrstuvwx|
+      {1:~                   }│row3:abcdefghijklmnopqrstuvwx|
+      {1:~                   }│row4:abcdefghijklmnopqrstuvwx|
+      {1:~                   }│row5:abcdefghijklmnopqrstuvwx|
+      {1:~                   }│$                            |
+                                      5/6               |
+    ]])
+    eq({ 5, 20, 5, 25 }, view())
+  end)
+
+  it('keeps the view when the program rewrites a row above it', function()
+    fn.winrestview({ topline = 3, skipcol = 20, lnum = 4, col = 0 })
+    api.nvim_chan_send(chan, '\0277\027[1;1HROW1\0278')
+    screen:expect([[
+      {1:<<<}stuvwx           │ROW1:abcdefghijklmnopqrstuvwx|
+      ^row4:abcdefghijklmno│row2:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │row3:abcdefghijklmnopqrstuvwx|
+      row5:abcdefghijklmno│row4:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │row5:abcdefghijklmnopqrstuvwx|
+      $                   │$                            |
+                                      4/6               |
+    ]])
+    eq({ 3, 20, 4, 0 }, view())
+  end)
+
+  it('shows the whole top line when the program erases it', function()
+    fn.winrestview({ topline = 3, skipcol = 20, lnum = 4, col = 0 })
+    api.nvim_chan_send(chan, '\0277\027[3;1H\027[2K\0278')
+    screen:expect([[
+                          │row1:abcdefghijklmnopqrstuvwx|
+      ^row4:abcdefghijklmno│row2:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │                             |
+      row5:abcdefghijklmno│row4:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │row5:abcdefghijklmnopqrstuvwx|
+      $                   │$                            |
+                                      4/6               |
+    ]])
+    eq({ 3, 0, 4, 0 }, view())
+  end)
+
+  it("keeps the view when a lower 'scrollback' drops lines above it", function()
+    api.nvim_chan_send(chan, '\r\n' .. row(6) .. '\r\n' .. row(7) .. '\r\n' .. row(8))
+    retry(nil, nil, function()
+      eq(row(8), api.nvim_buf_get_lines(0, -2, -1, true)[1])
+    end)
+    fn.winrestview({ topline = 5, skipcol = 20, lnum = 6, col = 0 })
+    screen:expect([[
+      {1:<<<}stuvwx           │row1:abcdefghijklmnopqrstuvwx|
+      ^$                   │row2:abcdefghijklmnopqrstuvwx|
+      row6:abcdefghijklmno│row3:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │row4:abcdefghijklmnopqrstuvwx|
+      row7:abcdefghijklmno│row5:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │$                            |
+                                      6/9               |
+    ]])
+    command('setlocal scrollback=1')
+    screen:expect([[
+      {1:<<<}stuvwx           │row3:abcdefghijklmnopqrstuvwx|
+      ^$                   │row4:abcdefghijklmnopqrstuvwx|
+      row6:abcdefghijklmno│row5:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │$                            |
+      row7:abcdefghijklmno│row6:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │row7:abcdefghijklmnopqrstuvwx|
+                                      4/7               |
+    ]])
+    eq({ 3, 20, 4, 0 }, view())
+  end)
+
+  -- The window moves down with the lines, so when history drops its top line, it starts at the next
+  -- line, which it shows from its start.
+  it('shows the whole next line when history drops the top line', function()
+    api.nvim_chan_send(chan, '\r\n' .. row(6) .. '\r\n' .. row(7))
+    retry(nil, nil, function()
+      eq(8, api.nvim_buf_line_count(0))
+    end)
+    fn.winrestview({ topline = 1, skipcol = 20, lnum = 3, col = 0 })
+    screen:expect([[
+      {1:<<<}stuvwx           │row1:abcdefghijklmnopqrstuvwx|
+      row2:abcdefghijklmno│row2:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │row3:abcdefghijklmnopqrstuvwx|
+      ^row3:abcdefghijklmno│row4:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │row5:abcdefghijklmnopqrstuvwx|
+      row4:abcdefghijkl{1:@@@}│$                            |
+                                      3/8               |
+    ]])
+    -- Lowering 'scrollback' drops row1.
+    command('setlocal scrollback=1')
+    screen:expect([[
+      row2:abcdefghijklmno│row2:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │row3:abcdefghijklmnopqrstuvwx|
+      ^row3:abcdefghijklmno│row4:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │row5:abcdefghijklmnopqrstuvwx|
+      row4:abcdefghijklmno│$                            |
+      pqrstuvwx           │row6:abcdefghijklmnopqrstuvwx|
+                                      2/7               |
+    ]])
+    eq({ 1, 0, 2, 0 }, view())
+    -- Output drops row2.
+    fn.winrestview({ topline = 1, skipcol = 20, lnum = 2, col = 0 })
+    screen:expect([[
+      {1:<<<}stuvwx           │row2:abcdefghijklmnopqrstuvwx|
+      ^row3:abcdefghijklmno│row3:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │row4:abcdefghijklmnopqrstuvwx|
+      row4:abcdefghijklmno│row5:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │$                            |
+      row5:abcdefghijkl{1:@@@}│row6:abcdefghijklmnopqrstuvwx|
+                                      2/7               |
+    ]])
+    api.nvim_chan_send(chan, '\r\n' .. row(8))
+    screen:expect([[
+      ^row3:abcdefghijklmno│row3:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │row4:abcdefghijklmnopqrstuvwx|
+      row4:abcdefghijklmno│row5:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │$                            |
+      row5:abcdefghijklmno│row6:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │row7:abcdefghijklmnopqrstuvwx|
+                                      1/7               |
+    ]])
+    eq({ 1, 0, 1, 0 }, view())
+  end)
+
+  -- A full reset clears history and moves the window to line 1, which then has the program's new
+  -- output. The window isn't the current one, which the editor would scroll to show its cursor.
+  it('shows the whole first line after a full reset', function()
+    api.nvim_chan_send(chan, '\r\n' .. row(6) .. '\r\n' .. row(7))
+    retry(nil, nil, function()
+      eq(8, api.nvim_buf_line_count(0))
+    end)
+    fn.winrestview({ topline = 3, skipcol = 20, lnum = 4, col = 0 })
+    command('wincmd l')
+    screen:expect([[
+      {1:<<<}stuvwx           │^row1:abcdefghijklmnopqrstuvwx|
+      row4:abcdefghijklmno│row2:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │row3:abcdefghijklmnopqrstuvwx|
+      row5:abcdefghijklmno│row4:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │row5:abcdefghijklmnopqrstuvwx|
+      $                   │$                            |
+                                      1/8               |
+    ]])
+    api.nvim_chan_send(chan, '\027c' .. row(9))
+    screen:expect([[
+      row9:abcdefghijklmno│^row9:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │                             |
+                          │                             |*4
+                                      1/6               |
+    ]])
+    eq({ 1, 0, 1, 0 }, view_of(1))
+  end)
+
+  -- The callbacks draw the window with the whole top line, which the terminal then scrolls off
+  -- again.
+  it('keeps the view when buffer-update callbacks redraw it', function()
+    command('setlocal scrollback=1')
+    fn.winrestview({ topline = 3, skipcol = 20, lnum = 4, col = 0 })
+    exec_lua(function()
+      vim.api.nvim_buf_attach(0, false, {
+        on_lines = function()
+          vim.cmd.redraw()
+        end,
+      })
+    end)
+    screen:expect([[
+      {1:<<<}stuvwx           │row1:abcdefghijklmnopqrstuvwx|
+      ^row4:abcdefghijklmno│row2:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │row3:abcdefghijklmnopqrstuvwx|
+      row5:abcdefghijklmno│row4:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │row5:abcdefghijklmnopqrstuvwx|
+      $                   │$                            |
+                                      4/6               |
+    ]])
+    api.nvim_chan_send(chan, '\r\n' .. row(6))
+    screen:expect([[
+      {1:<<<}stuvwx           │row1:abcdefghijklmnopqrstuvwx|
+      ^row4:abcdefghijklmno│row2:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │row3:abcdefghijklmnopqrstuvwx|
+      row5:abcdefghijklmno│row4:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │row5:abcdefghijklmnopqrstuvwx|
+      $                   │$                            |
+                                      4/7               |
+    ]])
+    eq({ 3, 20, 4, 0 }, view())
+    api.nvim_chan_send(chan, '\r\n' .. row(7))
+    screen:expect([[
+      {1:<<<}stuvwx           │row2:abcdefghijklmnopqrstuvwx|
+      ^row4:abcdefghijklmno│row3:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │row4:abcdefghijklmnopqrstuvwx|
+      row5:abcdefghijklmno│row5:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │$                            |
+      $                   │row6:abcdefghijklmnopqrstuvwx|
+                                      3/7               |
+    ]])
+    eq({ 2, 20, 3, 0 }, view())
+    -- The program rewrites the top line, which keeps its length.
+    api.nvim_chan_send(chan, '\0277\027[1;1HROW1\0278')
+    screen:expect([[
+      {1:<<<}stuvwx           │row2:abcdefghijklmnopqrstuvwx|
+      ^row4:abcdefghijklmno│ROW1:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │row4:abcdefghijklmnopqrstuvwx|
+      row5:abcdefghijklmno│row5:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │$                            |
+      $                   │row6:abcdefghijklmnopqrstuvwx|
+                                      3/7               |
+    ]])
+    eq({ 2, 20, 3, 0 }, view())
+  end)
+
+  -- Each write of the terminal reports its lines to the callbacks, and the later writes of the same
+  -- refresh keep the view that a callback sets.
+  it('keeps a view that buffer-update callbacks change', function()
+    command('vertical resize 10 | setlocal scrollback=1')
+    fn.winrestview({ topline = 3, skipcol = 10, lnum = 4, col = 0 })
+    exec_lua(function(win)
+      vim.api.nvim_buf_attach(0, false, {
+        on_lines = function()
+          local v = _G.scroll
+          if v then
+            _G.scroll = nil
+            vim.api.nvim_win_call(win, function()
+              vim.fn.winrestview(v)
+            end)
+          end
+        end,
+      })
+    end, api.nvim_get_current_win())
+    screen:expect([[
+      {1:<<<}ijklmno│row1:abcdefghijklmnopqrstuvwx          |
+      pqrstuvwx │row2:abcdefghijklmnopqrstuvwx          |
+      ^row4:abcde│row3:abcdefghijklmnopqrstuvwx          |
+      fghijklmno│row4:abcdefghijklmnopqrstuvwx          |
+      pqrstuvwx │row5:abcdefghijklmnopqrstuvwx          |
+      row5:ab{1:@@@}│$                                      |
+                                      4/6               |
+    ]])
+    exec_lua(function()
+      _G.scroll = { topline = 3, skipcol = 20 }
+    end)
+    api.nvim_chan_send(chan, '\r\n' .. row(6))
+    screen:expect([[
+      {1:<<<}stuvwx │row1:abcdefghijklmnopqrstuvwx          |
+      ^row4:abcde│row2:abcdefghijklmnopqrstuvwx          |
+      fghijklmno│row3:abcdefghijklmnopqrstuvwx          |
+      pqrstuvwx │row4:abcdefghijklmnopqrstuvwx          |
+      row5:abcde│row5:abcdefghijklmnopqrstuvwx          |
+      fghijkl{1:@@@}│$                                      |
+                                      4/7               |
+    ]])
+    eq({ 3, 20, 4, 0 }, view())
+    -- The first callback runs after the terminal drops row1, which moves the view up a line.
+    exec_lua(function()
+      _G.scroll = { topline = 2, skipcol = 10 }
+    end)
+    api.nvim_chan_send(chan, '\r\n' .. row(7))
+    screen:expect([[
+      {1:<<<}ijklmno│row2:abcdefghijklmnopqrstuvwx          |
+      pqrstuvwx │row3:abcdefghijklmnopqrstuvwx          |
+      ^row4:abcde│row4:abcdefghijklmnopqrstuvwx          |
+      fghijklmno│row5:abcdefghijklmnopqrstuvwx          |
+      pqrstuvwx │$                                      |
+      row5:ab{1:@@@}│row6:abcdefghijklmnopqrstuvwx          |
+                                      3/7               |
+    ]])
+    eq({ 2, 10, 3, 0 }, view())
+  end)
+
+  -- While the terminal writes its rows, a window that follows the output keeps its view on the same
+  -- text. When history drops a line, the window's top line, which doesn't move with the marks, is
+  -- then the next line, so the window shows it from its start. After the writes the window
+  -- follows the output again.
+  it('shows buffer-update callbacks the view of a window that follows the output', function()
+    command('setlocal scrollback=1')
+    feed('G')
+    screen:expect([[
+      {1:<<<}stuvwx           │row1:abcdefghijklmnopqrstuvwx|
+      row4:abcdefghijklmno│row2:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │row3:abcdefghijklmnopqrstuvwx|
+      row5:abcdefghijklmno│row4:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │row5:abcdefghijklmnopqrstuvwx|
+      ^$                   │$                            |
+                                      6/6               |
+    ]])
+    exec_lua(function()
+      _G.views = {}
+      vim.api.nvim_buf_attach(0, false, {
+        on_lines = function()
+          local v = vim.fn.winsaveview()
+          table.insert(_G.views, { v.topline, v.skipcol })
+        end,
+      })
+    end)
+    api.nvim_chan_send(chan, '\r\n' .. row(6))
+    screen:expect([[
+      {1:<<<}stuvwx           │row1:abcdefghijklmnopqrstuvwx|
+      row5:abcdefghijklmno│row2:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │row3:abcdefghijklmnopqrstuvwx|
+      $                   │row4:abcdefghijklmnopqrstuvwx|
+      ^row6:abcdefghijklmno│row5:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │$                            |
+                                      7/7               |
+    ]])
+    eq({ 4, 20, 7, 0 }, view())
+    eq({ { 3, 20 }, { 3, 20 } }, exec_lua('return _G.views'))
+    exec_lua('_G.views = {}')
+    api.nvim_chan_send(chan, '\r\n' .. row(7))
+    screen:expect([[
+      {1:<<<}stuvwx           │row2:abcdefghijklmnopqrstuvwx|
+      $                   │row3:abcdefghijklmnopqrstuvwx|
+      row6:abcdefghijklmno│row4:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │row5:abcdefghijklmnopqrstuvwx|
+      ^row7:abcdefghijklmno│$                            |
+      pqrstuvwx           │row6:abcdefghijklmnopqrstuvwx|
+                                      7/7               |
+    ]])
+    eq({ 4, 20, 7, 0 }, view())
+    eq({ { 4, 0 }, { 4, 0 }, { 4, 0 } }, exec_lua('return _G.views'))
+    eq('', eval('v:errmsg'))
+  end)
+
+  -- Only the current window has its view checked before the screen is drawn.
+  it('keeps the end of the output at the bottom of another following window', function()
+    feed('G')
+    command('wincmd l')
+    api.nvim_chan_send(chan, '\r\n' .. row(6))
+    screen:expect([[
+      {1:<<<}stuvwx           │^row1:abcdefghijklmnopqrstuvwx|
+      row5:abcdefghijklmno│row2:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │row3:abcdefghijklmnopqrstuvwx|
+      $                   │row4:abcdefghijklmnopqrstuvwx|
+      row6:abcdefghijklmno│row5:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │$                            |
+                                      1/7               |
+    ]])
+    eq({ 4, 20, 7, 0 }, view_of(1))
+    -- The last lines fill the window.
+    api.nvim_chan_send(chan, '\r\n$ ')
+    screen:expect([[
+      row5:abcdefghijklmno│^row1:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │row2:abcdefghijklmnopqrstuvwx|
+      $                   │row3:abcdefghijklmnopqrstuvwx|
+      row6:abcdefghijklmno│row4:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │row5:abcdefghijklmnopqrstuvwx|
+      $                   │$                            |
+                                      1/8               |
+    ]])
+    eq({ 5, 0, 8, 0 }, view_of(1))
+  end)
+
+  -- The editor scrolls a window without 'smoothscroll' only to keep the cursor in view, inside a
+  -- line taller than the window.
+  it("keeps the cursor in view in a following window without 'smoothscroll'", function()
+    api.nvim_chan_send(chan, '\r\n' .. row(6))
+    retry(nil, nil, function()
+      eq(7, api.nvim_buf_line_count(0))
+    end)
+    command('split | resize 1 | setlocal nosmoothscroll | normal! G$')
+    screen:expect([[
+      {1:<<<}stuvw^x           │row1:abcdefghijklmnopqrstuvwx|
+      {100:[Scratch] [-]    7/7}│row2:abcdefghijklmnopqrstuvwx|
+      row1:abcdefghijklmno│row3:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │row4:abcdefghijklmnopqrstuvwx|
+      row2:abcdefghijklmno│row5:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │$                            |
+                                      1/7               |
+    ]])
+    eq({ 7, 20, 7, 28 }, view())
+    command('wincmd j')
+    -- The program rewrites its last line.
+    api.nvim_chan_send(chan, '\rROW6')
+    screen:expect([[
+      {1:<<<}stuvwx           │row1:abcdefghijklmnopqrstuvwx|
+      {101:[Scratch] [-]    7/7}│row2:abcdefghijklmnopqrstuvwx|
+      ^row1:abcdefghijklmno│row3:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │row4:abcdefghijklmnopqrstuvwx|
+      row2:abcdefghijklmno│row5:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │$                            |
+                                      1/7               |
+    ]])
+    eq({ 7, 20, 7, 28 }, view_of(1))
+  end)
+
+  -- A window that keeps its width while the terminal narrows keeps the cell at the start of its
+  -- top row on its top row, though the cell moves to another line.
+  it('keeps the start of the top row in view when the terminal narrows', function()
+    command('set noequalalways winwidth=1 | vsplit | wincmd l | enew | wincmd h')
+    api.nvim_win_set_width(0, 10)
+    command('setlocal winfixwidth')
+    fn.winrestview({ topline = 5, skipcol = 20, lnum = 5, col = 25 })
+    command('wincmd l')
+    screen:expect([[
+      {1:<<<}stuvwx │^         │row1:abcdefghijklmnopqrstuvwx|
+      $         │{1:~        }│row2:abcdefghijklmnopqrstuvwx|
+      {1:~         }│{1:~        }│row3:abcdefghijklmnopqrstuvwx|
+      {1:~         }│{1:~        }│row4:abcdefghijklmnopqrstuvwx|
+      {1:~         }│{1:~        }│row5:abcdefghijklmnopqrstuvwx|
+      {1:~         }│{1:~        }│$                            |
+                                      0/1               |
+    ]])
+    -- The window of the terminal on the right gives columns to the empty window.
+    api.nvim_win_set_width(fn.win_getid(3), 15)
+    screen:expect([[
+      klmnopqrst│^                       │row1:abcdefghij|
+      uvwx      │{1:~                      }│klmnopqrstuvwx |
+      $         │{1:~                      }│row2:abcdefghij|
+      {1:~         }│{1:~                      }│klmnopqrstuvwx |
+      {1:~         }│{1:~                      }│row3:abcdefghij|
+      {1:~         }│{1:~                      }│klmnopqrstuvwx |
+                                      0/1               |
+    ]])
+    eq({ 8, 0, 8, 10 }, view_of(1))
+  end)
+
+  -- With 'number' and the "n" flag in 'cpoptions', the rows of a line after the first also use the
+  -- number column, so they have more cells than the first.
+  it('keeps the start of the top row when later rows use the number column', function()
+    command('set noequalalways winwidth=1 cpoptions+=n | vsplit | wincmd l | enew | wincmd h')
+    api.nvim_win_set_width(0, 10)
+    command('setlocal winfixwidth number')
+    -- At 16 columns each line of the terminal is two.
+    api.nvim_win_set_width(fn.win_getid(3), 16)
+    retry(nil, nil, function()
+      eq('lmnopqrstuvwx', api.nvim_buf_get_lines(0, -3, -2, true)[1])
+    end)
+    -- The top line is the end of row5.
+    fn.winrestview({ topline = 8, skipcol = 0, lnum = 8, col = 0 })
+    screen:expect([[
+      {8:  8 }^lmnopq│                      │row1:abcdefghijk|
+      rstuvwx   │{1:~                     }│lmnopqrstuvwx   |
+      {8:  9 }$     │{1:~                     }│row2:abcdefghijk|
+      {1:~         }│{1:~                     }│lmnopqrstuvwx   |
+      {1:~         }│{1:~                     }│row3:abcdefghijk|
+      {1:~         }│{1:~                     }│lmnopqrstuvwx   |
+                                      8/9               |
+    ]])
+    -- Widening the terminal joins the two parts of row5 again. The top row then shows its cell 16,
+    -- the start of its third row.
+    command('wincmd l')
+    api.nvim_win_set_width(fn.win_getid(3), 29)
+    screen:expect([[
+      {1:<<<}opqrstu│^         │row1:abcdefghijklmnopqrstuvwx|
+      vwx       │{1:~        }│row2:abcdefghijklmnopqrstuvwx|
+      {8:  6 }$     │{1:~        }│row3:abcdefghijklmnopqrstuvwx|
+      {1:~         }│{1:~        }│row4:abcdefghijklmnopqrstuvwx|
+      {1:~         }│{1:~        }│row5:abcdefghijklmnopqrstuvwx|
+      {1:~         }│{1:~        }│$                            |
+                                      0/1               |
+    ]])
+    eq({ 5, 16, 5, 16 }, view_of(1))
+  end)
+
+  -- The resize starts the top row at the start of a row of the top line, as the screen does, so
+  -- WinScrolled sees the view that the screen then shows.
+  it('gives WinScrolled the view of the top row after a resize', function()
+    command('vertical resize 24')
+    retry(nil, nil, function()
+      eq('uvwx', api.nvim_buf_get_lines(0, -3, -2, true)[1])
+    end)
+    -- The top line is the end of row4, and the cursor on row5.
+    fn.winrestview({ topline = 6, skipcol = 0, lnum = 7, col = 0 })
+    screen:expect([[
+      uvwx                    │row1:abcdefghijklmnopqrst|
+      ^row5:abcdefghijklmnopqrs│uvwx                     |
+      t                       │row2:abcdefghijklmnopqrst|
+      uvwx                    │uvwx                     |
+      $                       │row3:abcdefghijklmnopqrst|
+      {1:~                       }│uvwx                     |
+                                      7/9               |
+    ]])
+    command('let g:skipcols = []')
+    command(
+      'autocmd WinScrolled * if winsaveview().skipcol | let g:skipcols += [winsaveview().skipcol] | endif'
+    )
+    -- The terminal joins the parts of each line again: cell 25 of row4 starts the top row, which
+    -- shows the second row of row4 from cell 20.
+    command('vertical resize 20')
+    screen:expect([[
+      {1:<<<}stuvwx           │row1:abcdefghijklmnopqrstuvwx|
+      ^row5:abcdefghijklmno│row2:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │row3:abcdefghijklmnopqrstuvwx|
+      $                   │row4:abcdefghijklmnopqrstuvwx|
+      {1:~                   }│row5:abcdefghijklmnopqrstuvwx|
+      {1:~                   }│$                            |
+                                      5/6               |
+    ]])
+    eq({ 4, 20, 5, 0 }, view())
+    eq({ 20 }, eval('g:skipcols'))
+  end)
+
+  -- A resize that takes the end of the newest line of history back onto the screen rewrites that
+  -- line with the rest, then the lines of the screen. Buffer-update callbacks see the view of a
+  -- window below that line as it was, until the rewrite gives its top line the text "a", which no
+  -- longer reaches the columns scrolled off. The resize then keeps the cell at the start of the top
+  -- row on the top row.
+  it('keeps the view of a window below a line of history that a resize cuts', function()
+    command('set noequalalways winwidth=1 | vsplit | wincmd l | enew | wincmd h')
+    api.nvim_win_set_width(0, 10)
+    command('setlocal winfixwidth')
+    -- row1 goes into history; the screen then has short lines, with the cursor on the last.
+    api.nvim_chan_send(
+      chan,
+      '\r\n' .. row(6) .. '\027[H\027[2Ja\r\n' .. ('n'):rep(20) .. '\r\nb\r\nc\r\nd\r\ne'
+    )
+    retry(nil, nil, function()
+      eq('e', vim.trim(api.nvim_buf_get_lines(0, -2, -1, true)[1]))
+    end)
+    -- At 20 columns row1 needs two rows. The screen looks the same before the terminal's refresh
+    -- at that width, so the recorder waits for the refresh's lines.
+    record_views(1)
+    api.nvim_win_set_width(fn.win_getid(3), 20)
+    screen:expect([[
+      ^row1:abcde│                  │row1:abcdefghijklmno|
+      fghijklmno│{1:~                 }│pqrstuvwx           |
+      pqrstuvwx │{1:~                 }│a                   |
+      a         │{1:~                 }│nnnnnnnnnnnnnnnnnnnn|
+      nnnnnnnnnn│{1:~                 }│b                   |
+      nnnnnnnnnn│{1:~                 }│c                   |
+                                      1/7               |
+    ]])
+    retry(nil, nil, function()
+      eq(true, exec_lua('return #_G.views > 0'))
+    end)
+    fn.winrestview({ topline = 3, skipcol = 10, lnum = 3, col = 15 })
+    command('wincmd l')
+    exec_lua('_G.views = {}')
+    screen:expect([[
+      {1:<<<}nnnnnnn│^                  │row1:abcdefghijklmno|
+      b         │{1:~                 }│pqrstuvwx           |
+      c         │{1:~                 }│a                   |
+      d         │{1:~                 }│nnnnnnnnnnnnnnnnnnnn|
+      e         │{1:~                 }│b                   |
+      {1:~         }│{1:~                 }│c                   |
+                                      0/1               |
+    ]])
+    -- A row more takes the end of row1 back onto the screen. The screen looks the same before the
+    -- terminal's refresh, so the test waits for the refresh's lines.
+    screen:try_resize(50, 8)
+    screen:expect([[
+      {1:<<<}nnnnnnn│^                  │row1:abcdefghijklmno|
+      b         │{1:~                 }│pqrstuvwx           |
+      c         │{1:~                 }│a                   |
+      d         │{1:~                 }│nnnnnnnnnnnnnnnnnnnn|
+      e         │{1:~                 }│b                   |
+      {1:~         }│{1:~                 }│c                   |
+      {1:~         }│{1:~                 }│d                   |
+                                      0/1               |
+    ]])
+    retry(nil, nil, function()
+      eq({ { 0, 1, 1, 3, 10 }, { 1, 7, 8, 3, 0 } }, exec_lua('return _G.views'))
+    end)
+    eq({ 4, 10, 4, 15 }, view_of(1))
+  end)
+
+  -- A resize clears the rows of a prompt that the shell redraws (OSC 133 `redraw=1`), from its
+  -- first row, which is in history, to the bottom. Buffer-update callbacks see the view of a window
+  -- below the rows of history as it was, until the rewrite of the screen clears its top line.
+  it('keeps the view of a window below lines of history that a resize clears', function()
+    command('set noequalalways winwidth=1 | vsplit | wincmd l | enew | wincmd h')
+    api.nvim_win_set_width(0, 10)
+    command('setlocal winfixwidth')
+    local prompt = {}
+    for i = 1, 7 do
+      prompt[i] = ('p%d'):format(i) .. ('y'):rep(27)
+    end
+    api.nvim_chan_send(
+      chan,
+      '\027]133;A;redraw=1\027\\' .. table.concat(prompt, '\r\n') .. '\r\n$ '
+    )
+    -- Lines 7 and 8, the first rows of the prompt, are in history.
+    retry(nil, nil, function()
+      eq(prompt[7], api.nvim_buf_get_lines(0, -3, -2, true)[1])
+    end)
+    fn.winrestview({ topline = 12, skipcol = 10, lnum = 13, col = 0 })
+    command('wincmd l')
+    record_views(1)
+    screen:expect([[
+      {1:<<<}yyyyyyy│^         │row1:abcdefghijklmnopqrstuvwx|
+      yyyyyyyyy │{1:~        }│row2:abcdefghijklmnopqrstuvwx|
+      p7yyyyyyyy│{1:~        }│row3:abcdefghijklmnopqrstuvwx|
+      yyyyyyyyyy│{1:~        }│row4:abcdefghijklmnopqrstuvwx|
+      yyyyyyyyy │{1:~        }│row5:abcdefghijklmnopqrstuvwx|
+      $         │{1:~        }│$                            |
+                                      0/1               |
+    ]])
+    api.nvim_win_set_width(fn.win_getid(3), 31)
+    screen:expect([[
+                │^       │row1:abcdefghijklmnopqrstuvwx  |
+                │{1:~      }│row2:abcdefghijklmnopqrstuvwx  |
+                │{1:~      }│row3:abcdefghijklmnopqrstuvwx  |
+      {1:~         }│{1:~      }│row4:abcdefghijklmnopqrstuvwx  |
+      {1:~         }│{1:~      }│row5:abcdefghijklmnopqrstuvwx  |
+      {1:~         }│{1:~      }│$                              |
+                                      0/1               |
+    ]])
+    eq({ { 6, 8, 8, 12, 10 }, { 8, 14, 14, 12, 0 } }, exec_lua('return _G.views'))
+    eq({ 12, 0, 13, 0 }, view_of(1))
+  end)
+
+  -- Terminal mode draws no marker over the start of the top row, so a top line that the program
+  -- shortens still shows its cells after the columns scrolled off. Buffer-update callbacks see that
+  -- view; the window then follows the output.
+  it('keeps the view of Terminal mode while the program shortens the top line', function()
+    command('set noequalalways winwidth=1 | vertical resize 10 | split | resize 2')
+    feed('i')
+    api.nvim_chan_send(chan, '\r\n' .. row(6))
+    screen:expect([[
+      fghijklmno│row1:abcdefghijklmnopqrstuvwx          |
+      pqrstuvwx^ │row2:abcdefghijklmnopqrstuvwx          |
+      {100:<] [-] 7/7}│row3:abcdefghijklmnopqrstuvwx          |
+      row1:abcde│row4:abcdefghijklmnopqrstuvwx          |
+      fghijklmno│row5:abcdefghijklmnopqrstuvwx          |
+      pqrstuvwx │$                                      |
+      {5:-- TERMINAL --}                  1/7               |
+    ]])
+    eq({ 7, 10, 7, 29 }, view())
+    record_views(1)
+    api.nvim_chan_send(chan, '\rrow6:abcdefg\027[K')
+    screen:expect([[
+      row6:abcde│row1:abcdefghijklmnopqrstuvwx          |
+      fg^        │row2:abcdefghijklmnopqrstuvwx          |
+      {100:<] [-] 7/7}│row3:abcdefghijklmnopqrstuvwx          |
+      row1:abcde│row4:abcdefghijklmnopqrstuvwx          |
+      fghijklmno│row5:abcdefghijklmnopqrstuvwx          |
+      pqrstuvwx │$                                      |
+      {5:-- TERMINAL --}                  1/7               |
+    ]])
+    eq({ { 6, 7, 7, 7, 10 } }, exec_lua('return _G.views'))
+    eq({ 7, 0, 7, 12 }, view())
+  end)
+
+  -- A callback can show another buffer in the window of Terminal mode, which then has the marker
+  -- of any buffer.
+  it('draws the marker for another buffer in the window of Terminal mode', function()
+    feed('i')
+    screen:expect([[
+      pqrstuvwx           │row1:abcdefghijklmnopqrstuvwx|
+      row4:abcdefghijklmno│row2:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │row3:abcdefghijklmnopqrstuvwx|
+      row5:abcdefghijklmno│row4:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │row5:abcdefghijklmnopqrstuvwx|
+      $ ^                  │$                            |
+      {5:-- TERMINAL --}                  6/6               |
+    ]])
+    command(
+      [[enew | setlocal smoothscroll | call setline(1, repeat('x', 30) .. 'y') | exe "normal! $" | call winrestview({'skipcol': 20}) | redraw]]
+    )
+    screen:expect([[
+      {1:<<<}xxxxxxx^y         │row1:abcdefghijklmnopqrstuvwx|
+      {1:~                   }│row2:abcdefghijklmnopqrstuvwx|
+      {1:~                   }│row3:abcdefghijklmnopqrstuvwx|
+      {1:~                   }│row4:abcdefghijklmnopqrstuvwx|
+      {1:~                   }│row5:abcdefghijklmnopqrstuvwx|
+      {1:~                   }│$                            |
+                                      1/1               |
+    ]])
+    eq({ 1, 20, 1, 30 }, view())
+  end)
+
+  -- Other buffers keep upstream's rule (`changed_lines()`): a change above the top line of a window
+  -- shows that line from its start.
+  it('shows the whole top line of another buffer after a change above it', function()
+    command('enew | setlocal smoothscroll')
+    api.nvim_buf_set_lines(0, 0, -1, true, { 'a', 'b', ('x'):rep(50), 'c' })
+    fn.winrestview({ topline = 3, skipcol = 20, lnum = 3, col = 45 })
+    screen:expect([[
+      {1:<<<}xxxxxxxxxxxxxxxxx│row1:abcdefghijklmnopqrstuvwx|
+      xxxxx^xxxxx          │row2:abcdefghijklmnopqrstuvwx|
+      c                   │row3:abcdefghijklmnopqrstuvwx|
+      {1:~                   }│row4:abcdefghijklmnopqrstuvwx|
+      {1:~                   }│row5:abcdefghijklmnopqrstuvwx|
+      {1:~                   }│$                            |
+                                      3/4               |
+    ]])
+    api.nvim_buf_set_lines(0, 0, 1, true, {})
+    screen:expect([[
+      xxxxxxxxxxxxxxxxxxxx│row1:abcdefghijklmnopqrstuvwx|
+      xxxxxxxxxxxxxxxxxxxx│row2:abcdefghijklmnopqrstuvwx|
+      xxxxx^xxxxx          │row3:abcdefghijklmnopqrstuvwx|
+      c                   │row4:abcdefghijklmnopqrstuvwx|
+      {1:~                   }│row5:abcdefghijklmnopqrstuvwx|
+      {1:~                   }│$                            |
+                                      2/3               |
+    ]])
+    eq({ 2, 0, 2, 45 }, view())
+  end)
+
+  it("draws the rows without 'showbreak' in Terminal mode when the view stays", function()
+    api.nvim_chan_send(chan, '\r\n  aaa bbb ccc ddd eee fff ggg\r\n$ ')
+    retry(nil, nil, function()
+      eq(8, api.nvim_buf_line_count(0))
+    end)
+    command('setlocal showbreak=>>')
+    fn.winrestview({ topline = 5, skipcol = 0, lnum = 8, col = 0 })
+    screen:expect([[
+      row5:abcdefghijklmno│row1:abcdefghijklmnopqrstuvwx|
+      {1:>>}pqrstuvwx         │row2:abcdefghijklmnopqrstuvwx|
+      $                   │row3:abcdefghijklmnopqrstuvwx|
+        aaa bbb ccc ddd ee│row4:abcdefghijklmnopqrstuvwx|
+      {1:>>}e fff ggg         │row5:abcdefghijklmnopqrstuvwx|
+      ^$                   │$                            |
+                                      8/8               |
+    ]])
+    eq({ 5, 0, 8, 0 }, view())
+    feed('i')
+    screen:expect([[
+      row5:abcdefghijklmno│row1:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │row2:abcdefghijklmnopqrstuvwx|
+      $                   │row3:abcdefghijklmnopqrstuvwx|
+        aaa bbb ccc ddd ee│row4:abcdefghijklmnopqrstuvwx|
+      e fff ggg           │row5:abcdefghijklmnopqrstuvwx|
+      $ ^                  │$                            |
+      {5:-- TERMINAL --}                  8/8               |
+    ]])
+    eq({ 5, 0, 8, 2 }, view())
+    feed([[<C-\><C-N>]])
+    screen:expect([[
+      row5:abcdefghijklmno│row1:abcdefghijklmnopqrstuvwx|
+      {1:>>}pqrstuvwx         │row2:abcdefghijklmnopqrstuvwx|
+      $                   │row3:abcdefghijklmnopqrstuvwx|
+        aaa bbb ccc ddd ee│row4:abcdefghijklmnopqrstuvwx|
+      {1:>>}e fff ggg         │row5:abcdefghijklmnopqrstuvwx|
+      $^                   │$                            |
+                                      8/8               |
+    ]])
+    eq({ 5, 0, 8, 1 }, view())
+  end)
+
+  it("turns off 'linebreak', 'breakindent' and 'showbreak' in Terminal mode", function()
+    api.nvim_chan_send(chan, '\r\n  aaa bbb ccc ddd eee fff ggg\r\n$ ')
+    command('setlocal linebreak breakindent showbreak=>>')
+    screen:expect([[
+      ^row1:               │row1:abcdefghijklmnopqrstuvwx|
+      {1:>>}abcdefghijklmnopqr│row2:abcdefghijklmnopqrstuvwx|
+      {1:>>}stuvwx            │row3:abcdefghijklmnopqrstuvwx|
+      row2:               │row4:abcdefghijklmnopqrstuvwx|
+      {1:>>}abcdefghijklmnopqr│row5:abcdefghijklmnopqrstuvwx|
+      {1:>>}stuvwx            │$                            |
+                                      1/8               |
+    ]])
+    local function opts()
+      return eval('[&l:linebreak, &l:breakindent, &l:showbreak]')
+    end
+    -- The program's rows break at the window's edge, without moving words, indenting or marking.
+    feed('i')
+    screen:expect([[
+      row5:abcdefghijklmno│row1:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │row2:abcdefghijklmnopqrstuvwx|
+      $                   │row3:abcdefghijklmnopqrstuvwx|
+        aaa bbb ccc ddd ee│row4:abcdefghijklmnopqrstuvwx|
+      e fff ggg           │row5:abcdefghijklmnopqrstuvwx|
+      $ ^                  │$                            |
+      {5:-- TERMINAL --}                  8/8               |
+    ]])
+    eq({ 5, 0, 8, 2 }, view())
+    eq({ 0, 0, 'NONE' }, opts())
+    local normal_view = [[
+      {1:>>}abcdefghijklmnopqr│row1:abcdefghijklmnopqrstuvwx|
+      {1:>>}stuvwx            │row2:abcdefghijklmnopqrstuvwx|
+      $                   │row3:abcdefghijklmnopqrstuvwx|
+        aaa bbb ccc ddd   │row4:abcdefghijklmnopqrstuvwx|
+      {1:>>}eee fff ggg       │row5:abcdefghijklmnopqrstuvwx|
+      $^                   │$                            |
+                                      8/8               |
+    ]]
+    feed([[<C-\><C-N>]])
+    screen:expect(normal_view)
+    eq({ 1, 1, '>>' }, opts())
+    -- Another buffer in the window of Terminal mode has its own values, and the terminal's come
+    -- back with it.
+    feed('i')
+    poke_eventloop()
+    command('enew')
+    eq({ 0, 0, '' }, opts())
+    eq('n', api.nvim_get_mode().mode)
+    command('buffer #')
+    eq({ 1, 1, '>>' }, opts())
   end)
 end)
 

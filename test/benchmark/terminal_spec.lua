@@ -331,3 +331,47 @@ t.describe('terminal drawing', function()
     end)
   end
 end)
+
+t.describe('terminal windows', function()
+  t.before_each(n.clear)
+
+  -- 100k lines of 72 characters into an 80-column terminal in Terminal mode, drawn after each
+  -- chunk: in one window, and in a 40-column window, where each line takes two rows and the top
+  -- line can show only its end, beside an 80-column window that follows the output.
+  for _, case in ipairs({ 'one window', 'a window narrower than the terminal' }) do
+    t.it(('draws output in Terminal mode in %s'):format(case), function()
+      local narrow = case ~= 'one window'
+      Screen.new(narrow and 121 or 80, 25)
+      local chan = n.api.nvim_open_term(0, {})
+      if narrow then
+        n.command('vsplit | vertical resize 40')
+      end
+      n.feed('i')
+      n.poke_eventloop()
+      t.eq('t', n.api.nvim_get_mode().mode)
+      local ms = n.exec_lua(function(chan)
+        local filler = ('abcdefghij'):rep(6)
+        local parts = {}
+        for i = 1, 100000 do
+          parts[i] = ('line %06d %s'):format(i, filler)
+        end
+        local payload = table.concat(parts, '\r\n') .. '\r\nDONE'
+        local buf = vim.api.nvim_get_current_buf()
+        vim.wait(50)
+        local start = vim.uv.hrtime()
+        for i = 1, #payload, 65536 do
+          vim.api.nvim_chan_send(chan, payload:sub(i, i + 65535))
+          vim.wait(0)
+          vim.cmd.redraw()
+        end
+        assert(vim.wait(60000, function()
+          return vim.api.nvim_buf_get_lines(buf, -2, -1, false)[1] == 'DONE'
+        end, 5))
+        vim.cmd.redraw()
+        return (vim.uv.hrtime() - start) / 1e6
+      end, chan)
+      t.eq('t', n.api.nvim_get_mode().mode)
+      print(('\nterminal 7.4 MB output in Terminal mode in %s: %.1f ms'):format(case, ms))
+    end)
+  end
+end)
