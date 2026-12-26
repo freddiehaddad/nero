@@ -5029,6 +5029,16 @@ pub fn vterm_state_report_size(state: &mut VTermStateFull) {
     }
 }
 
+/// The width of the grid once the embedder gives the terminal `cols` columns: in 132-column mode
+/// the grid keeps its width, as `on_resize()` does (#644).
+pub fn vterm_state_grid_cols(state: &VTermStateFull, cols: i32) -> i32 {
+    if (state.mode & MODE_132_COLUMNS) != 0 {
+        DECCOLM_COLUMNS
+    } else {
+        cols
+    }
+}
+
 /// Sends the visibility report: `CSI ? 999 ; 1 n` if the terminal may be visible, `CSI ? 999 ; 2 n`
 /// if it isn't (#645).
 fn push_visibility_report(state: &mut VTermStateFull) {

@@ -285,18 +285,61 @@ pub fn update_topline(wp: &WinInfoInfo) {
     // Until a terminal's resize is refreshed, its windows show the lines of its old size, which
     // the resize may re-wrap so that the cursor is in view without this scroll. The terminal notes
     // the scroll, so that the resize keeps the window's view from before it. Not in upstream
-    // (#947).
-    let Some(term_id) = wp.with_buf(crate::terminal::resize_pending_terminal) else {
+    // (#947, #956).
+    let Some((term_id, lines)) = crate::terminal::resizing_terminal(wp) else {
         update_topline_view(wp);
         return;
     };
     let view = || (wp.w_topline.get(), wp.w_topfill.get(), wp.w_skipcol.get());
     let before = view();
+    // The new lines would not need the scroll if the resize re-wraps the cursor's line, so that it
+    // and the lines after it take one row each, and the cursor's row is in view on the old lines,
+    // which take at least as many rows (#956).
+    let only_old_lines = lines == crate::terminal::PendingLines::Old { one_row: true }
+        && cursor_row_in_view(wp)
+        && crate::terminal::resize_rewraps_line(term_id, wp.w_cursor.get().lnum);
     update_topline_view(wp);
     let after = view();
     if after != before {
-        crate::terminal::note_cursor_scroll(term_id, wp, before, after);
+        crate::terminal::note_cursor_scroll(term_id, wp, before, after, lines, only_old_lines);
     }
+}
+
+/// Whether the cursor's screen row in `wp` has 'scrolloff' rows of the window above and below it,
+/// as `update_topline()` keeps it on lines that take one row each, unless the first line is at the
+/// top. On other lines it may still scroll, for the rest of the cursor's line. Computed as
+/// `textpos2screenpos()` does, but without a valid `w_botline` and counting at most the window's
+/// rows (#956).
+fn cursor_row_in_view(wp: &WinInfoInfo) -> bool {
+    let topline = wp.w_topline.get();
+    let mut cursor = wp.w_cursor.get();
+    if cursor.lnum < topline || cursor.lnum > wp.buf().b_ml.ml_line_count.get() {
+        return false;
+    }
+    let skipped = adjust_plines_for_skipcol(wp);
+    let height = wp.w_view_height.get();
+    let above = plines_m_win(wp, topline, cursor.lnum - 1, height + skipped);
+    if above - skipped >= height {
+        return false;
+    }
+    let mut row = above - skipped
+        + if cursor.lnum == topline {
+            wp.w_topfill.get()
+        } else {
+            win_get_fill(wp, cursor.lnum)
+        };
+    if wp.w_onebuf_opt.wo_wrap.get() {
+        let mut vcol: Colnr = 0;
+        getvvcol(wp, &mut cursor, Some(&mut vcol), None, None, GETVCOL_DISP);
+        let col = vcol + win_col_off(wp);
+        let width = wp.w_view_width.get() - win_col_off(wp) + win_col_off2(wp);
+        if col >= wp.w_view_width.get() && width > 0 {
+            row += (col - wp.w_view_width.get()) / width + 1;
+        }
+    }
+    let row = i64::from(row);
+    let so = get_scrolloff_value(wp);
+    row >= so && row + so < i64::from(wp.w_view_height.get())
 }
 
 fn update_topline_view(wp: &WinInfoInfo) {
