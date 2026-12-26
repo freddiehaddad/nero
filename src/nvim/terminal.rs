@@ -10,6 +10,7 @@ use crate::api::private::helpers::{
 use crate::api::private::validate::{Array, Dict, KeyValuePair, NvimString, Object};
 use crate::api::tabpage::Buffer;
 use crate::api::ui::MAX_SCHAR_SIZE;
+use crate::api::win_config::{K_CTX_NO_DISPLAY, K_CTX_NO_EVENTS};
 use crate::autocmd::{
     AUGROUP_ALL, EVENT_TERMCLOSE, EVENT_TERMENTER, EVENT_TERMLEAVE, EVENT_TERMOPEN,
     EVENT_TERMREQUEST, EVENT_TEXTCHANGEDT, apply_autocmds, apply_autocmds_group, block_autocmds,
@@ -85,7 +86,7 @@ use crate::mouse::{
     mouse_find_win_inner, vcol2col,
 };
 use crate::r#move::{
-    curs_columns, invalidate_botline_win, set_topline, validate_cursor, win_col_off,
+    curs_columns, invalidate_botline_win, set_topline, update_topline, validate_cursor, win_col_off,
 };
 use crate::msgpack_rpc::packer::ObjHandle;
 use crate::option_vars::*;
@@ -102,7 +103,8 @@ use crate::ui::{
 use crate::vterm::history::{HistoryCells, HistoryRow, SbRow};
 use crate::vterm::key_encode::{self, Key, KeyEvent, Mods};
 use crate::vterm::keyboard::{
-    VTermColor, VTermStateFull, vterm_keyboard_end_paste, vterm_keyboard_start_paste,
+    BUFIDX_PRIMARY, VTermColor, VTermStateFull, vterm_keyboard_end_paste,
+    vterm_keyboard_start_paste,
 };
 use crate::vterm::mouse::{VTerm, VTermPos};
 use crate::vterm::mouse_encode::{self, Action as MouseAction, Button as MouseButton};
@@ -116,12 +118,12 @@ use crate::vterm::pen::{
     vterm_state_set_palette_color,
 };
 use crate::vterm::screen::{
-    TrackedCell, VTERM_DAMAGE_SCROLL, VTERM_PROP_ALTSCREEN, VTERM_PROP_REVERSE, VTermLineInfo,
-    VTermScreen, VTermScreenCallbacks, VTermScreenCell, VTermScreenCellAttrs, vterm_obtain_screen,
-    vterm_screen_enable_altscreen, vterm_screen_enable_reflow, vterm_screen_flush_damage,
-    vterm_screen_get_cell, vterm_screen_reset, vterm_screen_set_callbacks,
-    vterm_screen_set_damage_merge, vterm_screen_set_unrecognised_fallbacks,
-    vterm_screen_take_tracked, vterm_screen_track,
+    PromptRedraw, TrackedCell, VTERM_DAMAGE_SCROLL, VTERM_PROP_ALTSCREEN, VTERM_PROP_REVERSE,
+    VTermLineInfo, VTermScreen, VTermScreenCallbacks, VTermScreenCell, VTermScreenCellAttrs,
+    vterm_obtain_screen, vterm_screen_enable_altscreen, vterm_screen_enable_reflow,
+    vterm_screen_flush_damage, vterm_screen_get_cell, vterm_screen_reset,
+    vterm_screen_set_callbacks, vterm_screen_set_damage_merge,
+    vterm_screen_set_unrecognised_fallbacks, vterm_screen_take_tracked, vterm_screen_track,
 };
 use crate::vterm::state::{
     VTERM_PROP_CURSORBLINK, VTERM_PROP_CURSORSHAPE, VTERM_PROP_CURSORSHAPE_BAR_LEFT,
@@ -129,8 +131,8 @@ use crate::vterm::state::{
     VTERM_PROP_PALETTE, VTERM_PROP_SYNCOUTPUT, VTERM_PROP_THEMEUPDATES, VTERM_PROP_TITLE,
     VTermSelectionCallbacks, VTermSelectionMask, VTermStateFallbacks, vterm_obtain_state,
     vterm_state_alternate_scroll_key, vterm_state_focus_in, vterm_state_focus_out,
-    vterm_state_key_encode_options, vterm_state_mouse_modes, vterm_state_newline_mode,
-    vterm_state_report_size, vterm_state_set_default_cursor,
+    vterm_state_grid_cols, vterm_state_key_encode_options, vterm_state_mouse_modes,
+    vterm_state_newline_mode, vterm_state_report_size, vterm_state_set_default_cursor,
     vterm_state_set_default_dynamic_colors, vterm_state_set_selection_callbacks,
     vterm_state_set_visible, vterm_state_win32_input_mode,
 };
@@ -138,7 +140,9 @@ use crate::vterm::vterm::{
     vterm_get_requested_size, vterm_get_size, vterm_new, vterm_output_set_callback, vterm_set_size,
     vterm_set_utf8,
 };
-use crate::window::{WinInfoInfo, Winopt, may_trigger_win_scrolled_resized, win_valid};
+use crate::window::{
+    WinInfoInfo, Winopt, may_trigger_win_scrolled_resized, win_find_tabpage, win_valid,
+};
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::VecDeque;
@@ -428,12 +432,14 @@ thread_local! {
 pub type WinView = (Linenr, i32, Colnr);
 
 /// The view of window `win` before and after the scrolls that `update_topline()` made in it, one
-/// after another, while a resize of terminal `term` waited for its refresh (#947).
+/// after another, while a resize of terminal `term` waited for its refresh (#947), and whether the
+/// terminal's new lines would have needed none of them (#956).
 struct CursorScroll {
     term: TermId,
     win: ObjHandle,
     before: WinView,
     after: WinView,
+    only_old_lines: bool,
 }
 
 /// Work of an emulator callback that runs editor code, which can reach the terminals again.
@@ -1251,33 +1257,167 @@ pub fn terminal_check_size(term_id: TermId) {
     });
 }
 
-/// The terminal of `buf` while a resize of it waits for its next refresh. Until then the terminal's
-/// windows show the lines of its old size (#947).
+/// What a window of a terminal shows while a resize of the terminal waits for its refresh.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PendingLines {
+    /// The lines of the terminal's old size (#947). With `one_row`, the window's text is as wide as
+    /// the grid's new width, the widest window's, so each line that the resize re-wraps will take
+    /// one row of it. The old lines take at least as many rows as the new ones (#956).
+    Old { one_row: bool },
+    /// The terminal's own lines, the windows having given it back its size (#956).
+    Own,
+}
+
+/// The terminal of the buffer in `wp` while a resize of it waits for its next refresh, and the
+/// lines that `wp` shows until the refresh.
 #[inline]
-pub fn resize_pending_terminal(buf: &FileBuf) -> Option<TermId> {
-    let term_id = buf.terminal_opt()?;
-    with_term(term_id, |t| t.pending.size.is_some() && !t.closed).then_some(term_id)
+pub fn resizing_terminal(wp: &WinInfoInfo) -> Option<(TermId, PendingLines)> {
+    let term_id = wp.with_buf(FileBuf::terminal_opt)?;
+    let (rows, cols) = with_term(term_id, |t| t.pending.size.filter(|_| !t.closed))?;
+    let (mut currows, mut curcols) = (0, 0);
+    with_vterm(term_id, |vt| {
+        vterm_get_requested_size(vt, &mut currows, &mut curcols);
+    });
+    let lines = if (currows, curcols) == (i32::from(rows), i32::from(cols)) {
+        PendingLines::Own
+    } else {
+        let grid_cols = with_vterm(term_id, |vt| {
+            vterm_state_grid_cols(vt.state_ref(), i32::from(cols))
+        });
+        PendingLines::Old {
+            one_row: wp.w_view_width.get() - win_col_off(wp) >= grid_cols,
+        }
+    };
+    Some((term_id, lines))
+}
+
+/// Whether the pending resize of terminal `term_id` re-wraps buffer line `lnum`, as the last
+/// refresh left it, into lines of the grid's new width. The resize re-wraps each line of the
+/// screen, with the rows that continue it, and fills the new screen from its last row. A line that
+/// keeps a row there puts its rows above the screen into history at the new width (#595), and the
+/// lines with no row go into history as they are (#732). The rows in history of the line on the
+/// screen's first row re-wrap with it (#909); other lines of history stay as they are, unless a
+/// taller screen takes them back, which isn't counted. So it re-wraps the line if the line is on
+/// the screen, or continues onto it, and the rows after it would take fewer rows than the new
+/// screen has: re-wrapped apart, each takes at least as many rows as it does in its line (#956).
+///
+/// Lines join only on the primary screen when the width changes, and maybe not where the resize
+/// clears rows for a shell that redraws its prompt (#691); then only the rows after the line's own
+/// row count, and a line of history doesn't re-wrap.
+pub fn resize_rewraps_line(term_id: TermId, lnum: Linenr) -> bool {
+    let Some((rows, cols)) = with_term(term_id, |t| t.pending.size) else {
+        return false;
+    };
+    with_term(term_id, |term| {
+        with_vterm(term_id, |vt| {
+            // The rows that history dropped since the last refresh are still the buffer's first
+            // lines, as in `buffer_cell()`.
+            let Some(lnum) = Linenr::try_from(term.sb_deleted - term.old_sb_deleted)
+                .ok()
+                .and_then(|dropped| lnum.checked_sub(dropped))
+            else {
+                return false;
+            };
+            let screen = TermRows::new(&term.sb_buffer, vt);
+            let state = vt.state_ref();
+            let cols = vterm_state_grid_cols(state, i32::from(cols));
+            let joins = cols != screen.width
+                && state.bufidx() == BUFIDX_PRIMARY
+                && state.prompt_redraw == PromptRedraw::Off;
+            let mut last = line_rows(term, lnum).first;
+            while joins && screen.continues(last + 1) {
+                last += 1;
+            }
+            if !(0..screen.height).contains(&last) {
+                return false;
+            }
+            let mut taken = 0;
+            for row in last + 1..screen.height {
+                taken += rewrapped_rows(screen, state, row, cols);
+                if taken >= i32::from(rows) {
+                    return false;
+                }
+            }
+            true
+        })
+    })
+}
+
+/// The rows that row `row` of the screen takes when a resize re-wraps it at `cols` columns, at
+/// least one: its text and the blanks up to the cursor or the saved cursor on it, which the
+/// re-wrap keeps (#653, #654). A wide character that would start in the last column starts the
+/// next row, as the re-wrap moves it (#593).
+fn rewrapped_rows(screen: TermRows<'_>, state: &VTermStateFull, row: i32, cols: i32) -> i32 {
+    let mut end = 0;
+    let mut at = 0;
+    for cell in screen.row_cells(row) {
+        at += cell.width;
+        if cell.bytes > 0 {
+            end = at;
+        }
+    }
+    if state.pos.row == row {
+        end = end.max(state.pos.col + 1);
+    }
+    if let Some(saved) = state.saved[state.bufidx()]
+        && saved.pos.row == row
+    {
+        end = end.max(saved.pos.col + 1);
+    }
+    let (mut rows, mut col, mut at) = (1, 0, 0);
+    for cell in screen.row_cells(row) {
+        if at >= end {
+            break;
+        }
+        if col > 0 && col + cell.width > cols {
+            rows += 1;
+            col = 0;
+        }
+        col += cell.width;
+        at += cell.width;
+    }
+    rows
 }
 
 /// Notes that `update_topline()` scrolled `wp`, a window of terminal `term_id`, from view `before`
 /// to view `after` to keep the cursor in view on the lines of the terminal's old size (#947). A
 /// scroll that starts where the window's last noted one ended continues it; one that starts
-/// elsewhere replaces it, since something else scrolled the window in between.
-pub fn note_cursor_scroll(term_id: TermId, wp: &WinInfoInfo, before: WinView, after: WinView) {
+/// elsewhere replaces it, since something else scrolled the window in between. `only_old_lines`
+/// tells that the new lines wouldn't need the scroll: the window's text is as wide as the grid's
+/// new width, the resize re-wraps the cursor's line, and the cursor's row was in view (#956).
+///
+/// On the terminal's own lines the window needs the scroll, so then the scroll drops the window's
+/// note instead (#956).
+pub fn note_cursor_scroll(
+    term_id: TermId,
+    wp: &WinInfoInfo,
+    before: WinView,
+    after: WinView,
+    lines: PendingLines,
+    only_old_lines: bool,
+) {
     CURSOR_SCROLLS.with(|scrolls| {
         let mut scrolls = scrolls.borrow_mut();
+        let noted = scrolls
+            .iter()
+            .position(|s| s.term == term_id && s.win == wp.handle);
         let scroll = CursorScroll {
             term: term_id,
             win: wp.handle,
             before,
             after,
+            only_old_lines,
         };
-        match scrolls
-            .iter_mut()
-            .find(|s| s.term == term_id && s.win == wp.handle)
-        {
-            Some(noted) if noted.after == before => noted.after = after,
-            Some(noted) => *noted = scroll,
+        match noted {
+            Some(i) if lines == PendingLines::Own => {
+                scrolls.swap_remove(i);
+            }
+            Some(i) if scrolls[i].after == before => {
+                scrolls[i].after = after;
+                scrolls[i].only_old_lines &= only_old_lines;
+            }
+            Some(i) => scrolls[i] = scroll,
+            None if lines == PendingLines::Own => {}
             None => scrolls.push(scroll),
         }
     });
@@ -3466,6 +3606,16 @@ impl<'a> TermRows<'a> {
         }
     }
 
+    /// Whether `row` continues the line of the row above it.
+    fn continues(self, row: i32) -> bool {
+        if row < 0 {
+            self.history_row(row)
+                .is_some_and(|history| history.info().continuation())
+        } else {
+            row < self.height && self.vt.state_ref().lineinfo_at(row as usize).continuation()
+        }
+    }
+
     /// Whether the last column of `row` is the one that a wide character skipped when it wrapped
     /// to the next row (#888).
     fn spacer_head(self, row: i32) -> bool {
@@ -3868,7 +4018,7 @@ fn refresh_terminal(term_id: TermId) {
 
     let ml_added = buf.b_ml.ml_line_count.get() - ml_before;
     adjust_topline_cursor(term_id, &buf, ml_added);
-    restore_window_views(term_id, &buf, anchors);
+    let scrolled_wins = restore_window_views(term_id, &buf, anchors);
 
     if with_term_mut(term_id, |t| std::mem::take(&mut t.pending.palette)) {
         redraw_buf_range_later(&buf, 1, buf.b_ml.ml_line_count.get());
@@ -3891,6 +4041,30 @@ fn refresh_terminal(term_id: TermId) {
                 }
             }
         }
+    }
+
+    // A window moved back to its view from before the scrolls that kept its cursor in view on the
+    // old lines may not show its cursor on the new ones. The main loop scrolls the current window
+    // to its cursor; scroll the others as `nvim_win_set_cursor()` does, which switches to them
+    // because `scroll_cursor_bot()` uses the current window's bottom line. Not in upstream (#956).
+    for wp in scrolled_wins {
+        invalidate_botline_win(&wp);
+        if wp == curwin() {
+            continue;
+        }
+        let tp = win_find_tabpage(&wp).filter(|tp| *tp != curtab());
+        let mut switchwin = CtxSwitch::new();
+        if ctx_switch(
+            &mut switchwin,
+            Some(&wp),
+            tp.as_deref(),
+            None,
+            K_CTX_NO_EVENTS | K_CTX_NO_DISPLAY,
+        ) {
+            update_topline(&curwin());
+            validate_cursor(&curwin());
+        }
+        ctx_restore(&mut switchwin);
     }
 
     let pending_events = with_term(term_id, |t| t.pending_events());
@@ -4124,7 +4298,7 @@ fn refresh_size(term_id: TermId, buf: &FileBuf, anchors: &mut Vec<ViewAnchor>) -
             vterm_get_requested_size(vt, &mut currows, &mut curcols);
         });
         if (currows, curcols) != (i32::from(rows), i32::from(cols)) {
-            let (wins, cells) = anchor_window_views(term_id, buf, &scrolls);
+            let (wins, cells) = anchor_window_views(term_id, buf, &scrolls, false);
             let moved = with_vterm_mut(term_id, |vt| {
                 vterm_screen_track(vt.screen_mut(), cells);
                 vterm_set_size(vt, i32::from(rows), i32::from(cols));
@@ -4138,15 +4312,25 @@ fn refresh_size(term_id: TermId, buf: &FileBuf, anchors: &mut Vec<ViewAnchor>) -
                         .collect::<Vec<_>>()
                 })
             });
-            anchors.extend(wins.into_iter().zip(moved.as_chunks().0).filter_map(
-                |(win, &[topline, cursor])| {
-                    Some(ViewAnchor {
-                        win,
-                        topline: topline?,
-                        cursor: cursor?,
-                    })
-                },
-            ));
+            push_view_anchors(anchors, wins, &moved, false);
+        } else {
+            // The windows gave the terminal back its size before the refresh, so no line changes.
+            // But while it waited for another size, they may have scrolled to keep their cursors in
+            // view where the lines of that size would not have needed it, so that a refresh in
+            // between would have kept their views. Move their top lines back to where such scrolls
+            // started, so that their views don't depend on whether the terminal refreshed in
+            // between. Their cursors stay on their text (#956).
+            let scrolls: Vec<_> = scrolls.into_iter().filter(|s| s.only_old_lines).collect();
+            if !scrolls.is_empty() {
+                let (wins, cells) = anchor_window_views(term_id, buf, &scrolls, true);
+                let cells = with_term(term_id, |term| {
+                    cells
+                        .into_iter()
+                        .map(|cell| numbered_cell(term, cell))
+                        .collect::<Vec<_>>()
+                });
+                push_view_anchors(anchors, wins, &cells, true);
+            }
         }
     }
 
@@ -4387,11 +4571,35 @@ fn refresh_screen(term_id: TermId, buf: &FileBuf) {
 
 /// A window that showed the terminal without following its output before a resize, with the
 /// cells that were at the start of its top line and under its cursor: a row numbered as
-/// `sb_rows` numbers them, and a column (#759).
+/// `sb_rows` numbers them, and a column (#759). `scrolled` if its top line is its view from
+/// before the scrolls that kept its cursor in view on the old lines (#947). Without a cursor cell
+/// the cursor stays (#956).
 struct ViewAnchor {
     win: ObjHandle,
+    scrolled: bool,
     topline: (u64, Colnr),
-    cursor: (u64, Colnr),
+    cursor: Option<(u64, Colnr)>,
+}
+
+/// Adds to `anchors` the windows `wins`, as `anchor_window_views()` returns them, whose cells in
+/// `cells`, two per window, still show text. With `keep_cursor` only the top line's cell counts,
+/// and the cursor stays.
+fn push_view_anchors(
+    anchors: &mut Vec<ViewAnchor>,
+    wins: Vec<(ObjHandle, bool)>,
+    cells: &[Option<(u64, Colnr)>],
+    keep_cursor: bool,
+) {
+    anchors.extend(wins.into_iter().zip(cells.as_chunks().0).filter_map(
+        |((win, scrolled), &[topline, cursor])| {
+            Some(ViewAnchor {
+                win,
+                scrolled,
+                topline: topline?,
+                cursor: if keep_cursor { None } else { Some(cursor?) },
+            })
+        },
+    ));
 }
 
 /// The windows that show the terminal without following its output, and the cells at the start
@@ -4399,12 +4607,14 @@ struct ViewAnchor {
 /// `anchor_window_views()` (#759). It skips the alternate screen, the current window in Terminal
 /// mode and a window whose cursor is on the last line. A window that `scrolls` shows scrolled only
 /// to keep its cursor in view on the old lines, and that nothing scrolled since, is anchored at its
-/// view before those scrolls, which the new lines may not need (#947).
+/// view before those scrolls, which the new lines may not need, and returned with `true` (#947).
+/// With `only_scrolled`, only those windows (#956).
 fn anchor_window_views(
     term_id: TermId,
     buf: &FileBuf,
     scrolls: &[CursorScroll],
-) -> (Vec<ObjHandle>, Vec<TrackedCell>) {
+    only_scrolled: bool,
+) -> (Vec<(ObjHandle, bool)>, Vec<TrackedCell>) {
     // After RIS no line shows what it showed (#556).
     if with_term(term_id, |t| t.in_altscreen || t.full_reset) {
         return (Vec::new(), Vec::new());
@@ -4421,14 +4631,22 @@ fn anchor_window_views(
                 continue;
             }
             let view = (wp.w_topline.get(), wp.w_topfill.get(), wp.w_skipcol.get());
-            let topline = scrolls
+            let before = scrolls
                 .iter()
                 .find(|s| s.win == wp.handle && s.after == view)
-                .map_or(view.0, |s| s.before.0);
+                .map(|s| s.before.0);
+            if only_scrolled && before.is_none() {
+                continue;
+            }
             let mut cursor = wp.w_cursor.get();
             let mut vcol: Colnr = 0;
             getvcol(&wp, &mut cursor, Some(&mut vcol), None, None, 0);
-            views.push((wp.handle, topline, cursor.lnum, vcol));
+            views.push((
+                (wp.handle, before.is_some()),
+                before.unwrap_or(view.0),
+                cursor.lnum,
+                vcol,
+            ));
         }
     }
     if views.is_empty() {
@@ -4492,10 +4710,16 @@ fn numbered_cell(term: &Terminal, cell: TrackedCell) -> Option<(u64, Colnr)> {
 }
 
 /// Moves the top line and the cursor of each window in `anchors` to the buffer lines that show
-/// their cells after the refresh, as upstream's `restore_window_views()` (#759).
-fn restore_window_views(term_id: TermId, buf: &FileBuf, anchors: Vec<ViewAnchor>) {
+/// their cells after the refresh, as upstream's `restore_window_views()` (#759). Returns the
+/// windows that it moved to their views from before the scrolls that kept their cursors in view
+/// on the old lines (#956).
+fn restore_window_views(
+    term_id: TermId,
+    buf: &FileBuf,
+    anchors: Vec<ViewAnchor>,
+) -> Vec<crate::globals::WinPtr> {
     if anchors.is_empty() {
-        return;
+        return Vec::new();
     }
     let line_count = buf.b_ml.ml_line_count.get();
     // The line of each anchor's top line, and the line and virtual column of its cursor.
@@ -4514,12 +4738,17 @@ fn restore_window_views(term_id: TermId, buf: &FileBuf, anchors: Vec<ViewAnchor>
                 .iter()
                 .filter_map(|anchor| {
                     let (topline, _) = line_vcol(anchor.topline)?;
-                    Some((anchor.win, topline, line_vcol(anchor.cursor)?))
+                    let cursor = match anchor.cursor {
+                        Some(cell) => Some(line_vcol(cell)?),
+                        None => None,
+                    };
+                    Some((anchor.win, anchor.scrolled, topline, cursor))
                 })
                 .collect::<Vec<_>>()
         })
     });
-    for (win, topline, (cursor, vcol)) in views {
+    let mut scrolled_wins = Vec::new();
+    for (win, scrolled, topline, cursor) in views {
         let Some(wp) = handle_get_window_opt(win) else {
             continue;
         };
@@ -4527,14 +4756,20 @@ fn restore_window_views(term_id: TermId, buf: &FileBuf, anchors: Vec<ViewAnchor>
             continue;
         }
         set_topline(&wp, topline);
-        wp.w_cursor.set(CursorPos {
-            lnum: cursor,
-            col: vcol2col(&wp, cursor, vcol, None),
-            coladd: 0,
-        });
-        wp.w_set_curswant.set(true);
-        mb_check_adjust_col(&wp);
+        if let Some((lnum, vcol)) = cursor {
+            wp.w_cursor.set(CursorPos {
+                lnum,
+                col: vcol2col(&wp, lnum, vcol, None),
+                coladd: 0,
+            });
+            wp.w_set_curswant.set(true);
+            mb_check_adjust_col(&wp);
+        }
+        if scrolled {
+            scrolled_wins.push(wp);
+        }
     }
+    scrolled_wins
 }
 
 fn adjust_topline_cursor(term_id: TermId, buf: &FileBuf, added: i32) {
