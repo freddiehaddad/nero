@@ -193,7 +193,8 @@ nvim.terminal:
     - 'nomodifiable'
     - 'undolevels' set to -1
     - 'textwidth' set to 0
-    - 'nowrap'
+    - 'wrap'
+    - 'smoothscroll'
     - 'nolist'
     - 'nonumber'
     - 'norelativenumber'

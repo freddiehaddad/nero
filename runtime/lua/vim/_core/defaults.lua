@@ -703,7 +703,11 @@ do
     vim.bo[ev.buf].undolevels = -1
     vim.bo[ev.buf].scrollback = vim.o.scrollback < 0 and 10000 or math.max(1, vim.o.scrollback)
     vim.bo[ev.buf].textwidth = 0
-    vim.wo[0][0].wrap = false
+    -- A window narrower than the terminal shows a line longer than the window in more rows (#943),
+    -- including spaces a program writes at the end of a line, which the terminal keeps
+    -- (neovim/neovim#16423), and rows that full-screen programs fill to the last column.
+    vim.wo[0][0].wrap = true
+    vim.wo[0][0].smoothscroll = true
     vim.wo[0][0].list = false
     vim.wo[0][0].number = false
     vim.wo[0][0].relativenumber = false

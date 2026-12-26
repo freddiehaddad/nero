@@ -187,6 +187,10 @@ These existing features changed their behavior.
   invoked by non-UI |RPC|, e.g. by |nvim_command()| or |nvim_exec_lua()|.
 • |TermRequest| reports the cursor column in bytes, like other buffer
   positions, instead of terminal cells.
+• |:terminal| windows set 'wrap' and 'smoothscroll', so a window narrower
+  than the terminal wraps its lines instead of cutting them off, and
+  Terminal-mode keeps the end of the terminal's screen at the bottom of the
+  window. |terminal-config|
 
 ==============================================================================
 REMOVED FEATURES                                                 *news-removed*

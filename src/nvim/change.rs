@@ -297,8 +297,16 @@ pub fn changed_lines_invalidate_buf(
     });
 }
 
-/// Common code for when a change was made.
-fn changed_common(buf: &FileBuf, mut lnum: Linenr, col: Colnr, lnume: Linenr, xtra: Linenr) {
+/// Common code for when a change was made. With `keep_skipcol`, a change that ends above the top
+/// line of a window keeps its `w_skipcol` (`changed_terminal_lines()`).
+fn changed_common(
+    buf: &FileBuf,
+    mut lnum: Linenr,
+    col: Colnr,
+    lnume: Linenr,
+    xtra: Linenr,
+    keep_skipcol: bool,
+) {
     changed(buf);
 
     for win in for_all_windows_ptr() {
@@ -400,7 +408,7 @@ fn changed_common(buf: &FileBuf, mut lnum: Linenr, col: Colnr, lnume: Linenr, xt
 
             let mut last = lnume + xtra - 1;
 
-            if last < wp.w_topline.get() {
+            if last < wp.w_topline.get() && !keep_skipcol {
                 wp.w_skipcol.set(0);
             }
             changed_topline_skipcol(wp, lnum, lnume - 1);
@@ -461,7 +469,7 @@ fn changed_common(buf: &FileBuf, mut lnum: Linenr, col: Colnr, lnume: Linenr, xt
 /// Changed bytes within a single line for the current buffer.
 pub fn changed_bytes(lnum: Linenr, col: Colnr) {
     changed_lines_redraw_buf(&curbuf(), lnum, lnum + 1, 0);
-    changed_common(&curbuf(), lnum, col, lnum + 1, 0);
+    changed_common(&curbuf(), lnum, col, lnum + 1, 0, false);
     if spell_check_window(&curwin())
         && lnum < curbuf().b_ml.ml_line_count.get()
         && !crate::strings::vim_haschr(&opt_vars().p_cpo.as_cstr(), K_CPO_DOLLAR)
@@ -572,6 +580,34 @@ pub fn changed_lines(
     xtra: Linenr,
     do_buf_event: bool,
 ) {
+    changed_lines_impl(buf, lnum, col, lnume, xtra, do_buf_event, false);
+}
+
+/// Like `changed_lines()`, for the lines that a terminal writes: a change that ends above the top
+/// line of a window keeps its `w_skipcol`, which upstream resets. The terminal keeps each printed
+/// line on its buffer line, and moves the top line of a window that does not follow the output
+/// with the marks as it drops lines of history (`K_MARK_ADJUST_TERM`), so the start of the top
+/// line stays scrolled off. Not in upstream, where the lines of a terminal do not wrap by default
+/// (#943).
+pub fn changed_terminal_lines(
+    buf: &FileBuf,
+    lnum: Linenr,
+    col: Colnr,
+    lnume: Linenr,
+    xtra: Linenr,
+) {
+    changed_lines_impl(buf, lnum, col, lnume, xtra, true, true);
+}
+
+fn changed_lines_impl(
+    buf: &FileBuf,
+    lnum: Linenr,
+    col: Colnr,
+    lnume: Linenr,
+    xtra: Linenr,
+    do_buf_event: bool,
+    keep_skipcol: bool,
+) {
     changed_lines_redraw_buf(buf, lnum, lnume, xtra);
 
     if xtra == 0
@@ -590,7 +626,7 @@ pub fn changed_lines(
         }
     }
 
-    changed_common(buf, lnum, col, lnume, xtra);
+    changed_common(buf, lnum, col, lnume, xtra, keep_skipcol);
 
     if do_buf_event {
         let num_added = i64::from(lnume + xtra - lnum);

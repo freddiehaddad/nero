@@ -3977,6 +3977,7 @@ fn wlv_put_linebuf(
         && wp.w_skipcol.get() > 0
         && get_showbreak_value(wp).is_empty()
         && !(wp.w_onebuf_opt.wo_list.get() && wp.w_p_lcs_chars.prec.get() != 0)
+        && !crate::terminal::terminal_mode_window(wp)
     {
         let mut off: i32 = 0;
         let vw = wp.w_view_width.get();
