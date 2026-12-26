@@ -667,7 +667,7 @@ do
   ---@param buf integer
   ---@param count integer
   local function jump_to_prompt(ns, win, buf, count)
-    local row, col = unpack(vim.api.nvim_win_get_cursor(win))
+    local row = vim.api.nvim_win_get_cursor(win)[1]
     local start = -1
     local end_ ---@type 0|-1
     if count > 0 then
@@ -683,10 +683,12 @@ do
       return
     end
 
+    -- From the start of the next line or the end of the previous one, so that a prompt is found
+    -- wherever the cursor and the mark are in their lines (#963).
     local extmarks = vim.api.nvim_buf_get_extmarks(
       buf,
       ns,
-      { start, col },
+      { start, count > 0 and 0 or -1 },
       end_,
       { limit = math.abs(count) }
     )

@@ -5361,6 +5361,46 @@ describe('terminal saved cursor', function()
     end
   end)
 
+  -- `]]` and `[[` go to the nearest prompt on a line after or before the cursor's, wherever the
+  -- cursor and the mark are in their lines. Upstream searches from the cursor's column of the next
+  -- or previous line, so `]]` skips a prompt left of that column and `[[` one right of it (#963).
+  it('jumps to the prompt on the next or previous line #963', function()
+    clear()
+    local term = api.nvim_open_term(0, {})
+    local A = osc133('A')
+    api.nvim_chan_send(
+      term,
+      A .. '$ one\r\nout\r\n' .. A .. '$ three\r\nout\r\n  $ five\r\nout\r\nend'
+    )
+    local lines = { '$ one', 'out', '$ three', 'out', '  $ five', 'out', 'end' }
+    retry(nil, nil, function()
+      eq(lines, api.nvim_buf_get_lines(0, 0, 7, false))
+    end)
+    -- A prompt in column 2, as a handler can mark one.
+    local ns = api.nvim_get_namespaces()['nvim.terminal.prompt']
+    api.nvim_buf_set_extmark(0, ns, 4, 2, { right_gravity = false })
+    for _, case in ipairs({
+      { { 2, 0 }, ']]', { 3, 0 } },
+      { { 2, 2 }, ']]', { 3, 0 } },
+      { { 4, 0 }, ']]', { 5, 2 } },
+      { { 4, 2 }, ']]', { 5, 2 } },
+      { { 3, 4 }, ']]', { 5, 2 } },
+      { { 1, 0 }, '2]]', { 5, 2 } },
+      { { 6, 0 }, ']]', { 6, 0 } },
+      { { 6, 2 }, '[[', { 5, 2 } },
+      { { 6, 0 }, '[[', { 5, 2 } },
+      { { 4, 2 }, '[[', { 3, 0 } },
+      { { 5, 1 }, '[[', { 3, 0 } },
+      { { 3, 4 }, '[[', { 1, 0 } },
+      { { 7, 2 }, '2[[', { 3, 0 } },
+      { { 1, 3 }, '[[', { 1, 3 } },
+    }) do
+      api.nvim_win_set_cursor(0, case[1])
+      feed(case[2])
+      eq(case[3], api.nvim_win_get_cursor(0), vim.inspect(case))
+    end
+  end)
+
   --- Sends each case's output to a new terminal `rows` rows high (6 by default), runs the case's
   --- `cmd` if it has one and waits until the terminal has the window's size, then sends the case's
   --- ending, by default `CSI H CSI 2 J Z` (what a shell sends for Ctrl-L, then a character), and
