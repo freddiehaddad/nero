@@ -337,6 +337,10 @@ pub struct Terminal {
     /// pushed as 0, in a way that output and dropped history don't change (#759).
     sb_rows: u64,
     old_height: i32,
+    /// The grid's width at the last refresh. A row of history gives its colors up to the grid's
+    /// width (`put_line_attributes()`), so the windows draw every line again when it changes, not
+    /// only the lines that the refresh writes (#920).
+    drawn_width: i32,
     /// A resize took the last rows of the newest line of history that the buffer has back onto
     /// the screen, so the next refresh rewrites that line with the rest (#595).
     sb_newest_cut: bool,
@@ -935,6 +939,7 @@ pub fn terminal_alloc(buf: &FileBuf, mut opts: TerminalOptions) -> TermId {
         old_sb_deleted: 0,
         sb_rows: 0,
         old_height: 1,
+        drawn_width: i32::from(opts.width),
         sb_newest_cut: false,
         sb_blanked: 0,
         full_reset: false,
@@ -4123,7 +4128,12 @@ fn refresh_terminal(term_id: TermId) {
     adjust_topline_cursor(term_id, &buf, ml_added);
     let scrolled_wins = restore_window_views(term_id, &buf, anchors);
 
-    if with_term_mut(term_id, |t| std::mem::take(&mut t.pending.palette)) {
+    let (mut height, mut width) = (0, 0);
+    with_vterm(term_id, |vt| vterm_get_size(vt, &mut height, &mut width));
+    if with_term_mut(term_id, |t| {
+        std::mem::take(&mut t.pending.palette)
+            | (std::mem::replace(&mut t.drawn_width, width) != width)
+    }) {
         redraw_buf_range_later(&buf, 1, buf.b_ml.ml_line_count.get());
     }
 

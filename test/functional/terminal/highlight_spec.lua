@@ -938,15 +938,9 @@ describe(':terminal default colors', function()
     retry(nil, nil, function()
       eq({ 'abc', '1', '2', '3' }, api.nvim_buf_get_lines(0, 0, -1, false))
     end)
-    -- History keeps the row's 20 cells; the rest of the row has the default colors too.
+    -- History keeps the row's 20 cells; the rest of the row has the default colors too, up to the
+    -- terminal's width, so each line is drawn again once the terminal has resized (#920).
     screen:try_resize(26, 4)
-    -- The terminal's own rows reach the new width once it has resized.
-    retry(nil, nil, function()
-      command('redraw')
-      eq(0x0000ff, api.nvim__inspect_cell(1, 1, 25)[2].background)
-    end)
-    -- History rows are not redrawn when the terminal widens (#920).
-    command('redraw!')
     screen:expect([[
       {100:^ab}{101:c}{100:                       }|
       {100:1                         }|
