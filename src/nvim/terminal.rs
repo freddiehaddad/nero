@@ -612,12 +612,32 @@ pub fn emit_termrequest(req: Box<TermRequestEvent>) {
         return;
     }
 
-    let (sb_pending, cur_sb_deleted) = with_term(term_id, |t| (t.sb_pending, t.sb_deleted));
-    if sb_pending > 0 {
+    // The handlers see the buffer with the output written so far, as upstream refreshes it first.
+    // A terminal that isn't refreshed now keeps the rule from before: during a synchronized update
+    // (mode 2026), which shows the last frame until it ends, or while it writes its buffer (#950),
+    // a request waits for the refresh while rows wait to go into history (#964).
+    let (refresh, sb_pending, chan_id) = with_term(term_id, |t| {
+        (
+            !t.writing_buffer && (!t.synchronized_output || t.pending.size.is_some()),
+            t.sb_pending,
+            t.opts.chan_id,
+        )
+    });
+    if refresh {
+        refresh_now(term_id);
+        // The refresh can run callbacks that close the terminal, and a new one can take its ID.
+        if with_term_opt(term_id, |t| {
+            t.buf_handle == buf_handle && t.opts.chan_id == chan_id
+        }) != Some(true)
+        {
+            return;
+        }
+    } else if sb_pending > 0 {
         let events = with_term(term_id, |t| t.pending_events());
         multiqueue_put_event(events, Event::TermRequest(req));
         return;
     }
+    let cur_sb_deleted = with_term(term_id, |t| t.sb_deleted);
 
     let row = req.row;
     let col = req.col;
@@ -4040,9 +4060,27 @@ pub fn terminal_check_refresh() {
 
 /// Refreshes the terminal now if it is waiting for the refresh timer.
 fn flush_refresh(term_id: TermId) {
-    // Take the terminal off the list before the refresh, so that a refresh that its callbacks ask
-    // for stays on it.
-    let removed = INVALIDATED_TERMINALS.with(|cell| {
+    if take_invalidated(term_id) {
+        block_autocmds();
+        refresh_terminal(term_id);
+        unblock_autocmds();
+    }
+}
+
+/// Refreshes the terminal now, whether or not it is waiting for the refresh timer, which takes its
+/// list before it refreshes each terminal on it: a request handled during the refresh of another
+/// terminal finds this one off the list but not yet refreshed. As in upstream's
+/// `emit_termrequest()`, autocommands aren't blocked: a buffer-update callback of this refresh can
+/// handle another request, which runs its handlers at once (#964).
+fn refresh_now(term_id: TermId) {
+    take_invalidated(term_id);
+    refresh_terminal(term_id);
+}
+
+/// Takes the terminal off the list of those waiting for the refresh timer before a refresh, so
+/// that a refresh that its callbacks ask for stays on it. Returns whether it was on the list.
+fn take_invalidated(term_id: TermId) -> bool {
+    INVALIDATED_TERMINALS.with(|cell| {
         let mut list = cell.borrow_mut();
         if let Some(pos) = list.iter().position(|&t| t == term_id) {
             list.swap_remove(pos);
@@ -4050,12 +4088,7 @@ fn flush_refresh(term_id: TermId) {
         } else {
             false
         }
-    });
-    if removed {
-        block_autocmds();
-        refresh_terminal(term_id);
-        unblock_autocmds();
-    }
+    })
 }
 
 fn refresh_terminal(term_id: TermId) {

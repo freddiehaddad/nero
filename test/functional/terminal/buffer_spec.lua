@@ -1936,6 +1936,44 @@ describe(':terminal buffer', function()
       end)
     end)
 
+    it('includes pending scrollback in cursor position', function()
+      command('autocmd! nvim.terminal TermRequest')
+      local screen = Screen.new(50, 10)
+      local term = exec_lua([[
+        _G.cursor = {}
+        local term = vim.api.nvim_open_term(0, {})
+        vim.api.nvim_create_autocmd('TermRequest', {
+          callback = function(ev)
+            _G.cursor = ev.data.cursor
+          end
+        })
+        return term
+      ]])
+      feed('a')
+
+      api.nvim_chan_send(term, string.rep('>\n', 9) .. '\027]133;D\027\\')
+      screen:expect([[
+        >                                                 |*8
+        ^                                                  |
+        {5:-- TERMINAL --}                                    |
+      ]])
+      eq({ 10, 0 }, exec_lua('return _G.cursor'))
+
+      local function expect_cursor_line(text)
+        retry(nil, nil, function()
+          local row = exec_lua('return _G.cursor[1]')
+          eq(text, api.nvim_buf_get_lines(0, row - 1, row, true)[1])
+        end)
+      end
+      -- Rows that history dropped before the request don't shift the cursor line.
+      api.nvim_set_option_value('scrollback', 10, {})
+      api.nvim_chan_send(term, string.rep('>\n', 5000) .. 'pruned\027]133;D\027\\')
+      expect_cursor_line('pruned')
+      -- The alternate screen is below the primary scrollback.
+      api.nvim_chan_send(term, '\027[?1049h\027[2;1Halt\027]133;D\027\\')
+      expect_cursor_line('alt')
+    end)
+
     it('includes cursor position #31609', function()
       command('autocmd! nvim.terminal TermRequest')
       local screen = Screen.new(50, 10)
@@ -2153,11 +2191,12 @@ describe(':terminal buffer', function()
       feed('i')
       eq({ 1, 2 }, api.nvim_win_get_cursor(0))
       feed([[<C-\><C-N>]])
-      -- The request is handled before the refresh of the output that comes with it, which rewrites
-      -- the row, so the row gives the byte: a blank cell after U+5B57.
+      -- The refresh before the request is handled writes the output that comes with it, which
+      -- rewrites the row, so the row gives the byte: a blank cell after U+5B57.
       eq({ { 1, 3 } }, cursors('\r' .. wide .. osc, 1))
       line_becomes(1, wide .. ' b')
-      -- The end of a synchronized update rewrites every row, so the row gives the byte: b.
+      -- During a synchronized update the request is handled without a refresh, and the end of the
+      -- update rewrites every row, so the row gives the byte: b.
       api.nvim_buf_set_lines(0, 0, 1, true, { changed })
       eq({ { 1, 4 } }, cursors('\027[?2026h\r\027[3C' .. osc, 1))
       eq({ changed }, api.nvim_buf_get_lines(0, 0, 1, true))
@@ -2180,8 +2219,8 @@ describe(':terminal buffer', function()
         cursors('\r\na' .. wide .. 'b\027]1337;change\027\\\r\027[3C' .. osc .. ('\r\n'):rep(30), 2)
       )
       eq({ changed }, api.nvim_buf_get_lines(0, 1, 2, true))
-      -- While the buffer still has the history that the program cleared (CSI 3 J), which the
-      -- refresh deletes before the lines that the requests name: a changed line and one that isn't.
+      -- After the program cleared history (CSI 3 J), which the refresh deletes above the lines that
+      -- the requests name: a changed line and one that isn't.
       api.nvim_chan_send(term, '\r\na' .. wide .. 'b\r\na' .. wide .. 'b')
       retry(nil, nil, function()
         eq({ 'a' .. wide .. 'b', 'a' .. wide .. 'b' }, api.nvim_buf_get_lines(0, -3, -1, true))
@@ -2194,8 +2233,8 @@ describe(':terminal buffer', function()
         eq(last, api.nvim_buf_line_count(0))
         eq({ changed, 'a' .. wide .. 'b' }, api.nvim_buf_get_lines(0, -3, -1, true))
       end)
-      -- A changed line in history while the resize that 132-column mode makes waits for its
-      -- refresh, which keeps the line.
+      -- A changed line in history after 132-column mode resizes the terminal, which the refresh
+      -- before the second request is handled writes into the buffer, keeping the line.
       both = cursors(
         '\r\na' .. wide .. 'b\027]1337;change;deccolm\027\\\r\027[3C' .. osc .. ('\r\n'):rep(30),
         2
@@ -2208,6 +2247,183 @@ describe(':terminal buffer', function()
         eq({ changed }, api.nvim_buf_get_lines(0, lnum - 1, lnum, true))
         eq(true, vim.tbl_contains(api.nvim_buf_get_lines(0, 0, -1, true), long))
       end)
+    end)
+
+    it('refreshes the buffer before handlers run #964', function()
+      command('autocmd! nvim.terminal TermRequest')
+      local term = exec_lua(function()
+        _G.seen = {}
+        local term = vim.api.nvim_open_term(0, {})
+        vim.api.nvim_create_autocmd('TermRequest', {
+          callback = function(ev)
+            local row = ev.data.cursor[1]
+            table.insert(_G.seen, {
+              ev.data.cursor,
+              vim.api.nvim_buf_get_lines(ev.buf, row - 1, row, true)[1],
+            })
+          end,
+        })
+        return term
+      end)
+      local function seen(output, count)
+        exec_lua('_G.seen = {}')
+        api.nvim_chan_send(term, output)
+        retry(nil, nil, function()
+          eq(count, exec_lua('return #_G.seen'))
+        end)
+        return exec_lua('return _G.seen')
+      end
+      -- The handler sees the output written so far: before the request and after it.
+      eq({ { { 2, 2 }, '$ ls' } }, seen('abc\r\n$ \027]133;B\007ls', 1))
+      -- During a synchronized update (mode 2026) the buffer shows the last frame until the update
+      -- ends, and so does the handler.
+      eq({ { { 3, 2 }, '' } }, seen('\r\n\027[?2026h$ \027]133;B\007ls', 1))
+      eq({ '$ ls', '' }, api.nvim_buf_get_lines(0, 1, 3, true))
+      api.nvim_chan_send(term, '\027[?2026l')
+      retry(nil, nil, function()
+        eq({ '$ ls', '$ ls' }, api.nvim_buf_get_lines(0, 1, 3, true))
+      end)
+      -- A request during an update waits for its end while rows wait to go into history, so that
+      -- its line is in the buffer.
+      eq(
+        0,
+        exec_lua(function(chan)
+          _G.seen = {}
+          vim.api.nvim_chan_send(chan, '\027[?2026h' .. ('\r\n'):rep(30) .. 'end\027]133;B\007')
+          -- Runs after the request's event.
+          local handled = false
+          vim.schedule(function()
+            handled = true
+          end)
+          vim.wait(10000, function()
+            return handled
+          end)
+          return #_G.seen
+        end, term)
+      )
+      eq({ { { 33, 3 }, 'end' } }, seen('\027[?2026l', 1))
+    end)
+
+    -- A buffer-update callback of the refresh can handle a later request of the same output, as
+    -- vim.wait() does. Its handlers run at once, during the write, as upstream's do. While rows wait
+    -- to go into history, it waits for the end of the write, so that its line is in the buffer.
+    it('runs a request that a callback of the refresh handles #964', function()
+      local rows = {}
+      for i = 1, 40 do
+        rows[i] = ('row%d'):format(i)
+      end
+      for _, case in ipairs({
+        { 'a\027]133;A\007b\r\nc\027]133;A\007d', { { 4, 0 }, { 2, 0 } } },
+        {
+          '\027]133;A\007' .. table.concat(rows, '\r\n') .. '\027]133;A\007$ ',
+          { { 1, 0 }, { 41, 0 } },
+          { 'row1', '$ ' },
+        },
+      }) do
+        clear()
+        command('autocmd! nvim.terminal TermRequest')
+        local seen = exec_lua(function(output)
+          local seen = {}
+          local term = vim.api.nvim_open_term(0, {})
+          vim.api.nvim_create_autocmd('TermRequest', {
+            callback = function(ev)
+              local row = ev.data.cursor[1]
+              local line = vim.api.nvim_buf_get_lines(ev.buf, row - 1, row, false)[1]
+              table.insert(seen, { ev.data.cursor, line })
+            end,
+          })
+          local waited = false
+          vim.api.nvim_buf_attach(0, false, {
+            on_lines = function()
+              if not waited then
+                waited = true
+                vim.wait(0)
+              end
+            end,
+          })
+          vim.api.nvim_chan_send(term, output)
+          vim.wait(10000, function()
+            return #seen == 2
+          end)
+          return seen
+        end, case[1])
+        eq(
+          case[2],
+          vim.tbl_map(function(s)
+            return s[1]
+          end, seen),
+          case[1]
+        )
+        if case[3] then
+          eq(
+            case[3],
+            vim.tbl_map(function(s)
+              return s[2]
+            end, seen),
+            case[1]
+          )
+        end
+      end
+    end)
+
+    -- A resize of the windows that waits for the refresh refreshes the terminal before the
+    -- handlers run, even in a synchronized update, which the resize ends. The cursor's line is
+    -- the one after the refresh, which can drop rows of history.
+    it('refreshes for a resize that waits for the refresh #964', function()
+      local function open_term()
+        clear()
+        command('autocmd! nvim.terminal TermRequest')
+        return exec_lua(function()
+          _G.seen = {}
+          local term = vim.api.nvim_open_term(0, {})
+          vim.api.nvim_create_autocmd('TermRequest', {
+            callback = function(ev)
+              local row = ev.data.cursor[1]
+              local line = vim.api.nvim_buf_get_lines(ev.buf, row - 1, row, false)[1]
+              table.insert(_G.seen, { ev.data.cursor, line })
+            end,
+          })
+          return term
+        end)
+      end
+      -- Splits the window, which gives the terminal a smaller height at its next refresh, and
+      -- sends `output` before that refresh.
+      local function split_and_send(term, output)
+        exec_lua(function(chan, out)
+          vim.cmd.split()
+          vim.api.nvim_chan_send(chan, out)
+        end, term, output)
+        retry(nil, nil, function()
+          eq(1, exec_lua('return #_G.seen'))
+        end)
+        return exec_lua('return _G.seen')
+      end
+
+      -- In a synchronized update.
+      local term = open_term()
+      api.nvim_chan_send(term, 'before\r\n')
+      retry(nil, nil, function()
+        eq({ 'before', '' }, api.nvim_buf_get_lines(0, 0, 2, true))
+      end)
+      api.nvim_chan_send(term, '\027[?2026hfirst\r\n')
+      eq({ { { 3, 6 }, 'second' } }, split_and_send(term, 'second\027]133;B\007'))
+
+      -- With history full, the smaller height drops the rows that it moves into history.
+      term = open_term()
+      command('setlocal scrollback=1')
+      local height = api.nvim_win_get_height(0)
+      local rows = {}
+      for i = 1, height + 2 do
+        rows[i] = ('row%d'):format(i)
+      end
+      api.nvim_chan_send(term, table.concat(rows, '\r\n'))
+      retry(nil, nil, function()
+        eq({ unpack(rows, 2) }, api.nvim_buf_get_lines(0, 0, -1, true))
+      end)
+      local seen = split_and_send(term, '\027]133;A\007$ ')
+      local lines = api.nvim_buf_get_lines(0, 0, -1, true)
+      eq('$ ', lines[#lines])
+      eq({ { { #lines, 0 }, '$ ' } }, seen)
     end)
 
     it('does not cause hang in vim.wait() #32753', function()
