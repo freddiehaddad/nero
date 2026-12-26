@@ -1533,6 +1533,9 @@ pub fn terminal_enter() -> bool {
         .set(buf_get_changedtick(&curbuf()));
 
     if s.term == curbuf().terminal.get() && !s.close {
+        // Place the cursor after output that is still waiting for the refresh timer, e.g. the
+        // response to the focus report above.
+        flush_refresh(s.term);
         terminal_check_cursor();
     }
     if edit_state().restart_edit.get() != 0 {
@@ -1827,20 +1830,7 @@ pub fn terminal_destroy(chan: &crate::channel::Channel) {
     }
 
     if with_term(term_id, |t| t.refcount == 0) {
-        let removed = INVALIDATED_TERMINALS.with(|cell| {
-            let mut list = cell.borrow_mut();
-            if let Some(pos) = list.iter().position(|&t| t == term_id) {
-                list.swap_remove(pos);
-                true
-            } else {
-                false
-            }
-        });
-        if removed {
-            block_autocmds();
-            refresh_terminal(term_id);
-            unblock_autocmds();
-        }
+        flush_refresh(term_id);
 
         chan.term.set(TermId::NULL);
 
@@ -3826,6 +3816,26 @@ fn invalidate_terminal(term_id: TermId, term: &mut Terminal, start_row: i32, end
 
 pub fn terminal_check_refresh() {
     multiqueue_process_events(refresh_timer_events());
+}
+
+/// Refreshes the terminal now if it is waiting for the refresh timer.
+fn flush_refresh(term_id: TermId) {
+    // Take the terminal off the list before the refresh, so that a refresh that its callbacks ask
+    // for stays on it.
+    let removed = INVALIDATED_TERMINALS.with(|cell| {
+        let mut list = cell.borrow_mut();
+        if let Some(pos) = list.iter().position(|&t| t == term_id) {
+            list.swap_remove(pos);
+            true
+        } else {
+            false
+        }
+    });
+    if removed {
+        block_autocmds();
+        refresh_terminal(term_id);
+        unblock_autocmds();
+    }
 }
 
 fn refresh_terminal(term_id: TermId) {
