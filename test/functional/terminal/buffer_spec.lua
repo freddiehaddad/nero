@@ -8015,6 +8015,474 @@ describe('terminal resize', function()
       end
     end
   end)
+
+  --- Opens a terminal in an 80-column window of 8 rows with `wrap` set, as `'wrap'` or
+  --- `'nowrap'`, and writes `l1` to `l20` and two lines of 100 characters, x and y, as the test
+  --- above does: lines 1 to 16 are history, 21 and 22 the rows of x and 23 and 24 those of y.
+  --- With `layout` 'above', the window is below an empty one. With 'number', it is below a window
+  --- of 14 rows that shows the terminal too, and has 'number', so that its text is 4 columns
+  --- narrower than the terminal. Returns the terminal's channel.
+  local function open_lines_term(wrap, layout)
+    clear()
+    command('set laststatus=0 scrolloff=0')
+    if layout == 'above' then
+      command('new | wincmd j')
+    end
+    if layout ~= 'number' then
+      command('resize 8')
+    end
+    local chan = open_term_with_input()
+    if layout == 'number' then
+      command('split | wincmd j | setlocal number | resize 8')
+      wait_term_size(chan, 14, 80)
+    end
+    command('setlocal ' .. wrap)
+    local alpha = ('0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'):rep(3)
+    local l = {}
+    for i = 1, 20 do
+      l[i] = 'l' .. i
+    end
+    local y = alpha:sub(32, 131)
+    api.nvim_chan_send(chan, table.concat(l, '\r\n') .. '\r\n' .. alpha:sub(1, 100) .. '\r\n' .. y)
+    retry(nil, nil, function()
+      eq(y:sub(81), api.nvim_buf_get_lines(0, -2, -1, true)[1])
+    end)
+    return chan
+  end
+
+  --- Waits for the next refresh of the terminal of `chan`, shown in window `win`: writes ! after
+  --- y, which the buffer gets at the refresh.
+  local function wait_refresh(chan, win)
+    local buf = api.nvim_win_get_buf(win)
+    local function count()
+      local text = table.concat(api.nvim_buf_get_lines(buf, 0, -1, true), '\n')
+      return select(2, text:gsub('!', ''))
+    end
+    local want = count() + 1
+    api.nvim_chan_send(chan, '!')
+    retry(nil, nil, function()
+      eq(want, count())
+    end)
+  end
+
+  --- The top line of window `win`, and the line and column of its cursor. Not with `line('w0')`,
+  --- which scrolls the window to its cursor.
+  local function view_of(win)
+    local cursor = api.nvim_win_get_cursor(win)
+    return { fn.getwininfo(win)[1].topline, cursor[1], cursor[2] }
+  end
+
+  -- A scroll that the editor made only to keep the cursor in view on the old lines is undone
+  -- when the windows give the terminal back its size before its refresh, as a resize to another
+  -- size undoes it (#947), so that the view doesn't depend on whether the terminal refreshed in
+  -- between. A scroll that the cursor needs on the terminal's own lines stays, and a resize keeps
+  -- it (#956).
+  it('keeps the view of a window through a resize back to its size #956', function()
+    for _, case in ipairs({
+      -- { top line, cursor, keys, top line and cursor after }
+      -- At 40 columns the editor scrolls from l17 to keep the cursor on y in view.
+      { 17, { 23, 10 }, { ':set columns=40 | set columns=80<CR>' }, { 17, 23, 10 } },
+      {
+        17,
+        { 23, 10 },
+        { ':set columns=40 | set columns=80 | set columns=60<CR>' },
+        { 17, 23, 10 },
+      },
+      -- The same with a refresh at 80 columns.
+      {
+        17,
+        { 23, 10 },
+        { ':set columns=40 | set columns=80<CR>', ':set columns=60<CR>' },
+        { 17, 23, 10 },
+      },
+      -- At 80 columns <C-E> and the cursor's own scroll move the window, which ends where the
+      -- scroll at 40 columns did.
+      { 17, { 23, 10 }, { ':set columns=40 | set columns=80<CR>2<C-E>5k' }, { 18, 18, 2 } },
+      -- At 80 columns the cursor's own scroll centers it, and the resize to 120 keeps that view.
+      -- With 'wrap' it scrolls from the view of the scroll at 40 columns.
+      {
+        17,
+        { 23, 10 },
+        { ':set columns=40 | set columns=80<CR>5<C-E>3k:set columns=120<CR>' },
+        { 20, 20, 2 },
+        wrap = { 17, 20, 2 },
+      },
+      -- The cursor keeps the column that it moves to.
+      { 17, { 23, 10 }, { ':set columns=40 | set columns=80<CR>3k', '3j' }, { 17, 23, 10 } },
+      -- At 81 columns no line takes two rows. At 80 the cursor scrolls the window to show x, and
+      -- the resize to 120 keeps that view.
+      {
+        13,
+        { 20, 10 },
+        { ':set columns=81 | set columns=80<CR>2j:set columns=120<CR>' },
+        { 15, 21, 90 },
+      },
+      -- With 'wrap', at 30 columns the editor scrolls from l17 to keep the cursor on y in view,
+      -- and the lines of 30 columns would need that scroll too, so it stays, as it does with a
+      -- refresh at 30 columns. With 'nowrap' the old lines need no scroll, but the new ones take
+      -- the cursor down, so the view changes only with that refresh.
+      {
+        17,
+        { 23, 70 },
+        { ':set columns=30 | set columns=80<CR>' },
+        { 17, 23, 70 },
+        wrap = { 20, 23, 70 },
+      },
+      {
+        17,
+        { 23, 70 },
+        { ':set columns=30<CR>', ':set columns=80<CR>' },
+        { 20, 23, 70 },
+      },
+      -- At 30 columns y's first row is in view but not its third, which has the cursor, so the
+      -- scroll stays.
+      {
+        18,
+        { 23, 70 },
+        { ':set columns=30 | set columns=80<CR>' },
+        { 18, 23, 70 },
+        wrap = { 20, 23, 70 },
+      },
+      -- With 'scrolloff' 2, the cursor on x's last row at 40 columns has only one row below it, on
+      -- the new lines too, so the scroll stays.
+      {
+        17,
+        { 22, 10 },
+        { ':set columns=40 | set columns=80<CR>' },
+        { 17, 22, 10 },
+        wrap = { 18, 22, 10 },
+        so = 2,
+      },
+      -- A scroll that the new lines would not need, at 40 columns, continued by one that they
+      -- would, at 20: the whole scroll stays. A refresh at each size ends on l19 instead (#958).
+      {
+        17,
+        { 23, 10 },
+        { ':set columns=40 | set columns=20 | set columns=80<CR>' },
+        { 17, 23, 10 },
+        wrap = { 22, 23, 10 },
+      },
+      -- One that they would need, at 20 columns, then, after the cursor moves, one that they
+      -- would not, at 30: the whole scroll stays.
+      {
+        17,
+        { 22, 10 },
+        { ':set columns=20 | call cursor(23, 11) | set columns=30 | set columns=80<CR>' },
+        { 17, 23, 10 },
+        wrap = { 20, 23, 10 },
+      },
+      -- The same with <C-E> before the cursor moves: the scroll at 30 columns, which starts where
+      -- <C-E> ended, replaces the first, and is undone alone, so the window stays where <C-E>
+      -- scrolled it. With 'nowrap' only <C-E> scrolls.
+      {
+        17,
+        { 22, 10 },
+        {
+          ':set columns=20 | exe "normal! \\<lt>C-E>" | call cursor(23, 11)'
+            .. ' | set columns=30 | set columns=80<CR>',
+        },
+        { 18, 23, 10 },
+        wrap = { 19, 23, 10 },
+      },
+      -- A virtual line above y takes a row too. With 'wrap', at 40 columns the cursor on y is then
+      -- below the window, and the new lines need a scroll too, so it stays. A refresh at 40
+      -- columns ends on l18 instead, with 'nowrap' too (#958).
+      {
+        17,
+        { 23, 10 },
+        { ':set columns=40 | set columns=80<CR>' },
+        { 17, 23, 10 },
+        wrap = { 19, 23, 10 },
+        virt_line = true,
+      },
+      -- At 40 columns :redraw scrolls the window up to center the cursor, which moved above it, on
+      -- the old lines. The new lines need a scroll too, so it stays, as with a refresh at 40
+      -- columns. With 'nowrap' that refresh ends on l18 instead (#958).
+      {
+        24,
+        { 24, 0 },
+        { ':set columns=40 | call cursor(21, 1) | redraw | set columns=80<CR>' },
+        { 17, 21, 0 },
+        wrap = { 18, 21, 0 },
+      },
+      -- With 'scrolloff' 3, the cursor that moves to the window's first row at 40 columns is three
+      -- lines short of it, and :redraw centers it. The new lines need that scroll too, since the
+      -- cursor's row is within 'scrolloff' of the top, so it stays, as with a refresh at 40
+      -- columns. With 'nowrap' that refresh ends on l18 instead (#958).
+      {
+        21,
+        { 24, 0 },
+        { ':set columns=40 | call cursor(21, 1) | redraw | set columns=80<CR>' },
+        { 17, 21, 0 },
+        wrap = { 18, 21, 0 },
+        so = 3,
+      },
+      -- In a window narrower than the terminal, a new line may take more than one row, as a line
+      -- of 40 columns does in this window's 36, so the scroll stays. The window is resized after
+      -- the one above it, so it scrolls while the terminal's resize waits for its refresh. A
+      -- refresh at 40 columns ends on l20 too.
+      {
+        18,
+        { 23, 10 },
+        { ':set columns=40 | set columns=80<CR>' },
+        { 18, 23, 10 },
+        wrap = { 20, 23, 10 },
+        layout = 'number',
+      },
+    }) do
+      for _, wrap in ipairs({ 'nowrap', 'wrap' }) do
+        local chan = open_lines_term(wrap, case.layout)
+        if case.so then
+          command('set scrolloff=' .. case.so)
+        end
+        if case.virt_line then
+          api.nvim_buf_set_extmark(0, api.nvim_create_namespace(''), 22, 0, {
+            virt_lines = { { { 'virt' } } },
+            virt_lines_above = true,
+          })
+        end
+        local win = api.nvim_get_current_win()
+        fn.winrestview({
+          topline = case[1],
+          lnum = case[2][1],
+          col = case[2][2],
+          curswant = case[2][2],
+        })
+        for _, keys in ipairs(case[3]) do
+          feed(keys)
+          wait_refresh(chan, win)
+        end
+        local want = wrap == 'wrap' and case.wrap or case[4]
+        eq(want, view_of(win), wrap .. ': ' .. table.concat(case[3], ', '))
+      end
+    end
+  end)
+
+  -- A window that isn't current, which a resize moves back to its view from before the scrolls
+  -- that kept its cursor in view on the old lines, scrolls to its cursor on the new ones, as the
+  -- current window does (#956).
+  it('scrolls a window that is not current to its cursor after a resize #956', function()
+    for _, keys in ipairs({
+      { ':set columns=20 | wincmd w<CR>' },
+      { ':set columns=20<CR>', ':wincmd w<CR>' },
+    }) do
+      local chan = open_lines_term('wrap', 'above')
+      local win = api.nvim_get_current_win()
+      api.nvim_win_set_cursor(win, { 23, 70 })
+      for _, key in ipairs(keys) do
+        feed(key)
+        wait_refresh(chan, win)
+      end
+      neq(win, api.nvim_get_current_win())
+      eq({ 22, 29, 10 }, view_of(win), table.concat(keys, ', '))
+    end
+
+    -- A window narrower than the terminal, which wraps its lines, scrolls only as far as its
+    -- own rows need: it is current while it scrolls, as the cursor's scroll counts the rows of
+    -- the current window.
+    clear()
+    command('set laststatus=0 scrolloff=0 noequalalways')
+    command('resize 8')
+    local chan = open_term_with_input()
+    command('vsplit | vertical resize 20 | setlocal wrap')
+    local win = api.nvim_get_current_win()
+    wait_term_size(chan, 8, 59)
+    local alpha = ('0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'):rep(3)
+    local lens =
+      { 5, 49, 5, 45, 5, 40, 5, 49, 5, 47, 5, 44, 5, 49, 5, 46, 5, 49, 5, 45, 49, 5, 47, 5 }
+    local l = {}
+    for i, len in ipairs(lens) do
+      l[i] = ('L%02d'):format(i) .. alpha:sub(1, len - 3)
+    end
+    api.nvim_chan_send(chan, table.concat(l, '\r\n') .. '\r\n$ ')
+    retry(nil, nil, function()
+      eq('$ ', api.nvim_buf_get_lines(0, -2, -1, true)[1])
+    end)
+    command('wincmd l | normal! G')
+    command('wincmd h')
+    api.nvim_win_set_cursor(win, { 21, 30 })
+    command('normal! zz')
+    -- At 62 columns, L21 to L24 take the window's 8 rows of 17 columns.
+    feed(':vertical resize -3<CR>3j<C-W>l')
+    wait_refresh(chan, win)
+    neq(win, api.nvim_get_current_win())
+    eq({ 21, 24, 4 }, view_of(win))
+  end)
+
+  -- A resize re-wraps only the lines that keep a row on the new screen: it moves the others into
+  -- history as they are, as it keeps the lines of history, and in 132-column mode it re-wraps
+  -- none. Through a resize back to the terminal's size, a scroll that the cursor's line needs when
+  -- the resize doesn't re-wrap it stays, as with a refresh in between (#956).
+  it('keeps a scroll for a line that a resize would not re-wrap #956', function()
+    local long = ('0123456789'):rep(10)
+    for _, case in ipairs({
+      -- { top line, cursor line, keys, top line and cursor after }
+      -- a to j fill the terminal's 80 columns, so at 20 each takes 4 rows. <C-E> hides the first
+      -- row of c, and the window then scrolls to show all of e, where the cursor moves. e and the
+      -- lines after it take more rows than the screen has, so the resize would move e into
+      -- history whole, and the scroll stays.
+      {
+        3,
+        4,
+        ':set columns=20 | exe "normal! \\<lt>C-E>" | call cursor(5, 1) | redraw'
+          .. ' | set columns=80<CR>',
+        { 4, 5, 0 },
+      },
+      -- The same at the end of the screen: j and the prompt keep their rows on it, so the resize
+      -- would re-wrap j into lines of one row, which would not need the scroll.
+      {
+        8,
+        9,
+        ':set columns=20 | exe "normal! \\<lt>C-E>" | call cursor(10, 1) | redraw'
+          .. ' | set columns=80<CR>',
+        { 8, 10, 0 },
+      },
+      -- In 132-column mode A to C take 3 rows each at 40 columns, which the window scrolls to show
+      -- all of B. The grid keeps its width, so the scroll stays.
+      {
+        1,
+        4,
+        ':set columns=40 | call cursor(5, 1) | redraw | set columns=80<CR>',
+        { 2, 5, 0 },
+        deccolm = true,
+      },
+    }) do
+      clear()
+      command('set laststatus=0 scrolloff=0')
+      command('resize 8')
+      local chan = open_term_with_input()
+      command('setlocal wrap' .. (case.deccolm and '' or ' smoothscroll'))
+      if case.deccolm then
+        api.nvim_chan_send(
+          chan,
+          '\027[?40h\027[?3hl1\r\nl2\r\nl3\r\nA'
+            .. long:sub(2)
+            .. '\r\nB'
+            .. long:sub(2)
+            .. '\r\nC'
+            .. long:sub(2)
+            .. '\r\n$ '
+        )
+      else
+        local l = {}
+        for i = 1, 10 do
+          l[i] = string.char(96 + i):rep(80)
+        end
+        api.nvim_chan_send(chan, table.concat(l, '\r\n') .. '\r\n$ ')
+      end
+      local prompt = case.deccolm and 7 or 11
+      retry(nil, nil, function()
+        eq('$ ', api.nvim_buf_get_lines(0, prompt - 1, prompt, true)[1])
+      end)
+      local win = api.nvim_get_current_win()
+      fn.winrestview({ topline = case[1], lnum = case[2], col = 0, curswant = 0 })
+      feed(case[3])
+      wait_refresh(chan, win)
+      eq(case[4], view_of(win), case[3])
+    end
+  end)
+
+  -- A resize re-wraps a line of the screen with the rows that continue it, also its rows in history
+  -- when it starts there (#909), if the lines after it leave it a row of the new screen. They take
+  -- the rows of their text and of the blanks up to the cursor or the saved cursor, which the
+  -- re-wrap keeps (#653, #654). Other lines of history stay as they are. Through a resize back to
+  -- the terminal's size, a scroll that the cursor's line needs on the old lines is undone if the
+  -- resize would re-wrap that line, and otherwise stays, as with a refresh in between (#956).
+  it("counts the rows that a resize leaves the cursor's line #956", function()
+    for _, case in ipairs({
+      -- { terminal rows, top line, cursor line, columns, top line and cursor after }
+      -- A to H each fill a row of 80 columns, and X five, lines 9 to 13. At 40 columns the
+      -- window scrolls to show all of X's second row. X then takes 10 rows, and the prompt one, so
+      -- X keeps rows on the screen of 7, and its second row would be a line of one row.
+      { 7, 7, 10, 40, { 7, 10, 0 } },
+      -- The same with X's first row in history, which the resize takes back.
+      { 5, 7, 9, 40, { 7, 9, 0 } },
+      -- And with its first two rows there. At 30 columns X's first row takes 3 rows, which the
+      -- window of 4 scrolls to show.
+      { 4, 8, 9, 30, { 8, 9, 0 } },
+      -- a to e fill rows of history and s1 to s6 rows of the screen, and the terminal's cursor is
+      -- two rows above its last. The window of 9 rows scrolls to show all of e. A taller screen
+      -- then adds rows below the cursor, and doesn't take e back from history (#760), so e stays a
+      -- line of 80 columns and the scroll stays. 'splitkeep' keeps the top line when the window
+      -- gets its height back.
+      { 7, 1, 5, 40, { 2, 5, 0 }, grow = 9 },
+      -- a to j each fill a row. At 20 columns the window scrolls to show all of i, and j takes 4
+      -- rows. The prompt takes one, so i keeps rows on the screen of 7.
+      { 7, 8, 9, 20, { 8, 9, 0 }, lines = '' },
+      -- With the cursor at column 39, the prompt's row takes 2, which leaves i one.
+      { 7, 8, 9, 20, { 8, 9, 0 }, lines = '\027[37C' },
+      -- At column 40 it takes 3, and with the cursor or the saved cursor at 60 it takes 4, which
+      -- leave i none, so the scroll stays.
+      { 7, 8, 9, 20, { 9, 9, 0 }, lines = '\027[38C' },
+      { 7, 8, 9, 20, { 9, 9, 0 }, lines = '\027[58C' },
+      { 7, 8, 9, 20, { 9, 9, 0 }, lines = '\027[58C\0277\027[58D' },
+      -- History holds 4 rows, and two lines that come with the command, before the refresh, drop a
+      -- and b from it. The buffer has them until the refresh, so the cursor's line i is line 9
+      -- until then and line 7 after it. j, the prompt and the two lines would take the screen of 7,
+      -- so the scroll stays.
+      { 7, 8, 9, 20, { 7, 7, 0 }, lines = '', output = '\r\nX\r\nY' },
+    }) do
+      for _, refresh in ipairs(case.output and { false } or { false, true }) do
+        clear()
+        command('set laststatus=0 scrolloff=0' .. (case.grow and ' splitkeep=topline' or ''))
+        command('resize ' .. case[1])
+        local chan = open_term_with_input()
+        command('setlocal wrap' .. (case.output and ' scrollback=4' or ''))
+        local l = {}
+        if case.grow then
+          for i = 1, 5 do
+            l[i] = string.char(96 + i):rep(80)
+          end
+          for i = 1, 6 do
+            table.insert(l, 's' .. i)
+          end
+          table.insert(l, '$ \027[2A')
+        elseif case.lines then
+          for i = 1, 10 do
+            l[i] = string.char(96 + i):rep(80)
+          end
+          table.insert(l, '$ ' .. case.lines)
+        else
+          for i = 1, 8 do
+            l[i] = string.char(64 + i):rep(80)
+          end
+          table.insert(l, ('0123456789'):rep(40))
+          table.insert(l, '$ ')
+        end
+        api.nvim_chan_send(chan, table.concat(l, '\r\n'))
+        local prompt = case.grow and 12 or case.lines and 11 or 14
+        retry(nil, nil, function()
+          eq('$ ', api.nvim_buf_get_lines(0, prompt - 1, prompt, true)[1])
+        end)
+        local win = api.nvim_get_current_win()
+        fn.winrestview({ topline = case[2], lnum = case[2], col = 0, curswant = 0 })
+        local keys = ('set columns=%d%s | call cursor(%d, 1) | redraw'):format(
+          case[4],
+          case.grow and (' | resize %d'):format(case.grow) or '',
+          case[3]
+        )
+        local back = 'set columns=80' .. (case.grow and (' | resize %d'):format(case[1]) or '')
+        if case.output then
+          exec_lua(function(ch, output, cmd)
+            vim.api.nvim_chan_send(ch, output)
+            vim.cmd(cmd)
+          end, chan, case.output, keys .. ' | ' .. back)
+        elseif refresh then
+          feed(':' .. keys .. '<CR>')
+          wait_term_size(chan, case.grow or case[1], case[4])
+          feed(':' .. back .. '<CR>')
+        else
+          feed(':' .. keys .. ' | ' .. back .. '<CR>')
+        end
+        wait_refresh(chan, win)
+        eq(
+          case[5],
+          view_of(win),
+          ('%d rows: %s, refresh %s'):format(case[1], keys, tostring(refresh))
+        )
+      end
+    end
+  end)
 end)
 describe('terminal mouse input', function()
   local screen --- @type test.functional.ui.screen
