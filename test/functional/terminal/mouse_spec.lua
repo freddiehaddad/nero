@@ -625,15 +625,30 @@ describe(':terminal mouse', function()
                                                             |
         ]])
         feed(':bn<cr>')
-        screen:expect([[
-          rows: 5, cols: 25        │rows: 5, cols: 25       |
-          rows: 5, cols: 24        │rows: 5, cols: 24       |
-          mouse enabled            │mouse enabled           |
-          rows: 5, cols: 25        │rows: 5, cols: 25       |
-          ^                         │                        |
-          ==========                ==========              |
-          :bn                                               |
-        ]])
+        if is_os('win') then
+          -- ConPTY repaints the line after a resize with spaces up to the terminal's width, 25
+          -- columns, which the terminal keeps as text, as upstream does. With 'wrap' that line
+          -- takes two rows in the 24-column window, which then starts a line lower (#943).
+          screen:expect([[
+            rows: 5, cols: 25        │rows: 5, cols: 24       |
+            rows: 5, cols: 24        │                        |
+            mouse enabled            │mouse enabled           |
+            rows: 5, cols: 25        │rows: 5, cols: 25       |
+            ^                         │                        |
+            ==========                ==========              |
+            :bn                                               |
+          ]])
+        else
+          screen:expect([[
+            rows: 5, cols: 25        │rows: 5, cols: 25       |
+            rows: 5, cols: 24        │rows: 5, cols: 24       |
+            mouse enabled            │mouse enabled           |
+            rows: 5, cols: 25        │rows: 5, cols: 25       |
+            ^                         │                        |
+            ==========                ==========              |
+            :bn                                               |
+          ]])
+        end
         feed(':bn<cr>')
         screen:expect([[
           {121: 27 }line                 │rows: 5, cols: 24       |

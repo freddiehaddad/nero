@@ -17,7 +17,7 @@ use crate::autocmd::{
     has_event, is_autocmd_blocked, unblock_autocmds,
 };
 use crate::buffer::{DOBUF_FIRST, DOBUF_WIPE, FileBuf, MAXLNUM, buf_get_changedtick, do_buffer};
-use crate::change::{appended_lines_buf, changed_lines, deleted_lines_buf};
+use crate::change::{changed_terminal_lines, deleted_lines_buf};
 use crate::channel::{
     TerminalOptions, channel_term_close, channel_term_read_pause, channel_term_resize,
     channel_term_resume, channel_term_write,
@@ -34,7 +34,7 @@ use crate::cursor_shape::{
 };
 use crate::drawscreen::{
     UPD_NOT_VALID, UPD_SOME_VALID, UPD_VALID, redraw_buf_line_later, redraw_buf_range_later,
-    redraw_later, redraw_statuslines, setcursor, show_cursor_info_later, showmode,
+    redraw_later, redraw_statuslines, redraw_winline, setcursor, show_cursor_info_later, showmode,
     status_redraw_buf, unshowmode, update_screen,
 };
 use crate::eval::typval::{
@@ -86,9 +86,11 @@ use crate::mouse::{
     mouse_find_win_inner, vcol2col,
 };
 use crate::r#move::{
-    curs_columns, invalidate_botline_win, set_topline, update_topline, validate_cursor, win_col_off,
+    changed_window_setting, curs_columns, invalidate_botline_win, scroll_end_to_bot, set_topline,
+    update_topline, validate_cursor, win_col_off, win_col_off2,
 };
 use crate::msgpack_rpc::packer::ObjHandle;
+use crate::option::get_showbreak_value;
 use crate::option_vars::*;
 use crate::plines::{disp_vcol2vcol, getvcol, getvvcol, linetabsize_disp_eol, vcol2disp_vcol};
 
@@ -217,6 +219,10 @@ struct TerminalState {
     save_w_p_cuc: bool,
     save_w_p_so: OptInt,
     save_w_p_siso: OptInt,
+    save_w_p_lbr: bool,
+    save_w_p_bri: bool,
+    /// The window's own 'showbreak', while Terminal mode replaces it with "NONE".
+    save_w_p_sbr: Option<OptString>,
 }
 
 impl TerminalState {
@@ -235,6 +241,9 @@ impl TerminalState {
             save_w_p_cuc: false,
             save_w_p_so: 0,
             save_w_p_siso: 0,
+            save_w_p_lbr: false,
+            save_w_p_bri: false,
+            save_w_p_sbr: None,
         }
     }
 }
@@ -1550,6 +1559,27 @@ fn set_terminal_winopts(s: &mut TerminalState) {
     curwin().w_onebuf_opt.wo_so.set(0);
     curwin().w_onebuf_opt.wo_siso.set(0);
 
+    // Terminal mode shows the program's screen as it is: a wrapped row breaks at the window's edge,
+    // without moving words, indenting or marking the rows after it (#943).
+    let wp = curwin();
+    s.save_w_p_lbr = wp.w_onebuf_opt.wo_lbr.get();
+    s.save_w_p_bri = wp.w_onebuf_opt.wo_bri.get();
+    wp.w_onebuf_opt.wo_lbr.set(false);
+    wp.w_onebuf_opt.wo_bri.set(false);
+    if !get_showbreak_value(&wp).is_empty() {
+        s.save_w_p_sbr = Some(
+            wp.w_onebuf_opt
+                .wo_sbr
+                .replace(OptString::from_cstr(c"NONE")),
+        );
+    }
+    if s.save_w_p_lbr || s.save_w_p_bri || s.save_w_p_sbr.is_some() {
+        changed_window_setting(&wp);
+    } else if wp.w_skipcol.get() > 0 {
+        // The top line loses its 'smoothscroll' marker.
+        redraw_winline(&wp, wp.w_topline.get());
+    }
+
     if curwin().w_onebuf_opt.wo_cuc.get() != s.save_w_p_cuc {
         redraw_later(Some(&crate::globals::curwin()), UPD_SOME_VALID);
     } else if (curwin().w_onebuf_opt.wo_cul.get()) != s.save_w_p_cul
@@ -1565,6 +1595,9 @@ fn unset_terminal_winopts(s: &mut TerminalState) {
 
     let term_buf_handle = with_term(s.term, |t| t.buf_handle);
     if let Some(wp) = handle_get_window_opt(s.save_curwin_handle) {
+        let text_moves = s.save_w_p_lbr != wp.w_onebuf_opt.wo_lbr.get()
+            || s.save_w_p_bri != wp.w_onebuf_opt.wo_bri.get()
+            || s.save_w_p_sbr.is_some();
         let mut restore_winopts = |winopts: &Winopt| {
             if let Some(saved) = s.save_w_p_culopt.take() {
                 winopts.wo_culopt.set_option_cstr(saved.as_c_str());
@@ -1573,6 +1606,11 @@ fn unset_terminal_winopts(s: &mut TerminalState) {
             winopts.wo_cuc.set(s.save_w_p_cuc);
             winopts.wo_so.set(s.save_w_p_so);
             winopts.wo_siso.set(s.save_w_p_siso);
+            winopts.wo_lbr.set(s.save_w_p_lbr);
+            winopts.wo_bri.set(s.save_w_p_bri);
+            if let Some(saved) = s.save_w_p_sbr.take() {
+                winopts.wo_sbr.set(saved);
+            }
         };
         if wp.buf().b_fnum.get() != term_buf_handle {
             if let Some(buf) = handle_get_buffer_opt(term_buf_handle) {
@@ -1600,10 +1638,17 @@ fn unset_terminal_winopts(s: &mut TerminalState) {
             }
             wp.w_p_culopt_flags.set(s.save_w_p_culopt_flags);
             restore_winopts(&wp.w_onebuf_opt);
+            if text_moves {
+                changed_window_setting(&wp);
+            } else if wp.w_skipcol.get() > 0 {
+                // The top line gets its 'smoothscroll' marker back.
+                redraw_winline(&wp, wp.w_topline.get());
+            }
         }
     }
 
     s.save_w_p_culopt = None;
+    s.save_w_p_sbr = None;
     s.save_curwin_handle = 0;
 }
 
@@ -1713,10 +1758,8 @@ fn terminal_check_cursor() {
     });
     let lnum = curbuf().b_ml.ml_line_count.get().min(lnum_target);
     curwin().w_cursor.set_lnum(lnum);
-    let topline = (curbuf().b_ml.ml_line_count.get() - curwin().w_view_height.get() + 1).max(1);
-    if topline != curwin().w_topline.get() {
-        set_topline(&curwin(), topline);
-    }
+    // The program's screen ends at the window's bottom, also when lines wrap (#943).
+    scroll_end_to_bot(&curwin());
     if suspended && (edit_state().state_global.get() & MODE_TERMINAL) != 0 {
         curwin().w_cursor.set(CursorPos {
             lnum: curbuf().b_ml.ml_line_count.get(),
@@ -3893,6 +3936,33 @@ fn line_shows_rows(term_id: TermId, buf: &FileBuf, lnum: Linenr, line: LineRows)
     crate::memline::with_ml_buf_line(buf, lnum, |buffer_line| buffer_line == text)
 }
 
+/// The `w_skipcol` of `wp` that makes its top row the one that shows cell `cell` of line `lnum`:
+/// the virtual column where that row starts, as `win_update()` rounds it (#943).
+fn cell_row_skipcol(term_id: TermId, wp: &WinInfoInfo, lnum: Linenr, cell: i32) -> Colnr {
+    let line = with_term(term_id, |term| line_rows(term, lnum));
+    let byte = if line_shows_rows(term_id, &wp.buf(), lnum, line) {
+        line_byte_col(term_id, lnum, cell)
+    } else {
+        crate::memline::with_ml_buf_line(&wp.buf(), lnum, |text| {
+            cell_byte_col(text_cells(text), cell)
+        })
+    };
+    let mut pos = CursorPos {
+        lnum,
+        col: byte.min(ml_get_buf_len(&wp.buf(), lnum)),
+        coladd: 0,
+    };
+    let mut vcol: Colnr = 0;
+    getvcol(wp, &mut pos, Some(&mut vcol), None, None, 0);
+    let width1 = wp.w_view_width.get() - win_col_off(wp);
+    let width2 = width1 + win_col_off2(wp);
+    if width1 <= 0 || width2 <= 0 || vcol < width1 {
+        0
+    } else {
+        width1 + (vcol - width1) / width2 * width2
+    }
+}
+
 /// The buffer line that becomes line `linenr` of `buf` at the next refresh, if the user changed it
 /// with 'modifiable' since its rows were last refreshed, or `None` if it shows its rows or the
 /// refresh writes them in it; always `None` while only the terminal has written the buffer. That
@@ -4396,6 +4466,7 @@ fn adjust_scrollback(term_id: TermId, buf: &FileBuf) {
     });
     // As in refresh_scrollback, after the borrow.
     if dropped > 0 {
+        reset_dropped_skipcols(buf, dropped);
         mark_adjust_buf(
             buf,
             1,
@@ -4406,7 +4477,28 @@ fn adjust_scrollback(term_id: TermId, buf: &FileBuf) {
             K_MARK_ADJUST_TERM,
             K_EXTMARK_UNDO,
         );
-        deleted_lines_buf(buf, 1, dropped);
+        changed_terminal_lines(buf, 1, 0, 1 + dropped, -dropped);
+    }
+}
+
+/// Shows the whole top line of each window of `buf` whose top line is among the first `deleted`
+/// lines, which the terminal is deleting, or does not move with the marks because the window
+/// follows the output (`K_MARK_ADJUST_TERM`), as upstream does for a change above the top line.
+/// The terminal keeps the start of the other top lines scrolled off (`changed_terminal_lines()`)
+/// (#943).
+fn reset_dropped_skipcols(buf: &FileBuf, deleted: Linenr) {
+    if deleted <= 0 {
+        return;
+    }
+    let line_count = buf.b_ml.ml_line_count.get();
+    for tp in for_all_tabpages_ptr() {
+        for wp in for_all_windows_in_tab_ptr(&tp) {
+            if wp.w_buffer.get() == buf
+                && (wp.w_topline.get() <= deleted || wp.w_cursor.get().lnum >= line_count)
+            {
+                wp.w_skipcol.set(0);
+            }
+        }
     }
 }
 
@@ -4420,7 +4512,7 @@ fn refresh_scrollback(term_id: TermId, buf: &FileBuf) {
 
     // A resize took the last rows of the newest line of history in the buffer back onto the
     // screen; rewrite that line with the rows left in history (#595). As in refresh_screen,
-    // `changed_lines` runs after the borrow, since it can run buffer-update callbacks.
+    // `changed_terminal_lines` runs after the borrow, since it can run buffer-update callbacks.
     let cut = with_term_mut(term_id, |term| {
         if !std::mem::take(&mut term.sb_newest_cut) {
             return None;
@@ -4434,7 +4526,7 @@ fn refresh_scrollback(term_id: TermId, buf: &FileBuf) {
         Some(lnum)
     });
     if let Some(lnum) = cut {
-        changed_lines(buf, lnum, 0, lnum + 1, 0, true);
+        changed_terminal_lines(buf, lnum, 0, lnum + 1, 0);
     }
 
     // A resize cleared rows of history that the buffer has, for a shell that redraws its prompt;
@@ -4456,7 +4548,7 @@ fn refresh_scrollback(term_id: TermId, buf: &FileBuf) {
         (oldest <= newest).then_some((oldest, newest))
     });
     if let Some((oldest, newest)) = blanked {
-        changed_lines(buf, oldest, 0, newest + 1, 0, true);
+        changed_terminal_lines(buf, oldest, 0, newest + 1, 0);
     }
 
     // Moving marks and reporting changed lines can run buffer-update callbacks, and through them
@@ -4477,6 +4569,7 @@ fn refresh_scrollback(term_id: TermId, buf: &FileBuf) {
         term.old_sb_deleted = term.sb_deleted;
         (deleted, unmarked, term.old_height)
     });
+    reset_dropped_skipcols(buf, unmarked);
     mark_adjust_buf(
         buf,
         1,
@@ -4490,7 +4583,7 @@ fn refresh_scrollback(term_id: TermId, buf: &FileBuf) {
 
     while deleted > 0 && buf.b_ml.ml_line_count.get() > old_height {
         ml_delete_buf(buf, 1, false);
-        deleted_lines_buf(buf, 1, 1);
+        changed_terminal_lines(buf, 1, 0, 2, -1);
         deleted -= 1;
     }
 
@@ -4509,7 +4602,7 @@ fn refresh_scrollback(term_id: TermId, buf: &FileBuf) {
         if !appended {
             break;
         }
-        appended_lines_buf(buf, buf_index, 1);
+        changed_terminal_lines(buf, buf_index + 1, 0, buf_index + 1, 1);
     }
 
     let max_line_count = with_term(term_id, |t| t.sb_buffer.len()) as i32 + height;
@@ -4566,14 +4659,14 @@ fn refresh_screen(term_id: TermId, buf: &FileBuf) {
     }) else {
         return;
     };
-    changed_lines(buf, change_start, 0, change_end, added, true);
+    changed_terminal_lines(buf, change_start, 0, change_end, added);
 }
 
 /// A window that showed the terminal without following its output before a resize, with the
-/// cells that were at the start of its top line and under its cursor: a row numbered as
-/// `sb_rows` numbers them, and a column (#759). `scrolled` if its top line is its view from
-/// before the scrolls that kept its cursor in view on the old lines (#947). Without a cursor cell
-/// the cursor stays (#956).
+/// cells that were at the start of its top row and under its cursor: a row numbered as
+/// `sb_rows` numbers them, and a column (#759). With 'smoothscroll' the top row can start inside
+/// the top line (#943). `scrolled` if its top row is its view from before the scrolls that kept
+/// its cursor in view on the old lines (#947). Without a cursor cell the cursor stays (#956).
 struct ViewAnchor {
     win: ObjHandle,
     scrolled: bool,
@@ -4603,7 +4696,7 @@ fn push_view_anchors(
 }
 
 /// The windows that show the terminal without following its output, and the cells at the start
-/// of the top line and under the cursor of each, two per window, as upstream's
+/// of the top row and under the cursor of each, two per window, as upstream's
 /// `anchor_window_views()` (#759). It skips the alternate screen, the current window in Terminal
 /// mode and a window whose cursor is on the last line. A window that `scrolls` shows scrolled only
 /// to keep its cursor in view on the old lines, and that nothing scrolled since, is anchored at its
@@ -4634,16 +4727,24 @@ fn anchor_window_views(
             let before = scrolls
                 .iter()
                 .find(|s| s.win == wp.handle && s.after == view)
-                .map(|s| s.before.0);
+                .map(|s| s.before);
             if only_scrolled && before.is_none() {
                 continue;
             }
+            let (topline, _, skipcol) = before.unwrap_or(view);
             let mut cursor = wp.w_cursor.get();
             let mut vcol: Colnr = 0;
             getvcol(&wp, &mut cursor, Some(&mut vcol), None, None, 0);
+            // With 'smoothscroll' the top row can start inside the top line (#943).
+            let top_vcol = if wp.w_onebuf_opt.wo_wrap.get() && wp.w_onebuf_opt.wo_sms.get() {
+                skipcol
+            } else {
+                0
+            };
             views.push((
                 (wp.handle, before.is_some()),
-                before.unwrap_or(view.0),
+                topline,
+                top_vcol,
                 cursor.lnum,
                 vcol,
             ));
@@ -4657,9 +4758,9 @@ fn anchor_window_views(
             let rows = TermRows::new(&term.sb_buffer, vt);
             let mut wins = Vec::new();
             let mut cells = Vec::new();
-            for (win, topline, lnum, vcol) in views {
+            for (win, topline, top_vcol, lnum, vcol) in views {
                 if let (Some(top), Some(cursor)) = (
-                    buffer_cell(term, rows, topline, 0),
+                    buffer_cell(term, rows, topline, top_vcol),
                     buffer_cell(term, rows, lnum, vcol),
                 ) {
                     wins.push(win);
@@ -4722,7 +4823,7 @@ fn restore_window_views(
         return Vec::new();
     }
     let line_count = buf.b_ml.ml_line_count.get();
-    // The line of each anchor's top line, and the line and virtual column of its cursor.
+    // The line and virtual column of each anchor's top row and of its cursor.
     let views = with_term(term_id, |term| {
         with_vterm(term_id, |vt| {
             let rows = TermRows::new(&term.sb_buffer, vt);
@@ -4737,25 +4838,33 @@ fn restore_window_views(
             anchors
                 .iter()
                 .filter_map(|anchor| {
-                    let (topline, _) = line_vcol(anchor.topline)?;
+                    let top = line_vcol(anchor.topline)?;
                     let cursor = match anchor.cursor {
                         Some(cell) => Some(line_vcol(cell)?),
                         None => None,
                     };
-                    Some((anchor.win, anchor.scrolled, topline, cursor))
+                    Some((anchor.win, anchor.scrolled, top, cursor))
                 })
                 .collect::<Vec<_>>()
         })
     });
     let mut scrolled_wins = Vec::new();
-    for (win, scrolled, topline, cursor) in views {
+    for (win, scrolled, (topline, top_cell), cursor) in views {
         let Some(wp) = handle_get_window_opt(win) else {
             continue;
         };
         if wp.w_buffer.get() != buf {
             continue;
         }
+        let old_skipcol = wp.w_skipcol.get();
         set_topline(&wp, topline);
+        if wp.w_onebuf_opt.wo_wrap.get() && wp.w_onebuf_opt.wo_sms.get() {
+            wp.w_skipcol
+                .set(cell_row_skipcol(term_id, &wp, topline, top_cell));
+            if wp.w_skipcol.get() != old_skipcol {
+                redraw_later(Some(&wp), UPD_NOT_VALID);
+            }
+        }
         if let Some((lnum, vcol)) = cursor {
             wp.w_cursor.set(CursorPos {
                 lnum,
@@ -4786,10 +4895,7 @@ fn adjust_topline_cursor(term_id: TermId, buf: &FileBuf, added: i32) {
                 let following = ml_end == wp.w_cursor.get().lnum + added;
                 if following {
                     wp.w_cursor.set_lnum(ml_end);
-                    set_topline(
-                        &wp,
-                        (wp.w_cursor.get().lnum - wp.w_view_height.get() + 1).max(1),
-                    );
+                    scroll_end_to_bot(&wp);
                 } else {
                     wp.w_cursor.set_lnum(wp.w_cursor.get().lnum.min(ml_end));
                 }
@@ -4850,6 +4956,14 @@ fn row_line(term: &Terminal, row: i32) -> Linenr {
 #[inline]
 fn is_focused(term_id: TermId) -> bool {
     (edit_state().state_global.get() & MODE_TERMINAL) != 0 && curbuf().terminal.get() == term_id
+}
+
+/// Whether `wp` is the window of Terminal mode. It shows the program's screen as it is, without
+/// the `<<<` marker that 'smoothscroll' draws over the start of a partly shown top line (#943).
+pub fn terminal_mode_window(wp: &WinInfoInfo) -> bool {
+    (edit_state().state_global.get() & MODE_TERMINAL) != 0
+        && std::ptr::from_ref(wp).cast_mut() == curwin()
+        && !wp.buf().terminal.get().is_null()
 }
 
 fn get_config_string(buf: &FileBuf, key: &[u8]) -> Option<std::ffi::CString> {

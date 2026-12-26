@@ -104,6 +104,14 @@ Terminal-mode forces these local options:
 - 'nocursorcolumn'
 - 'scrolloff' = 0
 - 'sidescrolloff' = 0
+- 'nolinebreak'
+- 'nobreakindent'
+- 'showbreak' = "NONE", if it is not empty
+
+Terminal-mode scrolls the window so that the end of the terminal's screen is
+at its bottom. In a window narrower than the terminal, where the lines wrap,
+the top line can start above the window ('smoothscroll'); Terminal-mode draws
+the rows of the program's screen as they are, without the "<<<" marker.
 
 Terminal-mode has its own |:tnoremap| namespace for mappings, this can be used
 to automate any terminal interaction.
@@ -161,7 +169,8 @@ Terminal sets local defaults for some options, which may differ from your
 global configuration.
 
 - 'list' is disabled
-- 'wrap' is disabled
+- 'wrap' and 'smoothscroll' are enabled: a window narrower than the terminal
+  shows each line in more rows
 - 'number' is disabled
 - 'relativenumber' is disabled
 - 'signcolumn' is set to "no"
