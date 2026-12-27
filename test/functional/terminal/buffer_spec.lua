@@ -6413,6 +6413,34 @@ describe('terminal saved cursor', function()
     end
   end)
 
+  -- A line that went into history at another width comes back onto the screen whole, re-wrapped
+  -- at the terminal's width, so it stays one buffer line. Neovim master re-wraps all of history at
+  -- every width change instead (#980).
+  it('takes a line back from history whole at its new width #980', function()
+    local a, b = ('a'):rep(80), ('b'):rep(80)
+    local lines = { 'o1', a, b, 'A', 'B' }
+    for _, case in ipairs({
+      { narrow = 'set columns=78', wide = 'set columns=80' },
+      { narrow = 'vnew | wincmd p | vertical resize 1', wide = 'only' },
+    }) do
+      clear()
+      command('resize 2')
+      local term = open_term_with_input()
+      resize_to(term, case.narrow, {})
+      api.nvim_chan_send(term, 'o1\r\n' .. a .. '\r\n' .. b .. '\r\nA\r\nB')
+      retry(nil, nil, function()
+        eq(lines, trimmed_lines(), case.narrow)
+      end)
+      resize_to(term, case.wide, lines)
+      resize_to(term, 'resize 5', lines)
+      -- Each line is one row of the screen again: `o1` is on its first row and `b` on its third.
+      api.nvim_chan_send(term, '\027[HZ\027[3;80HY')
+      retry(nil, nil, function()
+        eq({ 'Z1', a, ('b'):rep(79) .. 'Y', 'A', 'B' }, trimmed_lines(), case.narrow)
+      end)
+    end
+  end)
+
   -- Rows that output pushes into history drop the oldest rows from a full history. After a resize
   -- that cleared the prompt, `out1` and `out2` go first, then the cleared row `p1`. Output that
   -- comes before the refresh that resizes the terminal comes before the resize, as in upstream,

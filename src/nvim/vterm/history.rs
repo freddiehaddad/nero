@@ -2,8 +2,11 @@
 //! cells' attributes as runs, instead of a 24-byte cell for each column (#523).
 
 use std::cell::RefCell;
+use std::collections::VecDeque;
 
-use super::screen::{ScreenCell, VTermLineInfo, VTermScreenCell, VTermScreenCellAttrs, fill_cell};
+use super::screen::{
+    SbLineRow, ScreenCell, VTermLineInfo, VTermScreenCell, VTermScreenCellAttrs, fill_cell,
+};
 use crate::api::ui::MAX_SCHAR_SIZE;
 use crate::grid::{Schar, schar_from_bytes, schar_get_adv, schar_high};
 
@@ -280,13 +283,6 @@ impl HistoryRow {
             next_run_start: if self.runs > 0 { 0 } else { u32::MAX },
             attrs: None,
         }
-    }
-
-    /// Replaces the contents of `cells` with the row's cells.
-    pub fn decode_into(&self, cells: &mut Vec<VTermScreenCell>) {
-        cells.clear();
-        cells.reserve(self.cols());
-        cells.extend(self.cells());
     }
 
     #[inline]
@@ -576,6 +572,131 @@ impl Iterator for HistoryCells<'_> {
     }
 }
 
+/// History as `pop_line` takes rows back from it. Rows are numbered from the newest, 0.
+pub trait SbHistory {
+    fn rows(&self) -> usize;
+    /// The number of cells of row `i`.
+    fn cols(&self, i: usize) -> usize;
+    fn info(&self, i: usize) -> VTermLineInfo;
+    /// Adds the cells of row `i` to `cells`.
+    fn append_cells(&self, i: usize, cells: &mut Vec<VTermScreenCell>);
+    /// Whether the first cell of row `i` is a wide character.
+    fn starts_wide(&self, i: usize) -> bool;
+    /// Removes the newest `n` rows.
+    fn remove_newest(&mut self, n: usize);
+    /// Makes the newest row the row of `cells`, with line info `info`.
+    fn replace_newest(&mut self, cells: &[VTermScreenCell], info: VTermLineInfo);
+}
+
+impl SbHistory for VecDeque<HistoryRow> {
+    #[inline]
+    fn rows(&self) -> usize {
+        self.len()
+    }
+    #[inline]
+    fn cols(&self, i: usize) -> usize {
+        self[i].cols()
+    }
+    #[inline]
+    fn info(&self, i: usize) -> VTermLineInfo {
+        self[i].info()
+    }
+    fn append_cells(&self, i: usize, cells: &mut Vec<VTermScreenCell>) {
+        cells.extend(self[i].cells());
+    }
+    fn starts_wide(&self, i: usize) -> bool {
+        self[i].cells().next().is_some_and(|cell| cell.width == 2)
+    }
+    fn remove_newest(&mut self, n: usize) {
+        self.drain(..n);
+    }
+    fn replace_newest(&mut self, cells: &[VTermScreenCell], info: VTermLineInfo) {
+        self[0].encode_cells(cells, info);
+    }
+}
+
+/// What `pop_line` took back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PoppedLine {
+    /// The rows of history that the cells came from.
+    pub rows: usize,
+    /// How many of them left history.
+    pub removed: usize,
+    /// Whether a row that starts a line left history: a row that doesn't continue another, or the
+    /// oldest row.
+    pub line_left: bool,
+}
+
+/// Takes the newest row of `history`, or with `whole` its newest line, back onto rows `cols` cells
+/// wide, as `VTermSbPopLineFn` describes. Returns `None` when history is empty.
+pub fn pop_line<H: SbHistory + ?Sized>(
+    history: &mut H,
+    cols: usize,
+    whole: bool,
+    cells: &mut Vec<VTermScreenCell>,
+    rows: &mut Vec<SbLineRow>,
+    keep: &mut dyn FnMut(&[VTermScreenCell]) -> usize,
+) -> Option<PoppedLine> {
+    let len = history.rows();
+    if len == 0 {
+        return None;
+    }
+    // The rows of the newest line, up to the one that starts it or the oldest. They come back one
+    // at a time when each is as wide as the rows it returns to, which wrap it at the same places.
+    let mut taken = 1;
+    if whole {
+        let mut line = 1;
+        while line < len && history.info(line - 1).continuation() {
+            line += 1;
+        }
+        if (0..line).any(|i| history.cols(i) != cols) {
+            taken = line;
+        }
+    }
+    cells.clear();
+    rows.clear();
+    for i in (0..taken).rev() {
+        let start = cells.len();
+        history.append_cells(i, cells);
+        // A row's last cell, when it is the padding before a wide character that wrapped to the
+        // next row, isn't part of the line (#592).
+        if i > 0
+            && cells.len() > start
+            && history.info(i).spacer_head()
+            && history.starts_wide(i - 1)
+        {
+            cells.pop();
+        }
+        rows.push(SbLineRow {
+            start,
+            info: history.info(i),
+        });
+    }
+    let line_left = !history.info(taken - 1).continuation() || taken == len;
+    let kept = keep(cells).min(cells.len());
+    if kept == 0 {
+        history.remove_newest(taken);
+        return Some(PoppedLine {
+            rows: taken,
+            removed: taken,
+            line_left,
+        });
+    }
+    // The rows that the kept cells start in stay, the last of them with only those cells.
+    let stay = rows.partition_point(|row| row.start < kept);
+    history.remove_newest(taken - stay);
+    let last = rows[stay - 1];
+    let mut info = last.info;
+    info.set_spacer_head(false);
+    history.replace_newest(&cells[last.start..kept], info);
+    cells.drain(..kept);
+    Some(PoppedLine {
+        rows: taken,
+        removed: taken - stay,
+        line_left: false,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -811,5 +932,194 @@ mod tests {
         assert_eq!(row.layout_len, RAW);
         assert!(row.cells().eq(cells.iter().copied()));
         assert_eq!(row.text(), b"x");
+    }
+
+    /// The cells that history keeps of a row of `text`: `_` is an erased cell, `字` a wide
+    /// character and `|` the padding before it.
+    fn sb_cells(text: &str) -> Vec<VTermScreenCell> {
+        let mut screen = Vec::new();
+        for ch in text.chars() {
+            let schar = match ch {
+                '_' | '|' => 0,
+                ch => schar_from_bytes(ch.encode_utf8(&mut [0; 4]).as_bytes()),
+            };
+            screen.push(ScreenCell {
+                schar,
+                ..ScreenCell::default()
+            });
+            if ch == '字' {
+                screen.push(ScreenCell {
+                    schar: u32::MAX,
+                    ..ScreenCell::default()
+                });
+            }
+        }
+        let row = SbRow::new(&screen, 0);
+        (0..screen.len()).map(|col| row.cell(col)).collect()
+    }
+
+    fn line_info(continuation: bool, spacer_head: bool) -> VTermLineInfo {
+        let mut info = VTermLineInfo::default();
+        info.set_continuation(continuation);
+        info.set_spacer_head(spacer_head);
+        info
+    }
+
+    /// History of `rows`, given the oldest first with their line info.
+    fn history_of(rows: &[(&str, VTermLineInfo)]) -> VecDeque<HistoryRow> {
+        let mut history = VecDeque::new();
+        for &(text, info) in rows {
+            let mut row = HistoryRow::default();
+            row.encode_cells(&sb_cells(text), info);
+            history.push_front(row);
+        }
+        history
+    }
+
+    /// The text of each row of `history`, the oldest first, with its line info's continuation and
+    /// padding flags.
+    fn rows_of(history: &VecDeque<HistoryRow>) -> Vec<(String, bool, bool)> {
+        history
+            .iter()
+            .rev()
+            .map(|row| {
+                let info = row.info();
+                (
+                    String::from_utf8(row.text().to_vec()).unwrap(),
+                    info.continuation(),
+                    info.spacer_head(),
+                )
+            })
+            .collect()
+    }
+
+    fn pop(
+        history: &mut VecDeque<HistoryRow>,
+        cols: usize,
+        whole: bool,
+        kept: usize,
+    ) -> (Option<PoppedLine>, Vec<VTermScreenCell>, Vec<usize>) {
+        let mut cells = Vec::new();
+        let mut rows = Vec::new();
+        let popped = pop_line(
+            history,
+            cols,
+            whole,
+            &mut cells,
+            &mut rows,
+            &mut |_: &[VTermScreenCell]| kept,
+        );
+        (popped, cells, rows.iter().map(|row| row.start).collect())
+    }
+
+    #[test]
+    fn pop_line_takes_back_a_line_of_another_width_whole() {
+        // The rows of a line that went into history 4 columns wide come back to 6 columns as one
+        // line: all their cells, oldest row first (#980).
+        let rows = [
+            ("o1__", line_info(false, false)),
+            ("abcd", line_info(false, false)),
+            ("efgh", line_info(true, false)),
+            ("ij__", line_info(true, false)),
+        ];
+        let mut history = history_of(&rows);
+        let (popped, cells, starts) = pop(&mut history, 6, true, 0);
+        assert_eq!(
+            popped,
+            Some(PoppedLine {
+                rows: 3,
+                removed: 3,
+                line_left: true,
+            })
+        );
+        assert!(cells == sb_cells("abcdefghij__"));
+        assert_eq!(starts, [0, 4, 8]);
+        assert_eq!(rows_of(&history), [("o1".into(), false, false)]);
+
+        // Rows as wide as the screen come back one at a time, as the screen keeps them, and so do
+        // rows of another width without `whole`.
+        for (cols, whole) in [(4, true), (6, false)] {
+            let mut history = history_of(&rows);
+            let (popped, cells, starts) = pop(&mut history, cols, whole, 0);
+            assert_eq!(
+                popped,
+                Some(PoppedLine {
+                    rows: 1,
+                    removed: 1,
+                    line_left: false,
+                })
+            );
+            assert!(cells == sb_cells("ij__"));
+            assert_eq!(starts, [0]);
+            assert_eq!(history.len(), 3);
+        }
+
+        // A line that continues past the oldest row of history ends there.
+        let mut history = history_of(&rows[2..]);
+        let (popped, cells, _) = pop(&mut history, 6, true, 0);
+        assert_eq!(popped.map(|popped| popped.line_left), Some(true));
+        assert!(cells == sb_cells("efghij__"));
+        assert!(history.is_empty());
+        assert_eq!(pop(&mut history, 6, true, 0).0, None);
+    }
+
+    #[test]
+    fn pop_line_keeps_the_first_cells_in_their_rows() {
+        // The cells that stay in history stay in the rows they were in; the last of them loses
+        // the cells that came back.
+        let mut history = history_of(&[
+            ("o1__", line_info(false, false)),
+            ("abcd", line_info(false, false)),
+            ("efgh", line_info(true, false)),
+            ("ij__", line_info(true, false)),
+        ]);
+        let (popped, cells, starts) = pop(&mut history, 6, true, 6);
+        assert_eq!(
+            popped,
+            Some(PoppedLine {
+                rows: 3,
+                removed: 1,
+                line_left: false,
+            })
+        );
+        assert!(cells == sb_cells("ghij__"));
+        assert_eq!(starts, [0, 4, 8]);
+        assert_eq!(
+            rows_of(&history),
+            [
+                ("o1".into(), false, false),
+                ("abcd".into(), false, false),
+                ("ef".into(), true, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn pop_line_drops_the_padding_before_a_wide_character() {
+        // A row that ends in the padding before a wide character that wrapped to the next row
+        // joins it without the padding, and keeps no padding when it stays in history (#592).
+        let rows = [
+            ("xxx|", line_info(false, true)),
+            ("字ab", line_info(true, false)),
+        ];
+        let mut history = history_of(&rows);
+        let (popped, cells, starts) = pop(&mut history, 10, true, 0);
+        assert_eq!(popped.map(|popped| popped.rows), Some(2));
+        assert!(cells == sb_cells("xxx字ab"));
+        assert_eq!(starts, [0, 3]);
+
+        let mut history = history_of(&rows);
+        let (_, cells, _) = pop(&mut history, 10, true, 3);
+        assert!(cells == sb_cells("字ab"));
+        assert_eq!(rows_of(&history), [("xxx".into(), false, false)]);
+        assert_eq!(history[0].cols(), 3);
+
+        // Padding before a character that is no longer wide is an ordinary blank (#975).
+        let mut history = history_of(&[
+            ("xxx|", line_info(false, true)),
+            ("yab_", line_info(true, false)),
+        ]);
+        let (_, cells, _) = pop(&mut history, 10, true, 0);
+        assert!(cells == sb_cells("xxx_yab_"));
     }
 }

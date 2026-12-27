@@ -588,15 +588,28 @@ pub struct VTermSavedPos {
 /// `vterm_screen_get_cell` would.
 pub type VTermSbPushLineFn =
     fn(row: SbRow<'_>, info: VTermLineInfo, user: Option<&mut TermId>) -> i32;
-/// Takes the newest line of history back onto the screen, whose rows are `cols` columns wide.
-/// `keep` is given the line's cells and returns how many of them, from its start, stay in history
-/// because the rows they fill don't fit; the callback puts the others in `cells`, and the line
-/// info that history kept in `info` (#756, #888). The cells that stay in history keep the line's
-/// mark and wrap, and no longer end with padding. Returns 0 when history is empty (#595).
+/// A row of history that cells taken back from it came from: the first of its cells, counted from
+/// the start of all the cells taken back, and the line info that history kept for it.
+#[derive(Clone, Copy)]
+pub struct SbLineRow {
+    pub start: usize,
+    pub info: VTermLineInfo,
+}
+
+/// Takes the newest row of history back onto the screen, whose rows are `cols` columns wide. With
+/// `whole`, for a screen that re-wraps what comes back, it takes back the newest line, all its
+/// rows, when they aren't all `cols` columns wide: their cells joined, each row's but the last
+/// without the padding before a wide character that wrapped, so that the line comes back whole at
+/// the new width rather than in the pieces it wrapped into at another (#980). `keep` is given the
+/// cells and returns how many of them, from the first, stay in history because the rows they fill
+/// don't fit; the callback puts the others in `cells`, and the rows that all of them came from in
+/// `rows`, oldest first (#756, #888). The cells that stay keep their rows, with their marks and
+/// wraps, and no longer end with padding. Returns 0 when history is empty (#595).
 pub type VTermSbPopLineFn = fn(
     cols: i32,
+    whole: bool,
     cells: &mut Vec<VTermScreenCell>,
-    info: &mut VTermLineInfo,
+    rows: &mut Vec<SbLineRow>,
     keep: &mut dyn FnMut(&[VTermScreenCell]) -> usize,
     user: Option<&mut TermId>,
 ) -> i32;
@@ -1921,7 +1934,7 @@ fn resize_blank(fields: &VTermStateFields) -> ScreenCell {
 }
 
 /// Where `resize_buffer` has a tracked cell.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MovingCell {
     /// On the rows that the resize builds, at row -1 until it places the cell's row.
     New(VTermPos),
@@ -2008,16 +2021,31 @@ impl MovingCells {
         }
     }
 
-    /// The newest row of history came back onto the screen from cell `kept` on, its cells before
-    /// it staying in history. `place` gives where a cell of the part that came back goes.
-    fn pop(&mut self, kept: usize, place: impl Fn(usize) -> VTermPos) {
+    /// The newest rows of history came back onto the screen from cell `kept` on, their cells before
+    /// it staying in history in the rows they start in. `rows` are the rows they came from, oldest
+    /// first, and `place` gives where a cell of the part that came back goes.
+    fn pop(&mut self, rows: &[SbLineRow], kept: usize, place: impl Fn(usize) -> VTermPos) {
+        let taken = rows.len();
+        let stay = rows.partition_point(|row| row.start < kept);
         for cell in &mut self.cells {
             if let MovingCell::Done(TrackedCell::History { row, col }) = *cell {
-                if row == 0 && col >= kept {
-                    *cell = MovingCell::New(place(col - kept));
-                } else if row > 0 && kept == 0 {
-                    *cell = MovingCell::Done(TrackedCell::History { row: row - 1, col });
-                }
+                *cell = if row < taken {
+                    let oldest_first = taken - 1 - row;
+                    let at = rows[oldest_first].start + col;
+                    if at >= kept {
+                        MovingCell::New(place(at - kept))
+                    } else {
+                        MovingCell::Done(TrackedCell::History {
+                            row: stay - 1 - oldest_first,
+                            col,
+                        })
+                    }
+                } else {
+                    MovingCell::Done(TrackedCell::History {
+                        row: row - taken + stay,
+                        col,
+                    })
+                };
             }
         }
     }
@@ -2064,21 +2092,23 @@ fn take_back_line(
     let sb_popline = screen.callbacks.and_then(|cbs| cbs.sb_popline)?;
     let global_reverse = screen.global_reverse();
     let mut popped = Vec::new();
+    let mut rows = Vec::new();
     loop {
         let mut cells = Vec::new();
-        let mut info = VTermLineInfo::default();
         let mut keep = |_: &[VTermScreenCell]| 0;
         let mut term_opt = screen.term_opt();
         if sb_popline(
             new_cols,
+            false,
             &mut cells,
-            &mut info,
+            &mut rows,
             &mut keep,
             term_opt.as_mut(),
         ) == 0
         {
             break;
         }
+        let info = rows[0].info;
         let starts_line = !info.continuation();
         popped.push((cells, info));
         if starts_line {
@@ -2989,6 +3019,7 @@ fn resize_buffer(
             }
         };
         let mut line = Vec::new();
+        let mut line_rows = Vec::new();
         while new_row >= 0 {
             // A line that needs more rows than are free leaves the cells of its rows above them in
             // history and comes back as its last rows, as output scrolled it (#595).
@@ -3004,43 +3035,68 @@ fn resize_buffer(
                 kept
             };
             let mut term_opt = screen.term_opt();
-            let mut kept_info = VTermLineInfo::default();
+            // A screen that re-wraps lines takes a line of history back whole when its rows are
+            // another width, so that it comes back as one line (#980).
             if sb_popline(
                 new_cols,
+                do_reflow,
                 &mut line,
-                &mut kept_info,
+                &mut line_rows,
                 &mut keep,
                 term_opt.as_mut(),
             ) == 0
             {
                 break;
             }
-            let mark = kept_info.prompt_mark();
+            let first_info = line_rows[0].info;
+            let last_info = line_rows[line_rows.len() - 1].info;
+            // The prompt mark of the row of history that cell `cell` of the part that comes back
+            // came from.
+            let mark_at = |cell: usize| {
+                let k = line_rows
+                    .partition_point(|row| row.start <= kept_cells + cell)
+                    .saturating_sub(1);
+                line_rows[k].info.prompt_mark()
+            };
             let split = kept_cells > 0;
 
             // Wrap the line onto rows of the new width that end at `new_row`, as the screen's own
-            // lines are, and mark each row after its first as continuing the row above. A row that
-            // the line wraps onto continues a prompt rather than starting one, as a reflow marks
-            // it (#756). The first row continues the row above it if the line did in history, as
-            // libghostty-vt's rows keep their wraps (#888).
+            // lines are, and mark each row after its first as continuing the row above. Each row
+            // takes the prompt mark of the row of history that its first cell came from, and a
+            // row that the line wraps onto continues a prompt rather than starting one, as a
+            // reflow marks it (#756, #980). The first row continues the row above it if the line
+            // did in history, as libghostty-vt's rows keep their wraps (#888).
             let text_end = sb_text_end(&line);
             let starts = row_starts(&line);
             let first = new_row + 1 - starts.len() as i32;
             // The cells of the line's last row. When they fill the row exactly, it keeps the
             // padding before a wide character that wrapped, as the screen keeps it at the same
-            // width; when they reach the right edge, the row below can continue it. History
-            // doesn't re-wrap, so after a re-wrap to another width the row below then starts a
-            // line, as the screen's own rows end their wraps when the width grows without a
-            // re-wrap (#888).
+            // width; when they reach the right edge, the row below can continue it. The row below
+            // continues the line when history's newest row did (#888); when it starts with a wide
+            // character that doesn't fit after the line's last cells, the character wrapped there,
+            // and the line's last row ends in the padding before it, as a re-wrap leaves it (#593,
+            // #980). A line that comes back from rows of another width can end before the edge
+            // otherwise; the row below then starts a line, as the screen's own rows end their
+            // wraps when the width grows without a re-wrap (#888).
             let last_cells = line.len() - starts[starts.len() - 1];
+            let below = (new_row + 1) as usize;
+            let padded = do_reflow
+                && new_cols > 1
+                && last_cells + 1 == new_cols as usize
+                && new_lineinfo_vec
+                    .get(below)
+                    .is_some_and(VTermLineInfo::continuation)
+                && new_buffer_vec
+                    .get(below * new_cols as usize..)
+                    .is_some_and(starts_wide);
             let reaches_edge = if do_reflow {
-                last_cells == new_cols as usize
+                last_cells == new_cols as usize || padded
             } else {
                 last_cells >= new_cols as usize
             };
             // A tracked cell of the part that comes back goes to its row, at its distance from the
             // row's start, up to the right edge.
-            moving.pop(kept_cells, |cell| {
+            moving.pop(&line_rows, kept_cells, |cell| {
                 let k = starts
                     .partition_point(|&start| start <= cell)
                     .saturating_sub(1);
@@ -3093,18 +3149,23 @@ fn resize_buffer(
                     cells[col..col + n].copy_from_slice(&tail[..n]);
                     col += n;
                     if col < cells.len()
+                        && !padded
                         && let Some(fill) = erased_fill(&tail)
                     {
                         cells[col..].fill(fill);
                         col = cells.len();
                     }
                     info.set_spacer_head(
-                        kept_info.spacer_head() && last_cells == new_cols as usize,
+                        (last_info.spacer_head() && last_cells == new_cols as usize) || padded,
                     );
                 }
                 cells[col..].fill(blank);
-                info.set_continuation(split || k > 0 || kept_info.continuation());
-                info.set_prompt_mark(if split || k > 0 { mark.wrapped() } else { mark });
+                info.set_continuation(split || k > 0 || first_info.continuation());
+                info.set_prompt_mark(if split || k > 0 {
+                    mark_at(start).wrapped()
+                } else {
+                    first_info.prompt_mark()
+                });
                 new_lineinfo_vec[row as usize] = info;
             }
             if !reaches_edge && new_row + 1 < new_rows {
@@ -3682,5 +3743,55 @@ mod tests {
             (1, 5, 3, 10)
         );
         assert!(rect_contains(&r1, &r2));
+    }
+
+    #[test]
+    fn moving_cells_follow_a_line_taken_back() {
+        // A line of three rows of history, 4 cells each, comes back from cell 6 on (#980).
+        let rows: Vec<SbLineRow> = [0, 4, 8]
+            .into_iter()
+            .map(|start| SbLineRow {
+                start,
+                info: VTermLineInfo::default(),
+            })
+            .collect();
+        let history = |row, col| MovingCell::Done(TrackedCell::History { row, col });
+        let tracked = [
+            history(0, 1),
+            history(1, 3),
+            history(1, 1),
+            history(2, 0),
+            history(3, 2),
+        ];
+        let place = |cell: usize| VTermPos {
+            row: 7,
+            col: cell as i32,
+        };
+        let moved = |kept| {
+            let mut moving = MovingCells {
+                old: vec![None; tracked.len()],
+                cells: tracked.to_vec(),
+            };
+            moving.pop(&rows, kept, place);
+            moving.cells
+        };
+        let placed = |col| MovingCell::New(VTermPos { row: 7, col });
+        // The cells from cell 6 on come back; the others stay in the first two rows, the second of
+        // which is now the newest, and the rows of older lines follow them.
+        assert_eq!(
+            moved(6),
+            [
+                placed(3),
+                placed(1),
+                history(0, 1),
+                history(1, 0),
+                history(2, 2)
+            ]
+        );
+        // The whole line comes back.
+        assert_eq!(
+            moved(0),
+            [placed(9), placed(7), placed(5), placed(0), history(0, 2)]
+        );
     }
 }

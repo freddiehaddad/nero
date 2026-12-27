@@ -9,7 +9,7 @@ use std::sync::Mutex;
 use crate::api::ui::MAX_SCHAR_SIZE;
 use crate::grid::{Schar, schar_get_bytes};
 use crate::mbyte::utf_slice2_char_info;
-use crate::vterm::history::{HistoryRow, SbRow};
+use crate::vterm::history::{HistoryRow, SbHistory, SbRow, pop_line};
 use crate::vterm::keyboard::{VTermColor, VTermStateFull};
 use crate::vterm::mouse::VTermPos;
 use crate::vterm::pen::{
@@ -21,7 +21,7 @@ use crate::vterm::pen::{
     VTermRect, VTermValue, VTermValueType,
 };
 use crate::vterm::screen::{
-    PromptMark, ScreenCell, VTERM_PROP_ALTSCREEN, VTERM_PROP_REVERSE, VTermGlyphInfo,
+    PromptMark, SbLineRow, ScreenCell, VTERM_PROP_ALTSCREEN, VTERM_PROP_REVERSE, VTermGlyphInfo,
     VTermLineInfo, VTermScreen, VTermScreenCell,
 };
 use crate::vterm::state::{
@@ -639,56 +639,96 @@ pub fn screen_sb_pushline(row: SbRow<'_>, info: VTermLineInfo, _user: Option<&mu
     1
 }
 
-/// Prints `sb_popline` and the width of the rows the line returns to, and the number of cells
-/// that stay in history if the line doesn't fit.
+/// The harness's history, oldest row first, as `pop_line` takes rows back from it.
+impl SbHistory for Vec<(Vec<VTermScreenCell>, VTermLineInfo)> {
+    fn rows(&self) -> usize {
+        self.len()
+    }
+    fn cols(&self, i: usize) -> usize {
+        self[self.len() - 1 - i].0.len()
+    }
+    fn info(&self, i: usize) -> VTermLineInfo {
+        self[self.len() - 1 - i].1
+    }
+    fn append_cells(&self, i: usize, cells: &mut Vec<VTermScreenCell>) {
+        cells.extend_from_slice(&self[self.len() - 1 - i].0);
+    }
+    fn starts_wide(&self, i: usize) -> bool {
+        self[self.len() - 1 - i]
+            .0
+            .first()
+            .is_some_and(|cell| cell.width == 2)
+    }
+    fn remove_newest(&mut self, n: usize) {
+        self.truncate(self.len() - n);
+    }
+    fn replace_newest(&mut self, cells: &[VTermScreenCell], info: VTermLineInfo) {
+        check_history_row(None, cells, info);
+        *self.last_mut().unwrap() = (cells.to_vec(), info);
+    }
+}
+
+/// Prints `sb_popline`, the width of the rows the line returns to, the number of rows of history
+/// it takes back if more than one, and the number of cells that stay in history if the line
+/// doesn't fit.
 pub fn screen_sb_popline(
     cols: i32,
+    whole: bool,
     cells: &mut Vec<VTermScreenCell>,
-    info: &mut VTermLineInfo,
+    rows: &mut Vec<SbLineRow>,
     keep: &mut dyn FnMut(&[VTermScreenCell]) -> usize,
     _user: Option<&mut TermId>,
 ) -> i32 {
-    let (want, kept_line) = VT_TEST_STATE.with_borrow_mut(|st| {
-        (
-            st.want_screen_scrollback,
-            st.sb_keep.then(|| st.sb_lines.pop()),
-        )
-    });
+    let (want, keeping) = VT_TEST_STATE.with_borrow(|st| (st.want_screen_scrollback, st.sb_keep));
     if !want {
         return 0;
     }
-    let (line, line_info) = match kept_line {
-        Some(Some(line)) => line,
-        Some(None) => return 0,
-        None => (
-            (0..5u8)
-                .map(|col| VTermScreenCell {
-                    schar: Schar::from(b'A' + col),
-                    width: 1,
-                    ..VTermScreenCell::default()
-                })
-                .collect(),
-            VTermLineInfo::default(),
-        ),
-    };
-    let kept = keep(&line);
-    cells.clear();
-    cells.extend_from_slice(&line[kept..]);
-    *info = line_info;
-    let mut out = Vec::new();
-    if kept > 0 {
-        let mut kept_info = line_info;
-        kept_info.set_spacer_head(false);
-        check_history_row(None, &line[..kept], kept_info);
-        VT_TEST_STATE.with_borrow_mut(|st| {
-            if st.sb_keep {
-                st.sb_lines.push((line[..kept].to_vec(), kept_info));
-            }
-        });
-        let _ = writeln!(out, "sb_popline {cols} keep {kept}");
+    let mut kept = 0;
+    let mut taken = 1;
+    if keeping {
+        let mut history = VT_TEST_STATE.with_borrow_mut(|st| std::mem::take(&mut st.sb_lines));
+        let popped = pop_line(
+            &mut history,
+            cols as usize,
+            whole,
+            cells,
+            rows,
+            &mut |line| {
+                kept = keep(line);
+                kept
+            },
+        );
+        VT_TEST_STATE.with_borrow_mut(|st| st.sb_lines = history);
+        let Some(popped) = popped else {
+            return 0;
+        };
+        taken = popped.rows;
     } else {
-        let _ = writeln!(out, "sb_popline {cols}");
+        let line: Vec<VTermScreenCell> = (0..5u8)
+            .map(|col| VTermScreenCell {
+                schar: Schar::from(b'A' + col),
+                width: 1,
+                ..VTermScreenCell::default()
+            })
+            .collect();
+        kept = keep(&line);
+        cells.clear();
+        cells.extend_from_slice(&line[kept..]);
+        rows.clear();
+        rows.push(SbLineRow {
+            start: 0,
+            info: VTermLineInfo::default(),
+        });
     }
+    let mut out = Vec::new();
+    let _ = write!(out, "sb_popline {cols}");
+    if taken > 1 {
+        let _ = write!(out, " rows {taken}");
+    }
+    if kept > 0 {
+        let _ = write!(out, " keep {kept}");
+    }
+    out.push(b'\n');
     append_test_output(&out);
     1
 }
@@ -10838,8 +10878,9 @@ mod tests {
         // A row that a greater height takes back from history keeps its wrap, as libghostty-vt's
         // history rows keep theirs, so a re-wrap joins its line again and reverse wraparound
         // reaches the row above it. A row that ends in the padding before a wide character keeps
-        // it, so the join drops it. History doesn't re-wrap, so a row of another width doesn't
-        // reach the right edge, and the row below it starts a line (#888).
+        // it, so the join drops it. A line that comes back from rows of another width is
+        // re-wrapped at the new one (#980); when its last row doesn't reach the right edge, the
+        // row below it starts a line (#888).
         let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_test_output();
         let vt = init();
@@ -10965,6 +11006,226 @@ mod tests {
         expect(b"sb_popline 5\nsb_popline 5\nsb_popline 5");
         wraps(&[false, false, true, true, true]);
         vterm_free(vt);
+    }
+
+    #[test]
+    fn spec_69screen_resize_rewraps_a_line_taken_back() {
+        // A line of history whose rows are another width than the screen comes back whole,
+        // re-wrapped at the screen's width as the screen re-wraps its own lines, not in the
+        // pieces it wrapped into at the width it went into history at (#980).
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let start = |rows: i32, cols: i32, output: &str| {
+            let vt = init();
+            VT_TEST_STATE.with_borrow_mut(|st| st.sb_keep = true);
+            resize(rows, cols, vt);
+            let state = wantstate(vt, StateOpts::default());
+            let screen = wantscreen(
+                vt,
+                ScreenOpts {
+                    b: true,
+                    r: true,
+                    ..ScreenOpts::default()
+                },
+            );
+            reset(Some(state), Some(screen));
+            push(output.as_bytes(), vt);
+            clear_test_output();
+            (vt, state, screen)
+        };
+        let rows = |expected: &[&str], vt: TestVt, screen: TestVt| {
+            for (row, text) in expected.iter().enumerate() {
+                screen_row(row as i32, text.as_bytes(), screen, vt.cols());
+            }
+        };
+        let wraps = |expected: &[bool], state: TestVt| {
+            for (row, &wrap) in expected.iter().enumerate() {
+                lineinfo(row as i32, false, false, wrap, state);
+            }
+        };
+        let rep = |text: &str, n: usize| text.repeat(n);
+        let none = PromptMark::None;
+
+        // Lines printed 8 columns wide come back to 10 columns.
+        let (vt, state, screen) = start(
+            3,
+            8,
+            &format!("o1\r\n{}\r\n{}\r\ncc", rep("a", 10), rep("b", 10)),
+        );
+        history(&[("o1", none), (&rep("a", 8), none), ("aa", none)]);
+        resize(3, 10, vt);
+        expect(b"sb_popline 10 rows 2");
+        rows(&[&rep("a", 10), &rep("b", 10), "cc"], vt, screen);
+        wraps(&[false, false, false], state);
+        history(&[("o1", none)]);
+        vterm_free(vt);
+
+        // Lines printed one column wide: a row of history for each character.
+        let (vt, state, screen) = start(3, 1, "o1\r\nabcd\r\nwx\r\n");
+        history(&[
+            ("o", none),
+            ("1", none),
+            ("a", none),
+            ("b", none),
+            ("c", none),
+            ("d", none),
+        ]);
+        resize(3, 4, vt);
+        expect(b"sb_popline 4 rows 4");
+        rows(&["abcd", "wx", ""], vt, screen);
+        wraps(&[false, false, false], state);
+        cursor(2, 0, state);
+        history(&[("o", none), ("1", none)]);
+        vterm_free(vt);
+
+        // A greater height alone also re-wraps a line whose rows are another width, without the
+        // padding before a wide character that wrapped.
+        let (vt, state, screen) = start(3, 10, &format!("o1\r\n{}\u{5b57}\r\nP\r\nQ", rep("x", 8)));
+        resize(3, 9, vt);
+        push(b"\r\nR", vt);
+        clear_test_output();
+        resize(3, 10, vt);
+        expect_nothing();
+        resize(5, 10, vt);
+        expect(b"sb_popline 10 rows 2\nsb_popline 10");
+        rows(
+            &["o1", &format!("{}\u{5b57}", rep("x", 8)), "P", "Q", "R"],
+            vt,
+            screen,
+        );
+        wraps(&[false, false, false, false, false], state);
+        vterm_free(vt);
+
+        // A line that needs more rows than are free leaves its first cells in history, in the rows
+        // they were in (#595), and comes back whole when there is room.
+        let (vt, state, screen) = start(2, 4, "o1\r\nabcdefghijkl\r\ny\r\nz");
+        resize(3, 6, vt);
+        expect(b"sb_popline 6 rows 3 keep 6");
+        rows(&["ghijkl", "y", "z"], vt, screen);
+        wraps(&[true, false, false], state);
+        history(&[("o1", none), ("abcd", none), ("ef", none)]);
+        history_continuations(&[false, false, true]);
+        resize(4, 6, vt);
+        expect(b"sb_popline 6 rows 2");
+        rows(&["abcdef", "ghijkl", "y", "z"], vt, screen);
+        wraps(&[false, true, false, false], state);
+        history(&[("o1", none)]);
+        vterm_free(vt);
+
+        // A line whose last row comes back one column short of the edge, above a row that
+        // continues it with a wide character, ends in the padding before that character, and the
+        // row below keeps its wrap (#593).
+        let (vt, state, screen) = start(2, 10, &format!("o1\r\n{}\u{5b57}\r\nA\r\nB", rep("x", 9)));
+        resize(2, 5, vt);
+        resize(3, 5, vt);
+        clear_test_output();
+        rows(&["\u{5b57}", "A", "B"], vt, screen);
+        history(&[("o1", none), (&rep("x", 9), none)]);
+        resize(4, 5, vt);
+        expect(b"sb_popline 5 keep 5");
+        rows(&[&rep("x", 4), "\u{5b57}", "A", "B"], vt, screen);
+        wraps(&[true, true, false, false], state);
+        let spacer = TEST_VT.with_borrow(|v| {
+            vterm_state_get_lineinfo(v.as_ref().unwrap().state_ref(), 0).spacer_head()
+        });
+        assert!(spacer);
+        resize(6, 5, vt);
+        expect(b"sb_popline 5\nsb_popline 5");
+        rows(
+            &["o1", &rep("x", 5), &rep("x", 4), "\u{5b57}", "A", "B"],
+            vt,
+            screen,
+        );
+        wraps(&[false, false, true, true, false, false], state);
+        vterm_free(vt);
+
+        let spacers = |expected: &[bool]| {
+            for (row, &spacer) in expected.iter().enumerate() {
+                let actual = TEST_VT.with_borrow(|v| {
+                    vterm_state_get_lineinfo(v.as_ref().unwrap().state_ref(), row as i32)
+                        .spacer_head()
+                });
+                assert_eq!(actual, spacer, "spacer head of row {row}");
+            }
+        };
+
+        // The padding before a wide character that wrapped in history goes with the re-wrap: the
+        // last row of the line, which fills the new width, doesn't end in padding.
+        let (vt, state, screen) = start(2, 5, "o1\r\nabcd\u{5b57}ef\r\nA\r\nB");
+        resize(2, 3, vt);
+        clear_test_output();
+        resize(5, 3, vt);
+        expect(b"sb_popline 3 rows 2");
+        rows(&["abc", "d\u{5b57}", "ef", "A", "B"], vt, screen);
+        wraps(&[false, true, true, false, false], state);
+        spacers(&[false, false, false, false, false]);
+        vterm_free(vt);
+
+        // The padding at the end of a line's last row is blank, as a re-wrap leaves the padding
+        // before a wide character, also after cells that were erased in a color: they keep their
+        // color, but don't give it to the padding as to the columns that a row gains (#722).
+        let red_blank: &[u8] = b"{} width=1 attrs={} fg=rgb(240,240,240) bg=rgb(204,102,102)";
+        let blank: &[u8] = b"{} width=1 attrs={} fg=rgb(240,240,240) bg=rgb(0,0,0)";
+        let (vt, state, screen) = start(
+            2,
+            10,
+            &format!(
+                "o1\r\n{}\x1b[41m\x1b[2X\x1b[m\x1b[10G\u{5b57}\r\nA\r\nB",
+                rep("x", 7)
+            ),
+        );
+        resize(2, 5, vt);
+        resize(3, 5, vt);
+        clear_test_output();
+        rows(&["\u{5b57}", "A", "B"], vt, screen);
+        resize(4, 5, vt);
+        expect(b"sb_popline 5 keep 5");
+        rows(&["xx", "\u{5b57}", "A", "B"], vt, screen);
+        wraps(&[true, true, false, false], state);
+        spacers(&[true, false, false, false]);
+        for col in 2..4 {
+            screen_cell(0, col, red_blank, screen);
+        }
+        screen_cell(0, 4, blank, screen);
+        vterm_free(vt);
+
+        // Each row takes the prompt mark of the row of history that its first cell comes from,
+        // and a row that the line wraps onto continues a prompt rather than starting one (#756).
+        let (pr, co) = (PromptMark::Prompt, PromptMark::Continuation);
+        let mark = |continuation: bool, mark: PromptMark| {
+            let mut info = VTermLineInfo::default();
+            info.set_continuation(continuation);
+            info.set_prompt_mark(mark);
+            info
+        };
+        let cells = |text: &str| -> Vec<VTermScreenCell> {
+            text.bytes()
+                .map(|byte| VTermScreenCell {
+                    schar: Schar::from(byte),
+                    width: 1,
+                    ..VTermScreenCell::default()
+                })
+                .collect()
+        };
+        for (marks, free, expected) in [
+            ([pr, none], 2, [pr, none]),
+            ([pr, co], 2, [pr, co]),
+            ([none, pr], 2, [none, co]),
+            ([pr, none], 1, [none, none]),
+            ([pr, pr], 1, [co, none]),
+        ] {
+            let (vt, state, _) = start(2, 10, "y\r\nz");
+            VT_TEST_STATE.with_borrow_mut(|st| {
+                st.sb_lines = vec![
+                    (cells(&rep("p", 8)), mark(false, marks[0])),
+                    (cells(&rep("q", 8)), mark(true, marks[1])),
+                ];
+            });
+            resize(2 + free, 10, vt);
+            clear_test_output();
+            prompt_marks(&expected, state);
+            vterm_free(vt);
+        }
     }
 
     #[test]

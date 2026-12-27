@@ -244,6 +244,48 @@ t.describe('terminal resize', function()
       )
     end)
   end
+
+  -- A taller window takes lines back from history. After the width changes, they come back from
+  -- rows of the old width.
+  t.it('changes the height 100 times with 100k wrapped lines of history', function()
+    local ms = n.exec_lua(function()
+      vim.o.lines = 60
+      vim.o.columns = 80
+      local buf = vim.api.nvim_get_current_buf()
+      local reply
+      local chan = vim.api.nvim_open_term(buf, {
+        on_input = function(_, _, _, data)
+          reply = data
+        end,
+      })
+      vim.bo[buf].scrollback = 100000
+      -- Each line takes three rows at 80 columns.
+      local lines = {}
+      for i = 1, 100000 do
+        lines[i] = ('line%06d'):format(i) .. ('x'):rep(190)
+      end
+      vim.api.nvim_chan_send(chan, table.concat(lines, '\r\n') .. '\r\n\27[6n')
+      assert(vim.wait(20000, function()
+        return reply ~= nil
+      end, 10))
+      vim.o.columns = 79
+      vim.wait(500)
+
+      local function cpu_ms()
+        local usage = vim.uv.getrusage()
+        return (usage.utime.sec + usage.stime.sec) * 1e3
+          + (usage.utime.usec + usage.stime.usec) / 1e3
+      end
+      local start = cpu_ms()
+      for i = 1, 100 do
+        vim.cmd.resize(i % 2 == 0 and 5 or 50)
+        vim.wait(50)
+      end
+      vim.wait(500)
+      return cpu_ms() - start
+    end)
+    print(('\nterminal 100 height changes with 100k wrapped history lines: %.1f ms CPU'):format(ms))
+  end)
 end)
 
 t.describe('terminal history memory', function()

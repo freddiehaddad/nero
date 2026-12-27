@@ -104,7 +104,7 @@ use crate::strings::format_to_buf;
 use crate::ui::{
     ui_busy_start, ui_busy_stop, ui_cursor_shape, ui_flush, ui_mode_info_set, vim_beep,
 };
-use crate::vterm::history::{HistoryCells, HistoryRow, SbRow};
+use crate::vterm::history::{HistoryCells, HistoryRow, SbRow, pop_line};
 use crate::vterm::key_encode::{self, Key, KeyEvent, Mods};
 use crate::vterm::keyboard::{
     VTermColor, VTermStateFull, vterm_keyboard_end_paste, vterm_keyboard_start_paste,
@@ -121,11 +121,12 @@ use crate::vterm::pen::{
     vterm_state_set_palette_color,
 };
 use crate::vterm::screen::{
-    VTERM_DAMAGE_SCROLL, VTERM_PROP_ALTSCREEN, VTERM_PROP_REVERSE, VTermLineInfo, VTermScreen,
-    VTermScreenCallbacks, VTermScreenCell, VTermScreenCellAttrs, starts_wide, vterm_obtain_screen,
-    vterm_screen_enable_altscreen, vterm_screen_enable_reflow, vterm_screen_flush_damage,
-    vterm_screen_get_cell, vterm_screen_reset, vterm_screen_set_callbacks,
-    vterm_screen_set_damage_merge, vterm_screen_set_unrecognised_fallbacks,
+    SbLineRow, VTERM_DAMAGE_SCROLL, VTERM_PROP_ALTSCREEN, VTERM_PROP_REVERSE, VTermLineInfo,
+    VTermScreen, VTermScreenCallbacks, VTermScreenCell, VTermScreenCellAttrs, starts_wide,
+    vterm_obtain_screen, vterm_screen_enable_altscreen, vterm_screen_enable_reflow,
+    vterm_screen_flush_damage, vterm_screen_get_cell, vterm_screen_reset,
+    vterm_screen_set_callbacks, vterm_screen_set_damage_merge,
+    vterm_screen_set_unrecognised_fallbacks,
 };
 use crate::vterm::state::{
     VTERM_PROP_CURSORBLINK, VTERM_PROP_CURSORSHAPE, VTERM_PROP_CURSORSHAPE_BAR_LEFT,
@@ -2820,38 +2821,26 @@ fn count_history_lines(history: &VecDeque<HistoryRow>) -> usize {
 }
 
 fn term_sb_pop(
-    _cols: i32,
+    cols: i32,
+    whole: bool,
     cells: &mut Vec<VTermScreenCell>,
-    info: &mut VTermLineInfo,
+    rows: &mut Vec<SbLineRow>,
     keep: &mut dyn FnMut(&[VTermScreenCell]) -> usize,
     term_id: Option<&mut TermId>,
 ) -> i32 {
     let term_id = *term_id.unwrap();
     with_term_mut(term_id, |term| {
-        let Some(sbrow) = term.sb_buffer.front_mut() else {
+        let cols = usize::try_from(cols).unwrap_or(0);
+        let Some(popped) = pop_line(&mut term.sb_buffer, cols, whole, cells, rows, keep) else {
             return 0;
         };
         term.sb_line = None;
-        // The next refresh writes the line that has the row again (#595, #971).
-        let number = term.sb_rows - 1;
+        // The next refresh writes the line that has the rows again (#595, #971).
+        let number = term.sb_rows - popped.rows as u64;
         term.sb_touched = Some(term.sb_touched.map_or(number, |t| t.min(number)));
-
-        sbrow.decode_into(cells);
-        let kept = keep(cells).min(cells.len());
-        *info = sbrow.info();
-        if kept > 0 {
-            // The line's first rows stay in history, without the padding at its end (#888).
-            let mut kept_info = sbrow.info();
-            kept_info.set_spacer_head(false);
-            sbrow.encode_cells(&cells[..kept], kept_info);
-            cells.drain(..kept);
-        } else {
-            let starts = !sbrow.info().continuation() || term.sb_buffer.len() == 1;
-            term.sb_buffer.pop_front();
-            term.sb_rows -= 1;
-            if starts {
-                term.sb_lines -= 1;
-            }
+        term.sb_rows -= popped.removed as u64;
+        if popped.line_left {
+            term.sb_lines -= 1;
         }
 
         if !term.synchronized_output {
