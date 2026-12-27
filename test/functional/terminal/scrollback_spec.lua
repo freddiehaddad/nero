@@ -328,7 +328,10 @@ local function test_terminal_scrollback(hide_curbuf)
         ^                              |
         {5:-- TERMINAL --}                |
       ]])
-      eq(15, api.nvim_buf_line_count(0))
+      -- Upstream keeps all the lines, since its limit is approximate. Nero keeps the lines that a
+      -- terminal that stays 10 rows tall keeps: the resize to 5 rows deletes no line, so history
+      -- still starts at `line16` (#977).
+      eq(19, api.nvim_buf_line_count(0))
       try_resize(screen._width, screen._height + 3)
       screen:expect([[
         line28                        |
@@ -341,7 +344,7 @@ local function test_terminal_scrollback(hide_curbuf)
         ^                              |
         {5:-- TERMINAL --}                |
       ]])
-      eq(16, api.nvim_buf_line_count(0))
+      eq(20, api.nvim_buf_line_count(0))
       feed([[<C-\><C-N>8<C-Y>]])
       screen:expect([[
         line20                        |
@@ -1207,6 +1210,37 @@ describe(':terminal CSI 22 J', function()
   end)
 end)
 
+--- Opens a terminal in the current window whose input `wait_term_size()` reads.
+--- @return integer chan
+local function open_term_with_input()
+  return exec_lua(function()
+    _G.input_data = _G.input_data or {}
+    return vim.api.nvim_open_term(0, {
+      on_input = function(_, chan, _, data)
+        _G.input_data[chan] = (_G.input_data[chan] or '') .. data
+      end,
+    })
+  end)
+end
+
+--- Waits until the terminal of `chan` is `rows` by `cols`: a resize waits for the next refresh. Mode
+--- 2048 reports the size when it is set.
+local function wait_term_size(chan, rows, cols)
+  retry(nil, nil, function()
+    exec_lua(function(c)
+      _G.input_data[c] = ''
+    end, chan)
+    api.nvim_chan_send(chan, '\027[?2048h\027[?2048l')
+    poke_eventloop()
+    eq(
+      ('\027[48;%d;%d;0;0t'):format(rows, cols),
+      exec_lua(function(c)
+        return _G.input_data[c]
+      end, chan)
+    )
+  end)
+end
+
 describe("'scrollback' option", function()
   before_each(function()
     clear()
@@ -1353,6 +1387,33 @@ describe("'scrollback' option", function()
     eq(first_line, api.nvim_buf_get_lines(buf, 0, 1, true))
   end)
 
+  -- Upstream keeps every line here, since its limit is approximate. Nero keeps 'scrollback' lines
+  -- exactly, and the resize keeps them all (#977).
+  it('DWIM in a narrow window', function()
+    Screen.new(80, 24)
+    local buf = api.nvim_get_current_buf()
+    local chan = open_term_with_input()
+    api.nvim_set_option_value('scrollback', 2000, { buf = buf })
+    local lines = {}
+    for i = 1, 2500 do
+      lines[i] = ('line%05d'):format(i):rep(9):sub(1, 80)
+    end
+    api.nvim_chan_send(chan, ('%s\r\n'):format(table.concat(lines, '\r\n')))
+    retry(nil, 3000, function()
+      eq({ lines[2500], '' }, api.nvim_buf_get_lines(buf, -3, -1, true))
+    end)
+    local kept = api.nvim_buf_get_lines(buf, 0, -1, true)
+    eq(2000 + api.nvim_win_get_height(0), #kept)
+
+    -- Reflowed at 78 columns, each line takes 2 rows, and the screen shows half the lines.
+    command('vnew | wincmd p | vertical resize 78')
+    wait_term_size(chan, api.nvim_win_get_height(0), 78)
+    eq(kept, api.nvim_buf_get_lines(buf, 0, -1, true))
+    command('only')
+    wait_term_size(chan, api.nvim_win_get_height(0), 80)
+    eq(kept, api.nvim_buf_get_lines(buf, 0, -1, true))
+  end)
+
   it(':setglobal does not increase the current terminal limit', function()
     local buf, chan = open_full_terminal()
     send_lines(buf, chan, 'old')
@@ -1428,6 +1489,256 @@ describe("'scrollback' option", function()
     eq(42, api.nvim_get_option_value('scrollback', {})) -- local value did not change
     command('terminal')
     eq(734, api.nvim_get_option_value('scrollback', {}))
+  end)
+end)
+
+describe(':terminal resize', function()
+  before_each(clear)
+
+  -- Two terminals of the same size print the same lines, and only the first is resized. Back at
+  -- its size, it has the lines of the other, as if it had never been resized: a resize deletes no
+  -- line, and the lines that the screen no longer shows don't count against 'scrollback' while it
+  -- is smaller. Clearing history while it is smaller keeps that allowance, since the screen still
+  -- shows fewer lines (#977).
+  describe('keeps the lines that a terminal that was not resized keeps #977', function()
+    local function line(i)
+      return ('L%06d'):format(i):rep(12):sub(1, 80)
+    end
+
+    for _, case in ipairs({
+      {
+        'narrower',
+        { print = 300 },
+        { cmd = 'vnew | wincmd p | vertical resize 78', keeps = true },
+        { print = 5 },
+        { cmd = 'only' },
+        { print = 1 },
+      },
+      {
+        'shorter',
+        { print = 300 },
+        { cmd = 'new | wincmd p | resize 5', keeps = true },
+        { print = 7 },
+        { cmd = 'only' },
+        { print = 1 },
+      },
+      {
+        'one column wide',
+        { print = 300 },
+        { cmd = 'vnew | wincmd p | vertical resize 1', keeps = true },
+        { print = 3 },
+        { cmd = 'only' },
+        { print = 1 },
+      },
+      {
+        'narrower with history not full',
+        { print = 110 },
+        { cmd = 'vnew | wincmd p | vertical resize 78', keeps = true },
+        { print = 20 },
+        { cmd = 'only' },
+        { print = 1 },
+      },
+      {
+        'narrower in two steps, then wider in two steps',
+        { print = 300 },
+        { cmd = 'vnew | wincmd p | vertical resize 60', keeps = true },
+        { print = 5 },
+        { cmd = 'vertical resize 50', keeps = true },
+        { print = 5 },
+        { cmd = 'vertical resize 70' },
+        { print = 5 },
+        { cmd = 'only' },
+        { print = 1 },
+      },
+      {
+        "narrower with 'scrollback' lowered",
+        { print = 300 },
+        { cmd = 'vnew | wincmd p | vertical resize 78' },
+        { scrollback = 50 },
+        { print = 5 },
+        { cmd = 'only' },
+        { print = 1 },
+      },
+      {
+        "narrower with 'scrollback' raised",
+        { print = 300 },
+        { cmd = 'vnew | wincmd p | vertical resize 78' },
+        { scrollback = 1000 },
+        { print = 2000 },
+        { cmd = 'only' },
+        { print = 1 },
+      },
+      {
+        'narrower with history cleared (ED 3)',
+        { print = 300 },
+        { cmd = 'vnew | wincmd p | vertical resize 78' },
+        { send = '\027[3J' },
+        { print = 150 },
+        { cmd = 'only' },
+        { print = 1 },
+      },
+      {
+        'narrower with a full reset (RIS)',
+        { print = 300 },
+        { cmd = 'vnew | wincmd p | vertical resize 78' },
+        { send = '\027c' },
+        { print = 150 },
+        { cmd = 'only' },
+        { print = 1 },
+      },
+      {
+        'narrower with history cleared, then wider before history fills',
+        { print = 300 },
+        { cmd = 'vnew | wincmd p | vertical resize 78' },
+        { send = '\027[3J' },
+        { print = 3 },
+        { cmd = 'only' },
+        { print = 400 },
+      },
+      {
+        'shorter while a full-screen program shows',
+        { print = 300 },
+        { send = '\027[?1049h\027[Hfull screen' },
+        { cmd = 'new | wincmd p | resize 5' },
+        { send = '\027[?1049l' },
+        { print = 5 },
+        { cmd = 'only' },
+        { print = 1 },
+      },
+    }) do
+      local name = table.remove(case, 1)
+      it(name, function()
+        local terms = {}
+        for _ = 1, 2 do
+          command('tabnew')
+          local buf = api.nvim_get_current_buf()
+          local chan = open_term_with_input()
+          api.nvim_set_option_value('scrollback', 100, { buf = buf })
+          table.insert(terms, { buf = buf, chan = chan, tab = api.nvim_get_current_tabpage() })
+        end
+        local count = 0
+        for _, step in ipairs(case) do
+          if step.print then
+            local lines = {}
+            for i = 1, step.print do
+              lines[i] = line(count + i)
+            end
+            count = count + step.print
+            for _, term in ipairs(terms) do
+              api.nvim_chan_send(term.chan, table.concat(lines, '\r\n') .. '\r\n')
+            end
+            for _, term in ipairs(terms) do
+              retry(nil, nil, function()
+                eq({ line(count), '' }, api.nvim_buf_get_lines(term.buf, -3, -1, true))
+              end)
+            end
+          elseif step.send then
+            for _, term in ipairs(terms) do
+              api.nvim_chan_send(term.chan, step.send)
+            end
+          elseif step.scrollback then
+            for _, term in ipairs(terms) do
+              api.nvim_set_option_value('scrollback', step.scrollback, { buf = term.buf })
+            end
+            poke_eventloop()
+          else
+            local term = terms[1]
+            local before = api.nvim_buf_get_lines(term.buf, 0, -1, true)
+            api.nvim_set_current_tabpage(term.tab)
+            command(step.cmd)
+            wait_term_size(term.chan, api.nvim_win_get_height(0), api.nvim_win_get_width(0))
+            if step.keeps then
+              eq(before, api.nvim_buf_get_lines(term.buf, 0, -1, true), step.cmd)
+            end
+          end
+        end
+        eq(
+          api.nvim_buf_get_lines(terms[2].buf, 0, -1, true),
+          api.nvim_buf_get_lines(terms[1].buf, 0, -1, true)
+        )
+      end)
+    end
+
+    -- A terminal that was taller keeps the lines that its taller screen showed while it is
+    -- shorter, so that it shows them when it is taller again.
+    it('shorter after it was taller', function()
+      local terms = {}
+      for k = 1, 2 do
+        command('tabnew')
+        if k == 1 then
+          command('new | wincmd p | resize 10')
+        end
+        local buf = api.nvim_get_current_buf()
+        local chan = open_term_with_input()
+        api.nvim_set_option_value('scrollback', 100, { buf = buf })
+        table.insert(terms, { buf = buf, chan = chan, tab = api.nvim_get_current_tabpage() })
+      end
+      local function print_lines(first, last)
+        local lines = {}
+        for i = first, last do
+          table.insert(lines, line(i))
+        end
+        for _, term in ipairs(terms) do
+          api.nvim_chan_send(term.chan, table.concat(lines, '\r\n') .. '\r\n')
+        end
+        for _, term in ipairs(terms) do
+          retry(nil, nil, function()
+            eq({ line(last), '' }, api.nvim_buf_get_lines(term.buf, -3, -1, true))
+          end)
+        end
+      end
+      local function resize_first(cmd)
+        api.nvim_set_current_tabpage(terms[1].tab)
+        command(cmd)
+        wait_term_size(terms[1].chan, api.nvim_win_get_height(0), api.nvim_win_get_width(0))
+      end
+      print_lines(1, 300)
+      resize_first('only')
+      resize_first('new | wincmd p | resize 10')
+      print_lines(301, 600)
+      resize_first('only')
+      eq(
+        api.nvim_buf_get_lines(terms[2].buf, 0, -1, true),
+        api.nvim_buf_get_lines(terms[1].buf, 0, -1, true)
+      )
+    end)
+
+    -- History keeps no more lines beyond 'scrollback' than the terminal has had rows. Here the
+    -- lines that resizes moved into history would be more: clearing it keeps their count, and the
+    -- taller screen then takes back no line.
+    it('keeps no more lines than the terminal has had rows', function()
+      local buf = api.nvim_get_current_buf()
+      local chan = open_term_with_input()
+      api.nvim_set_option_value('scrollback', 100, { buf = buf })
+      local rows = api.nvim_win_get_height(0)
+      local count = 0
+      local function print_lines(n)
+        local lines = {}
+        for i = 1, n do
+          lines[i] = line(count + i)
+        end
+        count = count + n
+        api.nvim_chan_send(chan, table.concat(lines, '\r\n') .. '\r\n')
+        retry(nil, nil, function()
+          eq({ line(count), '' }, api.nvim_buf_get_lines(buf, -3, -1, true))
+        end)
+      end
+      local function resize(cmd)
+        command(cmd)
+        wait_term_size(chan, api.nvim_win_get_height(0), 80)
+      end
+      print_lines(300)
+      -- Moves `rows - 2` lines into history.
+      resize('new | wincmd p | resize 2')
+      api.nvim_chan_send(chan, '\027[3J')
+      resize('resize ' .. (rows - 1))
+      print_lines(300)
+      -- Moves `rows - 3` more.
+      resize('resize 2')
+      eq(100 + rows + 2, api.nvim_buf_line_count(buf))
+      resize('only')
+      eq(100 + rows, api.nvim_buf_line_count(buf))
+    end)
   end)
 end)
 
@@ -1760,6 +2071,8 @@ describe('scrollback is correct', function()
                                       |
       ]]
 
+      -- Upstream keeps all the lines, since its limit is approximate. Nero keeps the lines that a
+      -- terminal that stays 8 rows tall keeps: the resize to 2 rows deletes no line (#977).
       for i, perm in ipairs(perms) do
         it(('permutation %d'):format(i), function()
           exec_lua(function()
@@ -1768,7 +2081,7 @@ describe('scrollback is correct', function()
             end
           end)
           screen:expect(screen_final)
-          check_buffer_lines(95, 99)
+          check_buffer_lines(89, 99)
         end)
       end
     end)

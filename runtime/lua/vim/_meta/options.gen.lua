@@ -5542,6 +5542,13 @@ vim.wo.scr = vim.wo.scroll
 --- kept whole, so the scrollback of a program that prints very long lines
 --- can take a lot of memory; lower 'scrollback' for such programs.
 ---
+--- While the terminal is smaller than the largest size it has had, the
+--- scrollback can hold more than 'scrollback' lines: as many more as
+--- resizing moved into it from the screen and not back, up to the most
+--- rows the terminal has had. So making the terminal smaller, printing,
+--- and making it larger again keeps the lines that printing at the larger
+--- size keeps.
+---
 --- @type integer
 vim.o.scrollback = -1
 vim.o.scbk = vim.o.scrollback

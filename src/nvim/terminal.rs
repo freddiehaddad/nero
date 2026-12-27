@@ -331,6 +331,20 @@ pub struct Terminal {
     /// rows that don't continue the row before them, the oldest row counting as a start (#971).
     sb_size: usize,
     sb_lines: usize,
+    /// The lines that history keeps beyond `sb_size`: as many as resizes moved there from the
+    /// screen, less those that they moved back onto it, down to none, up to the most rows that the
+    /// screen has had, and none while the screen is as large as it has been (`largest`). They stand
+    /// for the lines that the larger screen showed. Output deletes the oldest lines past `sb_size`
+    /// plus these, so that narrowing the terminal, printing, and widening it again keeps the lines
+    /// that printing alone keeps. Clearing history keeps the count, since the screen still shows
+    /// fewer lines (#977).
+    sb_extra: usize,
+    /// The emulator is resizing, which re-wraps rows into history and back: history drops no line
+    /// until `refresh_size()` sets `sb_extra` (#977).
+    resizing: bool,
+    /// The most rows and columns that the screen has had. `sb_extra` is at most that many rows
+    /// (#977).
+    largest: (u16, u16),
     /// How many rows left the top of the screen, less those that came back. With the rows of
     /// history, it numbers the rows of history and the screen, counting the oldest row ever
     /// pushed as 0, in a way that output and dropped history don't change (#759).
@@ -936,6 +950,9 @@ pub fn terminal_alloc(buf: &FileBuf, mut opts: TerminalOptions) -> TermId {
         sb_allocated: false,
         sb_size: 0,
         sb_lines: 0,
+        sb_extra: 0,
+        resizing: false,
+        largest: (opts.height, opts.width),
         sb_rows: 0,
         sb_touched: None,
         reflowed: false,
@@ -2721,11 +2738,17 @@ fn term_sb_push(row: SbRow<'_>, info: VTermLineInfo, term_id: Option<&mut TermId
         }
         debug_assert!(term.sb_size > 0);
 
+        // A resize deletes no line (#977).
+        let limit = if term.resizing {
+            usize::MAX
+        } else {
+            term.sb_size.saturating_add(term.sb_extra)
+        };
         push_history_row(
             &mut term.sb_buffer,
             &mut term.sb_line,
             &mut term.sb_lines,
-            term.sb_size,
+            limit,
             info,
             |sbrow, info| sbrow.encode_row(row, info),
         );
@@ -4236,9 +4259,35 @@ fn refresh_size(term_id: TermId) -> bool {
         // the text of its top line and cursor, which its re-wrap renumbers (`anchor_window_views()`,
         // #759, #971).
         if (currows, curcols) != (i32::from(rows), i32::from(cols)) {
+            let lines_before = with_term_mut(term_id, |t| {
+                debug_assert!(!t.resizing);
+                t.resizing = true;
+                t.sb_lines
+            });
+            let (mut new_rows, mut new_cols) = (0, 0);
             with_vterm_mut(term_id, |vt| {
                 vterm_set_size(vt, i32::from(rows), i32::from(cols));
                 vterm_screen_flush_damage(vt.screen_mut());
+                vterm_get_size(vt, &mut new_rows, &mut new_cols);
+            });
+            // History dropped no line during the resize, so its lines changed by those that the
+            // resize moved into it, less those that it moved back onto the screen. A screen as
+            // large as it has been shows every line that a larger screen did (#977).
+            let size = (
+                u16::try_from(new_rows).unwrap_or(0),
+                u16::try_from(new_cols).unwrap_or(0),
+            );
+            with_term_mut(term_id, |t| {
+                t.resizing = false;
+                let (tallest, widest) = t.largest;
+                t.largest = (tallest.max(size.0), widest.max(size.1));
+                if size.0 >= tallest && size.1 >= widest {
+                    t.sb_extra = 0;
+                } else {
+                    t.sb_extra = (t.sb_extra + t.sb_lines)
+                        .saturating_sub(lines_before)
+                        .min(usize::from(t.largest.0));
+                }
             });
         }
     }
@@ -4282,9 +4331,10 @@ pub fn on_scrollback_option_changed(term_id: TermId, limit: usize, decreased: bo
     }
 }
 
-/// Applies 'scrollback' to history, which keeps that many printed lines: drops the oldest lines
-/// past it, after 'scrollback' was lowered or a resize made blanked rows lines of their own. It
-/// doesn't change the buffer, whose lines go when the refresh finds their rows gone (#971).
+/// Applies 'scrollback' to history, which keeps that many printed lines, and the lines that resizes
+/// moved into it from the screen (`sb_extra`): drops the oldest lines past them, after 'scrollback'
+/// was lowered or a resize lowered `sb_extra`. It doesn't change the buffer, whose lines go when
+/// the refresh finds their rows gone (#971, #977).
 fn trim_scrollback(term_id: TermId, buf: &FileBuf) {
     // Until history holds a row, 'scrollback' may still be unset for TermOpen to give it the
     // default.
@@ -4297,10 +4347,11 @@ fn trim_scrollback(term_id: TermId, buf: &FileBuf) {
     let size = buf.b_p_scbk.get() as usize;
     with_term_mut(term_id, |term| {
         term.sb_size = size;
-        if term.sb_lines > size {
+        let limit = size.saturating_add(term.sb_extra);
+        if term.sb_lines > limit {
             term.sb_line = None;
         }
-        while term.sb_lines > size
+        while term.sb_lines > limit
             && drop_oldest_line(&mut term.sb_buffer, &mut term.sb_lines).is_some()
         {}
     });
