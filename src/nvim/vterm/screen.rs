@@ -657,15 +657,13 @@ pub struct VTermScreen {
     pub buffers: [ScreenBuffer; 2],
     pub bufidx: usize,
     pub pen: ScreenPen,
-    /// The cells that the next resize moves with their text (#759).
-    tracked: Vec<TrackedCell>,
 }
 
 /// A cell that a resize moves with its text, as libghostty-vt moves a tracked pin. Unlike a pin,
 /// it keeps neither its row nor the blanks before it, so tracking a cell doesn't change the screen
-/// (#759, #853).
+/// (#753, #853).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TrackedCell {
+enum TrackedCell {
     /// A cell of the primary screen.
     Screen(VTermPos),
     /// Cell `col` of the row of history `row` rows above the screen, 0 being the newest.
@@ -1922,20 +1920,19 @@ fn resize_blank(fields: &VTermStateFields) -> ScreenCell {
     }
 }
 
-/// Where `resize_buffer` has a tracked cell (#759).
+/// Where `resize_buffer` has a tracked cell.
 #[derive(Clone, Copy)]
 enum MovingCell {
     /// On the rows that the resize builds, at row -1 until it places the cell's row.
     New(VTermPos),
-    /// Column `col` of a blank row that the resize drops from the bottom. It goes to the new
-    /// bottom row, the nearest row left.
-    Bottom(i32),
+    /// On a blank row that the resize drops from the bottom.
+    Bottom,
     /// Row `k`, column `col` of the rows of a line that go into history at the new width.
     Over(i32, i32),
     Done(TrackedCell),
 }
 
-/// The tracked cells while `resize_buffer` moves them, with their places on the old screen (#759).
+/// The tracked cells while `resize_buffer` moves them, with their places on the old screen.
 /// They follow the cursor's rules, except that they keep neither the rows nor the blanks they are
 /// on, and a row that goes into history takes them along.
 struct MovingCells {
@@ -2032,21 +2029,6 @@ impl MovingCells {
             _ => None,
         }
     }
-
-    fn finish(self, new_rows: i32, new_cols: i32) -> Vec<TrackedCell> {
-        self.cells
-            .into_iter()
-            .map(|cell| match cell {
-                MovingCell::New(pos) if pos.row >= 0 => TrackedCell::Screen(pos),
-                MovingCell::Bottom(col) => TrackedCell::Screen(VTermPos {
-                    row: new_rows - 1,
-                    col: col.min(new_cols - 1),
-                }),
-                MovingCell::Done(cell) => cell,
-                MovingCell::New(_) | MovingCell::Over(..) => TrackedCell::Gone,
-            })
-            .collect()
-    }
 }
 
 /// The rows of history that the line on the screen's first row continues, taken back so that a
@@ -2066,20 +2048,6 @@ struct TakenBack {
 impl TakenBack {
     fn rows(&self) -> i32 {
         self.infos.len() as i32
-    }
-
-    /// Where cell `col` of the `k`th row taken back, the newest first, now is. A cell past those
-    /// that belong to the line, the padding before a wide character, is the last row's next cell.
-    fn place(&self, k: usize, col: usize, cols: i32) -> VTermPos {
-        let starts = &self.starts[k];
-        let i = starts
-            .partition_point(|&(start, _)| start <= col)
-            .saturating_sub(1);
-        let (start, row) = starts[i];
-        VTermPos {
-            row,
-            col: ((col - start) as i32).min(cols - 1),
-        }
     }
 }
 
@@ -2244,27 +2212,6 @@ fn resize_buffer(
         if let Some(saved) = statefields.saved[bufidx].as_mut() {
             saved.pos.row += ext;
         }
-        let popped = taken.starts.len();
-        for cell in &mut screen.tracked {
-            *cell = match *cell {
-                TrackedCell::Screen(pos) => TrackedCell::Screen(VTermPos {
-                    row: pos.row + ext,
-                    ..pos
-                }),
-                TrackedCell::History { row, col } if row < popped => {
-                    TrackedCell::Screen(taken.place(row, col, old_cols))
-                }
-                TrackedCell::History { row, col } => TrackedCell::History {
-                    row: row - popped,
-                    col,
-                },
-                TrackedCell::Gone => TrackedCell::Gone,
-            };
-        }
-        // Where the first cell of the screen's own rows goes, for the count of wraps below.
-        screen
-            .tracked
-            .push(TrackedCell::Screen(VTermPos { row: ext, col: 0 }));
         shifted_clear = clear.map(|clear| PromptClear {
             first: clear.first + ext,
             last: clear.last + ext,
@@ -2297,10 +2244,10 @@ fn resize_buffer(
     let mut new_cursor = VTermPos { row: -1, col: -1 };
     let old_saved = statefields.saved[bufidx].map(|saved| saved.pos);
     let mut new_saved = VTermPos { row: -1, col: -1 };
-    // The cells that the terminal tracks on the primary screen and in history, which the resize
-    // moves with their text (#759).
-    let mut moving = MovingCells::new(if bufidx == BUFIDX_PRIMARY {
-        std::mem::take(&mut screen.tracked)
+    // Where the first cell of the screen's own rows goes when rows come back from history, for the
+    // count of wraps below (#753).
+    let mut moving = MovingCells::new(if ext > 0 {
+        vec![TrackedCell::Screen(VTermPos { row: ext, col: 0 })]
     } else {
         Vec::new()
     });
@@ -2510,7 +2457,7 @@ fn resize_buffer(
                             ..pos
                         })
                     } else {
-                        MovingCell::Bottom(pos.col)
+                        MovingCell::Bottom
                     }
                 });
 
@@ -3198,12 +3145,6 @@ fn resize_buffer(
     screen.buffers[bufidx] =
         ScreenBuffer::new(new_buffer_vec, new_rows as usize, new_cols as usize);
     statefields.lineinfos[bufidx] = new_lineinfo_vec;
-    if bufidx == BUFIDX_PRIMARY {
-        screen.tracked = moving.finish(new_rows, new_cols);
-        if ext > 0 {
-            screen.tracked.pop();
-        }
-    }
 
     if active {
         statefields.pos = new_cursor;
@@ -3367,6 +3308,18 @@ fn setlineinfo(
             rect.end_col = screen.cols;
             erase_internal(rect, 0, Some(screen));
         }
+    } else if newinfo.continuation() != oldinfo.continuation() {
+        // The row no longer continues the line above it, or now does, which changes the lines that
+        // the embedder makes of the rows, not their cells (#971).
+        damagerect(
+            screen,
+            VTermRect {
+                start_row: row,
+                end_row: row + 1,
+                start_col: 0,
+                end_col: screen.cols,
+            },
+        );
     }
 
     1
@@ -3449,7 +3402,6 @@ fn screen_new(vt: &mut VTerm) -> Option<Box<VTermScreen>> {
         buffers: [ScreenBuffer::default(), ScreenBuffer::default()],
         bufidx: BUFIDX_PRIMARY,
         pen: ScreenPen::default(),
-        tracked: Vec::new(),
     });
 
     screen.set_global_reverse(0);
@@ -3527,17 +3479,6 @@ pub fn vterm_obtain_screen(vt: &mut VTerm) -> &mut VTermScreen {
 
 pub fn vterm_screen_enable_reflow(screen: &mut VTermScreen, reflow: bool) {
     screen.set_reflow(reflow);
-}
-
-/// Has the next resize move `cells` with their text (#759). Only a resize moves them, so take them
-/// back with `vterm_screen_take_tracked` before more output.
-pub fn vterm_screen_track(screen: &mut VTermScreen, cells: Vec<TrackedCell>) {
-    screen.tracked = cells;
-}
-
-/// The cells given to `vterm_screen_track`, where the resizes since then moved them.
-pub fn vterm_screen_take_tracked(screen: &mut VTermScreen) -> Vec<TrackedCell> {
-    std::mem::take(&mut screen.tracked)
 }
 
 pub fn vterm_screen_enable_altscreen(screen: &mut VTermScreen, altscreen: i32) {

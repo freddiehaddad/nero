@@ -191,6 +191,10 @@ These existing features changed their behavior.
   than the terminal wraps its lines instead of cutting them off, and
   Terminal-mode keeps the end of the terminal's screen at the bottom of the
   window. |terminal-config|
+• |:terminal| keeps each line that a program prints as one buffer line,
+  however many rows it fills, in the scrollback too, so searches, motions,
+  yanks and marks see the whole line, and resizing the terminal doesn't
+  split or join lines. 'scrollback' counts these lines. |terminal|
 
 ==============================================================================
 REMOVED FEATURES                                                 *news-removed*

@@ -6,6 +6,7 @@ local tt = require('test.functional.testterm')
 local describe, it, before_each = t.describe, t.it, t.before_each
 local feed_data = tt.feed_data
 local feed_csi = tt.feed_csi
+local refresh_term = tt.refresh_term
 local feed, clear = n.feed, n.clear
 local poke_eventloop = n.poke_eventloop
 local exec_lua = n.exec_lua
@@ -88,11 +89,14 @@ describe(':terminal window', function()
                                                         |*5
       {5:-- TERMINAL --}                                    |
     ]])
+    -- Upstream's buffer gets the two rows of the narrower terminal. Nero keeps the line that the
+    -- program printed whole (#971), so the window scrolls sideways to its cursor, as it does for
+    -- any line longer than a 'nowrap' window, and the buffer has a line fewer than the screen.
     command('vnew | wincmd p')
     screen:expect([[
-      interact $ AAAAAAAAAAAAA│                         |
-      AAAAAAAAAAAAAAAAA^       │{100:~                        }|
+      AAAAAAAAAAAA^            │                         |
                               │{100:~                        }|*3
+      {100:~                       }│{100:~                        }|
       {120:1000                     }{2:1001                     }|
       {5:-- TERMINAL --}                                    |
     ]])
@@ -102,12 +106,13 @@ describe(':terminal window', function()
       interact $ AAAAAAAAAAAAAAAAAAAAAAAAAAAAA^A         |
                                                         |*6
     ]])
-    -- Window with less room scrolls anyway to keep its cursor in-view.
+    -- Window with less room scrolls anyway to keep its cursor in-view. The line that the program
+    -- printed stays whole (#971), so the rest of it is off to the right in both windows.
     feed('gg25|20<C-W>v')
     screen:expect([[
       interact $ AAAAAAAAAAAAAAAAAA│act $ AAAAAAAAAAAAA^A|
-      AAAAAAAAAAAA                 │AAAAAAA             |
                                    │                    |*3
+      {100:~                            }│{100:~                   }|
       {119:1000                          }{120:1002                }|
                                                         |
     ]])
@@ -124,13 +129,14 @@ describe(':terminal window', function()
       table.insert(lines, ('L%02d'):format(i) .. ('.'):rep((i * 7) % 35))
     end
     api.nvim_chan_send(chan, table.concat(lines, '\r\n'))
-    -- Waits for the last line, which is too long for half the window, to be wrapped or not.
-    local function wait_last_line_wrapped(wrapped)
-      retry(nil, nil, function()
-        eq(not wrapped, vim.startswith(api.nvim_buf_get_lines(buf, -2, -1, true)[1], 'L29'))
-      end)
+    -- Waits for the terminal's refresh at the window's width. Upstream waits for the last line,
+    -- which is too long for half the window, to be wrapped or not. Nero keeps each line that the
+    -- program printed whole (#971), so the line stays.
+    local function wait_refresh()
+      refresh_term(chan)
+      eq(lines[30], api.nvim_buf_get_lines(buf, -2, -1, true)[1])
     end
-    wait_last_line_wrapped(false)
+    wait_refresh()
 
     -- Returns the line IDs at the top of the terminal window and under its cursor.
     local function view_ids()
@@ -146,10 +152,10 @@ describe(':terminal window', function()
     fn.winrestview({ topline = top, lnum = top + 2 })
     eq({ 'L10', 'L12' }, view_ids())
     command('vnew')
-    wait_last_line_wrapped(true)
+    wait_refresh()
     eq({ 'L10', 'L12' }, view_ids())
     command('close')
-    wait_last_line_wrapped(false)
+    wait_refresh()
     eq({ 'L10', 'L12' }, view_ids())
   end)
 end)
@@ -434,42 +440,6 @@ describe(':terminal window narrower than its terminal #943', function()
     eq({ 3, 0, 4, 0 }, view())
   end)
 
-  -- Narrowing the terminal splits each line into two; widening it joins those on its screen again.
-  it('keeps the first cell of the top row when a resize joins rows', function()
-    command('vertical resize 24')
-    screen:expect([[
-      ^row1:abcdefghijklmnopqrs│row1:abcdefghijklmnopqrst|
-      tuvwx                   │uvwx                     |
-      row2:abcdefghijklmnopqrs│row2:abcdefghijklmnopqrst|
-      tuvwx                   │uvwx                     |
-      row3:abcdefghijklmnopqrs│row3:abcdefghijklmnopqrst|
-      t                       │uvwx                     |
-                                      1/9               |
-    ]])
-    -- The top line is the end of row5.
-    fn.winrestview({ topline = 8, skipcol = 0, lnum = 8, col = 0 })
-    screen:expect([[
-      ^uvwx                    │row1:abcdefghijklmnopqrst|
-      $                       │uvwx                     |
-      {1:~                       }│row2:abcdefghijklmnopqrst|
-      {1:~                       }│uvwx                     |
-      {1:~                       }│row3:abcdefghijklmnopqrst|
-      {1:~                       }│uvwx                     |
-                                      8/9               |
-    ]])
-    command('vertical resize 20')
-    screen:expect([[
-      {1:<<<}st^uvwx           │row1:abcdefghijklmnopqrstuvwx|
-      $                   │row2:abcdefghijklmnopqrstuvwx|
-      {1:~                   }│row3:abcdefghijklmnopqrstuvwx|
-      {1:~                   }│row4:abcdefghijklmnopqrstuvwx|
-      {1:~                   }│row5:abcdefghijklmnopqrstuvwx|
-      {1:~                   }│$                            |
-                                      5/6               |
-    ]])
-    eq({ 5, 20, 5, 25 }, view())
-  end)
-
   it('keeps the view when the program rewrites a row above it', function()
     fn.winrestview({ topline = 3, skipcol = 20, lnum = 4, col = 0 })
     api.nvim_chan_send(chan, '\0277\027[1;1HROW1\0278')
@@ -745,10 +715,11 @@ describe(':terminal window narrower than its terminal #943', function()
     eq({ 2, 10, 3, 0 }, view())
   end)
 
-  -- While the terminal writes its rows, a window that follows the output keeps its view on the same
-  -- text. When history drops a line, the window's top line, which doesn't move with the marks, is
-  -- then the next line, so the window shows it from its start. After the writes the window
-  -- follows the output again.
+  -- While the terminal writes its lines, a window that follows the output keeps its view on the
+  -- same text. When history drops a line, the window's top line, which doesn't move with the marks,
+  -- is then the next line, so the window shows it from its start. After the writes the window
+  -- follows the output again. The lines that the program printed don't change as they go into
+  -- history, so the terminal writes its new lines once (#971).
   it('shows buffer-update callbacks the view of a window that follows the output', function()
     command('setlocal scrollback=1')
     feed('G')
@@ -781,7 +752,7 @@ describe(':terminal window narrower than its terminal #943', function()
                                       7/7               |
     ]])
     eq({ 4, 20, 7, 0 }, view())
-    eq({ { 3, 20 }, { 3, 20 } }, exec_lua('return _G.views'))
+    eq({ { 3, 20 } }, exec_lua('return _G.views'))
     exec_lua('_G.views = {}')
     api.nvim_chan_send(chan, '\r\n' .. row(7))
     screen:expect([[
@@ -794,7 +765,7 @@ describe(':terminal window narrower than its terminal #943', function()
                                       7/7               |
     ]])
     eq({ 4, 20, 7, 0 }, view())
-    eq({ { 4, 0 }, { 4, 0 }, { 4, 0 } }, exec_lua('return _G.views'))
+    eq({ { 4, 0 }, { 4, 0 } }, exec_lua('return _G.views'))
     eq('', eval('v:errmsg'))
   end)
 
@@ -860,9 +831,9 @@ describe(':terminal window narrower than its terminal #943', function()
     eq({ 7, 20, 7, 28 }, view_of(1))
   end)
 
-  -- A window that keeps its width while the terminal narrows keeps the cell at the start of its
-  -- top row on its top row, though the cell moves to another line.
-  it('keeps the start of the top row in view when the terminal narrows', function()
+  -- A window that keeps its width while the terminal narrows keeps its view, as a window of a
+  -- normal buffer does: the lines that the program printed don't change (#971).
+  it('keeps the view of a window that keeps its width when the terminal narrows', function()
     command('set noequalalways winwidth=1 | vsplit | wincmd l | enew | wincmd h')
     api.nvim_win_set_width(0, 10)
     command('setlocal winfixwidth')
@@ -880,98 +851,22 @@ describe(':terminal window narrower than its terminal #943', function()
     -- The window of the terminal on the right gives columns to the empty window.
     api.nvim_win_set_width(fn.win_getid(3), 15)
     screen:expect([[
-      klmnopqrst│^                       │row1:abcdefghij|
-      uvwx      │{1:~                      }│klmnopqrstuvwx |
-      $         │{1:~                      }│row2:abcdefghij|
+      {1:<<<}stuvwx │^                       │row1:abcdefghij|
+      $         │{1:~                      }│klmnopqrstuvwx |
+      {1:~         }│{1:~                      }│row2:abcdefghij|
       {1:~         }│{1:~                      }│klmnopqrstuvwx |
       {1:~         }│{1:~                      }│row3:abcdefghij|
       {1:~         }│{1:~                      }│klmnopqrstuvwx |
                                       0/1               |
     ]])
-    eq({ 8, 0, 8, 10 }, view_of(1))
+    refresh_term(chan)
+    eq({ 5, 20, 5, 25 }, view_of(1))
+    eq(6, api.nvim_buf_line_count(fn.winbufnr(1)))
   end)
 
-  -- With 'number' and the "n" flag in 'cpoptions', the rows of a line after the first also use the
-  -- number column, so they have more cells than the first.
-  it('keeps the start of the top row when later rows use the number column', function()
-    command('set noequalalways winwidth=1 cpoptions+=n | vsplit | wincmd l | enew | wincmd h')
-    api.nvim_win_set_width(0, 10)
-    command('setlocal winfixwidth number')
-    -- At 16 columns each line of the terminal is two.
-    api.nvim_win_set_width(fn.win_getid(3), 16)
-    retry(nil, nil, function()
-      eq('lmnopqrstuvwx', api.nvim_buf_get_lines(0, -3, -2, true)[1])
-    end)
-    -- The top line is the end of row5.
-    fn.winrestview({ topline = 8, skipcol = 0, lnum = 8, col = 0 })
-    screen:expect([[
-      {8:  8 }^lmnopq│                      │row1:abcdefghijk|
-      rstuvwx   │{1:~                     }│lmnopqrstuvwx   |
-      {8:  9 }$     │{1:~                     }│row2:abcdefghijk|
-      {1:~         }│{1:~                     }│lmnopqrstuvwx   |
-      {1:~         }│{1:~                     }│row3:abcdefghijk|
-      {1:~         }│{1:~                     }│lmnopqrstuvwx   |
-                                      8/9               |
-    ]])
-    -- Widening the terminal joins the two parts of row5 again. The top row then shows its cell 16,
-    -- the start of its third row.
-    command('wincmd l')
-    api.nvim_win_set_width(fn.win_getid(3), 29)
-    screen:expect([[
-      {1:<<<}opqrstu│^         │row1:abcdefghijklmnopqrstuvwx|
-      vwx       │{1:~        }│row2:abcdefghijklmnopqrstuvwx|
-      {8:  6 }$     │{1:~        }│row3:abcdefghijklmnopqrstuvwx|
-      {1:~         }│{1:~        }│row4:abcdefghijklmnopqrstuvwx|
-      {1:~         }│{1:~        }│row5:abcdefghijklmnopqrstuvwx|
-      {1:~         }│{1:~        }│$                            |
-                                      0/1               |
-    ]])
-    eq({ 5, 16, 5, 16 }, view_of(1))
-  end)
-
-  -- The resize starts the top row at the start of a row of the top line, as the screen does, so
-  -- WinScrolled sees the view that the screen then shows.
-  it('gives WinScrolled the view of the top row after a resize', function()
-    command('vertical resize 24')
-    retry(nil, nil, function()
-      eq('uvwx', api.nvim_buf_get_lines(0, -3, -2, true)[1])
-    end)
-    -- The top line is the end of row4, and the cursor on row5.
-    fn.winrestview({ topline = 6, skipcol = 0, lnum = 7, col = 0 })
-    screen:expect([[
-      uvwx                    │row1:abcdefghijklmnopqrst|
-      ^row5:abcdefghijklmnopqrs│uvwx                     |
-      t                       │row2:abcdefghijklmnopqrst|
-      uvwx                    │uvwx                     |
-      $                       │row3:abcdefghijklmnopqrst|
-      {1:~                       }│uvwx                     |
-                                      7/9               |
-    ]])
-    command('let g:skipcols = []')
-    command(
-      'autocmd WinScrolled * if winsaveview().skipcol | let g:skipcols += [winsaveview().skipcol] | endif'
-    )
-    -- The terminal joins the parts of each line again: cell 25 of row4 starts the top row, which
-    -- shows the second row of row4 from cell 20.
-    command('vertical resize 20')
-    screen:expect([[
-      {1:<<<}stuvwx           │row1:abcdefghijklmnopqrstuvwx|
-      ^row5:abcdefghijklmno│row2:abcdefghijklmnopqrstuvwx|
-      pqrstuvwx           │row3:abcdefghijklmnopqrstuvwx|
-      $                   │row4:abcdefghijklmnopqrstuvwx|
-      {1:~                   }│row5:abcdefghijklmnopqrstuvwx|
-      {1:~                   }│$                            |
-                                      5/6               |
-    ]])
-    eq({ 4, 20, 5, 0 }, view())
-    eq({ 20 }, eval('g:skipcols'))
-  end)
-
-  -- A resize that takes the end of the newest line of history back onto the screen rewrites that
-  -- line with the rest, then the lines of the screen. Buffer-update callbacks see the view of a
-  -- window below that line as it was, until the rewrite gives its top line the text "a", which no
-  -- longer reaches the columns scrolled off. The resize then keeps the cell at the start of the top
-  -- row on the top row.
+  -- A resize changes none of the lines that the program printed, also when a taller screen takes
+  -- the end of the newest line of history back onto the screen (#971). Buffer-update callbacks see
+  -- no change, and a window below that line keeps its view, as a window of a normal buffer does.
   it('keeps the view of a window below a line of history that a resize cuts', function()
     command('set noequalalways winwidth=1 | vsplit | wincmd l | enew | wincmd h')
     api.nvim_win_set_width(0, 10)
@@ -981,11 +876,11 @@ describe(':terminal window narrower than its terminal #943', function()
       chan,
       '\r\n' .. row(6) .. '\027[H\027[2Ja\r\n' .. ('n'):rep(20) .. '\r\nb\r\nc\r\nd\r\ne'
     )
+    local lines = { row(1), 'a', ('n'):rep(20), 'b', 'c', 'd', 'e' }
     retry(nil, nil, function()
-      eq('e', vim.trim(api.nvim_buf_get_lines(0, -2, -1, true)[1]))
+      eq(lines, api.nvim_buf_get_lines(0, 0, -1, true))
     end)
-    -- At 20 columns row1 needs two rows. The screen looks the same before the terminal's refresh
-    -- at that width, so the recorder waits for the refresh's lines.
+    -- At 20 columns row1 takes two rows of the screen.
     record_views(1)
     api.nvim_win_set_width(fn.win_getid(3), 20)
     screen:expect([[
@@ -997,12 +892,10 @@ describe(':terminal window narrower than its terminal #943', function()
       nnnnnnnnnn│{1:~                 }│c                   |
                                       1/7               |
     ]])
-    retry(nil, nil, function()
-      eq(true, exec_lua('return #_G.views > 0'))
-    end)
+    refresh_term(chan)
+    eq({}, exec_lua('return _G.views'))
     fn.winrestview({ topline = 3, skipcol = 10, lnum = 3, col = 15 })
     command('wincmd l')
-    exec_lua('_G.views = {}')
     screen:expect([[
       {1:<<<}nnnnnnn│^                  │row1:abcdefghijklmno|
       b         │{1:~                 }│pqrstuvwx           |
@@ -1012,8 +905,7 @@ describe(':terminal window narrower than its terminal #943', function()
       {1:~         }│{1:~                 }│c                   |
                                       0/1               |
     ]])
-    -- A row more takes the end of row1 back onto the screen. The screen looks the same before the
-    -- terminal's refresh, so the test waits for the refresh's lines.
+    -- A row more takes the end of row1 back onto the screen.
     screen:try_resize(50, 8)
     screen:expect([[
       {1:<<<}nnnnnnn│^                  │row1:abcdefghijklmno|
@@ -1025,15 +917,16 @@ describe(':terminal window narrower than its terminal #943', function()
       {1:~         }│{1:~                 }│d                   |
                                       0/1               |
     ]])
-    retry(nil, nil, function()
-      eq({ { 0, 1, 1, 3, 10 }, { 1, 7, 8, 3, 0 } }, exec_lua('return _G.views'))
-    end)
-    eq({ 4, 10, 4, 15 }, view_of(1))
+    refresh_term(chan)
+    eq({}, exec_lua('return _G.views'))
+    eq(lines, api.nvim_buf_get_lines(fn.winbufnr(1), 0, -1, true))
+    eq({ 3, 10, 3, 15 }, view_of(1))
   end)
 
   -- A resize clears the rows of a prompt that the shell redraws (OSC 133 `redraw=1`), from its
-  -- first row, which is in history, to the bottom. Buffer-update callbacks see the view of a window
-  -- below the rows of history as it was, until the rewrite of the screen clears its top line.
+  -- first row, which is in history, to the bottom. The terminal clears those lines in one write, so
+  -- buffer-update callbacks see a window whose top line it cleared show that line from its start,
+  -- as a window of a normal buffer does after the same change (#971).
   it('keeps the view of a window below lines of history that a resize clears', function()
     command('set noequalalways winwidth=1 | vsplit | wincmd l | enew | wincmd h')
     api.nvim_win_set_width(0, 10)
@@ -1072,7 +965,7 @@ describe(':terminal window narrower than its terminal #943', function()
       {1:~         }│{1:~      }│$                              |
                                       0/1               |
     ]])
-    eq({ { 6, 8, 8, 12, 10 }, { 8, 14, 14, 12, 0 } }, exec_lua('return _G.views'))
+    eq({ { 6, 14, 14, 12, 0 } }, exec_lua('return _G.views'))
     eq({ 12, 0, 13, 0 }, view_of(1))
   end)
 
@@ -1294,13 +1187,15 @@ describe(':terminal window', function()
         {5:-- TERMINAL --}                                    |
       ]])
       feed_data('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ')
+      -- A line that the program printed is one line, which the window wraps as it wraps any line, so
+      -- its second row has no number, where upstream has a line for each row (#971).
       screen:expect([[
         {121:1 }tty ready                                       |
         {121:2 }rows: 6, cols: 48                               |
         {121:3 }abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV|
-        {121:4 }WXYZ^                                            |
+        {121:  }WXYZ^                                            |
+        {121:4 }                                                |
         {121:5 }                                                |
-        {121:6 }                                                |
         {5:-- TERMINAL --}                                    |
       ]])
 
@@ -1311,9 +1206,9 @@ describe(':terminal window', function()
         {121:       1 }tty ready                                |
         {121:       2 }rows: 6, cols: 48                        |
         {121:       3 }abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNO|
-        {121:       4 }PQRSTUVWXYZrows: 6, cols: 41             |
-        {121:       5 }^                                         |
-        {121:       6 }                                         |
+        {121:         }PQRSTUVWXYZrows: 6, cols: 41             |
+        {121:       4 }^                                         |
+        {121:       5 }                                         |
         {5:-- TERMINAL --}                                    |
       ]])
       feed_data(' abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ')
@@ -1321,9 +1216,9 @@ describe(':terminal window', function()
         {121:       1 }tty ready                                |
         {121:       2 }rows: 6, cols: 48                        |
         {121:       3 }abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNO|
-        {121:       4 }PQRSTUVWXYZrows: 6, cols: 41             |
-        {121:       5 } abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMN|
-        {121:       6 }OPQRSTUVWXYZ^                             |
+        {121:         }PQRSTUVWXYZrows: 6, cols: 41             |
+        {121:       4 } abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMN|
+        {121:         }OPQRSTUVWXYZ^                             |
         {5:-- TERMINAL --}                                    |
       ]])
     end)
@@ -1342,23 +1237,37 @@ describe(':terminal window', function()
         {5:-- TERMINAL --}                                    |
       ]])
       feed_data('\n\n\n\n\nabcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ')
+      -- A line that the program printed is one line, which the window wraps as it wraps any line, so
+      -- its second row has no number, where upstream has a line for each row (#971).
       screen:expect([[
         {121:++4  }                                             |
         {121:++5  }                                             |
         {121:++6  }                                             |
         {121:++7  }                                             |
         {121:++8  }abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRS|
-        {121:++9  }TUVWXYZ^                                      |
+        {121:++   }TUVWXYZ^                                      |
         {5:-- TERMINAL --}                                    |
       ]])
       feed_data('\nabcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ')
       screen:expect([[
-        {121:++{MATCH: [78]}  }                                            |
-        {121:++{MATCH: [89]}  }abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQR|
-        {121:++{MATCH:[ 1][09]}  }STUVWXYZ                                    |
-        {121:++{MATCH:1[01]}  }abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQR|
-        {121:++{MATCH:1[12]}  }STUVWXYZrows: 6, cols: 44                   |
-        {121:++{MATCH:1[23]}  }^                                            |
+        {121:++6  }                                             |
+        {121:++7  }                                             |
+        {121:++8  }abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRS|
+        {121:++   }TUVWXYZ                                      |
+        {121:++9  }abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRS|
+        {121:++   }TUVWXYZ^                                      |
+        {5:-- TERMINAL --}                                    |
+      ]])
+      -- Line 10, which upstream reaches with the text above, widens the number, so the terminal
+      -- gets narrower.
+      feed_data('\n')
+      screen:expect([[
+        {121:++ 8  }abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQR|
+        {121:++    }STUVWXYZ                                    |
+        {121:++ 9  }abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQR|
+        {121:++    }STUVWXYZ                                    |
+        {121:++10  }rows: 6, cols: 44                           |
+        {121:++11  }^                                            |
         {5:-- TERMINAL --}                                    |
       ]])
     end)

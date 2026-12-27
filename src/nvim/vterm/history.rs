@@ -263,6 +263,13 @@ impl HistoryRow {
         &self.data[start..start + self.text_len as usize]
     }
 
+    /// Whether each cell is one column wide and the text has a byte for each cell up to the last
+    /// that has a character, the cells after it being blank, as most rows' are.
+    #[inline]
+    pub fn one_byte_cells(&self) -> bool {
+        self.layout_len == 0
+    }
+
     /// The row's cells, as it was given them.
     pub fn cells(&self) -> HistoryCells<'_> {
         HistoryCells {

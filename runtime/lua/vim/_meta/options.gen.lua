@@ -5535,8 +5535,12 @@ vim.wo.scr = vim.wo.scroll
 --- Minimum is 1, maximum is 1000000.
 --- Only in `terminal` and `prompt-buffer` buffers.
 ---
---- Note: Lines that are not visible and kept in terminal scrollback are not
---- reflown when the terminal buffer is resized horizontally.
+--- In a `terminal` buffer, a line is a line that the program printed,
+--- however many rows of the terminal it took, so resizing the terminal
+--- doesn't split or join lines. A line in the scrollback ends at the row
+--- that reaches 10000 cells; the next row starts another line. Lines are
+--- kept whole, so the scrollback of a program that prints very long lines
+--- can take a lot of memory; lower 'scrollback' for such programs.
 ---
 --- @type integer
 vim.o.scrollback = -1

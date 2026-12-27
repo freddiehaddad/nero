@@ -4349,9 +4349,16 @@ fn osc_semantic_prompt(state: &mut VTermStateFull, frag: VTermStringFragment) {
         b'A' | b'N' => {
             fresh_line(state);
             // A new prompt starts its own line, so it ends the wrap into its row, as
-            // libghostty-vt does only in the first column.
-            if state.pos.col == 0 && state.lineinfo_at(state.pos.row as usize).continuation() {
-                end_wrap_into(state, state.pos.row);
+            // libghostty-vt does only in the first column. The screen learns of it, as of any
+            // change of a row's line info, since no cell changes (#971).
+            let row = state.pos.row;
+            let oldinfo = state.lineinfo_at(row as usize);
+            if state.pos.col == 0 && oldinfo.continuation() {
+                end_wrap_into(state, row);
+                let info = state.lineinfo_at(row as usize);
+                if let Some(cb) = state.callbacks.and_then(|cbs| cbs.setlineinfo) {
+                    cb(row, &info, &oldinfo, state.screen_opt());
+                }
             }
             start_prompt(state);
             // The shell says whether it redraws its prompt after a resize, which holds until an
@@ -5038,16 +5045,6 @@ pub fn vterm_state_report_size(state: &mut VTermStateFull) {
     if (state.mode & MODE_INBAND_RESIZE) != 0 {
         let s = format!("48;{};{};0;0t", state.rows, state.cols);
         vterm_push_output_ctrl_bytes(state.vt(), C1_CSI, s.as_bytes());
-    }
-}
-
-/// The width of the grid once the embedder gives the terminal `cols` columns: in 132-column mode
-/// the grid keeps its width, as `on_resize()` does (#644).
-pub fn vterm_state_grid_cols(state: &VTermStateFull, cols: i32) -> i32 {
-    if (state.mode & MODE_132_COLUMNS) != 0 {
-        DECCOLM_COLUMNS
-    } else {
-        cols
     }
 }
 

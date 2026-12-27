@@ -292,6 +292,66 @@ t.describe('terminal history memory', function()
     t.eq(100001, r.lines)
     print(('\nterminal history of 100k 70-character lines: %.1f MiB RSS growth'):format(r.mib))
   end)
+
+  -- A line longer than the terminal is one line of history, so the default 'scrollback' keeps
+  -- 10000 whole lines (#971). The output is made as it is sent, so the baseline holds no copy.
+  for _, case in ipairs({ { 1000, 12000 }, { 10000, 11000 } }) do
+    local len, count = case[1], case[2]
+    t.it(('keeps %d lines of %d characters'):format(count, len), function()
+      local r = n.exec_lua(function(l, m)
+        vim.o.columns = 80
+        local filler = ('x'):rep(l - 7)
+        collectgarbage()
+        collectgarbage()
+        local base = vim.uv.resident_set_memory()
+        local start = vim.uv.hrtime()
+        local buf = vim.api.nvim_get_current_buf()
+        local chan = vim.api.nvim_open_term(buf, {})
+        local pending, size = {}, 0
+        local function flush()
+          vim.api.nvim_chan_send(chan, table.concat(pending))
+          pending, size = {}, 0
+          vim.wait(0)
+        end
+        for i = 1, m do
+          local line = ('%06d %s\r\n'):format(i, filler)
+          pending[#pending + 1] = line
+          size = size + #line
+          if size >= 65536 then
+            flush()
+          end
+        end
+        pending[#pending + 1] = 'END'
+        flush()
+        assert(vim.wait(600000, function()
+          for _, line in ipairs(vim.api.nvim_buf_get_lines(buf, -30, -1, false)) do
+            if vim.trim(line) == 'END' then
+              return true
+            end
+          end
+          return false
+        end, 10))
+        local ms = (vim.uv.hrtime() - start) / 1e6
+        collectgarbage()
+        collectgarbage()
+        local mib = (vim.uv.resident_set_memory() - base) / 1048576
+        local kept = 0
+        for _, line in ipairs(vim.api.nvim_buf_get_lines(buf, 0, -1, true)) do
+          kept = kept + #line
+        end
+        return { mib = mib, kept = kept, ms = ms }
+      end, len, count)
+      print(
+        ('\nterminal history of %d %d-character lines: %.1f MiB RSS growth, %.1f M characters kept'):format(
+          count,
+          len,
+          r.mib,
+          r.kept / 1e6
+        )
+      )
+      print(('terminal history of %d %d-character lines time: %.0f ms'):format(count, len, r.ms))
+    end)
+  end
 end)
 
 t.describe('terminal drawing', function()

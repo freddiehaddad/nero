@@ -36,6 +36,30 @@ function M.feed_csi(data)
   M.feed_termcode('[' .. data)
 end
 
+--- Refreshes the terminal of channel `chan` and waits until it has, without changing its text:
+--- before the editor sees a request of the program (TermRequest), such as an OSC that it doesn't
+--- know, the terminal refreshes its buffer at the size that its windows give it. Nero keeps each
+--- line that the program printed whole through a resize (#971), so tests can't wait for a line to
+--- re-wrap, as upstream's do.
+--- @param chan integer
+function M.refresh_term(chan)
+  exec_lua(function(ch)
+    vim.g.term_refreshed = false
+    vim.api.nvim_create_autocmd('TermRequest', {
+      callback = function(ev)
+        if ev.data.sequence:match('^\027]999') then
+          vim.g.term_refreshed = true
+          return true
+        end
+      end,
+    })
+    vim.api.nvim_chan_send(ch, '\027]999\007')
+  end, chan)
+  retry(nil, nil, function()
+    eq(true, api.nvim_get_var('term_refreshed'))
+  end)
+end
+
 --- @param session test.Session
 --- @return fun(code: string, ...):any
 function M.make_lua_executor(session)

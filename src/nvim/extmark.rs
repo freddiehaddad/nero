@@ -1176,6 +1176,72 @@ pub fn extmark_splice_impl(
     }
 }
 
+/// Moves the extmarks of `buf` for a splice as `extmark_splice_impl()` does, without `on_bytes` and
+/// without undo: a terminal joins and splits the lines that its program's wrapped lines become, and
+/// reports only `on_lines` for the text it writes, as upstream's terminal does (#971).
+pub fn extmark_splice_quiet(
+    buf: &FileBuf,
+    start_row: i32,
+    start_col: Colnr,
+    old_row: i32,
+    old_col: Colnr,
+    new_row: i32,
+    new_col: Colnr,
+) {
+    buf.deleted_bytes2.set(0);
+    if old_row > 0 || old_col > 0 {
+        let end_row = start_row + old_row;
+        let end_col = (if old_row != 0 { 0 } else { start_col }) + old_col;
+        extmark_splice_delete(
+            buf,
+            start_row,
+            start_col,
+            end_row,
+            end_col,
+            None,
+            false,
+            K_EXTMARK_NOOP,
+        );
+    }
+
+    if old_row > 0 || new_row > 0 {
+        let count = if buf.b_prev_line_count.get() > 0 {
+            buf.b_prev_line_count.get()
+        } else {
+            buf.b_ml.ml_line_count.get()
+        };
+        buf_signcols_count_range(
+            buf,
+            start_row,
+            (count - 1).min(start_row + old_row),
+            0,
+            K_TRUE,
+        );
+        buf.b_prev_line_count.set(0);
+    }
+
+    splice_tree(
+        buf,
+        MTPos {
+            row: start_row,
+            col: start_col,
+        },
+        MTPos {
+            row: old_row,
+            col: old_col,
+        },
+        MTPos {
+            row: new_row,
+            col: new_col,
+        },
+    );
+
+    if old_row > 0 || new_row > 0 {
+        let row2 = (buf.b_ml.ml_line_count.get() - 1).min(start_row + new_row);
+        buf_signcols_count_range(buf, start_row, row2, 0, K_NONE);
+    }
+}
+
 /// Moves the extmarks and tracked positions for a splice.
 fn splice_tree(buf: &FileBuf, start: MTPos, old_extent: MTPos, new_extent: MTPos) {
     buf.with_marktree_mut(|mt| {

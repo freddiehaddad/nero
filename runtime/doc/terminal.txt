@@ -11,6 +11,11 @@ Nvim embeds a VT220/xterm terminal emulator based on libvterm. The terminal is
 presented as a special 'buftype', asynchronously updated as data is received
 from the connected program.
 
+Each line that the program prints is one buffer line, however many rows of
+the terminal it fills, as if the output went to a file: windows wrap it
+('wrap'), and resizing the terminal doesn't split or join lines. The
+alternate screen of a full-screen program has a line for each row.
+
 Terminal buffers behave like normal buffers, except:
 - With 'modifiable', lines can be edited but not deleted.
 - 'scrollback' controls how many lines are kept.
@@ -109,9 +114,10 @@ Terminal-mode forces these local options:
 - 'showbreak' = "NONE", if it is not empty
 
 Terminal-mode scrolls the window so that the end of the terminal's screen is
-at its bottom. In a window narrower than the terminal, where the lines wrap,
-the top line can start above the window ('smoothscroll'); Terminal-mode draws
-the rows of the program's screen as they are, without the "<<<" marker.
+at its bottom. Where the lines wrap, the top line can start above the window
+('smoothscroll'); Terminal-mode draws the rows of the program's screen as
+they are: without the "<<<" marker, and with a blank instead of ">" where a
+wide character didn't fit at the end of a row.
 
 Terminal-mode has its own |:tnoremap| namespace for mappings, this can be used
 to automate any terminal interaction.
@@ -143,9 +149,9 @@ Mouse input has the following behavior:
 
 - If the program has enabled mouse events, the corresponding events will be
   forwarded to the program, at the cell that the window shows under the
-  mouse. Over a line of the scrollback, or past the last column of the
-  terminal, terminal focus will be lost and the event will be processed as
-  in a normal buffer.
+  mouse. Over a row of the scrollback, even one of a line that goes on in
+  the terminal's screen, or past the last column of the terminal, terminal
+  focus will be lost and the event will be processed as in a normal buffer.
 - If mouse events are disabled (the default), terminal focus will be lost and
   the event will be processed as in a normal buffer.
 - Except: if the program has enabled alternate scroll mode ("CSI ? 1007 h";
@@ -169,10 +175,10 @@ Terminal sets local defaults for some options, which may differ from your
 global configuration.
 
 - 'list' is disabled
-- 'wrap' and 'smoothscroll' are enabled: a window narrower than the terminal
-  shows a line longer than the window in more rows, including spaces that a
-  program wrote at the end of the line and rows that a full-screen program
-  fills to the last column
+- 'wrap' and 'smoothscroll' are enabled: a line longer than the window, such
+  as one that the program printed over several rows, is shown in more rows,
+  including spaces that a program wrote at the end of the line and rows that
+  a full-screen program fills to the last column
 - 'number' is disabled
 - 'relativenumber' is disabled
 - 'signcolumn' is set to "no"

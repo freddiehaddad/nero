@@ -1,6 +1,10 @@
 //! VT220/xterm-like terminal emulator (`src/nvim/terminal.c`).
 #![forbid(unsafe_code)]
 
+mod lines;
+
+use lines::{LineOp, NewLine, OldLine};
+
 use crate::option::{K_OPT_BUFTYPE, OPT_LOCAL, OptInt, SB_MAX, set_option_value};
 use crate::vterm::state::VTERM_SELECTION_PRIMARY;
 
@@ -10,7 +14,6 @@ use crate::api::private::helpers::{
 use crate::api::private::validate::{Array, Dict, KeyValuePair, NvimString, Object};
 use crate::api::tabpage::Buffer;
 use crate::api::ui::MAX_SCHAR_SIZE;
-use crate::api::win_config::{K_CTX_NO_DISPLAY, K_CTX_NO_EVENTS};
 use crate::autocmd::{
     AUGROUP_ALL, EVENT_TERMCLOSE, EVENT_TERMENTER, EVENT_TERMLEAVE, EVENT_TERMOPEN,
     EVENT_TERMREQUEST, EVENT_TEXTCHANGEDT, apply_autocmds, apply_autocmds_group, block_autocmds,
@@ -34,7 +37,7 @@ use crate::cursor_shape::{
 };
 use crate::drawscreen::{
     UPD_NOT_VALID, UPD_SOME_VALID, UPD_VALID, redraw_buf_line_later, redraw_buf_range_later,
-    redraw_later, redraw_statuslines, redraw_winline, setcursor, show_cursor_info_later, showmode,
+    redraw_later, redraw_statuslines, setcursor, show_cursor_info_later, showmode,
     status_redraw_buf, unshowmode, update_screen,
 };
 use crate::eval::typval::{
@@ -78,7 +81,7 @@ use crate::keycodes::{
     K_X1DRAG, K_X1MOUSE, K_X1RELEASE, K_X2DRAG, K_X2MOUSE, K_X2RELEASE, K_ZERO, MOD_MASK_ALT,
     MOD_MASK_CMD, MOD_MASK_CTRL, MOD_MASK_SHIFT, TAB, unsimplify_key,
 };
-use crate::mark::{K_MARK_ADJUST_TERM, mark_adjust_buf};
+use crate::mark::{K_MARK_ADJUST_TERM, MarkAdjustMode, mark_adjust_buf, mark_col_adjust_buf};
 use crate::mbyte::{mb_check_adjust_col, utf_char2slice, utf_slice2char, utf_slice2len};
 use crate::memline::{ml_append_buf, ml_delete_buf, ml_get_buf_len, ml_replace_buf};
 use crate::mouse::{
@@ -86,8 +89,7 @@ use crate::mouse::{
     mouse_find_win_inner, vcol2col,
 };
 use crate::r#move::{
-    changed_window_setting, curs_columns, invalidate_botline_win, scroll_end_to_bot, set_topline,
-    update_topline, validate_cursor, win_col_off, win_col_off2,
+    changed_window_setting, curs_columns, scroll_end_to_bot, validate_cursor, win_col_off,
 };
 use crate::msgpack_rpc::packer::ObjHandle;
 use crate::option::get_showbreak_value;
@@ -105,8 +107,7 @@ use crate::ui::{
 use crate::vterm::history::{HistoryCells, HistoryRow, SbRow};
 use crate::vterm::key_encode::{self, Key, KeyEvent, Mods};
 use crate::vterm::keyboard::{
-    BUFIDX_PRIMARY, VTermColor, VTermStateFull, vterm_keyboard_end_paste,
-    vterm_keyboard_start_paste,
+    VTermColor, VTermStateFull, vterm_keyboard_end_paste, vterm_keyboard_start_paste,
 };
 use crate::vterm::mouse::{VTerm, VTermPos};
 use crate::vterm::mouse_encode::{self, Action as MouseAction, Button as MouseButton};
@@ -120,12 +121,11 @@ use crate::vterm::pen::{
     vterm_state_set_palette_color,
 };
 use crate::vterm::screen::{
-    PromptRedraw, TrackedCell, VTERM_DAMAGE_SCROLL, VTERM_PROP_ALTSCREEN, VTERM_PROP_REVERSE,
-    VTermLineInfo, VTermScreen, VTermScreenCallbacks, VTermScreenCell, VTermScreenCellAttrs,
-    vterm_obtain_screen, vterm_screen_enable_altscreen, vterm_screen_enable_reflow,
-    vterm_screen_flush_damage, vterm_screen_get_cell, vterm_screen_reset,
-    vterm_screen_set_callbacks, vterm_screen_set_damage_merge,
-    vterm_screen_set_unrecognised_fallbacks, vterm_screen_take_tracked, vterm_screen_track,
+    VTERM_DAMAGE_SCROLL, VTERM_PROP_ALTSCREEN, VTERM_PROP_REVERSE, VTermLineInfo, VTermScreen,
+    VTermScreenCallbacks, VTermScreenCell, VTermScreenCellAttrs, starts_wide, vterm_obtain_screen,
+    vterm_screen_enable_altscreen, vterm_screen_enable_reflow, vterm_screen_flush_damage,
+    vterm_screen_get_cell, vterm_screen_reset, vterm_screen_set_callbacks,
+    vterm_screen_set_damage_merge, vterm_screen_set_unrecognised_fallbacks,
 };
 use crate::vterm::state::{
     VTERM_PROP_CURSORBLINK, VTERM_PROP_CURSORSHAPE, VTERM_PROP_CURSORSHAPE_BAR_LEFT,
@@ -133,8 +133,8 @@ use crate::vterm::state::{
     VTERM_PROP_PALETTE, VTERM_PROP_SYNCOUTPUT, VTERM_PROP_THEMEUPDATES, VTERM_PROP_TITLE,
     VTermSelectionCallbacks, VTermSelectionMask, VTermStateFallbacks, vterm_obtain_state,
     vterm_state_alternate_scroll_key, vterm_state_focus_in, vterm_state_focus_out,
-    vterm_state_grid_cols, vterm_state_key_encode_options, vterm_state_mouse_modes,
-    vterm_state_newline_mode, vterm_state_report_size, vterm_state_set_default_cursor,
+    vterm_state_key_encode_options, vterm_state_mouse_modes, vterm_state_newline_mode,
+    vterm_state_report_size, vterm_state_set_default_cursor,
     vterm_state_set_default_dynamic_colors, vterm_state_set_selection_callbacks,
     vterm_state_set_visible, vterm_state_win32_input_mode,
 };
@@ -142,9 +142,7 @@ use crate::vterm::vterm::{
     vterm_get_requested_size, vterm_get_size, vterm_new, vterm_output_set_callback, vterm_set_size,
     vterm_set_utf8,
 };
-use crate::window::{
-    WinInfoInfo, Winopt, may_trigger_win_scrolled_resized, win_find_tabpage, win_valid,
-};
+use crate::window::{WinInfoInfo, Winopt, may_trigger_win_scrolled_resized, win_valid};
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::VecDeque;
@@ -158,7 +156,7 @@ use crate::eval::funcs::{
     HL_UNDERDOTTED, HL_UNDERDOUBLE, HL_UNDERLINE,
 };
 use crate::ex_getln::{CTRL_BSL, CTRL_O, K_EVENT, K_LUA};
-use crate::extmark::K_EXTMARK_UNDO;
+use crate::extmark::{K_EXTMARK_NOOP, K_EXTMARK_UNDO, extmark_splice_quiet};
 use crate::search::FORWARD;
 
 const REFRESH_DELAY: u64 = 10;
@@ -328,26 +326,26 @@ pub struct Terminal {
     /// another change, until the next push counts them again.
     sb_line: Option<HistoryLine>,
     sb_allocated: bool,
+    /// The most printed lines that history keeps, 'scrollback', and the lines that it has: the
+    /// rows that don't continue the row before them, the oldest row counting as a start (#971).
     sb_size: usize,
-    sb_pending: i32,
-    sb_deleted: usize,
-    old_sb_deleted: usize,
+    sb_lines: usize,
     /// How many rows left the top of the screen, less those that came back. With the rows of
     /// history, it numbers the rows of history and the screen, counting the oldest row ever
     /// pushed as 0, in a way that output and dropped history don't change (#759).
     sb_rows: u64,
-    old_height: i32,
+    /// The oldest row of history, by number, that a resize took back onto the screen or cleared
+    /// since the last refresh, which writes the lines from the one that had it again (#971).
+    sb_touched: Option<u64>,
+    /// The emulator was resized since the last refresh, which re-wrapped its rows, so the refresh
+    /// matches its lines by their text instead of their rows (#971).
+    reflowed: bool,
+    /// The lines that the terminal last wrote in its buffer, and the rows that each shows (#971).
+    published: lines::Published,
     /// The grid's width at the last refresh. A row of history gives its colors up to the grid's
     /// width (`put_line_attributes()`), so the windows draw every line again when it changes, not
     /// only the lines that the refresh writes (#920).
     drawn_width: i32,
-    /// A resize took the last rows of the newest line of history that the buffer has back onto
-    /// the screen, so the next refresh rewrites that line with the rest (#595).
-    sb_newest_cut: bool,
-    /// How many of the newest rows of history that the buffer has a resize cleared for a shell
-    /// that redraws its prompt, so the next refresh rewrites the lines of those that history still
-    /// has (#691).
-    sb_blanked: usize,
     /// RIS discarded every row since the last refresh, so no line shows the text that its marks
     /// were set on (#556).
     full_reset: bool,
@@ -433,26 +431,6 @@ thread_local! {
     static PENDING_TERM_EFFECTS: std::cell::RefCell<Vec<TermEffect>> = const {
         std::cell::RefCell::new(Vec::new())
     };
-    /// The scrolls that `update_topline()` made only to keep the cursor in view on the lines of a
-    /// terminal whose resize waits for its refresh, one per window (#947). Kept apart from
-    /// `TERMINALS`, which may be borrowed while a window's view is updated.
-    static CURSOR_SCROLLS: std::cell::RefCell<Vec<CursorScroll>> = const {
-        std::cell::RefCell::new(Vec::new())
-    };
-}
-
-/// A window's top line, its filler lines above that line and the columns of it that it skips.
-pub type WinView = (Linenr, i32, Colnr);
-
-/// The view of window `win` before and after the scrolls that `update_topline()` made in it, one
-/// after another, while a resize of terminal `term` waited for its refresh (#947), and whether the
-/// terminal's new lines would have needed none of them (#956).
-struct CursorScroll {
-    term: TermId,
-    win: ObjHandle,
-    before: WinView,
-    after: WinView,
-    only_old_lines: bool,
 }
 
 /// Work of an emulator callback that runs editor code, which can reach the terminals again.
@@ -599,9 +577,9 @@ pub struct TermRequestEvent {
     pub buf_handle: ObjHandle,
     pub sequence: Vec<u8>,
     pub pending_send: std::rc::Rc<std::cell::RefCell<Vec<u8>>>,
-    pub row: i32,
+    /// The cursor's row, numbered as `sb_rows` numbers rows (#759), and its column.
+    pub row: u64,
     pub col: i32,
-    pub sb_deleted: usize,
     pub terminator: VTermTerminator,
 }
 
@@ -619,11 +597,11 @@ pub fn emit_termrequest(req: Box<TermRequestEvent>) {
     // The handlers see the buffer with the output written so far, as upstream refreshes it first.
     // A terminal that isn't refreshed now keeps the rule from before: during a synchronized update
     // (mode 2026), which shows the last frame until it ends, or while it writes its buffer (#950),
-    // a request waits for the refresh while rows wait to go into history (#964).
-    let (refresh, sb_pending, chan_id) = with_term(term_id, |t| {
+    // a request waits for the refresh while it would change the line of a row (#964, #971).
+    let (refresh, pending, chan_id) = with_term(term_id, |t| {
         (
             !t.writing_buffer && (!t.synchronized_output || t.pending.size.is_some()),
-            t.sb_pending,
+            t.lines_pending(),
             t.opts.chan_id,
         )
     });
@@ -636,35 +614,59 @@ pub fn emit_termrequest(req: Box<TermRequestEvent>) {
         {
             return;
         }
-    } else if sb_pending > 0 {
+    } else if pending {
         let events = with_term(term_id, |t| t.pending_events());
         multiqueue_put_event(events, Event::TermRequest(req));
         return;
     }
-    let cur_sb_deleted = with_term(term_id, |t| t.sb_deleted);
 
-    let row = req.row;
-    let col = req.col;
-    let sb_deleted = req.sb_deleted;
     let terminator = req.terminator;
 
     set_vim_var_bytes(VV_TERMREQUEST, &req.sequence);
 
-    // The line as it is after the next refresh, and the column as a byte of its text, as for any
-    // buffer position (`:help TermRequest`): through the row that it shows, or, on a line that the
-    // user changed with 'modifiable', counting the cells of its own text as the cursor does. A line
-    // no longer in the buffer keeps the cell's column.
-    let line = i64::from(row) - (cur_sb_deleted.wrapping_sub(sb_deleted) as i64);
-    let col = match i32::try_from(line) {
-        Ok(linenr) if linenr > 0 => match changed_line(term_id, &buf, linenr) {
-            Some(lnum) => crate::memline::with_ml_buf_line(&buf, lnum, |text| {
-                cell_byte_col(text_cells(text), col)
-            }),
-            None => line_byte_col(term_id, linenr, col),
-        },
-        _ => col,
+    // The line that shows the cursor's row, and the column as a byte of its text, as for any
+    // buffer position (`:help TermRequest`): through the cell of the line, or, on a line that the
+    // user changed with 'modifiable', counting the cells of its own text as the cursor does. A row
+    // that history dropped counts back from the oldest line, a line for each row, as upstream
+    // numbers it: history no longer knows which of those rows continued the row before (#971).
+    let lines = buffer_lines(&buf);
+    let (line, cell) = with_term(term_id, |term| {
+        with_vterm(term_id, |vt| {
+            let published = &term.published;
+            match published.line_of(req.row) {
+                Some(line) => {
+                    let rows = TermRows::new(&term.sb_buffer, vt);
+                    let cell = line_cell(
+                        rows,
+                        published_rows(term, line),
+                        signed_row(term, req.row),
+                        req.col,
+                    );
+                    (published_lnum(term, lines, line), cell)
+                }
+                None if published.is_empty() => (0, req.col),
+                None if req.row >= published.end() => (lines, req.col),
+                None => {
+                    let above = published.first().saturating_sub(req.row);
+                    let above = i64::try_from(above).unwrap_or(i64::MAX);
+                    let line = i64::from(published_lnum(term, lines, 0)).saturating_sub(above);
+                    (line.max(i64::from(Linenr::MIN)) as Linenr, req.col)
+                }
+            }
+        })
+    });
+    let col = if line >= 1 {
+        if edited_line(term_id, &buf, line) {
+            crate::memline::with_ml_buf_line(&buf, line, |text| {
+                cell_byte_col(text_cells(text), cell)
+            })
+        } else {
+            line_byte_col(term_id, &buf, line, cell)
+        }
+    } else {
+        cell
     };
-    let mut cursor_items = [integer_obj(line), integer_obj(i64::from(col))];
+    let mut cursor_items = [integer_obj(i64::from(line)), integer_obj(i64::from(col))];
     let cursor = Array::from_slice(&mut cursor_items[..2]);
 
     let termrequest = NvimString::from_bytes(&req.sequence);
@@ -736,14 +738,12 @@ fn schedule_termrequest(term: &mut Terminal) {
     let pending_send = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     term.pending.send = Some(pending_send.clone());
 
-    let line = row_line(term, term.cursor.row);
     let req = Box::new(TermRequestEvent {
         buf_handle: term.buf_handle,
         sequence: term.termrequest_buffer.clone(),
         pending_send,
-        row: line,
+        row: row_number(term, term.cursor.row),
         col: term.cursor.col,
-        sb_deleted: term.sb_deleted,
         terminator: term.termrequest_terminator,
     });
 
@@ -934,14 +934,12 @@ pub fn terminal_alloc(buf: &FileBuf, mut opts: TerminalOptions) -> TermId {
         sb_line: None,
         sb_allocated: false,
         sb_size: 0,
-        sb_pending: 0,
-        sb_deleted: 0,
-        old_sb_deleted: 0,
+        sb_lines: 0,
         sb_rows: 0,
-        old_height: 1,
+        sb_touched: None,
+        reflowed: false,
+        published: lines::Published::default(),
         drawn_width: i32::from(opts.width),
-        sb_newest_cut: false,
-        sb_blanked: 0,
         full_reset: false,
         written_tick: 0,
         edited: false,
@@ -1047,15 +1045,7 @@ pub fn terminal_open(term_id: TermId, buf: &FileBuf) {
     let mut aco: CtxSwitch = CtxSwitch::new();
     ctx_switch(&mut aco, None, None, Some(buf), 0);
 
-    if with_term(term_id, |t| t.sb_allocated) {
-        writing_buffer(term_id, || {
-            refresh_scrollback(term_id, buf);
-            refresh_screen(term_id, buf);
-        });
-    } else {
-        debug_assert!(with_term(term_id, |t| t.invalid_start >= 0));
-        writing_buffer(term_id, || refresh_screen(term_id, buf));
-    }
+    writing_buffer(term_id, || refresh_lines(term_id, buf));
     let tick = buf_get_changedtick(buf);
     with_term_mut(term_id, |t| t.written_tick = tick);
     release_held_work(term_id);
@@ -1182,7 +1172,11 @@ pub fn terminal_close(term_id: TermId, status: i32) {
                 wp.w_redr_status.set(true);
             }
         }
-        pos = with_term(term_id, |term| row_line(term, term.cursor.row).min(pos));
+        let lines = handle_get_buffer_opt(buf_handle).map_or(0, |buf| buffer_lines(&buf));
+        pos = with_term(term_id, |term| {
+            number_line(term, lines, row_number(term, term.cursor.row)).0
+        })
+        .min(pos);
     }
 
     if only_destroy {
@@ -1291,184 +1285,6 @@ pub fn terminal_check_size(term_id: TermId) {
     });
 }
 
-/// What a window of a terminal shows while a resize of the terminal waits for its refresh.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum PendingLines {
-    /// The lines of the terminal's old size (#947). With `one_row`, the window's text is as wide as
-    /// the grid's new width, the widest window's, so each line that the resize re-wraps will take
-    /// one row of it. The old lines take at least as many rows as the new ones (#956).
-    Old { one_row: bool },
-    /// The terminal's own lines, the windows having given it back its size (#956).
-    Own,
-}
-
-/// The terminal of the buffer in `wp` while a resize of it waits for its next refresh, and the
-/// lines that `wp` shows until the refresh.
-#[inline]
-pub fn resizing_terminal(wp: &WinInfoInfo) -> Option<(TermId, PendingLines)> {
-    let term_id = wp.with_buf(FileBuf::terminal_opt)?;
-    let (rows, cols) = with_term(term_id, |t| t.pending.size.filter(|_| !t.closed))?;
-    let (mut currows, mut curcols) = (0, 0);
-    with_vterm(term_id, |vt| {
-        vterm_get_requested_size(vt, &mut currows, &mut curcols);
-    });
-    let lines = if (currows, curcols) == (i32::from(rows), i32::from(cols)) {
-        PendingLines::Own
-    } else {
-        let grid_cols = with_vterm(term_id, |vt| {
-            vterm_state_grid_cols(vt.state_ref(), i32::from(cols))
-        });
-        PendingLines::Old {
-            one_row: wp.w_view_width.get() - win_col_off(wp) >= grid_cols,
-        }
-    };
-    Some((term_id, lines))
-}
-
-/// Whether the pending resize of terminal `term_id` re-wraps buffer line `lnum`, as the last
-/// refresh left it, into lines of the grid's new width. The resize re-wraps each line of the
-/// screen, with the rows that continue it, and fills the new screen from its last row. A line that
-/// keeps a row there puts its rows above the screen into history at the new width (#595), and the
-/// lines with no row go into history as they are (#732). The rows in history of the line on the
-/// screen's first row re-wrap with it (#909); other lines of history stay as they are, unless a
-/// taller screen takes them back, which isn't counted. So it re-wraps the line if the line is on
-/// the screen, or continues onto it, and the rows after it would take fewer rows than the new
-/// screen has: re-wrapped apart, each takes at least as many rows as it does in its line (#956).
-///
-/// Lines join only on the primary screen when the width changes, and maybe not where the resize
-/// clears rows for a shell that redraws its prompt (#691); then only the rows after the line's own
-/// row count, and a line of history doesn't re-wrap.
-pub fn resize_rewraps_line(term_id: TermId, lnum: Linenr) -> bool {
-    let Some((rows, cols)) = with_term(term_id, |t| t.pending.size) else {
-        return false;
-    };
-    with_term(term_id, |term| {
-        with_vterm(term_id, |vt| {
-            // The rows that history dropped since the last refresh are still the buffer's first
-            // lines, as in `buffer_cell()`.
-            let Some(lnum) = Linenr::try_from(term.sb_deleted - term.old_sb_deleted)
-                .ok()
-                .and_then(|dropped| lnum.checked_sub(dropped))
-            else {
-                return false;
-            };
-            let screen = TermRows::new(&term.sb_buffer, vt);
-            let state = vt.state_ref();
-            let cols = vterm_state_grid_cols(state, i32::from(cols));
-            let joins = cols != screen.width
-                && state.bufidx() == BUFIDX_PRIMARY
-                && state.prompt_redraw == PromptRedraw::Off;
-            let mut last = line_rows(term, lnum).first;
-            while joins && screen.continues(last + 1) {
-                last += 1;
-            }
-            if !(0..screen.height).contains(&last) {
-                return false;
-            }
-            let mut taken = 0;
-            for row in last + 1..screen.height {
-                taken += rewrapped_rows(screen, state, row, cols);
-                if taken >= i32::from(rows) {
-                    return false;
-                }
-            }
-            true
-        })
-    })
-}
-
-/// The rows that row `row` of the screen takes when a resize re-wraps it at `cols` columns, at
-/// least one: its text and the blanks up to the cursor or the saved cursor on it, which the
-/// re-wrap keeps (#653, #654). A wide character that would start in the last column starts the
-/// next row, as the re-wrap moves it (#593).
-fn rewrapped_rows(screen: TermRows<'_>, state: &VTermStateFull, row: i32, cols: i32) -> i32 {
-    let mut end = 0;
-    let mut at = 0;
-    for cell in screen.row_cells(row) {
-        at += cell.width;
-        if cell.bytes > 0 {
-            end = at;
-        }
-    }
-    if state.pos.row == row {
-        end = end.max(state.pos.col + 1);
-    }
-    if let Some(saved) = state.saved[state.bufidx()]
-        && saved.pos.row == row
-    {
-        end = end.max(saved.pos.col + 1);
-    }
-    let (mut rows, mut col, mut at) = (1, 0, 0);
-    for cell in screen.row_cells(row) {
-        if at >= end {
-            break;
-        }
-        if col > 0 && col + cell.width > cols {
-            rows += 1;
-            col = 0;
-        }
-        col += cell.width;
-        at += cell.width;
-    }
-    rows
-}
-
-/// Notes that `update_topline()` scrolled `wp`, a window of terminal `term_id`, from view `before`
-/// to view `after` to keep the cursor in view on the lines of the terminal's old size (#947). A
-/// scroll that starts where the window's last noted one ended continues it; one that starts
-/// elsewhere replaces it, since something else scrolled the window in between. `only_old_lines`
-/// tells that the new lines wouldn't need the scroll: the window's text is as wide as the grid's
-/// new width, the resize re-wraps the cursor's line, and the cursor's row was in view (#956).
-///
-/// On the terminal's own lines the window needs the scroll, so then the scroll drops the window's
-/// note instead (#956).
-pub fn note_cursor_scroll(
-    term_id: TermId,
-    wp: &WinInfoInfo,
-    before: WinView,
-    after: WinView,
-    lines: PendingLines,
-    only_old_lines: bool,
-) {
-    CURSOR_SCROLLS.with(|scrolls| {
-        let mut scrolls = scrolls.borrow_mut();
-        let noted = scrolls
-            .iter()
-            .position(|s| s.term == term_id && s.win == wp.handle);
-        let scroll = CursorScroll {
-            term: term_id,
-            win: wp.handle,
-            before,
-            after,
-            only_old_lines,
-        };
-        match noted {
-            Some(i) if lines == PendingLines::Own => {
-                scrolls.swap_remove(i);
-            }
-            Some(i) if scrolls[i].after == before => {
-                scrolls[i].after = after;
-                scrolls[i].only_old_lines &= only_old_lines;
-            }
-            Some(i) => scrolls[i] = scroll,
-            None if lines == PendingLines::Own => {}
-            None => scrolls.push(scroll),
-        }
-    });
-}
-
-/// Takes the scrolls noted in the windows of terminal `term_id`.
-fn take_cursor_scrolls(term_id: TermId) -> Vec<CursorScroll> {
-    CURSOR_SCROLLS.with(|scrolls| {
-        let mut scrolls = scrolls.borrow_mut();
-        let (taken, kept) = std::mem::take(&mut *scrolls)
-            .into_iter()
-            .partition(|s| s.term == term_id);
-        *scrolls = kept;
-        taken
-    })
-}
-
 /// The terminals that a UI may show: those whose buffer a window in the current tab page shows,
 /// unless it is a hidden floating window or has no rows or columns. None while no UI is attached,
 /// such as while the only UI, Nvim's TUI, is suspended, which detaches it (#645).
@@ -1553,6 +1369,7 @@ fn term_resize(rows: i32, cols: i32, term_id: Option<&mut TermId>) -> i32 {
     with_term_mut(term_id, |term| {
         term.mouse_encoder.set_size(cols, rows);
         term.pending.resize = true;
+        term.reflowed = true;
         invalidate_terminal(term_id, term, -1, -1);
     });
     1
@@ -1600,9 +1417,10 @@ fn set_terminal_winopts(s: &mut TerminalState) {
     }
     if s.save_w_p_lbr || s.save_w_p_bri || s.save_w_p_sbr.is_some() {
         changed_window_setting(&wp);
-    } else if wp.w_skipcol.get() > 0 {
-        // The top line loses its 'smoothscroll' marker.
-        redraw_winline(&wp, wp.w_topline.get());
+    } else {
+        // The top line loses its 'smoothscroll' marker, and where a wide character didn't fit at
+        // the end of a row, the window shows the terminal's blank instead of `>` (#971).
+        redraw_later(Some(&wp), UPD_NOT_VALID);
     }
 
     if curwin().w_onebuf_opt.wo_cuc.get() != s.save_w_p_cuc {
@@ -1665,9 +1483,10 @@ fn unset_terminal_winopts(s: &mut TerminalState) {
             restore_winopts(&wp.w_onebuf_opt);
             if text_moves {
                 changed_window_setting(&wp);
-            } else if wp.w_skipcol.get() > 0 {
-                // The top line gets its 'smoothscroll' marker back.
-                redraw_winline(&wp, wp.w_topline.get());
+            } else {
+                // The top line gets its 'smoothscroll' marker back, and `>` where a wide character
+                // didn't fit at the end of a row (#971).
+                redraw_later(Some(&wp), UPD_NOT_VALID);
             }
         }
     }
@@ -1701,7 +1520,7 @@ pub fn terminal_enter() -> bool {
 
     with_term_mut(s.term, |t| t.pending.cursor = true);
 
-    adjust_topline_cursor(s.term, buf.borrow(), 0);
+    adjust_topline_cursor(s.term, buf.borrow(), &followers(buf.borrow()));
 
     showmode();
     ui_cursor_shape();
@@ -1778,8 +1597,10 @@ pub fn terminal_enter() -> bool {
 
 fn terminal_check_cursor() {
     let term_id = curbuf().terminal.get();
-    let (lnum_target, suspended) = with_term(term_id, |term| {
-        (row_line(term, term.cursor.row), term.suspended)
+    let lines = buffer_lines(&curbuf());
+    let (lnum_target, line, suspended) = with_term(term_id, |term| {
+        let (lnum, line) = number_line(term, lines, row_number(term, term.cursor.row));
+        (lnum, line, term.suspended)
     });
     let lnum = curbuf().b_ml.ml_line_count.get().min(lnum_target);
     curwin().w_cursor.set_lnum(lnum);
@@ -1802,26 +1623,29 @@ fn terminal_check_cursor() {
         // Put the cursor on the cell's character, not at the cell's column on the screen, which
         // inline virtual text (#922) or a character drawn wider than its cell (#924) moves. A line
         // that the user changed with 'modifiable' doesn't show the cursor's rows: count the cells
-        // of its own text as the terminal does.
-        let (line, cell) = with_term(term_id, |term| {
-            with_vterm(term_id, |vt| {
-                let line = line_rows(term, lnum_target);
-                let cell = line_cell(
+        // of its own text as the terminal does. A cursor on a row that no line shows yet keeps its
+        // column on the nearest line (#971).
+        let cell = with_term(term_id, |term| match line {
+            Some(line) => with_vterm(term_id, |vt| {
+                line_cell(
                     TermRows::new(&term.sb_buffer, vt),
                     line,
                     term.cursor.row,
                     term.cursor.col,
-                );
-                (line, cell)
-            })
+                )
+            }),
+            None => term.cursor.col,
         });
         let cell = (cell + off).max(0);
-        let byte = if line_shows_rows(term_id, &curbuf(), lnum, line) {
-            line_byte_col(term_id, lnum, cell)
-        } else {
-            crate::memline::with_ml_buf_line(&curbuf(), lnum, |line| {
+        let byte = match line {
+            Some(line)
+                if lnum == lnum_target && line_shows_rows(term_id, &curbuf(), lnum, line) =>
+            {
+                line_byte_col(term_id, &curbuf(), lnum, cell)
+            }
+            _ => crate::memline::with_ml_buf_line(&curbuf(), lnum, |line| {
                 cell_byte_col(text_cells(line), cell)
-            })
+            }),
         };
         // Cells past the text become columns past the end of the line in Terminal mode or with
         // 'virtualedit'.
@@ -2045,8 +1869,6 @@ pub fn terminal_destroy(chan: &crate::channel::Channel) {
         let idx = (term_id.0 - 1) as usize;
         let removed_term = TERMINALS.with(|terms| terms.borrow_mut()[idx].take());
         let removed_vt = VTERMS.with(|vts| vts.borrow_mut()[idx].take());
-        // A terminal that reuses the ID must not find this one's scrolls.
-        CURSOR_SCROLLS.with(|scrolls| scrolls.borrow_mut().retain(|s| s.term != term_id));
         FREE_TERM_IDS.with(|free| free.borrow_mut().push(idx));
         drop(removed_vt);
         drop(removed_term);
@@ -2432,11 +2254,14 @@ pub(crate) fn draws_unprintable_as_mark(buf: &FileBuf, c: i32) -> bool {
     !buf.terminal.get().is_null() && crate::vterm::state::unprintable_takes_column(c)
 }
 
-/// Puts the attributes of `linenr`'s row in `term_attrs`, keyed as the line's text is: one for each
-/// byte of the text that `fetch_row()` or `history_line()` gives the row, then one for each cell
-/// after that text, as `cell_byte_col()` counts them.
-pub fn terminal_get_line_attributes(term_id: TermId, linenr: i32, term_attrs: &mut Vec<i32>) {
+/// Puts the attributes of the rows of line `linenr` of `buf` in `term_attrs`, keyed as the line's
+/// text is (`line_text()`): one for each byte of the text that each row gives, then one for each
+/// cell after the last row's text, as `cell_byte_col()` counts them. A line whose rows left the
+/// terminal has none (#971).
+pub fn terminal_get_line_attributes(buf: &FileBuf, linenr: i32, term_attrs: &mut Vec<i32>) {
     term_attrs.clear();
+    let term_id = buf.terminal.get();
+    let lines = buffer_lines(buf);
     let mut height: i32 = 0;
     let mut width: i32 = 0;
     // With 'termguicolors', the colors that the program set draw the cells in the default colors,
@@ -2457,19 +2282,36 @@ pub fn terminal_get_line_attributes(term_id: TermId, linenr: i32, term_attrs: &m
     });
     debug_assert!(linenr != 0);
     with_term(term_id, |term| {
-        let line = line_rows(term, linenr);
-        debug_assert_eq!(line.first, line.last, "the attributes of one row");
-        let row = line.first;
-        if row >= height {
+        let Some(line) = line_rows(term, lines, linenr) else {
+            return;
+        };
+        // The columns that each row but the last gives the line.
+        let joined: Vec<i32> = with_vterm(term_id, |vt| {
+            let rows = TermRows::new(&term.sb_buffer, vt);
+            if !line.rows().all(|row| rows.has_row(row)) {
+                return None;
+            }
+            Some(
+                (line.first..line.last)
+                    .map(|row| rows.joined_cols(row))
+                    .collect(),
+            )
+        })
+        .unwrap_or_default();
+        if joined.len() != (line.last - line.first) as usize || line.last >= height {
             return;
         }
-
-        // Most terminals have no colors from the program, so they keep the loop without them.
-        if default_fg == -1 && default_bg == -1 {
-            put_line_attributes::<false>(term_id, term, row, width, [-1, -1], term_attrs);
-        } else {
-            let program = [default_fg, default_bg];
-            put_program_line_attributes(term_id, term, row, width, program, term_attrs);
+        for (row, end) in line
+            .rows()
+            .zip(joined.iter().map(|&end| Some(end)).chain([None]))
+        {
+            // Most terminals have no colors from the program, so they keep the loop without them.
+            if default_fg == -1 && default_bg == -1 {
+                put_line_attributes::<false>(term_id, term, row, end, width, [-1, -1], term_attrs);
+            } else {
+                let program = [default_fg, default_bg];
+                put_program_line_attributes(term_id, term, row, end, width, program, term_attrs);
+            }
         }
     });
 }
@@ -2480,23 +2322,27 @@ fn put_program_line_attributes(
     term_id: TermId,
     term: &Terminal,
     row: i32,
+    joined: Option<i32>,
     width: i32,
     program: [i32; 2],
     term_attrs: &mut Vec<i32>,
 ) {
-    put_line_attributes::<true>(term_id, term, row, width, program, term_attrs);
+    put_line_attributes::<true>(term_id, term, row, joined, width, program, term_attrs);
 }
 
 /// Puts the attributes of the cells of `row` in `term_attrs`, as `terminal_get_line_attributes()`
-/// keys them: a row of history gives all its cells, and blank ones up to `width`; a row of the
-/// screen gives its first `width` columns. With `PROGRAM`, the cells in the default colors are
-/// drawn in `program`, the foreground and background that the program set, or -1 for one that it
-/// didn't set (#809).
+/// keys them. A row that ends its line gives them as `fetch_row()` and `history_line()` give its
+/// text: a row of history gives all its cells, and blank ones up to `width`; a row of the screen
+/// gives its first `width` columns. A row that the line continues after, with `joined` its columns
+/// that the line has, gives them as `line_text()` does, up to `TEXTBUF_LIMIT` bytes (#971). With
+/// `PROGRAM`, the cells in the default colors are drawn in `program`, the foreground and background
+/// that the program set, or -1 for one that it didn't set (#809).
 #[inline(always)]
 fn put_line_attributes<const PROGRAM: bool>(
     term_id: TermId,
     term: &Terminal,
     row: i32,
+    joined: Option<i32>,
     width: i32,
     program: [i32; 2],
     term_attrs: &mut Vec<i32>,
@@ -2506,13 +2352,27 @@ fn put_line_attributes<const PROGRAM: bool>(
     // looked up once per line (#809).
     let mut plain_attr = None;
     // A row of history gives its cells in order.
-    let mut history = (row < 0).then(|| term.sb_buffer[(-row - 1) as usize].cells());
+    let mut history = if row < 0 {
+        match usize::try_from(-1 - i64::from(row))
+            .ok()
+            .and_then(|index| term.sb_buffer.get(index))
+        {
+            Some(history) => Some(history.cells()),
+            None => return,
+        }
+    } else {
+        None
+    };
     // The column of the next cell, and the length of the text before it, which stops growing at
     // `TEXTBUF_LIMIT` as the text does.
     let mut col = 0;
     let mut pos = 0;
-    term_attrs.reserve(usize::try_from(width).unwrap_or(0));
+    let end = joined.unwrap_or(width);
+    term_attrs.reserve(usize::try_from(end).unwrap_or(0));
     loop {
+        if joined.is_some() && (col >= end || pos >= TEXTBUF_LIMIT) {
+            break;
+        }
         let mut cell = VTermScreenCell::default();
         let color_valid = match &mut history {
             Some(cells) => match cells.next() {
@@ -2520,13 +2380,13 @@ fn put_line_attributes<const PROGRAM: bool>(
                     cell = next;
                     true
                 }
-                None if col < width => {
+                None if joined.is_none() && col < width => {
                     cell.width = 1;
                     false
                 }
                 None => break,
             },
-            None if col < width => fetch_cell(term_id, row, col, &mut cell),
+            None if col < end => fetch_cell(term_id, row, col, &mut cell),
             None => break,
         };
         let cell_width = i32::from(cell.width).max(1);
@@ -2860,24 +2720,14 @@ fn term_sb_push(row: SbRow<'_>, info: VTermLineInfo, term_id: Option<&mut TermId
         }
         debug_assert!(term.sb_size > 0);
 
-        if term.sb_buffer.len() == term.sb_size {
-            term.sb_deleted += 1;
-            // The newest line that the buffer has goes if it is also the oldest left.
-            if term.sb_pending as usize + 1 == term.sb_buffer.len() {
-                term.sb_newest_cut = false;
-            }
-        }
         push_history_row(
             &mut term.sb_buffer,
             &mut term.sb_line,
+            &mut term.sb_lines,
             term.sb_size,
             info,
             |sbrow, info| sbrow.encode_row(row, info),
         );
-
-        if term.sb_pending < term.sb_size as i32 {
-            term.sb_pending += 1;
-        }
 
         if !term.synchronized_output {
             invalidate_terminal_add(term_id);
@@ -2914,40 +2764,59 @@ impl HistoryLine {
     }
 }
 
-/// Puts a row with `info`, written by `encode`, at the front of `history`, which holds at most
-/// `size` rows, reusing the oldest row when it is full, and keeps `line` the count of the newest
-/// line, or counts it first when it is `None`. The row starts a line of its own if the line it
-/// continues already has `HISTORY_LINE_CELLS` cells.
+/// Puts a row with `info`, written by `encode`, at the front of `history`, which has `lines`
+/// printed lines and keeps at most `size`, and keeps `line` the count of the newest line, or counts
+/// it first when it is `None`. The row starts a line of its own if the line it continues already
+/// has `HISTORY_LINE_CELLS` cells, or if history is empty. A row that starts a line when history
+/// has `size` lines drops the oldest line first, all its rows, and reuses its first row (#971).
 fn push_history_row(
     history: &mut VecDeque<HistoryRow>,
     line: &mut Option<HistoryLine>,
+    lines: &mut usize,
     size: usize,
     mut info: VTermLineInfo,
     encode: impl FnOnce(&mut HistoryRow, VTermLineInfo),
 ) {
     let mut newest = line.unwrap_or_else(|| HistoryLine::newest(history));
     debug_assert_eq!(newest, HistoryLine::newest(history));
-    let mut row = if history.len() == size {
-        let oldest = history.pop_back().expect("full nonempty history");
-        // The newest line loses its first row when it was all of history.
-        if newest.rows > history.len() {
-            newest.cells -= oldest.cols();
-            newest.rows -= 1;
-        }
-        oldest
-    } else {
-        HistoryRow::default()
-    };
-    let continues = info.continuation() && newest.cells < HISTORY_LINE_CELLS;
-    info.set_continuation(continues);
-    encode(&mut row, info);
+    let continues = !history.is_empty() && info.continuation() && newest.cells < HISTORY_LINE_CELLS;
+    let mut reused = None;
     if !continues {
+        if *lines >= size {
+            reused = drop_oldest_line(history, lines);
+        }
+        *lines += 1;
         newest = HistoryLine::default();
     }
+    let mut row = reused.unwrap_or_default();
+    info.set_continuation(continues);
+    encode(&mut row, info);
     newest.cells += row.cols();
     newest.rows += 1;
     history.push_front(row);
     *line = Some(newest);
+}
+
+/// Drops the oldest printed line of `history`, which has `lines` lines, with all its rows: the
+/// oldest row starts a line whether or not it continues another, and the rows after it that
+/// continue it go with it (#971). Returns the oldest row.
+fn drop_oldest_line(history: &mut VecDeque<HistoryRow>, lines: &mut usize) -> Option<HistoryRow> {
+    let oldest = history.pop_back()?;
+    while history.back().is_some_and(|row| row.info().continuation()) {
+        history.pop_back();
+    }
+    *lines -= 1;
+    Some(oldest)
+}
+
+/// The printed lines of `history`, as `drop_oldest_line()` counts them.
+#[cfg(test)]
+fn count_history_lines(history: &VecDeque<HistoryRow>) -> usize {
+    let starts = history
+        .iter()
+        .filter(|row| !row.info().continuation())
+        .count();
+    starts + usize::from(history.back().is_some_and(|row| row.info().continuation()))
 }
 
 fn term_sb_pop(
@@ -2963,29 +2832,25 @@ fn term_sb_pop(
             return 0;
         };
         term.sb_line = None;
+        // The next refresh writes the line that has the row again (#595, #971).
+        let number = term.sb_rows - 1;
+        term.sb_touched = Some(term.sb_touched.map_or(number, |t| t.min(number)));
 
         sbrow.decode_into(cells);
         let kept = keep(cells).min(cells.len());
         *info = sbrow.info();
         if kept > 0 {
-            // The line's first rows stay in history, without the padding at its end (#888). The
-            // buffer has the line unless it is pending, so the next refresh rewrites it (#595).
+            // The line's first rows stay in history, without the padding at its end (#888).
             let mut kept_info = sbrow.info();
             kept_info.set_spacer_head(false);
             sbrow.encode_cells(&cells[..kept], kept_info);
             cells.drain(..kept);
-            if term.sb_pending == 0 {
-                term.sb_newest_cut = true;
-            }
         } else {
+            let starts = !sbrow.info().continuation() || term.sb_buffer.len() == 1;
             term.sb_buffer.pop_front();
             term.sb_rows -= 1;
-            if term.sb_pending > 0 {
-                term.sb_pending -= 1;
-            } else {
-                term.old_height += 1;
-                term.sb_newest_cut = false;
-                term.sb_blanked = term.sb_blanked.saturating_sub(1);
+            if starts {
+                term.sb_lines -= 1;
             }
         }
 
@@ -3004,13 +2869,9 @@ fn term_sb_clear(term_id: Option<&mut TermId>) -> i32 {
             return 1;
         }
 
-        let deleted_len = term.sb_buffer.len();
         term.sb_buffer.clear();
         term.sb_line = None;
-
-        term.sb_deleted += deleted_len;
-        term.sb_pending = 0;
-        term.sb_newest_cut = false;
+        term.sb_lines = 0;
         invalidate_terminal(term_id, term, -1, -1);
 
         1
@@ -3022,11 +2883,9 @@ fn term_sb_clear(term_id: Option<&mut TermId>) -> i32 {
 fn term_full_reset(term_id: Option<&mut TermId>) -> i32 {
     let term_id = *term_id.unwrap();
     with_term_mut(term_id, |term| {
-        term.sb_deleted += term.sb_buffer.len();
         term.sb_buffer.clear();
         term.sb_line = None;
-        term.sb_pending = 0;
-        term.sb_newest_cut = false;
+        term.sb_lines = 0;
         term.full_reset = true;
         invalidate_terminal(term_id, term, -1, -1);
 
@@ -3046,8 +2905,8 @@ fn term_sb_marks(each: &mut dyn FnMut(VTermLineInfo) -> bool, term_id: Option<&m
 }
 
 /// Clears the newest `rows` rows of history, which leaves no padding before a wide character that
-/// wrapped (#888), and with `own_lines` makes each a line of its own; the next refresh rewrites
-/// those that the buffer already has (#691, #765).
+/// wrapped (#888), and with `own_lines` makes each a line of its own; the next refresh writes
+/// their lines again (#691, #765, #971).
 fn term_sb_blank(
     rows: usize,
     blank: &VTermScreenCell,
@@ -3057,22 +2916,28 @@ fn term_sb_blank(
     let term_id = *term_id.unwrap();
     with_term_mut(term_id, |term| {
         let rows = rows.min(term.sb_buffer.len());
+        if rows == 0 {
+            return;
+        }
         if own_lines {
             term.sb_line = None;
         }
-        for row in term.sb_buffer.iter_mut().take(rows) {
+        let len = term.sb_buffer.len();
+        for (k, row) in term.sb_buffer.iter_mut().take(rows).enumerate() {
             row.fill(blank);
             row.info_mut().set_spacer_head(false);
-            if own_lines {
+            if own_lines && row.info().continuation() {
                 row.info_mut().set_continuation(false);
+                // The oldest row already starts a line.
+                if k + 1 < len {
+                    term.sb_lines += 1;
+                }
             }
         }
-        let in_buffer = rows.saturating_sub(term.sb_pending as usize);
-        if in_buffer > 0 {
-            term.sb_blanked = term.sb_blanked.max(in_buffer);
-            if !term.synchronized_output {
-                invalidate_terminal_add(term_id);
-            }
+        let number = term.sb_rows - rows as u64;
+        term.sb_touched = Some(term.sb_touched.map_or(number, |t| t.min(number)));
+        if !term.synchronized_output {
+            invalidate_terminal_add(term_id);
         }
     });
 }
@@ -3437,12 +3302,15 @@ fn terminal_cell_at(term_id: TermId, wp: &WinInfoInfo, row: i32, col: i32) -> Op
     set_vim_var_nr(VV_VIRTNUM, saved.1);
     let (mut rows, mut cols) = (0, 0);
     with_vterm(term_id, |vt| vterm_get_size(vt, &mut rows, &mut cols));
-    // The buffer ends with the screen's rows as of its last refresh, which the window draws; the
-    // lines before them are history.
-    let screen_rows = with_term(term_id, |term| term.old_height);
-    let history = (wp.buf().b_ml.ml_line_count.get() - screen_rows).max(0);
-    let line = LineRows::one(lnum - 1 - history);
-    if below_last_line || !(0..rows).contains(&line.last) {
+    // The window draws the lines as the last refresh left them, so a line's rows are those that the
+    // screen had then (#940); a line whose last row was history then shows no cell of the screen.
+    let lines = buffer_lines(&wp.buf());
+    let (line, shift) = with_term(term_id, |term| {
+        let shift = i128::from(term.sb_rows) - i128::from(term.published.screen);
+        let shift = shift.clamp(i128::from(i32::MIN), i128::from(i32::MAX)) as i32;
+        line_rows(term, lines, lnum).map(|line| (line, shift))
+    })?;
+    if below_last_line || !(0..rows).contains(&line.last.saturating_add(shift)) {
         return None;
     }
     // `col` is a screen column of the line. Find the character there as a click in a buffer does,
@@ -3476,6 +3344,7 @@ fn terminal_cell_at(term_id: TermId, wp: &WinInfoInfo, row: i32, col: i32) -> Op
             line_cell_pos(TermRows::new(&term.sb_buffer, vt), line, cell)
         })
     });
+    let row = row.saturating_add(shift);
     ((0..rows).contains(&row) && col < cols).then_some((row, col))
 }
 
@@ -3483,44 +3352,40 @@ fn terminal_cell_at(term_id: TermId, wp: &WinInfoInfo, row: i32, col: i32) -> Op
 /// up to `TEXTBUF_LIMIT`.
 fn fetch_row(term_id: TermId, term: &mut Terminal, row: i32, end_col: i32) {
     debug_assert!(row >= 0);
-    let line_len = with_vterm(term_id, |vt| {
-        screen_row_text(vt.screen_ref(), row, end_col, false, &mut term.textbuf)
+    let mut text = Vec::new();
+    with_vterm(term_id, |vt| {
+        screen_row_text(vt.screen_ref(), row, end_col, false, &mut text);
     });
-    term.textbuf[line_len] = 0;
+    term.textbuf[..text.len()].copy_from_slice(&text);
+    term.textbuf[text.len()] = 0;
 }
 
-/// Puts the text of the first `end_col` columns of `row`, a row of `screen`, in `out`, which has
-/// room for `TEXTBUF_SIZE` bytes, and returns its length: each character, and a space for each
-/// cell without one before the last character, or before `end_col` if `joined`. The text stops
-/// once it has `TEXTBUF_LIMIT` bytes.
-fn screen_row_text(
-    screen: &VTermScreen,
-    row: i32,
-    end_col: i32,
-    joined: bool,
-    out: &mut [u8],
-) -> usize {
+/// Appends the text of the first `end_col` columns of `row`, a row of `screen`, to `out`: each
+/// character, and a space for each cell without one before the last character, or before `end_col`
+/// if `joined`. The text stops once it has `TEXTBUF_LIMIT` bytes.
+fn screen_row_text(screen: &VTermScreen, row: i32, end_col: i32, joined: bool, out: &mut Vec<u8>) {
+    let start = out.len();
     let mut col: i32 = 0;
-    let mut pos: usize = 0;
     let mut line_len: usize = 0;
+    let mut schar = [0u8; MAX_SCHAR_SIZE];
 
-    while col < end_col && pos < TEXTBUF_LIMIT {
+    while col < end_col && out.len() - start < TEXTBUF_LIMIT {
         let mut cell = VTermScreenCell::default();
         vterm_screen_get_cell(screen, VTermPos { row, col }, &mut cell);
         if cell.schar != 0 {
-            pos += schar_get_bytes(&mut out[pos..], cell.schar);
-            line_len = pos;
+            let len = schar_get_bytes(&mut schar, cell.schar);
+            out.extend_from_slice(&schar[..len]);
+            line_len = out.len() - start;
         } else {
-            out[pos] = b' ';
-            pos += 1;
+            out.push(b' ');
             if joined {
-                line_len = pos;
+                line_len = out.len() - start;
             }
         }
         col += i32::from(cell.width);
     }
 
-    line_len
+    out.truncate(start + line_len);
 }
 
 /// The buffer line of a history row: its text, cut where `fetch_row()` would stop, so a row reads
@@ -3661,16 +3526,26 @@ impl<'a> TermRows<'a> {
         }
     }
 
-    /// The columns of `row`: a row of history has the width that the screen had when it left.
+    /// The columns of `row`: a row of history has the width that the screen had when it left. A
+    /// double-width row (DECDWL) has half of them, each two columns wide (#562).
     fn cols(self, row: i32) -> i32 {
-        if row < 0 {
-            self.history_row(row).map_or(0, |history| {
-                i32::try_from(history.cols()).unwrap_or(i32::MAX)
-            })
+        let (cols, info) = if row < 0 {
+            match self.history_row(row) {
+                Some(history) => (
+                    i32::try_from(history.cols()).unwrap_or(i32::MAX),
+                    history.info(),
+                ),
+                None => return 0,
+            }
         } else if row < self.height {
-            self.width
+            (self.width, self.vt.state_ref().lineinfo_at(row as usize))
         } else {
-            0
+            return 0;
+        };
+        if info.doublewidth() != 0 {
+            cols / 2
+        } else {
+            cols
         }
     }
 
@@ -3695,10 +3570,23 @@ impl<'a> TermRows<'a> {
         }
     }
 
+    /// Whether `row` starts with a wide character.
+    fn starts_wide(self, row: i32) -> bool {
+        if row < 0 {
+            self.history_row(row)
+                .and_then(|history| history.cells().next())
+                .is_some_and(|cell| cell.width == 2)
+        } else {
+            row < self.height && starts_wide(self.vt.screen_ref().row_cells(row))
+        }
+    }
+
     /// The columns that `row` gives a line that it doesn't end: all of them but the one that a
-    /// wide character skipped when it wrapped.
+    /// wide character skipped when it wrapped, while that character starts the next row. Once it
+    /// doesn't, the column is an ordinary blank, as the emulator's re-wrap keeps it (#975).
     fn joined_cols(self, row: i32) -> i32 {
-        self.cols(row) - i32::from(self.spacer_head(row))
+        let padded = self.spacer_head(row) && self.starts_wide(row + 1);
+        self.cols(row) - i32::from(padded)
     }
 
     /// The cells of `row` as `cell_byte_col()` reads them; none for a row that doesn't exist.
@@ -3876,8 +3764,21 @@ fn line_cell_pos(rows: TermRows<'_>, line: LineRows, mut cell: i32) -> (i32, i32
 /// `line_cells()` gives, which the last row gives up to its last character, as `fetch_row()` and
 /// `history_line()` give a row's text.
 fn line_text(rows: TermRows<'_>, line: LineRows, out: &mut Vec<u8>) {
+    line_text_pieces(rows, line, out, None);
+}
+
+/// `line_text()`, also putting in `pieces` the byte where the text of each row starts.
+fn line_text_pieces(
+    rows: TermRows<'_>,
+    line: LineRows,
+    out: &mut Vec<u8>,
+    mut pieces: Option<&mut Vec<u32>>,
+) {
     out.clear();
     for row in line.rows() {
+        if let Some(pieces) = pieces.as_deref_mut() {
+            pieces.push(out.len() as u32);
+        }
         let joined = row != line.last;
         if let Some(history) = rows.history_row(row) {
             if joined {
@@ -3891,9 +3792,7 @@ fn line_text(rows: TermRows<'_>, line: LineRows, out: &mut Vec<u8>) {
             } else {
                 rows.width
             };
-            let mut text = [0u8; TEXTBUF_SIZE];
-            let len = screen_row_text(rows.vt.screen_ref(), row, end, joined, &mut text);
-            out.extend_from_slice(&text[..len]);
+            screen_row_text(rows.vt.screen_ref(), row, end, joined, out);
         }
     }
 }
@@ -3902,6 +3801,17 @@ fn line_text(rows: TermRows<'_>, line: LineRows, out: &mut Vec<u8>) {
 /// end, to `out`: its text, and a space for each cell after it, up to `TEXTBUF_LIMIT` bytes.
 fn push_joined_history_text(row: &HistoryRow, end: i32, out: &mut Vec<u8>) {
     let text = row.text();
+    if row.one_byte_cells() {
+        // Each cell is a byte of the text, or a space after it.
+        let count = row
+            .cols()
+            .min(usize::try_from(end).unwrap_or(0))
+            .min(TEXTBUF_LIMIT);
+        let taken = count.min(text.len());
+        out.extend_from_slice(&text[..taken]);
+        out.resize(out.len() + count - taken, b' ');
+        return;
+    }
     let mut taken = 0;
     let mut pos = 0;
     let mut at = 0;
@@ -3933,18 +3843,21 @@ fn push_joined_history_text(row: &HistoryRow, end: i32, out: &mut Vec<u8>) {
     }
 }
 
-/// The byte column, in buffer line `lnum`, of cell `cell` of the line, counting its cells from 0
+/// The byte column, in line `lnum` of `buf`, of cell `cell` of the line, counting its cells from 0
 /// as `line_cells()` gives them, or `cell` if the line shows no row.
-fn line_byte_col(term_id: TermId, lnum: Linenr, cell: i32) -> i32 {
+fn line_byte_col(term_id: TermId, buf: &FileBuf, lnum: Linenr, cell: i32) -> i32 {
+    let lines = buffer_lines(buf);
     with_term(term_id, |term| {
         with_vterm(term_id, |vt| {
             let rows = TermRows::new(&term.sb_buffer, vt);
-            let line = line_rows(term, lnum);
-            // A row past the screen gives cells without text, so the column stays the same.
-            if !rows.has_row(line.first) {
-                return cell;
+            match line_rows(term, lines, lnum) {
+                Some(line) if rows.has_row(line.first) => {
+                    cell_byte_col(line_cells(rows, line), cell)
+                }
+                // A row that left the terminal gives cells without text, so the column stays the
+                // same.
+                _ => cell,
             }
-            cell_byte_col(line_cells(rows, line), cell)
         })
     })
 }
@@ -3961,73 +3874,28 @@ fn line_shows_rows(term_id: TermId, buf: &FileBuf, lnum: Linenr, line: LineRows)
     crate::memline::with_ml_buf_line(buf, lnum, |buffer_line| buffer_line == text)
 }
 
-/// The `w_skipcol` of `wp` that makes its top row the one that shows cell `cell` of line `lnum`:
-/// the virtual column where that row starts, as `win_update()` rounds it (#943).
-fn cell_row_skipcol(term_id: TermId, wp: &WinInfoInfo, lnum: Linenr, cell: i32) -> Colnr {
-    let line = with_term(term_id, |term| line_rows(term, lnum));
-    let byte = if line_shows_rows(term_id, &wp.buf(), lnum, line) {
-        line_byte_col(term_id, lnum, cell)
-    } else {
-        crate::memline::with_ml_buf_line(&wp.buf(), lnum, |text| {
-            cell_byte_col(text_cells(text), cell)
-        })
-    };
-    let mut pos = CursorPos {
-        lnum,
-        col: byte.min(ml_get_buf_len(&wp.buf(), lnum)),
-        coladd: 0,
-    };
-    let mut vcol: Colnr = 0;
-    getvcol(wp, &mut pos, Some(&mut vcol), None, None, 0);
-    let width1 = wp.w_view_width.get() - win_col_off(wp);
-    let width2 = width1 + win_col_off2(wp);
-    if width1 <= 0 || width2 <= 0 || vcol < width1 {
-        0
-    } else {
-        width1 + (vcol - width1) / width2 * width2
-    }
-}
-
-/// The buffer line that becomes line `linenr` of `buf` at the next refresh, if the user changed it
-/// with 'modifiable' since its rows were last refreshed, or `None` if it shows its rows or the
-/// refresh writes them in it; always `None` while only the terminal has written the buffer. That
-/// refresh rewrites the lines of the rows of history that a resize cut or cleared, deletes the
-/// lines of the history that the terminal dropped (CSI 3 J, RIS), then writes the rows of the
-/// screen that the terminal changed since the last one, or all of them after a resize or at the
-/// end of a synchronized update (mode 2026). A resize of the windows that waits for the refresh
-/// can also take rows of history back onto the screen, which this doesn't foresee.
-fn changed_line(term_id: TermId, buf: &FileBuf, linenr: Linenr) -> Option<Linenr> {
+/// Whether line `lnum` of `buf`, a line that the terminal wrote, is one that the user changed with
+/// 'modifiable' since, which the next refresh doesn't write again: it no longer has the text of its
+/// rows. The refresh writes a line whose rows the program changed, and after a resize, a full
+/// reset or a synchronized update (mode 2026), every line of the screen (#931, #971).
+fn edited_line(term_id: TermId, buf: &FileBuf, lnum: Linenr) -> bool {
     let tick = buf_get_changedtick(buf);
     if with_term(term_id, |term| !term.edited && tick == term.written_tick) {
-        return None;
+        return false;
     }
-    let line_count = buf.b_ml.ml_line_count.get();
-    let (lnum, line, rewritten) = with_term(term_id, |term| {
-        // As refresh_scrollback() deletes them, from the first line.
-        let dropped = Linenr::try_from(term.sb_deleted.saturating_sub(term.old_sb_deleted))
-            .unwrap_or(Linenr::MAX)
-            .min((line_count - term.old_height).max(0));
-        let line = line_rows(term, linenr);
-        let screen_rewritten = line.last >= 0
+    let lines = buffer_lines(buf);
+    let line = with_term(term_id, |term| {
+        let line = line_rows(term, lines, lnum)?;
+        let rewritten = line.last >= 0
             && (term.pending.size.is_some()
                 || term.pending.resize
+                || term.reflowed
+                || term.full_reset
                 || term.synchronized_output
                 || (line.first.max(0) < term.invalid_end && term.invalid_start <= line.last));
-        // The line's newest row of history has the lowest index.
-        let history_rewritten = line.first < 0 && {
-            let newest = usize::try_from(-1 - line.last.min(-1)).unwrap_or(usize::MAX);
-            (term.sb_newest_cut && newest == 0) || newest < term.sb_blanked
-        };
-        (
-            linenr.saturating_add(dropped),
-            line,
-            screen_rewritten || history_rewritten,
-        )
+        (!rewritten).then_some(line)
     });
-    if rewritten || lnum > line_count {
-        return None;
-    }
-    (!line_shows_rows(term_id, buf, lnum, line)).then_some(lnum)
+    line.is_some_and(|line| !line_shows_rows(term_id, buf, lnum, line))
 }
 
 /// Puts cell `col` of `row`, a row of the screen, in `cell`.
@@ -4109,24 +3977,17 @@ fn refresh_terminal(term_id: TermId) {
     let Some(buf) = handle_get_buffer_opt(buf_handle) else {
         return;
     };
-    let ml_before = buf.b_ml.ml_line_count.get();
-
-    let mut anchors = Vec::new();
-    let resized = refresh_size(term_id, &buf, &mut anchors);
+    let resized = refresh_size(term_id);
     // Anything else that changed the buffer's text since the terminal last wrote it, including
     // the editor code that the resize above can run, before the terminal writes it again.
     let tick = buf_get_changedtick(&buf);
     with_term_mut(term_id, |t| t.edited |= tick != t.written_tick);
-    writing_buffer(term_id, || {
-        refresh_scrollback(term_id, &buf);
-        refresh_screen(term_id, &buf);
-    });
+    let followers = followers(&buf);
+    writing_buffer(term_id, || refresh_lines(term_id, &buf));
     let tick = buf_get_changedtick(&buf);
     with_term_mut(term_id, |t| t.written_tick = tick);
 
-    let ml_added = buf.b_ml.ml_line_count.get() - ml_before;
-    adjust_topline_cursor(term_id, &buf, ml_added);
-    let scrolled_wins = restore_window_views(term_id, &buf, anchors);
+    adjust_topline_cursor(term_id, &buf, &followers);
 
     let (mut height, mut width) = (0, 0);
     with_vterm(term_id, |vt| vterm_get_size(vt, &mut height, &mut width));
@@ -4140,44 +4001,15 @@ fn refresh_terminal(term_id: TermId) {
     if resized {
         for tp in for_all_tabpages_ptr() {
             for wp in for_all_windows_in_tab_ptr(&tp) {
-                if wp.w_buffer.get().is_null() || (*wp).buf().b_fnum.get() != buf_handle {
-                    continue;
-                }
-                // The resize may have re-wrapped the lines. `set_topline()` keeps an approximate
-                // bottom line, moved as far as the top line, which on the old lines' rows can be
-                // far off, so that `update_topline()` centers the cursor instead of scrolling to
-                // it. Not in upstream (#947).
-                invalidate_botline_win(&wp);
-                if wp.w_leftcol.get() != 0 {
+                if !wp.w_buffer.get().is_null()
+                    && (*wp).buf().b_fnum.get() == buf_handle
+                    && wp.w_leftcol.get() != 0
+                {
                     wp.w_leftcol.set(0);
                     curs_columns(&wp, true);
                 }
             }
         }
-    }
-
-    // A window moved back to its view from before the scrolls that kept its cursor in view on the
-    // old lines may not show its cursor on the new ones. The main loop scrolls the current window
-    // to its cursor; scroll the others as `nvim_win_set_cursor()` does, which switches to them
-    // because `scroll_cursor_bot()` uses the current window's bottom line. Not in upstream (#956).
-    for wp in scrolled_wins {
-        invalidate_botline_win(&wp);
-        if wp == curwin() {
-            continue;
-        }
-        let tp = win_find_tabpage(&wp).filter(|tp| *tp != curtab());
-        let mut switchwin = CtxSwitch::new();
-        if ctx_switch(
-            &mut switchwin,
-            Some(&wp),
-            tp.as_deref(),
-            None,
-            K_CTX_NO_EVENTS | K_CTX_NO_DISPLAY,
-        ) {
-            update_topline(&curwin());
-            validate_cursor(&curwin());
-        }
-        ctx_restore(&mut switchwin);
     }
 
     let pending_events = with_term(term_id, |t| t.pending_events());
@@ -4397,7 +4229,7 @@ pub(crate) fn refresh_timer_cb() {
 /// Resizes the emulator to the size that the windows gave the terminal since the last refresh,
 /// adding the views of the windows that show it to `anchors` beforehand. Returns whether the
 /// emulator reported a new size.
-fn refresh_size(term_id: TermId, buf: &FileBuf, anchors: &mut Vec<ViewAnchor>) -> bool {
+fn refresh_size(term_id: TermId) -> bool {
     if with_term(term_id, |t| t.closed) {
         return false;
     }
@@ -4405,45 +4237,20 @@ fn refresh_size(term_id: TermId, buf: &FileBuf, anchors: &mut Vec<ViewAnchor>) -
     // Give the emulator the size that the windows gave the terminal since the last refresh. Its
     // resize callback, `term_resize()`, then sets `pending.resize` (#758).
     if let Some((rows, cols)) = with_term_mut(term_id, |t| t.pending.size.take()) {
-        let scrolls = take_cursor_scrolls(term_id);
         let (mut currows, mut curcols) = (0, 0);
         with_vterm(term_id, |vt| {
             vterm_get_requested_size(vt, &mut currows, &mut curcols);
         });
+        // The windows may have given the terminal back its size before the refresh. A buffer line
+        // is a line that the program printed, so a resize changes no line number and the windows
+        // keep their views as for any buffer. Upstream moves each window to the lines that show
+        // the text of its top line and cursor, which its re-wrap renumbers (`anchor_window_views()`,
+        // #759, #971).
         if (currows, curcols) != (i32::from(rows), i32::from(cols)) {
-            let (wins, cells) = anchor_window_views(term_id, buf, &scrolls, false);
-            let moved = with_vterm_mut(term_id, |vt| {
-                vterm_screen_track(vt.screen_mut(), cells);
+            with_vterm_mut(term_id, |vt| {
                 vterm_set_size(vt, i32::from(rows), i32::from(cols));
                 vterm_screen_flush_damage(vt.screen_mut());
-                let moved = vterm_screen_take_tracked(vt.screen_mut());
-                // Number the rows before the work that the callbacks queued can print more.
-                with_term(term_id, |term| {
-                    moved
-                        .into_iter()
-                        .map(|cell| numbered_cell(term, cell))
-                        .collect::<Vec<_>>()
-                })
             });
-            push_view_anchors(anchors, wins, &moved, false);
-        } else {
-            // The windows gave the terminal back its size before the refresh, so no line changes.
-            // But while it waited for another size, they may have scrolled to keep their cursors in
-            // view where the lines of that size would not have needed it, so that a refresh in
-            // between would have kept their views. Move their top lines back to where such scrolls
-            // started, so that their views don't depend on whether the terminal refreshed in
-            // between. Their cursors stay on their text (#956).
-            let scrolls: Vec<_> = scrolls.into_iter().filter(|s| s.only_old_lines).collect();
-            if !scrolls.is_empty() {
-                let (wins, cells) = anchor_window_views(term_id, buf, &scrolls, true);
-                let cells = with_term(term_id, |term| {
-                    cells
-                        .into_iter()
-                        .map(|cell| numbered_cell(term, cell))
-                        .collect::<Vec<_>>()
-                });
-                push_view_anchors(anchors, wins, &cells, true);
-            }
         }
     }
 
@@ -4486,42 +4293,28 @@ pub fn on_scrollback_option_changed(term_id: TermId, limit: usize, decreased: bo
     }
 }
 
-fn adjust_scrollback(term_id: TermId, buf: &FileBuf) {
+/// Applies 'scrollback' to history, which keeps that many printed lines: drops the oldest lines
+/// past it, after 'scrollback' was lowered or a resize made blanked rows lines of their own. It
+/// doesn't change the buffer, whose lines go when the refresh finds their rows gone (#971).
+fn trim_scrollback(term_id: TermId, buf: &FileBuf) {
+    // Until history holds a row, 'scrollback' may still be unset for TermOpen to give it the
+    // default.
+    if !with_term(term_id, |t| t.sb_allocated) {
+        return;
+    }
     if buf.b_p_scbk.get() < 1 {
         buf.b_p_scbk.set(SB_MAX);
     }
-    let scbk = buf.b_p_scbk.get() as usize;
-    let dropped = with_term_mut(term_id, |term| {
-        debug_assert!(term.sb_buffer.len() < usize::MAX);
-        if term.sb_pending > 0 {
-            std::process::abort();
-        }
-        let diff = term.sb_buffer.len().saturating_sub(scbk);
-        for _ in 0..diff {
-            ml_delete_buf(buf, 1, false);
-            term.sb_buffer.pop_back();
-        }
-        if diff > 0 {
+    let size = buf.b_p_scbk.get() as usize;
+    with_term_mut(term_id, |term| {
+        term.sb_size = size;
+        if term.sb_lines > size {
             term.sb_line = None;
         }
-        term.sb_size = scbk;
-        diff as Linenr
+        while term.sb_lines > size
+            && drop_oldest_line(&mut term.sb_buffer, &mut term.sb_lines).is_some()
+        {}
     });
-    // As in refresh_scrollback, after the borrow.
-    if dropped > 0 {
-        reset_dropped_skipcols(buf, dropped);
-        mark_adjust_buf(
-            buf,
-            1,
-            dropped,
-            MAXLNUM,
-            -dropped,
-            true,
-            K_MARK_ADJUST_TERM,
-            K_EXTMARK_UNDO,
-        );
-        changed_terminal_lines(buf, 1, 0, 1 + dropped, -dropped);
-    }
 }
 
 /// Shows the whole top line of each window of `buf` whose top line is among the first `deleted`
@@ -4545,386 +4338,584 @@ fn reset_dropped_skipcols(buf: &FileBuf, deleted: Linenr) {
     }
 }
 
-fn refresh_scrollback(term_id: TermId, buf: &FileBuf) {
+/// Writes the terminal's lines into its buffer, one for each line that its program printed: deletes
+/// the lines whose rows history dropped, then turns the lines that the terminal last wrote into the
+/// lines that its rows make now, moving their marks with their text, and reports the change once.
+/// Upstream writes a buffer line for each row (`refresh_scrollback()`, `refresh_screen()`) (#971).
+fn refresh_lines(term_id: TermId, buf: &FileBuf) {
     let chan = with_term(term_id, |t| t.channel_mut());
     channel_term_read_pause(true, &chan);
 
-    let mut width: i32 = 0;
-    let mut height: i32 = 0;
-    with_vterm(term_id, |vt| vterm_get_size(vt, &mut height, &mut width));
+    trim_scrollback(term_id, buf);
 
-    // A resize took the last rows of the newest line of history in the buffer back onto the
-    // screen; rewrite that line with the rows left in history (#595). As in refresh_screen,
-    // `changed_terminal_lines` runs after the borrow, since it can run buffer-update callbacks.
-    let cut = with_term_mut(term_id, |term| {
-        if !std::mem::take(&mut term.sb_newest_cut) {
-            return None;
+    // Lines that the user deleted with 'modifiable' take the terminal's oldest lines with them: the
+    // buffer ends with the terminal's newest lines.
+    let lines = buffer_lines(buf);
+    with_term_mut(term_id, |term| {
+        while term.published.len() > lines as usize {
+            term.published.pop_front();
         }
-        let idx = term.sb_pending as usize;
-        let lnum = buf.b_ml.ml_line_count.get() - term.old_height;
-        if lnum < 1 || idx >= term.sb_buffer.len() {
-            return None;
-        }
-        ml_replace_buf(buf, lnum, history_line(&term.sb_buffer[idx]), true, false);
-        Some(lnum)
     });
-    if let Some(lnum) = cut {
-        changed_terminal_lines(buf, lnum, 0, lnum + 1, 0);
-    }
 
-    // A resize cleared rows of history that the buffer has, for a shell that redraws its prompt;
-    // rewrite their lines, the newest last. History may have dropped some of them since, the
-    // oldest first (#691).
-    let blanked = with_term_mut(term_id, |term| {
-        let rows = std::mem::take(&mut term.sb_blanked);
-        let newest = buf.b_ml.ml_line_count.get() - term.old_height;
-        let mut oldest = newest + 1;
-        for k in 0..rows {
-            let idx = term.sb_pending as usize + k;
-            let lnum = newest - k as Linenr;
-            if lnum < 1 || idx >= term.sb_buffer.len() {
-                break;
-            }
-            ml_replace_buf(buf, lnum, history_line(&term.sb_buffer[idx]), true, false);
-            oldest = lnum;
-        }
-        (oldest <= newest).then_some((oldest, newest))
-    });
-    if let Some((oldest, newest)) = blanked {
-        changed_terminal_lines(buf, oldest, 0, newest + 1, 0);
-    }
-
-    // Moving marks and reporting changed lines can run buffer-update callbacks, and through them
-    // any editor code, which can read this terminal or draw its windows. They run outside the
-    // borrow of the terminal, which upstream does not have. Output that they send to the terminal
-    // waits for the refresh to end (`writing_buffer()`), so the rows counted here stay (#950).
-    let (mut deleted, unmarked, old_height) = with_term_mut(term_id, |term| {
+    // After a full reset, the lines stay for the refresh to rewrite, but they no longer show what
+    // their marks were set on, so every mark goes, as with `:%d`. Upstream deletes every line but
+    // one and moves that line's marks to line 1 (#556).
+    if with_term(term_id, |t| t.full_reset) {
         let line_count = buf.b_ml.ml_line_count.get();
-        let deleted = ((term.sb_deleted - term.old_sb_deleted) as Linenr).min(line_count);
-        // After a full reset, the screen's lines stay for refresh_screen to rewrite, but they no
-        // longer show what their marks were set on, so every mark goes, as with `:%d`. Upstream
-        // deletes every line but one and moves that line's marks to line 1 (#556).
-        let unmarked = if std::mem::take(&mut term.full_reset) {
-            line_count
-        } else {
-            deleted
-        };
-        term.old_sb_deleted = term.sb_deleted;
-        (deleted, unmarked, term.old_height)
+        reset_dropped_skipcols(buf, line_count);
+        mark_adjust_buf(
+            buf,
+            1,
+            line_count,
+            MAXLNUM,
+            -line_count,
+            true,
+            K_MARK_ADJUST_TERM,
+            K_EXTMARK_UNDO,
+        );
+    }
+
+    drop_lines(term_id, buf);
+
+    let lines = buffer_lines(buf);
+    let region = with_term(term_id, |term| {
+        with_vterm(term_id, |vt| {
+            find_region(term, TermRows::new(&term.sb_buffer, vt), lines)
+        })
     });
-    reset_dropped_skipcols(buf, unmarked);
+    if let Some(region) = region {
+        write_region(term_id, buf, region);
+    } else {
+        publish_lines(term_id, 0, 0, &[]);
+    }
+
+    channel_term_read_pause(false, &chan);
+}
+
+/// Deletes the lines whose rows history dropped since the terminal last wrote them, the oldest
+/// first, with their marks, as upstream deletes the line of each row that history dropped.
+fn drop_lines(term_id: TermId, buf: &FileBuf) {
+    let lines = buffer_lines(buf);
+    let (dropped, off) = with_term(term_id, |term| {
+        let base = first_shown_row(term);
+        let published = &term.published;
+        let dropped = (0..published.len())
+            .take_while(|&k| published.rows(k).end <= base)
+            .count();
+        (dropped, lines - published.len() as Linenr)
+    });
+    if dropped == 0 {
+        return;
+    }
+    let count = dropped as Linenr;
+    reset_dropped_skipcols(buf, off + count);
     mark_adjust_buf(
         buf,
-        1,
-        unmarked,
+        off + 1,
+        off + count,
         MAXLNUM,
-        -unmarked,
+        -count,
         true,
         K_MARK_ADJUST_TERM,
         K_EXTMARK_UNDO,
     );
-
-    while deleted > 0 && buf.b_ml.ml_line_count.get() > old_height {
-        ml_delete_buf(buf, 1, false);
-        changed_terminal_lines(buf, 1, 0, 2, -1);
-        deleted -= 1;
+    // Reporting each deleted line can run buffer-update callbacks, and through them any editor
+    // code, which can read this terminal: the line goes from the published lines first. Output
+    // that they send to the terminal waits for the refresh to end (`writing_buffer()`) (#950).
+    for _ in 0..dropped {
+        ml_delete_buf(buf, off + 1, false);
+        with_term_mut(term_id, |term| term.published.pop_front());
+        changed_terminal_lines(buf, off + 1, 0, off + 2, -1);
     }
+}
 
-    let old_height = old_height.min(buf.b_ml.ml_line_count.get());
-    loop {
-        let buf_index = buf.b_ml.ml_line_count.get() - old_height;
-        let appended = with_term_mut(term_id, |term| {
-            if term.sb_pending <= 0 {
-                return false;
+/// The lines that a refresh writes: the published lines `from..to`, the first of which is buffer
+/// line `lnum`, become `new`. Without a resize since the last refresh, `old` has the rows of each
+/// of those lines and where each row's text starts, as the terminal wrote them; after one, the
+/// lines are matched by their text, and with the alternate screen on either side, `split` has how
+/// many of the old lines and of the new ones are history, the rest being matched by position.
+struct Region {
+    from: usize,
+    to: usize,
+    lnum: Linenr,
+    new: Vec<NewLine>,
+    old: Vec<(std::ops::Range<u64>, Vec<u32>)>,
+    reflow: bool,
+    split: Option<(usize, usize)>,
+}
+
+/// The rows that the refresh numbers before the first that the buffer shows: the oldest row of
+/// history, unless the user deleted the lines up to a later row with 'modifiable', and at most the
+/// screen's first row.
+fn first_shown_row(term: &Terminal) -> u64 {
+    term.published
+        .first()
+        .max(oldest_row(term))
+        .min(term.sb_rows)
+}
+
+/// The number of the oldest row of history.
+#[inline]
+fn oldest_row(term: &Terminal) -> u64 {
+    term.sb_rows - term.sb_buffer.len() as u64
+}
+
+/// Whether row `number` starts a line: the first row that the buffer shows does, as does each row
+/// of the alternate screen, whose program draws rows, not lines; any other row starts a line unless
+/// it continues the row before it. The screen's first row continues history's newest row as the
+/// emulator's flag says, even when history ended the line there at `HISTORY_LINE_CELLS`: a resize
+/// that takes that row back joins them, as the buffer does (#971).
+fn starts_line(term: &Terminal, rows: TermRows<'_>, number: u64, base: u64) -> bool {
+    if number <= base {
+        return true;
+    }
+    let row = signed_row(term, number);
+    (row >= 0 && term.in_altscreen) || !rows.continues(row)
+}
+
+/// Finds the lines that the refresh writes, or `None` if no line changed. Without a resize since
+/// the last refresh, a row keeps its number, so the rows that changed are those that left the
+/// screen, those that the program wrote, those whose line starts or ends elsewhere, and the first
+/// rows of a line that history dropped, and the lines that change are those from a row where the
+/// old and the new lines both start to one where they both end. After a resize, the rows from the
+/// first that the resize took back, cleared or re-wrapped are numbered anew, so every line from
+/// there on is written.
+fn find_region(term: &Terminal, rows: TermRows<'_>, lines: Linenr) -> Option<Region> {
+    let published = &term.published;
+    let base = first_shown_row(term);
+    let screen = term.sb_rows;
+    let end = screen + rows.height.max(0) as u64;
+    let alt = term.in_altscreen;
+    let reflow = term.reflowed;
+    let force_all = term.full_reset || published.alt != alt;
+    let starts = |number: u64| starts_line(term, rows, number, base);
+    let partly_dropped = !published.is_empty() && published.first() < base;
+
+    let mut changed: Vec<std::ops::Range<u64>> = Vec::new();
+    let mut to_eof = force_all || reflow;
+    if reflow {
+        let mut lo = published.screen.min(screen);
+        if let Some(touched) = term.sb_touched {
+            lo = lo.min(touched);
+        }
+        if partly_dropped {
+            lo = lo.min(base);
+        }
+        changed.push(lo..end.max(lo + 1));
+    } else {
+        let mut add = |range: std::ops::Range<u64>| {
+            if range.start < range.end {
+                changed.push(range);
             }
-            let line_bytes = history_line(&term.sb_buffer[(term.sb_pending - 1) as usize]);
-            ml_append_buf(buf, buf_index, line_bytes, 0, false);
-            term.sb_pending -= 1;
-            true
-        });
-        if !appended {
+        };
+        // The rows that left the screen for history, which may end a line that the screen's rows
+        // continued, as history does at `HISTORY_LINE_CELLS`.
+        add(published.screen.min(screen)..published.screen.max(screen));
+        if let Some(touched) = term.sb_touched {
+            add(touched..end);
+            to_eof = true;
+        }
+        let damaged = term.invalid_start.max(0)..term.invalid_end.min(rows.height);
+        if damaged.start < damaged.end {
+            add(screen + damaged.start as u64..screen + damaged.end as u64);
+        }
+        if partly_dropped {
+            add(base..base + 1);
+        }
+        if force_all {
+            add(published.screen.min(screen)..end);
+        }
+        to_eof |= published.end() != end || screen != published.screen;
+        // A row of the screen can start or stop continuing the row above it without a change of
+        // its cells (OSC 133 A, resize clears), which the screen reports as damage, but check.
+        let rows_from = screen.max(published.first());
+        let mut old_starts = published.starts_from(rows_from).peekable();
+        for number in rows_from..end.min(published.end()) {
+            let starts_old = old_starts.next_if_eq(&number).is_some();
+            if starts(number) != starts_old {
+                add(number..number + 1);
+            }
+        }
+    }
+    let lo = match changed.iter().map(|range| range.start).min() {
+        Some(lo) => lo,
+        None if to_eof => published.end().min(end),
+        None => return None,
+    };
+    let hi = changed.iter().map(|range| range.end).max().unwrap_or(lo);
+
+    // From a row where both the old lines and the new ones start a line.
+    let old_start = |number: u64| match published.line_of(number) {
+        Some(line) if number > published.first() => published.rows(line).start,
+        _ => number,
+    };
+    let new_start = |number: u64| {
+        let mut start = number;
+        while start > base && !starts(start) {
+            start -= 1;
+        }
+        start
+    };
+    let mut first = lo.max(base);
+    loop {
+        let start = old_start(first).min(new_start(first)).max(base);
+        if start == first {
             break;
         }
-        changed_terminal_lines(buf, buf_index + 1, 0, buf_index + 1, 1);
+        first = start;
     }
-
-    let max_line_count = with_term(term_id, |t| t.sb_buffer.len()) as i32 + height;
-    while buf.b_ml.ml_line_count.get() > max_line_count {
-        ml_delete_buf(buf, buf.b_ml.ml_line_count.get(), false);
-        deleted_lines_buf(buf, buf.b_ml.ml_line_count.get(), 1);
-    }
-
-    adjust_scrollback(term_id, buf);
-
-    let chan = with_term(term_id, |t| t.channel_mut());
-    channel_term_read_pause(false, &chan);
-}
-
-fn refresh_screen(term_id: TermId, buf: &FileBuf) {
-    let mut changed: i32 = 0;
-    let mut added: i32 = 0;
-    let mut height: i32 = 0;
-    let mut width: i32 = 0;
-    with_vterm(term_id, |vt| vterm_get_size(vt, &mut height, &mut width));
-
-    let Some((change_start, change_end)) = with_term_mut(term_id, |term| {
-        term.invalid_end = term.invalid_end.min(height);
-
-        if term.invalid_start >= term.invalid_end {
-            term.invalid_start = i32::MAX;
-            term.invalid_end = -1;
-            return None;
+    // To a row where both end a line, or to the end of both.
+    let last = if to_eof {
+        end
+    } else {
+        let mut last = hi.max(first);
+        while !((last <= published.first()
+            || last >= published.end()
+            || published.starts_line(last))
+            && (last >= end || starts(last)))
+        {
+            last += 1;
         }
-
-        let mut r = term.invalid_start;
-        let mut linenr = row_line(term, r);
-        while r < term.invalid_end {
-            fetch_row(term_id, term, r, width);
-            let line_bytes = crate::memory::bytes_until_nul(&term.textbuf);
-
-            if linenr <= buf.b_ml.ml_line_count.get() {
-                ml_replace_buf(buf, linenr, line_bytes, true, false);
-                changed += 1;
-            } else {
-                ml_append_buf(buf, linenr - 1, line_bytes, 0, false);
-                added += 1;
-            }
-            r += 1;
-            linenr += 1;
-        }
-        term.old_height = height;
-
-        let change_start = row_line(term, term.invalid_start);
-        let change_end = change_start + changed;
-        term.invalid_start = i32::MAX;
-        term.invalid_end = -1;
-        Some((change_start, change_end))
-    }) else {
-        return;
+        last
     };
-    changed_terminal_lines(buf, change_start, 0, change_end, added);
-}
+    let from = match published.line_of(first) {
+        Some(line) => line,
+        None if first < published.first() => 0,
+        None => published.len(),
+    };
+    let to = if to_eof || last >= published.end() {
+        published.len()
+    } else {
+        published.line_of(last).unwrap_or(published.len())
+    };
 
-/// A window that showed the terminal without following its output before a resize, with the
-/// cells that were at the start of its top row and under its cursor: a row numbered as
-/// `sb_rows` numbers them, and a column (#759). With 'smoothscroll' the top row can start inside
-/// the top line (#943). `scrolled` if its top row is its view from before the scrolls that kept
-/// its cursor in view on the old lines (#947). Without a cursor cell the cursor stays (#956).
-struct ViewAnchor {
-    win: ObjHandle,
-    scrolled: bool,
-    topline: (u64, Colnr),
-    cursor: Option<(u64, Colnr)>,
-}
-
-/// Adds to `anchors` the windows `wins`, as `anchor_window_views()` returns them, whose cells in
-/// `cells`, two per window, still show text. With `keep_cursor` only the top line's cell counts,
-/// and the cursor stays.
-fn push_view_anchors(
-    anchors: &mut Vec<ViewAnchor>,
-    wins: Vec<(ObjHandle, bool)>,
-    cells: &[Option<(u64, Colnr)>],
-    keep_cursor: bool,
-) {
-    anchors.extend(wins.into_iter().zip(cells.as_chunks().0).filter_map(
-        |((win, scrolled), &[topline, cursor])| {
-            Some(ViewAnchor {
-                win,
-                scrolled,
-                topline: topline?,
-                cursor: if keep_cursor { None } else { Some(cursor?) },
-            })
-        },
-    ));
-}
-
-/// The windows that show the terminal without following its output, and the cells at the start
-/// of the top row and under the cursor of each, two per window, as upstream's
-/// `anchor_window_views()` (#759). It skips the alternate screen, the current window in Terminal
-/// mode and a window whose cursor is on the last line. A window that `scrolls` shows scrolled only
-/// to keep its cursor in view on the old lines, and that nothing scrolled since, is anchored at its
-/// view before those scrolls, which the new lines may not need, and returned with `true` (#947).
-/// With `only_scrolled`, only those windows (#956).
-fn anchor_window_views(
-    term_id: TermId,
-    buf: &FileBuf,
-    scrolls: &[CursorScroll],
-    only_scrolled: bool,
-) -> (Vec<(ObjHandle, bool)>, Vec<TrackedCell>) {
-    // After RIS no line shows what it showed (#556).
-    if with_term(term_id, |t| t.in_altscreen || t.full_reset) {
-        return (Vec::new(), Vec::new());
-    }
-    let line_count = buf.b_ml.ml_line_count.get();
-    let mut views = Vec::new();
-    for tp in for_all_tabpages_ptr() {
-        for wp in for_all_windows_in_tab_ptr(&tp) {
-            if wp.w_buffer.get() != buf
-                || is_ctx_win(&wp)
-                || (wp == curwin() && is_focused(term_id))
-                || wp.w_cursor.get().lnum == line_count
-            {
-                continue;
-            }
-            let view = (wp.w_topline.get(), wp.w_topfill.get(), wp.w_skipcol.get());
-            let before = scrolls
-                .iter()
-                .find(|s| s.win == wp.handle && s.after == view)
-                .map(|s| s.before);
-            if only_scrolled && before.is_none() {
-                continue;
-            }
-            let (topline, _, skipcol) = before.unwrap_or(view);
-            let mut cursor = wp.w_cursor.get();
-            let mut vcol: Colnr = 0;
-            getvcol(&wp, &mut cursor, Some(&mut vcol), None, None, 0);
-            // With 'smoothscroll' the top row can start inside the top line (#943).
-            let top_vcol = if wp.w_onebuf_opt.wo_wrap.get() && wp.w_onebuf_opt.wo_sms.get() {
-                skipcol
-            } else {
-                0
-            };
-            views.push((
-                (wp.handle, before.is_some()),
-                topline,
-                top_vcol,
-                cursor.lnum,
-                vcol,
-            ));
+    let mut new = Vec::new();
+    let mut start = first;
+    while start < last {
+        let mut stop = start + 1;
+        while stop < last && !starts(stop) {
+            stop += 1;
         }
+        let numbers = start..stop;
+        // After a resize, `write_region()` writes the lines whose text the buffer doesn't have.
+        let force = force_all
+            || (!reflow
+                && (!published.has_line(&numbers)
+                    || changed
+                        .iter()
+                        .any(|range| range.start < numbers.end && numbers.start < range.end)));
+        new.push(new_line(term, rows, numbers, force));
+        start = stop;
     }
-    if views.is_empty() {
-        return (Vec::new(), Vec::new());
-    }
-    with_term(term_id, |term| {
-        with_vterm(term_id, |vt| {
-            let rows = TermRows::new(&term.sb_buffer, vt);
-            let mut wins = Vec::new();
-            let mut cells = Vec::new();
-            for (win, topline, top_vcol, lnum, vcol) in views {
-                if let (Some(top), Some(cursor)) = (
-                    buffer_cell(term, rows, topline, top_vcol),
-                    buffer_cell(term, rows, lnum, vcol),
-                ) {
-                    wins.push(win);
-                    cells.extend([top, cursor]);
-                }
-            }
-            (wins, cells)
-        })
+    let old = if reflow {
+        Vec::new()
+    } else {
+        (from..to)
+            .map(|line| (published.rows(line), published.line_pieces(line)))
+            .collect()
+    };
+    let split = (reflow && (published.alt || alt)).then(|| {
+        let old_history = (from..to)
+            .take_while(|&line| published.rows(line).start < published.screen)
+            .count();
+        let new_history = new
+            .iter()
+            .take_while(|line| line.rows.start < screen)
+            .count();
+        (old_history, new_history)
+    });
+    Some(Region {
+        from,
+        to,
+        lnum: published_lnum(term, lines, from),
+        new,
+        old,
+        reflow,
+        split,
     })
 }
 
-/// The cell at virtual column `vcol` of line `lnum` of the buffer as the last refresh left it, or
-/// none if its row left the terminal since then.
-fn buffer_cell(
+/// The line of rows `numbers`, with its text and where each row's text starts in it.
+fn new_line(
     term: &Terminal,
     rows: TermRows<'_>,
-    lnum: Linenr,
-    vcol: Colnr,
-) -> Option<TrackedCell> {
-    // The rows that history dropped since the last refresh are still the buffer's first lines.
-    let dropped = Linenr::try_from(term.sb_deleted - term.old_sb_deleted).ok()?;
-    let lnum = lnum.checked_sub(dropped).filter(|&lnum| lnum >= 1)?;
-    let (row, col) = line_cell_pos(rows, line_rows(term, lnum), vcol.max(0));
-    if let Some(history) = rows.history_row(row) {
-        Some(TrackedCell::History {
-            row: usize::try_from(-1 - row).ok()?,
-            col: (col as usize).min(history.cols().saturating_sub(1)),
-        })
+    numbers: std::ops::Range<u64>,
+    force: bool,
+) -> NewLine {
+    let line = LineRows {
+        first: signed_row(term, numbers.start),
+        last: signed_row(term, numbers.end - 1),
+    };
+    let mut text = Vec::new();
+    let mut pieces = Vec::with_capacity((numbers.end - numbers.start) as usize);
+    line_text_pieces(rows, line, &mut text, Some(&mut pieces));
+    NewLine {
+        rows: numbers,
+        pieces,
+        text,
+        force,
+    }
+}
+
+/// Plans and makes the edits that turn the lines of `region` into its new lines, writes the text of
+/// the lines that changed, publishes the new lines, then reports the lines that changed.
+fn write_region(term_id: TermId, buf: &FileBuf, region: Region) {
+    let Region {
+        from,
+        to,
+        lnum,
+        new,
+        old,
+        reflow,
+        split,
+    } = region;
+    let old_len = (to - from) as Linenr;
+    let mut ops = Vec::new();
+    if reflow {
+        let old_texts: Vec<Vec<u8>> = (0..old_len)
+            .map(|k| crate::memline::with_ml_buf_line(buf, lnum + k, <[u8]>::to_vec))
+            .collect();
+        let old_texts: Vec<&[u8]> = old_texts.iter().map(Vec::as_slice).collect();
+        let new_texts: Vec<&[u8]> = new.iter().map(|line| line.text.as_slice()).collect();
+        match split {
+            Some((old_history, new_history)) => {
+                lines::plan_text(
+                    &old_texts[..old_history],
+                    &new_texts[..new_history],
+                    lnum,
+                    &mut ops,
+                );
+                // The rows of the alternate screen are matched by position.
+                let at = lnum + new_history as Linenr;
+                let old_rows = (old_texts.len() - old_history) as Linenr;
+                let new_rows = (new_texts.len() - new_history) as Linenr;
+                let paired = old_rows.min(new_rows);
+                if old_rows > new_rows {
+                    ops.push(LineOp::Delete {
+                        lnum: at + paired,
+                        count: old_rows - new_rows,
+                    });
+                } else if new_rows > old_rows {
+                    ops.push(LineOp::Insert {
+                        after: at + paired - 1,
+                        count: new_rows - old_rows,
+                    });
+                }
+            }
+            None => lines::plan_text(&old_texts, &new_texts, lnum, &mut ops),
+        }
     } else {
-        (0..rows.height).contains(&row).then(|| {
-            TrackedCell::Screen(VTermPos {
-                row,
-                col: col.clamp(0, rows.width - 1),
+        let old: Vec<OldLine> = old
+            .into_iter()
+            .enumerate()
+            .map(|(k, (rows, pieces))| OldLine {
+                rows,
+                pieces,
+                len: ml_get_buf_len(buf, lnum + k as Linenr) as u32,
             })
-        })
+            .collect();
+        lines::plan_rows(&old, &new, lnum, &mut ops);
     }
-}
 
-/// The row of `cell` as `sb_rows` numbers it, and its column.
-fn numbered_cell(term: &Terminal, cell: TrackedCell) -> Option<(u64, Colnr)> {
-    match cell {
-        TrackedCell::Screen(pos) => Some((term.sb_rows + u64::try_from(pos.row).ok()?, pos.col)),
-        TrackedCell::History { row, col } if row < term.sb_buffer.len() => {
-            Some((term.sb_rows - 1 - row as u64, Colnr::try_from(col).ok()?))
+    // An empty buffer has one empty line, which the first line written replaces. It is reported
+    // as replaced, as upstream's `refresh_screen()` reports it, so that a client that follows the
+    // buffer's changes has its lines.
+    let placeholder =
+        Linenr::from(old_len == 0 && lnum == 1 && (buf.b_ml.ml_flags.get() & ML_EMPTY) != 0);
+    let mut written = vec![false; new.len()];
+    let (lead, trail) = apply_line_ops(buf, &ops, lnum, old_len, &new, &mut written);
+    for (k, line) in new.iter().enumerate() {
+        if written[k] {
+            continue;
         }
-        _ => None,
+        let at = lnum + k as Linenr;
+        // After a resize, a line whose text the program didn't change is written only if the
+        // buffer doesn't have its text, as when it moved.
+        if line.force
+            || (reflow && !crate::memline::with_ml_buf_line(buf, at, |text| text == line.text))
+        {
+            ml_replace_buf(buf, at, &line.text, true, false);
+            written[k] = true;
+        }
+    }
+    let new_len = new.len() as Linenr;
+    let lead = lead.min(
+        written
+            .iter()
+            .position(|&w| w)
+            .map_or(Linenr::MAX, |k| k as Linenr),
+    );
+    let trail = trail.min(
+        written
+            .iter()
+            .rposition(|&w| w)
+            .map_or(Linenr::MAX, |k| new_len - 1 - k as Linenr),
+    );
+
+    publish_lines(term_id, from, to, &new);
+    if lead != Linenr::MAX {
+        let lead = lead.max(0);
+        let lnume = (lnum + old_len + placeholder - trail.max(0)).max(lnum + lead);
+        changed_terminal_lines(buf, lnum + lead, 0, lnume, new_len - old_len - placeholder);
     }
 }
 
-/// Moves the top line and the cursor of each window in `anchors` to the buffer lines that show
-/// their cells after the refresh, as upstream's `restore_window_views()` (#759). Returns the
-/// windows that it moved to their views from before the scrolls that kept their cursors in view
-/// on the old lines (#956).
-fn restore_window_views(
-    term_id: TermId,
+/// Makes the edits `ops` of the lines from `lnum`, `old_len` of them, which become `new`: moves the
+/// marks and the extmarks with the text, as `:join!` and a line break do, without reporting them,
+/// and adds and deletes lines; an added line gets its text, which `written` records. Each mark
+/// moves before the line count changes, which `K_MARK_ADJUST_TERM` reads to keep the windows that
+/// follow the output. Returns how many of the first lines and of the last lines no edit changed.
+fn apply_line_ops(
     buf: &FileBuf,
-    anchors: Vec<ViewAnchor>,
-) -> Vec<crate::globals::WinPtr> {
-    if anchors.is_empty() {
-        return Vec::new();
-    }
-    let line_count = buf.b_ml.ml_line_count.get();
-    // The line and virtual column of each anchor's top row and of its cursor.
-    let views = with_term(term_id, |term| {
-        with_vterm(term_id, |vt| {
-            let rows = TermRows::new(&term.sb_buffer, vt);
-            let line_vcol = |(number, col): (u64, Colnr)| {
-                let row = i32::try_from(i128::from(number) - i128::from(term.sb_rows)).ok()?;
-                let lnum = row_line(term, row);
-                (lnum >= 1).then(|| {
-                    let vcol = line_cell(rows, line_rows(term, lnum), row, col);
-                    (lnum.min(line_count), vcol)
-                })
-            };
-            anchors
-                .iter()
-                .filter_map(|anchor| {
-                    let top = line_vcol(anchor.topline)?;
-                    let cursor = match anchor.cursor {
-                        Some(cell) => Some(line_vcol(cell)?),
-                        None => None,
-                    };
-                    Some((anchor.win, anchor.scrolled, top, cursor))
-                })
-                .collect::<Vec<_>>()
-        })
-    });
-    let mut scrolled_wins = Vec::new();
-    for (win, scrolled, (topline, top_cell), cursor) in views {
-        let Some(wp) = handle_get_window_opt(win) else {
-            continue;
-        };
-        if wp.w_buffer.get() != buf {
-            continue;
-        }
-        let old_skipcol = wp.w_skipcol.get();
-        set_topline(&wp, topline);
-        if wp.w_onebuf_opt.wo_wrap.get() && wp.w_onebuf_opt.wo_sms.get() {
-            wp.w_skipcol
-                .set(cell_row_skipcol(term_id, &wp, topline, top_cell));
-            if wp.w_skipcol.get() != old_skipcol {
-                redraw_later(Some(&wp), UPD_NOT_VALID);
+    ops: &[LineOp],
+    lnum: Linenr,
+    old_len: Linenr,
+    new: &[NewLine],
+    written: &mut [bool],
+) -> (Linenr, Linenr) {
+    const TERM: MarkAdjustMode = K_MARK_ADJUST_TERM;
+    let mut len = old_len;
+    let (mut lead, mut trail) = (Linenr::MAX, Linenr::MAX);
+    let edited = |first: Linenr, after: Linenr, lead: &mut Linenr, trail: &mut Linenr| {
+        *lead = (*lead).min(first - lnum);
+        *trail = (*trail).min(after);
+    };
+    for &op in ops {
+        match op {
+            LineOp::Join { lnum: at, col } => {
+                edited(at, len - (at + 1 - lnum) - 1, &mut lead, &mut trail);
+                mark_col_adjust_buf(buf, at + 1, 0, -1, col, 0, TERM);
+                mark_adjust_buf(buf, at + 1, at + 1, MAXLNUM, -1, true, TERM, K_EXTMARK_NOOP);
+                extmark_splice_quiet(buf, at - 1, col, 1, 0, 0, 0);
+                ml_delete_buf(buf, at + 1, false);
+                len -= 1;
+            }
+            LineOp::Split { lnum: at, col } => {
+                edited(at, len - (at - lnum) - 1, &mut lead, &mut trail);
+                mark_adjust_buf(buf, at + 1, MAXLNUM, 1, 0, true, TERM, K_EXTMARK_NOOP);
+                mark_col_adjust_buf(buf, at, col, 1, -col, 0, TERM);
+                extmark_splice_quiet(buf, at - 1, col, 0, 0, 1, 0);
+                ml_append_buf(buf, at, b"", 0, false);
+                len += 1;
+            }
+            LineOp::Resize {
+                lnum: at,
+                col,
+                old_len,
+                new_len,
+            } => {
+                edited(at, len - (at - lnum) - 1, &mut lead, &mut trail);
+                let delta = new_len - old_len;
+                let col = col + old_len;
+                mark_col_adjust_buf(buf, at, col, 0, delta, 0, TERM);
+                if delta > 0 {
+                    extmark_splice_quiet(buf, at - 1, col, 0, 0, 0, delta);
+                } else if delta < 0 {
+                    extmark_splice_quiet(buf, at - 1, col + delta, 0, -delta, 0, 0);
+                }
+            }
+            LineOp::Insert { after, count } => {
+                edited(after + 1, len - (after - lnum + 1), &mut lead, &mut trail);
+                let empty = (buf.b_ml.ml_flags.get() & ML_EMPTY) != 0;
+                if !empty && after < buf.b_ml.ml_line_count.get() {
+                    mark_adjust_buf(
+                        buf,
+                        after + 1,
+                        MAXLNUM,
+                        count,
+                        0,
+                        true,
+                        TERM,
+                        K_EXTMARK_NOOP,
+                    );
+                    extmark_splice_quiet(buf, after, 0, 0, 0, count, 0);
+                }
+                for k in 0..count {
+                    let at = after + 1 + k;
+                    let index = (at - lnum) as usize;
+                    let text = &new[index].text;
+                    if empty && at == 1 {
+                        ml_replace_buf(buf, 1, text, true, false);
+                    } else {
+                        ml_append_buf(buf, at - 1, text, 0, false);
+                    }
+                    written[index] = true;
+                }
+                len += count;
+            }
+            LineOp::Delete { lnum: at, count } => {
+                edited(at, len - (at - lnum + count), &mut lead, &mut trail);
+                mark_adjust_buf(
+                    buf,
+                    at,
+                    at + count - 1,
+                    MAXLNUM,
+                    -count,
+                    true,
+                    TERM,
+                    K_EXTMARK_NOOP,
+                );
+                extmark_splice_quiet(buf, at - 1, 0, count, 0, 0, 0);
+                for _ in 0..count {
+                    ml_delete_buf(buf, at, false);
+                }
+                len -= count;
             }
         }
-        if let Some((lnum, vcol)) = cursor {
-            wp.w_cursor.set(CursorPos {
-                lnum,
-                col: vcol2col(&wp, lnum, vcol, None),
-                coladd: 0,
-            });
-            wp.w_set_curswant.set(true);
-            mb_check_adjust_col(&wp);
-        }
-        if scrolled {
-            scrolled_wins.push(wp);
-        }
     }
-    scrolled_wins
+    (lead, trail)
 }
 
-fn adjust_topline_cursor(term_id: TermId, buf: &FileBuf, added: i32) {
+/// Records that the published lines `from..to` are now `new`, and that the terminal's buffer shows
+/// its rows as they are now.
+fn publish_lines(term_id: TermId, from: usize, to: usize, new: &[NewLine]) {
+    with_term_mut(term_id, |term| {
+        term.published.replace(from, to, new);
+        term.published.screen = term.sb_rows;
+        term.published.alt = term.in_altscreen;
+        term.sb_touched = None;
+        term.reflowed = false;
+        term.full_reset = false;
+        term.invalid_start = i32::MAX;
+        term.invalid_end = -1;
+    });
+}
+
+/// The windows of a terminal's buffer that follow its output, their cursors on its last line, and
+/// whether the buffer's last cursor position and each remembered position of a window were on it,
+/// as they were before the terminal wrote its buffer (#971).
+struct Followers {
+    wins: Vec<ObjHandle>,
+    last_cursor: bool,
+    wininfo: Vec<bool>,
+}
+
+fn followers(buf: &FileBuf) -> Followers {
+    let line_count = buf.b_ml.ml_line_count.get();
+    let mut wins = Vec::new();
+    for tp in for_all_tabpages_ptr() {
+        for wp in for_all_windows_in_tab_ptr(&tp) {
+            if wp.w_buffer.get() == buf && wp.w_cursor.get().lnum == line_count {
+                wins.push(wp.handle);
+            }
+        }
+    }
+    Followers {
+        wins,
+        last_cursor: buf.b_last_cursor.mark.get().lnum == line_count,
+        wininfo: buf.with_wininfo_mut(|wininfo| {
+            wininfo
+                .iter()
+                .map(|wip| wip.wi_mark.mark.lnum == line_count)
+                .collect()
+        }),
+    }
+}
+
+/// Keeps the windows of `buf` that `followers` has at the end of the output, and the cursor of the
+/// window of Terminal mode on the program's cursor. The other windows' cursors moved with their
+/// text; they stay in the buffer.
+fn adjust_topline_cursor(term_id: TermId, buf: &FileBuf, followers: &Followers) {
     let ml_end = buf.b_ml.ml_line_count.get();
 
     for tp in for_all_tabpages_ptr() {
@@ -4935,8 +4926,7 @@ fn adjust_topline_cursor(term_id: TermId, buf: &FileBuf, added: i32) {
                     continue;
                 }
 
-                let following = ml_end == wp.w_cursor.get().lnum + added;
-                if following {
+                if followers.wins.contains(&wp.handle) {
                     wp.w_cursor.set_lnum(ml_end);
                     scroll_end_to_bot(&wp);
                 } else {
@@ -4947,14 +4937,16 @@ fn adjust_topline_cursor(term_id: TermId, buf: &FileBuf, added: i32) {
         }
     }
 
-    if ml_end == buf.b_last_cursor.mark.get().lnum + added {
+    if followers.last_cursor {
         buf.b_last_cursor.mark.set_lnum(ml_end);
     }
 
     buf.with_wininfo_mut(|wininfo| {
-        for wip in wininfo {
-            if ml_end == wip.wi_mark.mark.lnum + added {
-                wip.wi_mark.mark.lnum = ml_end;
+        if wininfo.len() == followers.wininfo.len() {
+            for (wip, &following) in wininfo.iter_mut().zip(&followers.wininfo) {
+                if following {
+                    wip.wi_mark.mark.lnum = ml_end;
+                }
             }
         }
     });
@@ -4969,7 +4961,7 @@ struct LineRows {
 }
 
 impl LineRows {
-    #[inline]
+    #[cfg(test)]
     const fn one(row: i32) -> Self {
         Self {
             first: row,
@@ -4983,17 +4975,79 @@ impl LineRows {
     }
 }
 
-/// The rows of buffer line `lnum` as the next refresh writes them: the lines of history, the
-/// pending rows included, then the lines of the screen. Each row is a line of its own.
+/// The lines of `buf` that its terminal counts: none while the buffer is empty.
 #[inline]
-fn line_rows(term: &Terminal, lnum: Linenr) -> LineRows {
-    LineRows::one(lnum - term.sb_buffer.len() as i32 - 1)
+fn buffer_lines(buf: &FileBuf) -> Linenr {
+    if (buf.b_ml.ml_flags.get() & ML_EMPTY) != 0 {
+        0
+    } else {
+        buf.b_ml.ml_line_count.get()
+    }
 }
 
-/// The buffer line that the next refresh writes `row` in, as `line_rows()` numbers lines.
+/// The row, as `LineRows` numbers rows, of the row numbered `number` as `sb_rows` numbers them
+/// (#759): far before history if history dropped it.
 #[inline]
-fn row_line(term: &Terminal, row: i32) -> Linenr {
-    row + term.sb_buffer.len() as i32 + 1
+fn signed_row(term: &Terminal, number: u64) -> i32 {
+    let row = i128::from(number) - i128::from(term.sb_rows);
+    row.clamp(i128::from(i32::MIN), i128::from(i32::MAX)) as i32
+}
+
+/// The number, as `sb_rows` numbers rows, of `row`, a row of the screen or of history.
+#[inline]
+fn row_number(term: &Terminal, row: i32) -> u64 {
+    term.sb_rows.saturating_add_signed(i64::from(row))
+}
+
+/// The buffer line of published line `line` in a buffer with `lines` lines (`buffer_lines()`): the
+/// terminal's lines end the buffer, after any that the user added with 'modifiable'.
+#[inline]
+fn published_lnum(term: &Terminal, lines: Linenr, line: usize) -> Linenr {
+    lines - term.published.len() as Linenr + 1 + line as Linenr
+}
+
+/// The rows of published line `line`.
+fn published_rows(term: &Terminal, line: usize) -> LineRows {
+    let numbers = term.published.rows(line);
+    LineRows {
+        first: signed_row(term, numbers.start),
+        last: signed_row(term, numbers.end - 1),
+    }
+}
+
+/// The rows of line `lnum` of a buffer with `lines` lines as the terminal last wrote them, if the
+/// terminal wrote it (#971).
+fn line_rows(term: &Terminal, lines: Linenr, lnum: Linenr) -> Option<LineRows> {
+    let line = usize::try_from(lnum - published_lnum(term, lines, 0)).ok()?;
+    (line < term.published.len()).then(|| published_rows(term, line))
+}
+
+/// The line of a buffer with `lines` lines that shows the row numbered `number`, and its rows: the
+/// last line for a row after the lines that the terminal last wrote, and the first for one before
+/// them (#971).
+fn number_line(term: &Terminal, lines: Linenr, number: u64) -> (Linenr, Option<LineRows>) {
+    let published = &term.published;
+    match published.line_of(number) {
+        Some(line) => (
+            published_lnum(term, lines, line),
+            Some(published_rows(term, line)),
+        ),
+        None if published.is_empty() || number >= published.end() => (lines.max(1), None),
+        None => (published_lnum(term, lines, 0).max(1), None),
+    }
+}
+
+impl Terminal {
+    /// Whether the next refresh changes which buffer line shows a row: rows left the screen or
+    /// history since the terminal last wrote its buffer, or a resize or a full reset changed them
+    /// (#971).
+    fn lines_pending(&self) -> bool {
+        let published = &self.published;
+        self.sb_rows != published.screen
+            || self.reflowed
+            || self.full_reset
+            || (!published.is_empty() && published.first() < oldest_row(self))
+    }
 }
 
 #[inline]
@@ -5061,8 +5115,8 @@ mod tests {
         }
     }
 
-    /// Pushes a row of `cols` blank cells, continuing the row before it if `continues`, and
-    /// returns whether history kept it as a continuation.
+    /// Pushes a row of `cols` blank cells, continuing the row before it if `continues`, into a
+    /// history that keeps `size` lines, and returns whether history kept it as a continuation.
     fn push(
         history: &mut VecDeque<HistoryRow>,
         line: &mut Option<HistoryLine>,
@@ -5070,12 +5124,15 @@ mod tests {
         cols: usize,
         continues: bool,
     ) -> bool {
+        let mut lines = count_history_lines(history);
         let mut info = VTermLineInfo::default();
         info.set_continuation(continues);
         let cells = vec![VTermScreenCell::default(); cols];
-        push_history_row(history, line, size, info, |row, info| {
+        push_history_row(history, line, &mut lines, size, info, |row, info| {
             row.encode_cells(&cells, info);
         });
+        assert_eq!(lines, count_history_lines(history));
+        assert!(lines <= size);
         history[0].info().continuation()
     }
 
@@ -5108,20 +5165,35 @@ mod tests {
     }
 
     #[test]
-    fn history_line_loses_the_rows_that_history_drops() {
-        // A line that is all of a short history never reaches the cap.
+    fn history_keeps_whole_lines() {
+        // Lines of 1, 2 and 3 rows in a history that keeps 2 lines: a new line drops the oldest
+        // with all its rows, and a row that continues a line drops nothing.
         let mut history = VecDeque::new();
         let mut line = None;
-        for k in 0..1000 {
-            assert_eq!(push(&mut history, &mut line, 10, 80, k > 0), k > 0);
-        }
-        assert_eq!(
-            line,
-            Some(HistoryLine {
-                cells: 800,
-                rows: 10
-            })
+        let rows = |history: &VecDeque<HistoryRow>| history.len();
+        push(&mut history, &mut line, 2, 80, false);
+        push(&mut history, &mut line, 2, 80, false);
+        push(&mut history, &mut line, 2, 80, true);
+        assert_eq!(rows(&history), 3);
+        push(&mut history, &mut line, 2, 80, false);
+        assert_eq!(rows(&history), 3);
+        push(&mut history, &mut line, 2, 80, true);
+        push(&mut history, &mut line, 2, 80, true);
+        assert_eq!(rows(&history), 5);
+        push(&mut history, &mut line, 2, 80, false);
+        assert_eq!(rows(&history), 4);
+        assert!(
+            history
+                .iter()
+                .rev()
+                .take(3)
+                .skip(1)
+                .all(|row| row.info().continuation())
         );
+        // A row that would continue a line in an empty history starts one.
+        let mut history = VecDeque::new();
+        let mut line = None;
+        assert!(!push(&mut history, &mut line, 2, 80, true));
     }
 
     #[test]
@@ -5294,10 +5366,21 @@ mod tests {
         assert_eq!(text(rows, straddling), "cd   ab   cd   xyz");
         assert_eq!(line_cell_pos(rows, straddling, 16), (2, 1));
         assert_eq!(line_cell(rows, straddling, 2, 1), 16);
-        // Without the column of the padding before a wide character that wrapped.
+        // The mark of the padding before a wide character that wrapped, without the character at
+        // the start of the next row, leaves the column an ordinary blank (#975).
         history[1].info_mut().set_spacer_head(true);
         let rows = TermRows::new(&history, &vt);
-        assert_eq!(text(rows, line), "ab  cd");
+        assert_eq!(text(rows, line), "ab   cd");
+        // Without the column of the padding while the wide character starts the next row.
+        let wide = emulator(3, 5, "ab\r\n字d".as_bytes());
+        let mut history: VecDeque<_> = [
+            history_row(&wide, 1, continues),
+            history_row(&wide, 0, VTermLineInfo::default()),
+        ]
+        .into();
+        history[1].info_mut().set_spacer_head(true);
+        let rows = TermRows::new(&history, &wide);
+        assert_eq!(text(rows, line), "ab  字d");
         assert_eq!(line_cell(rows, line, -1, 1), 5);
         assert_eq!(line_cell_pos(rows, line, 4), (-1, 0));
         // Each row alone, and a row that history doesn't have.
@@ -5380,5 +5463,16 @@ mod tests {
         };
         assert_eq!(text(rows, line), "é".repeat(2 * chars as usize));
         assert_eq!(line_cells(rows, line).count(), 2 * chars as usize);
+        // The same with one byte a cell, which a row that the line doesn't end gives without
+        // reading its cells.
+        let vt = emulator(1, 9000, "x".repeat(9000).as_bytes());
+        let history: VecDeque<_> = [
+            history_row(&vt, 0, continues),
+            history_row(&vt, 0, VTermLineInfo::default()),
+        ]
+        .into();
+        let rows = TermRows::new(&history, &vt);
+        assert!(history[0].one_byte_cells());
+        assert_eq!(text(rows, line), "x".repeat(2 * TEXTBUF_LIMIT));
     }
 }

@@ -83,7 +83,7 @@ use crate::strings::format_to_buf;
 use crate::syntax::{
     HL_CONCEAL, get_syntax_attr, get_syntax_info, syn_get_sub_char, syntax_present, syntax_start,
 };
-use crate::terminal::{TermId, terminal_get_line_attributes};
+use crate::terminal::terminal_get_line_attributes;
 use crate::ui::ui_rgb_attached;
 use crate::window::WinInfoInfo;
 
@@ -254,6 +254,10 @@ fn dl_st<R>(f: impl FnOnce(&DrawlineState) -> R) -> R {
     DL_STATE.with(f)
 }
 
+/// `multi_attr` for a cell drawn without attributes: the blank that Terminal mode draws where a
+/// wide character didn't fit at the end of a row (#971). Attribute ids are never negative.
+const PLAIN_CELL_ATTR: i32 = -1;
+
 /// The attributes of a terminal line, keyed by the bytes of its text and then the cells after it
 /// (`terminal_get_line_attributes()`). It takes the module's allocation and gives it back when
 /// dropped, so a line drawn while another is drawn gets an allocation of its own.
@@ -265,9 +269,9 @@ struct TermAttrs {
 }
 
 impl TermAttrs {
-    fn get(term_id: TermId, lnum: Linenr) -> Self {
+    fn get(buf: &FileBuf, lnum: Linenr) -> Self {
         let mut attrs = dl_st(|s| s.term_attrs.take());
-        terminal_get_line_attributes(term_id, lnum, &mut attrs);
+        terminal_get_line_attributes(buf, lnum, &mut attrs);
         Self { attrs, eol: None }
     }
 
@@ -1429,6 +1433,11 @@ fn schar_get_single_width(mb_schar: Schar) -> i32 {
 
 /// Advance to the first displayed character, retaining partially visible cells. Re-reads `line`,
 /// which the `_on_conceal` provider may free (see init_charsize_arg_extconceal()).
+///
+/// Not inlined: its loop over the characters before the first column runs once per character of a
+/// long line in a window that doesn't wrap, and inlined into `win_line()` it competes with the rest
+/// of that function for registers, so that unrelated changes there add work to every character.
+#[inline(never)]
 fn win_line_skip_columns(
     wp: &WinInfoInfo,
     wlv: &mut Winlinevars,
@@ -2160,9 +2169,10 @@ pub fn win_line(
     let mut leftcols_width: i32 = 0;
 
     let has_terminal = !buf.terminal.get().is_null();
+    let terminal_mode = has_terminal && crate::terminal::terminal_mode_window(wp);
     let mut term_attrs = None;
     if has_terminal {
-        term_attrs = Some(TermAttrs::get(buf.terminal.get(), lnum));
+        term_attrs = Some(TermAttrs::get(&buf, lnum));
 
         extra_check = true;
     }
@@ -2738,6 +2748,12 @@ pub fn win_line(
                     unprintable_ascii = false;
                     mb_l = 1;
                     multi_attr = win_hl_attr(wp, HLF_AT);
+                    // Terminal mode shows the program's screen as it is, which has a blank there,
+                    // as it draws no `<<<` marker (#943), and gives it no attributes (#971).
+                    if terminal_mode {
+                        mb_schar = schar_from_ascii(b' ');
+                        multi_attr = PLAIN_CELL_ATTR;
+                    }
                     ptr = ptr.wrapping_sub(1);
                     did_decrement_ptr = true;
                 } else if ptr_byte!(ptr) != 0 {
@@ -3680,7 +3696,7 @@ pub fn win_line(
                 let cell_attr = if multi_attr != 0 {
                     let a = multi_attr;
                     multi_attr = 0;
-                    a
+                    a.max(0)
                 } else {
                     wlv.char_attr
                 };

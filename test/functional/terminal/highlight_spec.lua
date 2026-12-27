@@ -360,13 +360,16 @@ it('CursorLine and CursorColumn work in :terminal buffer in Normal mode', functi
   ]])
   command('set cursorline cursorcolumn')
   feed('j10w')
+  -- The output is one line, which the window wraps as it wraps any line, where upstream has a line
+  -- for each row (#971). As in any buffer, 'cursorline' highlights all its rows, and 'cursorcolumn'
+  -- the cursor's column of each line, which the first line doesn't reach.
   screen:expect([[
-    tty ready     {21: }                                   |
-     foobar foobar{21: }foobar foobar foobar foobar foobar |
+    tty ready                                         |
+    {21: foobar foobar foobar foobar foobar foobar foobar }|
     {21:foobar foobar ^foobar foobar foobar foobar foobar f}|
-    oobar foobar f{21:o}obar foobar foobar foobar foobar fo|
-    obar foobar fo{21:o}bar foobar foobar foobar foobar foo|
-    bar foobar    {21: }                                   |
+    {21:oobar foobar foobar foobar foobar foobar foobar fo}|
+    {21:obar foobar foobar foobar foobar foobar foobar foo}|
+    {21:bar foobar                                        }|
                                                       |
   ]])
   -- Entering terminal mode disables 'cursorline' and 'cursorcolumn'.
@@ -383,11 +386,11 @@ it('CursorLine and CursorColumn work in :terminal buffer in Normal mode', functi
   -- Leaving terminal mode restores old values.
   feed([[<C-\><C-N>]])
   screen:expect([[
-    tty ready{21: }                                        |
-     foobar f{21:o}obar foobar foobar foobar foobar foobar |
-    foobar fo{21:o}bar foobar foobar foobar foobar foobar f|
-    oobar foo{21:b}ar foobar foobar foobar foobar foobar fo|
-    obar foob{21:a}r foobar foobar foobar foobar foobar foo|
+    tty ready                                         |
+    {21: foobar foobar foobar foobar foobar foobar foobar }|
+    {21:foobar foobar foobar foobar foobar foobar foobar f}|
+    {21:oobar foobar foobar foobar foobar foobar foobar fo}|
+    {21:obar foobar foobar foobar foobar foobar foobar foo}|
     {21:bar fooba^r                                        }|
                                                       |
   ]])
@@ -397,11 +400,11 @@ it('CursorLine and CursorColumn work in :terminal buffer in Normal mode', functi
   tt.feed_data(' foobar')
   tt.clear_attrs()
   screen:expect([[
-    tty ready{21: }                                        |
-     foobar f{21:o}obar foobar foobar foobar foobar foobar |
-    foobar fo{21:o}bar foobar foobar foobar foobar foobar f|
-    oobar foo{21:b}ar foobar foobar foobar foobar foobar fo|
-    obar foob{21:a}r foobar foobar foobar foobar foobar foo|
+    tty ready                                         |
+    {21: foobar foobar foobar foobar foobar foobar foobar }|
+    {21:foobar foobar foobar foobar foobar foobar foobar f}|
+    {21:oobar foobar foobar foobar foobar foobar foobar fo}|
+    {21:obar foobar foobar foobar foobar foobar foobar foo}|
     {21:bar fooba^r}{100: foobar}{21:                                 }|
                                                       |
   ]])
@@ -409,10 +412,10 @@ it('CursorLine and CursorColumn work in :terminal buffer in Normal mode', functi
   screen:expect([[
     tty ready     {21: }                                   |
     {21: foobar foobar^ foobar foobar foobar foobar foobar }|
-    foobar foobar {21:f}oobar foobar foobar foobar foobar f|
-    oobar foobar f{21:o}obar foobar foobar foobar foobar fo|
-    obar foobar fo{21:o}bar foobar foobar foobar foobar foo|
-    bar foobar{2: foo}{100:b}{2:ar}                                 |
+    {21:foobar foobar foobar foobar foobar foobar foobar f}|
+    {21:oobar foobar foobar foobar foobar foobar foobar fo}|
+    {21:obar foobar foobar foobar foobar foobar foobar foo}|
+    {21:bar foobar}{100: foobar}{21:                                 }|
                                                       |
   ]])
 
@@ -426,19 +429,19 @@ it('CursorLine and CursorColumn work in :terminal buffer in Normal mode', functi
   screen:expect([[
     tty ready          {21: }                              |
     {21: foobar foobar foob^ar foobar foobar foobar foobar }|
-    foobar foobar fooba{21:r} foobar foobar foobar foobar f|
-    oobar foobar foobar{21: }foobar foobar foobar foobar fo|
-    obar foobar foobar {21:f}oobar foobar foobar foobar foo|
-    bar foobar{2: foobar}{30: foobar}                          |
+    {21:foobar foobar foobar foobar foobar foobar foobar f}|
+    {21:oobar foobar foobar foobar foobar foobar foobar fo}|
+    {21:obar foobar foobar foobar foobar foobar foobar foo}|
+    {21:bar foobar}{100: foobar}{30: foobar}{21:                          }|
                                                       |
   ]])
   feed('G$')
   screen:expect([[
-    tty ready              {21: }                          |
-     foobar foobar foobar f{21:o}obar foobar foobar foobar |
-    foobar foobar foobar fo{21:o}bar foobar foobar foobar f|
-    oobar foobar foobar foo{21:b}ar foobar foobar foobar fo|
-    obar foobar foobar foob{21:a}r foobar foobar foobar foo|
+    tty ready                                         |
+    {21: foobar foobar foobar foobar foobar foobar foobar }|
+    {21:foobar foobar foobar foobar foobar foobar foobar f}|
+    {21:oobar foobar foobar foobar foobar foobar foobar fo}|
+    {21:obar foobar foobar foobar foobar foobar foobar foo}|
     {21:bar foobar}{100: foobar}{30: fooba^r}{21:                          }|
                                                       |
   ]])

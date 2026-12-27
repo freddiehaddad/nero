@@ -1050,12 +1050,11 @@ mod tests {
     };
     use crate::vterm::pen::{VTermStateCallbacks, vterm_state_set_penattr};
     use crate::vterm::screen::{
-        PromptMark, ScreenPen, TrackedCell, VTERM_DAMAGE_CELL, VTERM_DAMAGE_ROW,
-        VTERM_DAMAGE_SCREEN, VTERM_DAMAGE_SCROLL, VTermDamageSize, VTermScreenCallbacks,
-        vterm_obtain_screen, vterm_screen_convert_color_to_rgb, vterm_screen_enable_altscreen,
+        PromptMark, ScreenPen, VTERM_DAMAGE_CELL, VTERM_DAMAGE_ROW, VTERM_DAMAGE_SCREEN,
+        VTERM_DAMAGE_SCROLL, VTermDamageSize, VTermScreenCallbacks, vterm_obtain_screen,
+        vterm_screen_convert_color_to_rgb, vterm_screen_enable_altscreen,
         vterm_screen_enable_reflow, vterm_screen_flush_damage, vterm_screen_get_cell,
         vterm_screen_reset, vterm_screen_set_callbacks, vterm_screen_set_damage_merge,
-        vterm_screen_take_tracked, vterm_screen_track,
     };
     use crate::vterm::state::{
         SemanticContent, SemanticCursor, VTERM_PROP_CURSORSHAPE_BAR_LEFT,
@@ -10974,19 +10973,8 @@ mod tests {
         // the row that starts its line, re-wraps them with the line's rows on the screen and puts
         // the rows that don't fit back into history, as libghostty-vt re-wraps a whole line. The
         // rows of other lines in history stay as they are (#909).
-        use TrackedCell::{History, Screen};
         let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_test_output();
-        let at = |row, col| Screen(VTermPos { row, col });
-        let track = |cells: &[TrackedCell]| {
-            TEST_VT.with_borrow_mut(|vt| {
-                vterm_screen_track(vt.as_mut().unwrap().screen_mut(), cells.to_vec());
-            });
-        };
-        let tracked = || {
-            TEST_VT
-                .with_borrow_mut(|vt| vterm_screen_take_tracked(vt.as_mut().unwrap().screen_mut()))
-        };
         let start = |rows: i32, cols: i32, output: &[u8]| {
             let vt = init();
             VT_TEST_STATE.with_borrow_mut(|st| {
@@ -11061,13 +11049,8 @@ mod tests {
         let xs = |n: usize| format!("sb_pushline 10 ={}", " 78".repeat(n));
 
         // Wider: `o1` stays in history, and the line's first row comes back to join its other
-        // rows. Tracked cells and the saved cursor move with their text.
+        // rows. The saved cursor moves with its text.
         let (vt, state, screen) = start(3, 10, format!("o1\r\n{}\r\nab", x(25)).as_bytes());
-        track(&[
-            History { row: 0, col: 3 },
-            History { row: 1, col: 1 },
-            at(2, 1),
-        ]);
         push(b"\x1b7\x1b[H", vt);
         resize(3, 20, vt);
         expect(b"sb_popline 20");
@@ -11078,7 +11061,6 @@ mod tests {
             lineinfo(row as i32, false, false, wrap, state);
         }
         assert_eq!(VT_TEST_STATE.with_borrow(|st| st.sb_lines.len()), 1);
-        assert_eq!(tracked(), [at(0, 3), History { row: 0, col: 1 }, at(2, 1)]);
         push(b"\x1b8", vt);
         cursor(2, 2, state);
         vterm_free(vt);
@@ -11354,131 +11336,6 @@ mod tests {
         cells(0, 1..15, blue, screen);
         screen_row(1, b"ab", screen, vt.cols());
         cells(1, 2..15, blank, screen);
-        vterm_free(vt);
-    }
-
-    #[test]
-    fn spec_69screen_resize_moves_tracked_cells() {
-        // A resize moves the cells that the terminal tracks for the windows' views with their
-        // text, as libghostty-vt moves tracked pins, but they change nothing on the screen
-        // (#759, #853).
-        use TrackedCell::{History, Screen};
-        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        clear_test_output();
-        let at = |row, col| Screen(VTermPos { row, col });
-        let track = |cells: &[TrackedCell]| {
-            TEST_VT.with_borrow_mut(|vt| {
-                vterm_screen_track(vt.as_mut().unwrap().screen_mut(), cells.to_vec());
-            });
-        };
-        let tracked = || {
-            TEST_VT
-                .with_borrow_mut(|vt| vterm_screen_take_tracked(vt.as_mut().unwrap().screen_mut()))
-        };
-        let start = |rows: i32, cols: i32, output: &[u8]| {
-            let vt = init();
-            VT_TEST_STATE.with_borrow_mut(|st| st.sb_keep = true);
-            resize(rows, cols, vt);
-            let state = wantstate(vt, StateOpts::default());
-            let screen = wantscreen(
-                vt,
-                ScreenOpts {
-                    b: true,
-                    r: true,
-                    ..ScreenOpts::default()
-                },
-            );
-            reset(Some(state), Some(screen));
-            push(output, vt);
-            clear_test_output();
-            (vt, state, screen)
-        };
-
-        // A re-wrap joins and splits the rows of a line. A cell after the text keeps its distance
-        // from it, up to the right edge, and one on a blank row stays on it.
-        let (vt, state, screen) = start(5, 10, b"abcdefghijklmno\r\nX");
-        track(&[at(1, 2), at(0, 7), at(2, 5), at(4, 3)]);
-        resize(5, 15, vt);
-        expect_nothing();
-        screen_row(0, b"abcdefghijklmno", screen, vt.cols());
-        screen_row(1, b"X", screen, vt.cols());
-        cursor(1, 1, state);
-        assert_eq!(tracked(), [at(0, 12), at(0, 7), at(1, 5), at(3, 3)]);
-        track(&[at(0, 12), at(0, 7), at(1, 5), at(1, 13)]);
-        resize(5, 10, vt);
-        expect_nothing();
-        for (row, text) in [&b"abcdefghij"[..], b"klmno", b"X"].into_iter().enumerate() {
-            screen_row(row as i32, text, screen, vt.cols());
-        }
-        cursor(2, 1, state);
-        assert_eq!(tracked(), [at(1, 2), at(0, 7), at(2, 5), at(2, 9)]);
-        vterm_free(vt);
-
-        // Rows that go into history take their cells along, each newer row moving the older ones
-        // up, and bring them back.
-        let (vt, state, _) = start(3, 10, b"r0\r\nr1\r\nr2");
-        track(&[at(0, 1), at(1, 0), at(2, 1)]);
-        resize(1, 10, vt);
-        expect(b"sb_pushline 10 = 72 30\nsb_pushline 10 = 72 31");
-        let pushed = [
-            History { row: 1, col: 1 },
-            History { row: 0, col: 0 },
-            at(0, 1),
-        ];
-        assert_eq!(tracked(), pushed);
-        track(&pushed);
-        resize(3, 10, vt);
-        expect(b"sb_popline 10\nsb_popline 10");
-        cursor(2, 2, state);
-        assert_eq!(tracked(), [at(0, 1), at(1, 0), at(2, 1)]);
-        vterm_free(vt);
-
-        // A line that needs more rows than are free leaves its first cells in history, with the
-        // cells tracked there (#595).
-        let (vt, _, _) = start(2, 10, b"0123456789\r\nAB\r\nCD");
-        let kept = History { row: 0, col: 2 };
-        track(&[kept, History { row: 0, col: 7 }, at(0, 1), at(1, 0)]);
-        resize(3, 5, vt);
-        expect(b"sb_popline 5 keep 5");
-        assert_eq!(tracked(), [kept, at(0, 2), at(1, 1), at(2, 0)]);
-        track(&[kept, at(0, 2)]);
-        resize(5, 5, vt);
-        expect(b"sb_popline 5");
-        assert_eq!(tracked(), [at(0, 2), at(1, 2)]);
-        vterm_free(vt);
-
-        // The rows of a line above the new screen follow the rows above that line into history.
-        let (vt, _, _) = start(5, 10, b"top\r\nabcdefghijklmnopqrstuvwxy\r\nr2");
-        track(&[at(0, 1), at(1, 2), at(1, 7), at(3, 4), at(4, 1)]);
-        resize(5, 5, vt);
-        expect(
-            b"sb_pushline 10 = 74 6f 70\n\
-              sb_pushline 5 = 61 62 63 64 65",
-        );
-        assert_eq!(
-            tracked(),
-            [
-                History { row: 1, col: 1 },
-                History { row: 0, col: 2 },
-                at(0, 2),
-                at(3, 4),
-                at(4, 1)
-            ]
-        );
-        vterm_free(vt);
-
-        // A cell on a blank row that a smaller height removes from the bottom goes to the new
-        // bottom row. Unlike a pin in libghostty-vt, it doesn't keep the row, which would push
-        // the screen's lines into history (#853).
-        let (vt, state, screen) = start(5, 10, b"p1\r\np2\r\n$");
-        track(&[at(4, 3), at(3, 0)]);
-        resize(3, 10, vt);
-        expect_nothing();
-        for (row, text) in [&b"p1"[..], b"p2", b"$"].into_iter().enumerate() {
-            screen_row(row as i32, text, screen, vt.cols());
-        }
-        cursor(2, 1, state);
-        assert_eq!(tracked(), [at(2, 3), at(2, 0)]);
         vterm_free(vt);
     }
 

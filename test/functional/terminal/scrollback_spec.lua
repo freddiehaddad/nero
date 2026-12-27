@@ -1038,7 +1038,7 @@ describe(':terminal CSI 22 J', function()
   it('moves the screen into history #688', function()
     local base = 'out1\r\nout2\r\np$'
     local moved = { 'out1', 'out2', 'p$', 'Z', '', '', '', '', '' }
-    local x80, a80, a20 = ('x'):rep(80), ('a'):rep(80), ('a'):rep(20)
+    local x80, a100 = ('x'):rep(80), ('a'):rep(100)
     local wide = '\239\188\144' -- U+FF10, 2 columns wide
     for _, case in ipairs({
       { base .. '\027[22JZ', moved },
@@ -1064,10 +1064,11 @@ describe(':terminal CSI 22 J', function()
       { 'out1\r\nout2\r\n\027[5;4H\027[22JZ', { 'out1', 'out2', '', '', '   Z', '', '', '' } },
       { '\027[4;5H\027[22JZ', { '', '', '', '    Z', '', '' } },
       { '\027[22JZ', { 'Z', '', '', '', '', '' } },
-      -- It ends a pending wrap.
+      -- It ends a pending wrap. A line that the program printed is one line, which keeps all its rows
+      -- in history (#971).
       { x80 .. '\027[22JZ', { x80, 'Z', '', '', '', '', '' } },
-      { ('a'):rep(100) .. '\027[22JZ', { a80, a20, 'Z', '', '', '', '', '' } },
-      { ('a'):rep(100) .. '\r\n\r\n\027[22JZ', { a80, a20, '', 'Z', '', '', '', '' } },
+      { a100 .. '\027[22JZ', { a100, 'Z', '', '', '', '', '' } },
+      { a100 .. '\r\n\r\n\027[22JZ', { a100, '', 'Z', '', '', '', '' } },
       { '\027#6abc\r\n\027[22JZ', { 'abc', 'Z', '', '', '', '', '' } },
       -- A row of spaces or with a background color isn't empty; one erased with only an underline
       -- or a text color is.
@@ -1076,14 +1077,18 @@ describe(':terminal CSI 22 J', function()
       { 'out1\r\n\027[41m\027[3X\027[m\r\n\027[22JZ', { 'out1', '', 'Z', '', '', '', '', '' } },
       { 'out1\r\n\027[4;31m\027[K\027[m\r\n\027[22JZ', { 'out1', '', 'Z', '', '', '', '' } },
       -- A row with only the column that a wide character skipped when it wrapped is empty once the
-      -- character is gone, after EL as after ECH; libghostty-vt moves it after EL (#975). While
-      -- the character is there, the row below it isn't empty.
-      { '\027[2;80H' .. wide .. '\027[2K\027[22JZ', { '', '', '  Z', '', '', '' } },
+      -- character is gone, after EL as after ECH; libghostty-vt moves it after EL (#975). The row
+      -- below still continues its line, which keeps the column as a blank, so `Z` stays where the
+      -- program put it (#971). While the character is there, the row below it isn't empty.
+      { '\027[2;80H' .. wide .. '\027[2K\027[22JZ', { '', (' '):rep(82) .. 'Z', '', '', '' } },
       {
         '\027[2;80H' .. wide .. '\027[3;1H\027[2X\027[3;3H\027[22JZ',
-        { '', '', '  Z', '', '', '' },
+        { '', (' '):rep(82) .. 'Z', '', '', '' },
       },
-      { '\027[2;80H' .. wide .. '\027[22JZ', { '', '', wide, 'Z', '', '', '', '', '' } },
+      {
+        '\027[2;80H' .. wide .. '\027[22JZ',
+        { '', (' '):rep(79) .. wide, 'Z', '', '', '', '', '' },
+      },
       { '\027[2;80H' .. wide .. '\027[3;6r\027[S\027[r\027[22JZ', { 'Z', '', '', '', '', '' } },
       -- Parameters after the first are ignored, and a colon makes the sequence ignored (#749).
       { base .. '\027[22;1JZ', moved },
@@ -1787,21 +1792,16 @@ describe('terminal width decreases', function()
     chan = api.nvim_open_term(buf, {})
   end)
 
-  --- Waits until the 40-column screen ends with the second row of line 20, then checks
-  --- that the buffer still has all the text of lines 1-16, which are in history: 1-11 from
-  --- the output and 12-16 pushed by the resize.
+  --- Waits for the terminal's refresh at 40 columns, then checks that the buffer still has lines
+  --- 1-20 whole: 1-11 in history from the output, 12-16 that the resize pushes there, and 17-20 on
+  --- the screen. Each line that the program printed is one line, which the resize doesn't change
+  --- (#971).
   local function expect_history_text()
     retry(nil, 5000, function()
-      eq(('a'):rep(18) .. 'Z', vim.trim(api.nvim_buf_get_lines(buf, -2, -1, true)[1]))
+      eq(text[20], api.nvim_buf_get_lines(buf, -2, -1, true)[1])
     end)
-    local all = table.concat(api.nvim_buf_get_lines(buf, 0, -1, true))
-    local missing = {} --- @type string[]
-    for i = 1, 16 do
-      if not all:find(text[i], 1, true) then
-        missing[#missing + 1] = text[i]:sub(1, 2)
-      end
-    end
-    eq({}, missing)
+    tt.refresh_term(chan)
+    eq(text, api.nvim_buf_get_lines(buf, 0, -1, true))
   end
 
   it('keeps the text of lines that the resize pushes into history #594', function()

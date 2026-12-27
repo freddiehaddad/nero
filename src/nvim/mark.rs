@@ -1666,7 +1666,33 @@ pub fn mark_col_adjust(
     col_amount: Colnr,
     spaces_removed: i32,
 ) {
-    let fnum = curbuf().b_fnum.get();
+    mark_col_adjust_buf(
+        &curbuf(),
+        lnum,
+        mincol,
+        lnum_amount,
+        col_amount,
+        spaces_removed,
+        K_MARK_ADJUST_NORMAL,
+    );
+}
+
+/// `mark_col_adjust()` for the marks of `buf`. With `K_MARK_ADJUST_TERM`, for a terminal that joins
+/// and splits the lines of `buf` when its program's lines wrap and unwrap, `buf` need not be the
+/// current buffer: the windows of every tab page, the current window included, move their cursors
+/// and jumplists with the text. Its caller moves the windows that follow the output. Not in upstream,
+/// whose terminal has a line per row (#971).
+pub fn mark_col_adjust_buf(
+    buf: &FileBuf,
+    lnum: Linenr,
+    mincol: Colnr,
+    lnum_amount: Linenr,
+    col_amount: Colnr,
+    spaces_removed: i32,
+    mode: MarkAdjustMode,
+) {
+    let fnum = buf.b_fnum.get();
+    let by_term = mode == K_MARK_ADJUST_TERM;
 
     if (col_amount == 0 && lnum_amount == 0) || (cmdline_state().cmod_flags() & CMOD_LOCKMARKS) != 0
     {
@@ -1674,7 +1700,7 @@ pub fn mark_col_adjust(
     }
 
     for i in 0..NMARKS {
-        curbuf().with_namedm_mut(|nm| {
+        buf.with_namedm_mut(|nm| {
             col_adjust(
                 &mut nm[i].mark,
                 lnum,
@@ -1714,24 +1740,21 @@ pub fn mark_col_adjust(
         }
     });
 
-    curbuf()
-        .b_last_insert
+    buf.b_last_insert
         .mark
         .update_mut(|m| col_adjust(m, lnum, mincol, lnum_amount, col_amount, spaces_removed));
-    curbuf()
-        .b_last_change
+    buf.b_last_change
         .mark
         .update_mut(|m| col_adjust(m, lnum, mincol, lnum_amount, col_amount, spaces_removed));
 
-    if bt_prompt(Some(&crate::globals::curbuf())) {
-        curbuf()
-            .b_prompt_start
+    if bt_prompt(Some(buf)) {
+        buf.b_prompt_start
             .mark
             .update_mut(|m| col_adjust(m, lnum, mincol, lnum_amount, col_amount, spaces_removed));
     }
 
-    let cl_len = curbuf().b_changelistlen.get() as usize;
-    curbuf().with_changelist_mut(|cl| {
+    let cl_len = buf.b_changelistlen.get() as usize;
+    buf.with_changelist_mut(|cl| {
         for fm in cl.iter_mut().take(cl_len) {
             col_adjust(
                 &mut fm.mark,
@@ -1744,22 +1767,22 @@ pub fn mark_col_adjust(
         }
     });
 
-    curbuf()
-        .b_visual
+    buf.b_visual
         .vi_start
         .update_mut(|m| col_adjust(m, lnum, mincol, lnum_amount, col_amount, spaces_removed));
-    curbuf()
-        .b_visual
+    buf.b_visual
         .vi_end
         .update_mut(|m| col_adjust(m, lnum, mincol, lnum_amount, col_amount, spaces_removed));
 
-    curwin().w_pcmark.update_mut(|p| {
-        col_adjust(p, lnum, mincol, lnum_amount, col_amount, spaces_removed);
-    });
-    curwin().w_prev_pcmark.update_mut(|p| {
-        col_adjust(p, lnum, mincol, lnum_amount, col_amount, spaces_removed);
-    });
-    {
+    // The current window's previous context marks and the cursor saved for Insert mode are in the
+    // current buffer, which is `buf` unless a terminal adjusts another buffer.
+    if !by_term || curwin().w_buffer.get() == buf {
+        curwin().w_pcmark.update_mut(|p| {
+            col_adjust(p, lnum, mincol, lnum_amount, col_amount, spaces_removed);
+        });
+        curwin().w_prev_pcmark.update_mut(|p| {
+            col_adjust(p, lnum, mincol, lnum_amount, col_amount, spaces_removed);
+        });
         let mut sc = edit_state().saved_cursor.get();
         col_adjust(
             &mut sc,
@@ -1772,30 +1795,19 @@ pub fn mark_col_adjust(
         edit_state().saved_cursor.set(sc);
     }
 
-    for win in win_iter_ptr(first_win_in_tab(&curtab())) {
-        let jl_len = win.w_jumplistlen.get() as usize;
-        win.with_jumplist_mut(|jl| {
-            for fm in jl.iter_mut().take(jl_len) {
-                if fm.fmark.fnum == fnum {
-                    col_adjust(
-                        &mut fm.fmark.mark,
-                        lnum,
-                        mincol,
-                        lnum_amount,
-                        col_amount,
-                        spaces_removed,
-                    );
-                }
-            }
-        });
-
-        if win.w_buffer.get() == workspace_state().curbuf.get() {
-            let ts_len = win.w_tagstacklen.get() as usize;
-            win.with_tagstack_mut(|ts| {
-                for entry in ts.iter_mut().take(ts_len) {
-                    if entry.fmark.fnum == fnum {
+    let tabs: Vec<_> = if by_term {
+        for_all_tabpages_ptr().collect()
+    } else {
+        vec![curtab()]
+    };
+    for tab in tabs {
+        for win in win_iter_ptr(first_win_in_tab(&tab)) {
+            let jl_len = win.w_jumplistlen.get() as usize;
+            win.with_jumplist_mut(|jl| {
+                for fm in jl.iter_mut().take(jl_len) {
+                    if fm.fmark.fnum == fnum {
                         col_adjust(
-                            &mut entry.fmark.mark,
+                            &mut fm.fmark.mark,
                             lnum,
                             mincol,
                             lnum_amount,
@@ -1806,10 +1818,28 @@ pub fn mark_col_adjust(
                 }
             });
 
-            if win != curwin() {
-                win.w_cursor.update_mut(|c| {
-                    col_adjust(c, lnum, mincol, lnum_amount, col_amount, spaces_removed);
+            if win.w_buffer.get() == buf {
+                let ts_len = win.w_tagstacklen.get() as usize;
+                win.with_tagstack_mut(|ts| {
+                    for entry in ts.iter_mut().take(ts_len) {
+                        if entry.fmark.fnum == fnum {
+                            col_adjust(
+                                &mut entry.fmark.mark,
+                                lnum,
+                                mincol,
+                                lnum_amount,
+                                col_amount,
+                                spaces_removed,
+                            );
+                        }
+                    }
                 });
+
+                if by_term || win != curwin() {
+                    win.w_cursor.update_mut(|c| {
+                        col_adjust(c, lnum, mincol, lnum_amount, col_amount, spaces_removed);
+                    });
+                }
             }
         }
     }
