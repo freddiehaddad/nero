@@ -7085,6 +7085,41 @@ describe('terminal resize', function()
     end
   end)
 
+  -- A program that writes a row's last column and then goes to the next row with CR LF ends the
+  -- line there, even where text wrapped from the row before, as ConPTY does when it repaints rows
+  -- after a resize. Widening the terminal keeps the rows apart. libghostty-vt keeps the row's wrap
+  -- and joins them (#972).
+  it('keeps lines apart that a program wrote over a wrapped row #972', function()
+    local a80, b20, x80 = ('a'):rep(80), ('b'):rep(20), ('x'):rep(80)
+    local line = a80 .. b20
+    local c85 = ('c'):rep(85)
+    for _, case in ipairs({
+      { line .. '\027[H' .. x80 .. '\r\nY', { x80, 'Y' .. ('b'):rep(19) } },
+      { line .. '\027[1;80HZ\027[2;1H', { ('a'):rep(79) .. 'Z', b20 } },
+      -- Text that goes on past the last column wraps again.
+      { line .. '\027[H' .. x80 .. 'Y', { x80 .. 'Y' .. ('b'):rep(19), '' } },
+      -- Writes before the last column and line feeds (IND) keep the line.
+      {
+        line .. '\027[1;5HQ\027DR',
+        { ('a'):rep(4) .. 'Q' .. ('a'):rep(75) .. ('b'):rep(5) .. 'R' .. ('b'):rep(14), '' },
+      },
+    }) do
+      clear()
+      local chan = api.nvim_open_term(0, {})
+      api.nvim_chan_send(chan, case[1] .. '\027[15;1H' .. c85)
+      poke_eventloop()
+      command('set columns=120')
+      retry(nil, nil, function()
+        local got = api.nvim_buf_get_lines(0, 0, -1, false)
+        for i, l in ipairs(got) do
+          got[i] = l:gsub('%s+$', '')
+        end
+        t.ok(vim.list_contains(got, c85), 'widened', vim.inspect(got))
+        eq(case[2], vim.list_slice(got, 1, #case[2]), vim.inspect(case[1]))
+      end)
+    end
+  end)
+
   -- Text that wraps on the screen's last row below a scroll region can't move down, so it goes on
   -- over the same row. Widening the terminal keeps that row apart from the row above it, which the
   -- text never reached. libghostty-vt marks the row as wrapping into the row below, so it joins
@@ -7152,9 +7187,10 @@ describe('terminal resize', function()
   -- the line, so widening the terminal joins the rows without a blank there. The column becomes
   -- part of the line when it or the wide character is replaced by something else, the end of its
   -- row is erased or shifted, its row moves beside rows that a scroll within left and right
-  -- margins shifted, or ECH, DCH or DECDC splits the wide character. libghostty-vt also keeps it
-  -- when the wide character's second half lands on the first half of an older wide character,
-  -- which depends on what the row held before the wrap; Nero drops it there too (#592).
+  -- margins shifted, or ECH, DCH or DECDC splits the wide character. A write of the column, the
+  -- row's last, ends the line there (#972). libghostty-vt also keeps it when the wide
+  -- character's second half lands on the first half of an older wide character, which depends
+  -- on what the row held before the wrap; Nero drops it there too (#592).
   it('drops the column that a wrapped wide character skipped #592', function()
     local a79 = ('a'):rep(79)
     local base = a79 .. '漢b'
@@ -7174,7 +7210,7 @@ describe('terminal resize', function()
         { a79 .. '漢' .. ('c'):rep(39), ('c'):rep(38) .. '字d' },
       },
       -- Something replaced the column or the wide character.
-      { base .. '\027[1;80HZ', { a79 .. 'Z漢b' } },
+      { base .. '\027[1;80HZ', { a79 .. 'Z', '漢b' } },
       { base .. '\027[2;1HY', { a79 .. ' Y b' } },
       { base .. '\027[2;2HY', { a79 .. '  Yb' } },
       { base .. '\027[2;1H字', { a79 .. '字b' } },

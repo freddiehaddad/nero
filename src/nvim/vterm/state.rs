@@ -471,21 +471,32 @@ fn set_tmp_selection_recvpartial(state: &mut VTermStateFull, val: u32) {
     state.tmp.words[1] = val;
 }
 
-/// A write over the column that a wrapped wide character skipped makes it part of the line, as
+/// A write of the last column of `row` ends the row's wrap into the next row: the text that wrapped
+/// there is gone, so the next row continues the row only if the text after the write wraps again
+/// (`make_room_slow`), as in a terminal that keeps the wrap with the last cell, such as kitty or
+/// Alacritty. A line feed or another cursor move keeps the wrap, as shells move the cursor down
+/// a wrapped command line with LF. libghostty-vt keeps the row's wrap, so a program that rewrites
+/// wrapped rows, as ConPTY does after a resize, would join them with the next row (#972). A write
+/// over the column that a wrapped wide character skipped also makes it part of the line, as
 /// libghostty-vt's `writeCell` replaces the spacer head (#592). Kept out of line, so that the
 /// copies of `putglyph` in the print loops stay small.
 #[cold]
 #[inline(never)]
-fn clear_spacer_head(state: &VTermStateFull, row: i32) {
-    state.with_lineinfo_mut(|lineinfo| lineinfo[row as usize].set_spacer_head(false));
+fn end_wrap_at_last_column(state: &VTermStateFull, row: i32) {
+    end_wrap_into(state, row + 1);
 }
 
 // Inlined into the print loops, as it was before #592 made it larger.
 #[inline(always)]
 fn putglyph(state: &mut VTermStateFull, schar: Schar, width: i32, pos: VTermPos) {
     let li = state.lineinfo_at(pos.row as usize);
-    if li.spacer_head() && pos.col + width >= state.cols {
-        clear_spacer_head(state, pos.row);
+    let row_width = if li.doublewidth() != 0 {
+        state.cols / 2
+    } else {
+        state.cols
+    };
+    if pos.col + width >= row_width {
+        end_wrap_at_last_column(state, pos.row);
     }
     let flags = (state.protected_cell & 0x01)
         | ((li.doublewidth() & 0x01) << 1)
@@ -1683,8 +1694,8 @@ fn decode_and_print(
 /// Writes the printable ASCII characters from `codepoints[i]` on that the loop in `on_text` would
 /// write one at a time, each one followed by another, with one call to the screen, and moves the
 /// cursor past them (#880). It stops before the last column that the cursor can reach, so no
-/// character it writes wraps, sets a pending wrap or reaches the screen's last column, where
-/// `putglyph` clears a spacer head. Returns how many characters it wrote: none while a wrap is
+/// character it writes wraps, sets a pending wrap or reaches the row's last column, where
+/// `putglyph` ends the row's wrap. Returns how many characters it wrote: none while a wrap is
 /// pending or insert mode is on, or when the screen asks for a `putglyph` call per character.
 #[inline]
 fn put_ascii_run(

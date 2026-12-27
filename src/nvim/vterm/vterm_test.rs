@@ -3698,6 +3698,59 @@ mod tests {
     }
 
     #[test]
+    fn spec_13state_last_column_ends_wrap() {
+        // A write of a row's last column ends the row's wrap into the next row, and text that goes
+        // on past the column wraps again. Writes before the last column or at a right margin before
+        // it, line feeds and cursor moves keep the wrap (#972).
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let state = wantstate(vt, StateOpts::default());
+        resize(5, 10, vt);
+        // A line of 25 characters from the first row, wrapping onto the next two rows.
+        let wrapped = || {
+            push(b"\x1b[r\x1b[?69l\x1b[2J\x1b[H", vt);
+            push("A".repeat(25).as_bytes(), vt);
+            lineinfo(1, false, false, true, state);
+            lineinfo(2, false, false, true, state);
+        };
+        // The program rewrites the first row to its last column, then goes to the next row with
+        // CR LF, as ConPTY repaints rows. The next row still continues the row below it.
+        wrapped();
+        push(format!("\x1b[H{}\r\nYYY", "B".repeat(10)).as_bytes(), vt);
+        lineinfo(1, false, false, false, state);
+        lineinfo(2, false, false, true, state);
+        // A write of the last column alone.
+        wrapped();
+        push(b"\x1b[1;10HZ\x1b[2;1H", vt);
+        lineinfo(1, false, false, false, state);
+        // Text that goes on past the last column wraps again.
+        wrapped();
+        push(format!("\x1b[H{}", "B".repeat(11)).as_bytes(), vt);
+        lineinfo(1, false, false, true, state);
+        // Writes before the last column, LF and cursor moves keep the wrap, as shells move the
+        // cursor down a wrapped command line with LF.
+        wrapped();
+        push(b"\x1b[1;3HX\nY\x1b[1;9HZ\x1b[2;1H", vt);
+        lineinfo(1, false, false, true, state);
+        // A write at a right margin before the last column keeps it.
+        wrapped();
+        push(b"\x1b[?69h\x1b[3;8s\x1b[1;8HQ", vt);
+        lineinfo(1, false, false, true, state);
+        // A double-width row ends at half the columns.
+        push(b"\x1b[?69l\x1b[2J\x1b[H\x1b#6", vt);
+        push("D".repeat(7).as_bytes(), vt);
+        lineinfo(0, true, false, false, state);
+        lineinfo(1, false, false, true, state);
+        push(b"\x1b[1;5HE\r\n", vt);
+        lineinfo(1, false, false, false, state);
+        // The screen's last row has no row below it.
+        push(b"\x1b[5;10HZ", vt);
+        cursor(4, 9, state);
+        vterm_free(vt);
+    }
+
+    #[test]
     fn spec_13state_erase_ends_top_wrap() {
         // ED 2, ED 1 from a row below the top and RIS end the top row's wrap into the line in
         // history, as libghostty-vt's `clearRows` and `fullReset` reset the rows they clear. ED 0
