@@ -831,6 +831,17 @@ fn damagescreen(screen: &mut VTermScreen) {
     damagerect(screen, rect);
 }
 
+/// Whether `cells`, a row of the screen, start with a wide character. The column at the end of the
+/// row above that such a character skipped to wrap onto the row is padding only while it does:
+/// once an erase, a write or a shift removes the character from the row's start, the column is an
+/// ordinary blank, as libghostty-vt's `writeCell` and `splitCellBoundary` make it. Its
+/// `eraseLine`, `eraseDisplay` and `insertBlanks` leave the padding, so its re-wrap after EL, ED,
+/// ICH, DECIC or DECBI drops the column, but keeps it after ECH (#975).
+#[inline]
+pub(crate) fn starts_wide(cells: &[ScreenCell]) -> bool {
+    cells.get(1).is_some_and(|cell| cell.schar == u32::MAX)
+}
+
 /// Whether the boundary before column `col` of `row` falls inside a wide character, that is,
 /// whether `col` holds the second cell of a wide character.
 #[inline]
@@ -2117,10 +2128,20 @@ fn take_back_line(
         starts: vec![Vec::new(); popped.len()],
     };
     let cols_n = cols as usize;
+    // The next row of the newest row taken back is the screen's first.
+    let screen_starts_wide = screen.buffers[BUFIDX_PRIMARY]
+        .row(0)
+        .is_some_and(starts_wide);
     // The oldest row first. Every row taken back continues onto the next one, so its cells are all
-    // of its columns but the padding before a wide character that wrapped.
+    // of its columns but the padding before a wide character that wrapped, while that character
+    // starts the next row (#975).
     for (k, (cells, info)) in popped.iter().enumerate().rev() {
-        let n = cells.len() - usize::from(info.spacer_head() && !cells.is_empty());
+        let next_starts_wide = match k.checked_sub(1) {
+            Some(newer) => popped[newer].0.first().is_some_and(|cell| cell.width == 2),
+            None => screen_starts_wide,
+        };
+        let padded = info.spacer_head() && next_starts_wide && !cells.is_empty();
+        let n = cells.len() - usize::from(padded);
         let mut i = 0;
         loop {
             let row = taken.rows();
@@ -2315,17 +2336,19 @@ fn resize_buffer(
         };
         // The cells of `row` that belong to its line when the next row continues it: all but the
         // last one when a wide character skipped it to wrap, as libghostty-vt drops a spacer head
-        // when it reflows (#592).
+        // when it reflows (#592), while that character starts the next row (#975).
         let continued_cols = |row: i32| {
             if row < ext {
                 return ext_widths[row as usize];
             }
-            old_cols
-                - i32::from(
-                    old_lineinfo
-                        .get(row as usize)
-                        .is_some_and(|info| info.spacer_head()),
-                )
+            let next = (row + 1) as usize * old_cols as usize;
+            let padded = old_lineinfo
+                .get(row as usize)
+                .is_some_and(|info| info.spacer_head())
+                && old_buffer
+                    .get(next..next + old_cols as usize)
+                    .is_some_and(starts_wide);
+            old_cols - i32::from(padded)
         };
         // Whether the cell is the first half of a wide character. Re-wrapping keeps a wide
         // character whole, as libghostty-vt's `writeCell` does (#593): one that would start in

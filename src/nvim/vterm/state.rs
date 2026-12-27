@@ -910,9 +910,11 @@ fn at_prompt(state: &VTermStateFull) -> bool {
 }
 
 /// How many rows `CSI 22 J` moves into history: every row down to the last one that libghostty-vt's
-/// `PageList.scrollClear` doesn't count as empty, which has text, a background color other than
-/// the default, or the column that a wrapped wide character skipped. Ending a wrap makes that
-/// column an ordinary blank. Without a screen, every row counts.
+/// `PageList.scrollClear` doesn't count as empty, which has text or a background color other than
+/// the default. libghostty-vt also counts the column that a wide character skipped to wrap onto the
+/// next row, but the row below then holds the character, which is text, unless an erase removed
+/// it. Then the column is an ordinary blank, as after ECH (#975). Without a screen, every row
+/// counts.
 fn scroll_clear_rows(state: &VTermStateFull) -> i32 {
     let Some(screen) = state.screen.as_deref() else {
         return state.rows;
@@ -920,11 +922,10 @@ fn scroll_clear_rows(state: &VTermStateFull) -> i32 {
     (0..state.rows)
         .rev()
         .find(|&row| {
-            state.lineinfo_at(row as usize).spacer_head()
-                || screen
-                    .row_cells(row)
-                    .iter()
-                    .any(|cell| cell.schar != 0 || !cell.pen.bg.is_default_bg())
+            screen
+                .row_cells(row)
+                .iter()
+                .any(|cell| cell.schar != 0 || !cell.pen.bg.is_default_bg())
         })
         .map_or(0, |row| row + 1)
 }

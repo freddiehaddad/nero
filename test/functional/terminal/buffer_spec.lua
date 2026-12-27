@@ -6388,7 +6388,8 @@ describe('terminal saved cursor', function()
     -- DECFI ends the wraps of the region's rows into the next rows and splits a wide character
     -- that wrapped into the left margin's column, as DECDC does, even when the region starts below
     -- the row that the wide character wrapped from; DECBI keeps the wraps, as DECIC does (#680,
-    -- #592). Widening the terminal shows which rows still continue a line.
+    -- #592), and shifts that character away from the row's start, so the column it skipped stays
+    -- (#975). Widening the terminal shows which rows still continue a line.
     local a79, c85 = ('a'):rep(79), ('c'):rep(85)
     for _, case in ipairs({
       { ('a'):rep(85) .. '\027[1;80H\0279', { a79, ('a'):rep(4) } },
@@ -6396,7 +6397,7 @@ describe('terminal saved cursor', function()
       { a79 .. '漢b\027[1;80H\0279', { ('a'):rep(78), ' b' } },
       { a79 .. '漢b\027[1;1H\0276', { ' ' .. a79 .. ' 漢b' } },
       { a79 .. '漢bxyz\027[2;5r\027[2;80H\0279\027[r', { a79 .. '  bxyz' } },
-      { a79 .. '漢bxyz\027[2;5r\027[2;1H\0276\027[r', { a79 .. ' 漢bxyz' } },
+      { a79 .. '漢bxyz\027[2;5r\027[2;1H\0276\027[r', { a79 .. '  漢bxyz' } },
     }) do
       clear()
       local term = api.nvim_open_term(0, {})
@@ -7188,9 +7189,11 @@ describe('terminal resize', function()
   -- part of the line when it or the wide character is replaced by something else, the end of its
   -- row is erased or shifted, its row moves beside rows that a scroll within left and right
   -- margins shifted, or ECH, DCH or DECDC splits the wide character. A write of the column, the
-  -- row's last, ends the line there (#972). libghostty-vt also keeps it when the wide
-  -- character's second half lands on the first half of an older wide character, which depends
-  -- on what the row held before the wrap; Nero drops it there too (#592).
+  -- row's last, ends the line there (#972). It also becomes part of the line when the wide
+  -- character no longer starts the next row, after EL erases it or ICH or DECIC shifts it, as it
+  -- does after ECH; libghostty-vt drops the column then (#975). libghostty-vt also keeps it when
+  -- the wide character's second half lands on the first half of an older wide character, which
+  -- depends on what the row held before the wrap; Nero drops it there too (#592).
   it('drops the column that a wrapped wide character skipped #592', function()
     local a79 = ('a'):rep(79)
     local base = a79 .. '漢b'
@@ -7220,17 +7223,18 @@ describe('terminal resize', function()
       { base .. '\027[1;80H\027[K', { a79, '漢b' } },
       { base .. '\027[1;80H\027[@', { a79 .. ' 漢b' } },
       -- The next row changed after the wide character.
-      { base .. '\027[2;2H\027[1K', { a79 .. '  b' } },
-      { base .. '\027[2;1H\027[@', { a79 .. ' 漢b' } },
+      { base .. '\027[2;2H\027[1K', { a79 .. '   b' } },
+      { base .. '\027[2;1H\027[2K\027[2;3HY', { a79 .. '   Y' } },
+      { base .. '\027[2;1H\027[@', { a79 .. '  漢b' } },
       { base .. 'xyz\027[2;3H\027[X', { a79 .. '漢 xyz' } },
       { base .. 'xyz\027[2;3H\027[P', { a79 .. '漢xyz' } },
       -- ECH, DCH and DECDC split the wide character, even when DECDC's region starts below the
       -- row that the wide character wrapped from. DECIC there shifts the wide character without
-      -- splitting it.
+      -- splitting it, away from the row's start.
       { base .. 'xyz\027[2;1H\027[X', { a79 .. '   bxyz' } },
       { base .. 'xyz\027[2;1H\027[P', { a79 .. '  bxyz' } },
       { base .. "xyz\027[2;5r\027[2;1H\027['~\027[r", { a79 .. '  bxyz' } },
-      { base .. "xyz\027[2;5r\027[2;1H\027['}\027[r", { a79 .. ' 漢bxyz' } },
+      { base .. "xyz\027[2;5r\027[2;1H\027['}\027[r", { a79 .. '  漢bxyz' } },
       -- The rows moved.
       { base .. 'xyz\027[1;1H\027[L', { '', a79 .. '漢bxyz' } },
       { base .. 'xyz\027[T', { '', a79 .. '漢bxyz' } },

@@ -9723,6 +9723,17 @@ mod tests {
         push(b"AAAAAAAAA\xef\xbc\x90B\x1b[2;1HY", vt);
         resize(5, 15, vt);
         screen_row(0, b"AAAAAAAAA Y B", screen, vt.cols());
+        // So does an erase of the wide character, with ECH or EL. libghostty-vt drops the column
+        // after EL, which leaves its spacer head (#975).
+        for erase in [&b"\x1b[2X"[..], b"\x1b[K", b"\x1b[2K"] {
+            reset(Some(state), Some(screen));
+            resize(5, 10, vt);
+            push(b"AAAAAAAAA\xef\xbc\x90B\x1b[2;1H", vt);
+            push(erase, vt);
+            push(b"\x1b[2;3HY", vt);
+            resize(5, 15, vt);
+            screen_row(0, b"AAAAAAAAA   Y", screen, vt.cols());
+        }
         // The cursor on the skipped column, when the row before the wide character is full.
         reset(Some(state), Some(screen));
         resize(5, 10, vt);
@@ -10266,12 +10277,11 @@ mod tests {
     fn spec_69screen_scroll_clear() {
         // CSI 22 J moves the rows down to the last one that isn't empty into history, as
         // libghostty-vt's `Screen.scrollClear` does, whatever the scroll region and margins are,
-        // and ends a pending wrap, even when the cursor stays. A row with text, even a space, with
-        // a background color, or with the column that a wide character skipped when it wrapped
-        // isn't empty; a row erased with only an underline or a text color is. The cursor goes up
-        // with its row, or to the top-left corner when its row went into history, even in origin
-        // mode. The rows the scroll adds have the default colors, and the pen stays. The alternate
-        // screen discards the rows (#688). U+FF10 is 2 columns wide.
+        // and ends a pending wrap, even when the cursor stays. A row with text, even a space, or
+        // with a background color isn't empty; a row erased with only an underline or a text color
+        // is. The cursor goes up with its row, or to the top-left corner when its row went into
+        // history, even in origin mode. The rows the scroll adds have the default colors, and the
+        // pen stays. The alternate screen discards the rows (#688). U+FF10 is 2 columns wide.
         let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_test_output();
         let vt = init();
@@ -10344,10 +10354,14 @@ mod tests {
                 b"sb_pushline 10 = 61",
                 (1, 0),
             );
+            // The column that a wide character skipped when it wrapped is an ordinary blank once
+            // EL erases the character, as after ECH, so neither row is moved. libghostty-vt moves
+            // both after EL, as its spacer head stays (#975).
+            run(b"\x1b[2;10H\xef\xbc\x90\x1b[2K\x1b[22J", b"", (2, 2));
             run(
-                b"\x1b[2;10H\xef\xbc\x90\x1b[2K\x1b[22J",
-                b"sb_pushline 10 =\nsb_pushline 10 =",
-                (0, 2),
+                b"\x1b[2;10H\xef\xbc\x90\x1b[3;1H\x1b[2X\x1b[22J",
+                b"",
+                (2, 0),
             );
             // A line feed in a region below ends the wrap, so the column is an ordinary blank.
             // libghostty-vt keeps the wrap and counts its spacer head (#683).
@@ -10926,6 +10940,18 @@ mod tests {
         );
         wraps(&[false, false, true, true, false]);
         assert!(!spacer(1));
+        // After EL erases the wide character on the screen's first row, the padding before it in
+        // history is an ordinary blank, which the re-wrap keeps (#975).
+        let erased = format!("o1\r\n{}\u{5b57}y\r\nz\x1b[1;1H\x1b[K\x1b[1;3HY", x(9));
+        let screen = run((2, 10), true, &erased);
+        resize(2, 20, vt);
+        rows(&[&format!("{}   Y", x(9)), "z"], screen);
+        // So is the padding before a row of history from whose start ICH shifted the character.
+        let shifted = format!("o1\r\n{}\u{5b57}abcdefghij\x1b[1;1H\x1b[@\x1b[2;1H\n", x(9));
+        let screen = run((2, 10), true, &shifted);
+        resize(2, 20, vt);
+        resize(6, 20, vt);
+        rows(&["o1", &format!("{}  \u{5b57}abcdefg", x(9)), "ij"], screen);
         let screen = run((2, 10), true, &long);
         resize(2, 20, vt);
         resize(5, 20, vt);

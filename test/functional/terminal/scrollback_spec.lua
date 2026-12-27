@@ -1075,9 +1075,14 @@ describe(':terminal CSI 22 J', function()
       { 'out1\r\n\027[41m\027[K\027[m\r\n\027[22JZ', { 'out1', '', 'Z', '', '', '', '', '' } },
       { 'out1\r\n\027[41m\027[3X\027[m\r\n\027[22JZ', { 'out1', '', 'Z', '', '', '', '', '' } },
       { 'out1\r\n\027[4;31m\027[K\027[m\r\n\027[22JZ', { 'out1', '', 'Z', '', '', '', '' } },
-      -- Nor is a row with the column that a wide character skipped when it wrapped, until the wrap
-      -- ends.
-      { '\027[2;80H' .. wide .. '\027[2K\027[22JZ', { '', '', '  Z', '', '', '', '', '' } },
+      -- A row with only the column that a wide character skipped when it wrapped is empty once the
+      -- character is gone, after EL as after ECH; libghostty-vt moves it after EL (#975). While
+      -- the character is there, the row below it isn't empty.
+      { '\027[2;80H' .. wide .. '\027[2K\027[22JZ', { '', '', '  Z', '', '', '' } },
+      {
+        '\027[2;80H' .. wide .. '\027[3;1H\027[2X\027[3;3H\027[22JZ',
+        { '', '', '  Z', '', '', '' },
+      },
       { '\027[2;80H' .. wide .. '\027[22JZ', { '', '', wide, 'Z', '', '', '', '', '' } },
       { '\027[2;80H' .. wide .. '\027[3;6r\027[S\027[r\027[22JZ', { 'Z', '', '', '', '', '' } },
       -- Parameters after the first are ignored, and a colon makes the sequence ignored (#749).
