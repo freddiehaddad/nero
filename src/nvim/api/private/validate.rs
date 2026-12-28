@@ -1261,7 +1261,7 @@ pub fn error_str(err_type: ErrorType, msg: &str) -> Error {
 }
 
 /// Create an error whose message is `msg` up to its first NUL, limited to
-/// 1 MB like upstream `api_set_error`.
+/// 1 MB like Neovim's `api_set_error`.
 pub fn error_bytes(err_type: ErrorType, msg: &[u8]) -> Error {
     let len = msg.len().min((1024 * 1024) - 1);
     Error {

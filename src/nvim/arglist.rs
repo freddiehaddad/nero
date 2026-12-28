@@ -252,7 +252,7 @@ fn do_one_arg(str_: &[u8]) -> (CString, &[u8]) {
         }
     }
     let mut rest = crate::charset::skipwhite_slice(&bytes[idx..]);
-    // Upstream writes a NUL where the argument stopped. When skipwhite() doesn't
+    // Neovim writes a NUL where the argument stopped. When skipwhite() doesn't
     // pass that character (a newline, for example), the NUL also ends the list.
     if rest.len() == bytes.len() - idx {
         rest = &[];
@@ -1295,7 +1295,7 @@ mod tests {
     }
 
     #[test]
-    fn arglist_splits_like_upstream_at_a_newline() {
+    fn arglist_splits_like_neovim_at_a_newline() {
         let _editor = crate::main_init::test_editor();
         let split = |text: &[u8]| {
             let mut gap = Vec::new();

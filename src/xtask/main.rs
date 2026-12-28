@@ -1525,6 +1525,7 @@ fn run_lintcommit(root: &Path) {
     let range = if git_out(&["rev-parse", "--verify", "--quiet", "HEAD^2"]).is_some() {
         "HEAD^1..HEAD^2".to_string()
     } else {
+        // A clone of a fork often names the remote for this repository `upstream`.
         let ancestor = git_out(&["merge-base", "origin/master", "HEAD"])
             .or_else(|| git_out(&["merge-base", "upstream/master", "HEAD"]))
             .or_else(|| git_out(&["merge-base", "master", "HEAD"]))
@@ -1664,7 +1665,7 @@ fn main() -> ExitCode {
     let mut prefix_dir = default_install_prefix(&target_dir);
     let mut out_dir = target_dir.join("release");
     let mut custom_nvim_bin: Option<PathBuf> = None;
-    let mut upstream_rev: Option<String> = None;
+    let mut neovim_rev: Option<String> = None;
     let mut from_logs: Option<PathBuf> = None;
     let mut rounds: usize = 3;
     let mut extra_args = Vec::new();
@@ -1690,8 +1691,8 @@ fn main() -> ExitCode {
                 custom_nvim_bin = Some(PathBuf::from(&args[i + 1]));
                 i += 1;
             }
-            "--upstream-rev" if i + 1 < args.len() => {
-                upstream_rev = Some(args[i + 1].clone());
+            "--neovim-rev" if i + 1 < args.len() => {
+                neovim_rev = Some(args[i + 1].clone());
                 i += 1;
             }
             "--from-logs" if i + 1 < args.len() => {
@@ -2147,7 +2148,7 @@ fn main() -> ExitCode {
                     &root,
                     &target_dir,
                     rounds,
-                    upstream_rev.as_deref(),
+                    neovim_rev.as_deref(),
                     update_readme,
                     from_logs.as_deref(),
                 );

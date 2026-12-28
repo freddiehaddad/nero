@@ -713,7 +713,7 @@ impl IntType {
     }
 
     /// The width of this type when it converts an argument from Rust code.
-    /// Rust code formats an `i64` with `%ld` where upstream uses `PRId64`,
+    /// Rust code formats an `i64` with `%ld` where Neovim uses `PRId64`,
     /// which is `ld` on Linux and `lld` on Windows, so `long` has 64 bits.
     fn arg_bits(self) -> u32 {
         match self {

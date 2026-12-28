@@ -22,7 +22,7 @@ const BENCH_SPECS: &[&str] = &[
     "test/benchmark/typeahead_spec.lua",
 ];
 
-pub fn resolve_upstream_sha(root: &Path, explicit_rev: Option<&str>) -> String {
+pub fn resolve_neovim_sha(root: &Path, explicit_rev: Option<&str>) -> String {
     if let Some(rev) = explicit_rev
         && let Ok(out) = Command::new("git")
             .current_dir(root)
@@ -42,8 +42,8 @@ pub fn resolve_upstream_sha(root: &Path, explicit_rev: Option<&str>) -> String {
         .current_dir(root)
         .args(["fetch", "https://github.com/neovim/neovim.git", rev])
         .status()
-        .expect("failed to fetch upstream neovim");
-    assert!(status.success(), "failed to fetch upstream {rev}");
+        .expect("failed to fetch Neovim");
+    assert!(status.success(), "failed to fetch Neovim {rev}");
 
     let out = Command::new("git")
         .current_dir(root)
@@ -305,8 +305,8 @@ fn median_metric(runs: &[BTreeMap<&'static str, f64>], key: &'static str) -> f64
     vals[vals.len() / 2]
 }
 
-fn build_windows_upstream_c(root: &Path, target_dir: &Path, sha: &str) -> PathBuf {
-    let worktree = target_dir.join("bench-upstream-c");
+fn build_windows_neovim(root: &Path, target_dir: &Path, sha: &str) -> PathBuf {
+    let worktree = target_dir.join("bench-neovim");
     let exe_path = worktree.join("build/bin/nvim.exe");
     if exe_path.exists()
         && Command::new("git")
@@ -331,7 +331,7 @@ fn build_windows_upstream_c(root: &Path, target_dir: &Path, sha: &str) -> PathBu
         .arg(&worktree)
         .arg(sha)
         .status()
-        .expect("failed to create upstream worktree");
+        .expect("failed to create Neovim worktree");
     assert!(status.success(), "git worktree add failed for {sha}");
 
     let downloads_src = root.join(".deps").join("build").join("downloads");
@@ -357,15 +357,15 @@ fn build_windows_upstream_c(root: &Path, target_dir: &Path, sha: &str) -> PathBu
     let bat_script = format!(
         "@echo off\r\nset \"PATH=%PATH%;C:\\Program Files (x86)\\Microsoft Visual Studio\\Installer\"\r\ncall \"{vcvars}\" >nul || exit /b 1\r\ncmake -S cmake.deps -B .deps -G Ninja -DCMAKE_BUILD_TYPE=Release || exit /b 1\r\ncmake --build .deps || exit /b 1\r\ncmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release || exit /b 1\r\ncmake --build build || exit /b 1\r\n"
     );
-    let bat_path = worktree.join("build_upstream.bat");
-    fs::write(&bat_path, bat_script).expect("failed to write build_upstream.bat");
+    let bat_path = worktree.join("build_neovim.bat");
+    fs::write(&bat_path, bat_script).expect("failed to write build_neovim.bat");
     let status = Command::new("cmd.exe")
         .current_dir(&worktree)
         .env_remove("NoDefaultCurrentDirectoryInExePath")
-        .args(["/c", "build_upstream.bat"])
+        .args(["/c", "build_neovim.bat"])
         .status()
-        .expect("failed to build Windows upstream C");
-    assert!(status.success(), "Windows upstream C Release build failed");
+        .expect("failed to build Windows Neovim");
+    assert!(status.success(), "Windows Neovim Release build failed");
 
     let parser_src = worktree.join(".deps/usr/lib/nvim/parser");
     let parser_dst = worktree.join("build/lib/nvim/parser");
@@ -379,17 +379,17 @@ fn build_windows_upstream_c(root: &Path, target_dir: &Path, sha: &str) -> PathBu
     worktree.join("build/bin/nvim.exe")
 }
 
-fn run_windows_rounds(root: &Path, log_dir: &Path, upstream_bin: &Path, rounds: usize) {
+fn run_windows_rounds(root: &Path, log_dir: &Path, neovim_bin: &Path, rounds: usize) {
     let exe = std::env::current_exe().expect("failed to get current xtask exe");
     for round in 1..=rounds {
-        println!("[benchmark] Windows Round {round}/{rounds}: Upstream C (Release)...");
+        println!("[benchmark] Windows Round {round}/{rounds}: Neovim (Release)...");
         let c_log = fs::File::create(log_dir.join(format!("bench_win_c_{round}.txt"))).unwrap();
         let c_err = c_log.try_clone().unwrap();
         let status = Command::new(&exe)
             .current_dir(root)
             .arg("benchmark")
             .arg("--nvim-bin")
-            .arg(upstream_bin)
+            .arg(neovim_bin)
             .args(BENCH_SPECS)
             .stdout(c_log)
             .stderr(c_err)
@@ -432,20 +432,20 @@ fn run_linux_rounds_via_wsl(root: &Path, log_dir: &Path, sha: &str, rounds: usiz
     let script = format!(
         r#"set -e
 mkdir -p ~/.cache/nvim-bench
-rm -rf ~/.cache/nvim-bench/upstream-c ~/.cache/nvim-bench/rust-port
-git clone --no-checkout "{wsl_root}" ~/.cache/nvim-bench/upstream-c
-git -C ~/.cache/nvim-bench/upstream-c checkout {sha}
+rm -rf ~/.cache/nvim-bench/neovim ~/.cache/nvim-bench/rust-port
+git clone --no-checkout "{wsl_root}" ~/.cache/nvim-bench/neovim
+git -C ~/.cache/nvim-bench/neovim checkout {sha}
 if [ -d "{wsl_root}/.deps/build/downloads" ]; then
-  mkdir -p ~/.cache/nvim-bench/upstream-c/.deps/build
-  cp -r "{wsl_root}/.deps/build/downloads" ~/.cache/nvim-bench/upstream-c/.deps/build/downloads
+  mkdir -p ~/.cache/nvim-bench/neovim/.deps/build
+  cp -r "{wsl_root}/.deps/build/downloads" ~/.cache/nvim-bench/neovim/.deps/build/downloads
 fi
-cd ~/.cache/nvim-bench/upstream-c
+cd ~/.cache/nvim-bench/neovim
 cmake -S cmake.deps -B .deps -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build .deps
 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
-mkdir -p ~/.cache/nvim-bench/upstream-c/build/lib/nvim/parser
-cp -r ~/.cache/nvim-bench/upstream-c/.deps/usr/lib/nvim/parser/* ~/.cache/nvim-bench/upstream-c/build/lib/nvim/parser/
+mkdir -p ~/.cache/nvim-bench/neovim/build/lib/nvim/parser
+cp -r ~/.cache/nvim-bench/neovim/.deps/usr/lib/nvim/parser/* ~/.cache/nvim-bench/neovim/build/lib/nvim/parser/
 
 git clone "{wsl_root}" ~/.cache/nvim-bench/rust-port
 cp "{wsl_root}/src/xtask/main.rs" ~/.cache/nvim-bench/rust-port/src/xtask/main.rs
@@ -459,8 +459,8 @@ cd ~/.cache/nvim-bench/rust-port
 ~/.cargo/bin/cargo xtask build --release
 
 for i in $(seq 1 {rounds}); do
-  echo "[benchmark] Linux Round $i/{rounds}: Upstream C (Release)..."
-  ~/.cargo/bin/cargo xtask benchmark --nvim-bin ~/.cache/nvim-bench/upstream-c/build/bin/nvim {specs_joined} > "{wsl_log_dir}/bench_linux_c_$i.txt" 2>&1
+  echo "[benchmark] Linux Round $i/{rounds}: Neovim (Release)..."
+  ~/.cargo/bin/cargo xtask benchmark --nvim-bin ~/.cache/nvim-bench/neovim/build/bin/nvim {specs_joined} > "{wsl_log_dir}/bench_linux_c_$i.txt" 2>&1
   echo "[benchmark] Linux Round $i/{rounds}: Rust Port (--release)..."
   ~/.cargo/bin/cargo xtask benchmark --release {specs_joined} > "{wsl_log_dir}/bench_linux_rust_$i.txt" 2>&1
 done
@@ -1048,11 +1048,11 @@ pub fn run_compare_benchmarks(
     root: &Path,
     target_dir: &Path,
     rounds: usize,
-    upstream_rev: Option<&str>,
+    neovim_rev: Option<&str>,
     update_readme: bool,
     from_logs: Option<&Path>,
 ) {
-    let sha = resolve_upstream_sha(root, upstream_rev);
+    let sha = resolve_neovim_sha(root, neovim_rev);
     let log_dir = from_logs
         .map(PathBuf::from)
         .unwrap_or_else(|| target_dir.join("bench-logs"));
@@ -1060,13 +1060,13 @@ pub fn run_compare_benchmarks(
 
     if from_logs.is_none() {
         println!(
-            "[benchmark] Comparing against upstream commit neovim@{sha} ({rounds} interleaved rounds on Windows + Linux)..."
+            "[benchmark] Comparing against Neovim commit {sha} ({rounds} interleaved rounds on Windows + Linux)..."
         );
 
         if cfg!(target_os = "windows") {
-            let upstream_win_bin = build_windows_upstream_c(root, target_dir, &sha);
-            run_windows_rounds(root, &log_dir, &upstream_win_bin, rounds);
-            let worktree = target_dir.join("bench-upstream-c");
+            let neovim_win_bin = build_windows_neovim(root, target_dir, &sha);
+            run_windows_rounds(root, &log_dir, &neovim_win_bin, rounds);
+            let worktree = target_dir.join("bench-neovim");
             let _ = Command::new("git")
                 .current_dir(root)
                 .args(["worktree", "remove", "--force"])
@@ -1115,7 +1115,7 @@ pub fn run_compare_benchmarks(
         updated_readme.push_str(&readme[end_idx..]);
         fs::write(&readme_path, updated_readme).expect("failed to write README.md");
         println!(
-            "[benchmark] Updated {} and {} for upstream commit {sha}",
+            "[benchmark] Updated {} and {} for Neovim commit {sha}",
             svg_path.display(),
             readme_path.display()
         );

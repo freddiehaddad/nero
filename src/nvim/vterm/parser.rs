@@ -12,7 +12,7 @@ const VTERM_TERMINATOR_ST: VTermTerminator = 1;
 
 pub(crate) const CSI_ARG_FLAG_MORE: i64 = (1u32 << 31) as i64;
 pub(crate) const CSI_ARG_MISSING: i64 = ((1u32 << 31) - 1) as i64;
-/// CSI parameter values saturate here, as in upstream's parser (a `u16` in libghostty-vt).
+/// CSI parameter values saturate here, as in Neovim's parser (a `u16` in libghostty-vt).
 const CSI_ARG_VALUE_MAX: i64 = u16::MAX as i64;
 
 pub(crate) const NORMAL: i32 = 0;
@@ -457,7 +457,7 @@ pub fn vterm_input_write(vt: &mut VTerm, bytes: &[u8]) -> usize {
             // (#621). In DCS, APC, PM and SOS it is a C0 control like the others.
             if vt.parser.in_esc != 0 {
                 // So does ESC BEL, as in xterm: the string ends before the ESC, with the
-                // terminator BEL, and the bell doesn't ring. Upstream ends the string at the
+                // terminator BEL, and the bell doesn't ring. Neovim ends the string at the
                 // ESC, as it does any string that ESC cuts off, then rings the bell; Nero
                 // discards those strings (#617, #626).
                 vt.parser.in_esc = 0;

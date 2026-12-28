@@ -1256,7 +1256,7 @@ pub fn utf_cluster_info(cur: StrCharInfo<'_>) -> ClusterInfo<'_> {
     utf_cluster_info_impl(cur, &mut scratch)
 }
 
-// Always inlined, like the other `#[inline(always)]` UTF-8 fast paths here, as upstream's
+// Always inlined, like the other `#[inline(always)]` UTF-8 fast paths here, as Neovim's
 // FUNC_ATTR_ALWAYS_INLINE: left to the compiler, unrelated changes moved this call in and out of
 // the terminal's `on_text()` (#816).
 #[inline(always)]
@@ -4373,7 +4373,7 @@ mod tests {
     #[test]
     fn utfc_slice2len_agrees_with_composinglike_steps() {
         let _editor = crate::main_init::test_editor();
-        // Upstream's utfc_ptr2len(): extend the character while the next code
+        // Neovim's utfc_ptr2len(): extend the character while the next code
         // point composes with the previous one.
         let expected_len = |bytes: &[u8]| -> usize {
             let b0 = match bytes.first() {

@@ -1,4 +1,4 @@
-# The rows of terminal_keys.txt in which Nero intentionally differs from upstream (#536): Nero gives
+# The rows of terminal_keys.txt in which Nero intentionally differs from Neovim (#536): Nero gives
 # the key encoder the unshifted codepoint of every key whose text is one codepoint, with A-Z in
 # lowercase, and reports Shift for an uppercase letter with Alt, and in Kitty mode for any letter
 # from A to Z (#545). Until the program requests modifyOtherKeys or Kitty flags, Enter, Tab and Esc

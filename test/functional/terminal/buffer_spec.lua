@@ -1012,7 +1012,7 @@ describe(':terminal buffer', function()
   )
 
   -- Output that the buffer-update callbacks of that refresh send reaches the buffer at the next
-  -- refresh, as during any refresh (#950). Upstream takes the terminal off the list of terminals
+  -- refresh, as during any refresh (#950). Neovim takes the terminal off the list of terminals
   -- that wait for the refresh timer only after that refresh, which drops the refresh that the
   -- output asks for, so the output doesn't reach the buffer (#957).
   it('keeps output that callbacks send while Terminal mode ends #957', function()
@@ -1541,7 +1541,7 @@ describe(':terminal buffer', function()
     command('bdelete!')
   end)
 
-  it('bounds escape-sequence parameters like upstream #539', function()
+  it('bounds escape-sequence parameters like Neovim #539', function()
     local screen = Screen.new(40, 6)
     local chan = api.nvim_open_term(0, {})
     -- More than 24 parameters: the sequence is ignored. 33 or more used to abort Nero.
@@ -1931,7 +1931,7 @@ describe(':terminal buffer', function()
       end)
     end)
 
-    -- Upstream reports a string that ESC cuts off, with an ST terminator it didn't receive, and
+    -- Neovim reports a string that ESC cuts off, with an ST terminator it didn't receive, and
     -- applies it. Nero discards it, as xterm does: `:help TermRequest` gives the received
     -- terminator, and the handlers of an incomplete string can't know what more was meant,
     -- such as the rest of a URL or of OSC 52 data (#617).
@@ -1972,7 +1972,7 @@ describe(':terminal buffer', function()
       end)
     end)
 
-    -- Upstream ends the string at the ESC, as it does any string that ESC cuts off, then rings
+    -- Neovim ends the string at the ESC, as it does any string that ESC cuts off, then rings
     -- the bell, and the byte after BEL ends an escape sequence. Nero discards cut-off strings
     -- (#617), so it ends the string at ESC BEL as xterm does.
     it('ends an OSC string at ESC BEL, as xterm does #626', function()
@@ -2498,7 +2498,7 @@ describe(':terminal buffer', function()
     end)
 
     -- A buffer-update callback of the refresh can handle a later request of the same output, as
-    -- vim.wait() does. Its handlers run at once, during the write, as upstream's do: the terminal
+    -- vim.wait() does. Its handlers run at once, during the write, as Neovim's do: the terminal
     -- writes all its lines before it reports them, so the request's line is in the buffer, also
     -- when rows went into history (#971).
     it('runs a request that a callback of the refresh handles #964', function()
@@ -3660,8 +3660,8 @@ describe(':terminal buffer', function()
     api.nvim_chan_send(chan, 'A\027]2;t1\007B\027]2;t2\007C')
     eq({ 'start t1', 'end t1', 'start t2', 'end t2' }, api.nvim_get_var('log'))
     eq('t2', api.nvim_buf_get_var(0, 'term_title'))
-    -- Upstream loses what the watcher writes into the terminal while it processes output. Nero
-    -- writes it after that output (MAINTAIN.md, "Intentional differences from upstream").
+    -- Neovim loses what the watcher writes into the terminal while it processes output. Nero
+    -- writes it after that output (MAINTAIN.md, "Intentional differences from Neovim").
     retry(nil, nil, function()
       eq({ 'ABCxx' }, api.nvim_buf_get_lines(0, 0, 1, false))
     end)
@@ -3808,11 +3808,11 @@ describe('terminal input', function()
   end)
 
   -- Compares the bytes of 421 keys in 9 keyboard modes, and the reply to `CSI ? u`, with
-  -- test/functional/fixtures/terminal_keys.txt, recorded from upstream, where
-  -- terminal_keys_nero.txt replaces the rows in which Nero differs from upstream (#536, #545,
+  -- test/functional/fixtures/terminal_keys.txt, recorded from Neovim, where
+  -- terminal_keys_nero.txt replaces the rows in which Nero differs from Neovim (#536, #545,
   -- #657, #789). Set NVIM_TEST_RECORD_KEYS to a file name to record the rows of the tested binary
   -- instead.
-  it('encodes keys like upstream in each keyboard mode', function()
+  it('encodes keys like Neovim in each keyboard mode', function()
     local chars = { 'a', 'A', 'z', '1', ';', '[', '/', 'Space', 'Bslash', 'ä' }
     local char_mods =
       { '', 'S-', 'C-', 'M-', 'D-', 'T-', 'C-S-', 'M-S-', 'M-C-', 'D-S-', 'D-C-', 'D-M-' }
@@ -3982,7 +3982,7 @@ describe('terminal input', function()
     eq({}, diff)
   end)
 
-  -- Upstream sends these keys as their text, without modifiers, and Alt+Shift+a without Shift
+  -- Neovim sends these keys as their text, without modifiers, and Alt+Shift+a without Shift
   -- (#536).
   it('reports the modifiers of keys without a Kitty table entry', function()
     api.nvim_chan_send(chan, '\027[>1u')
@@ -3991,7 +3991,7 @@ describe('terminal input', function()
     eq('\027[59;5u\027[32;5u\027[97;4u\027[228;3u', exec_lua([[return _G.input_data]]))
   end)
 
-  -- Vim folds Shift into an uppercase letter, and upstream sends the letter without Shift, so that
+  -- Vim folds Shift into an uppercase letter, and Neovim sends the letter without Shift, so that
   -- with "report all keys" a program receives `a` for `A` (#545).
   it('reports Shift for an uppercase letter in Kitty mode #545', function()
     local function input(keys)
@@ -4020,7 +4020,7 @@ describe('terminal input', function()
     eq('\027[97:65;2;65u', input('<S-a>'))
   end)
 
-  -- Upstream sends `CSI 27` sequences for these keys without a request, which shells type as text
+  -- Neovim sends `CSI 27` sequences for these keys without a request, which shells type as text
   -- and Windows consoles drop. Until the program requests modifyOtherKeys or Kitty flags, Nero
   -- sends what Neovim 0.13.0 sent (#657).
   it('sends Enter, Tab and Esc with modifiers as plain keys until asked #657', function()
@@ -4075,7 +4075,7 @@ describe('terminal input', function()
   end)
 
   -- XTQMODKEYS and DECRQSS report the modifyOtherKeys state that the keys use, as xterm does.
-  -- Upstream reports 1 without a request, where Nero's keys differ from state 1 (#657).
+  -- Neovim reports 1 without a request, where Nero's keys differ from state 1 (#657).
   it('reports modifyOtherKeys 0 until the program requests it #788', function()
     --- Sends `data`, then XTQMODKEYS, DECRQSS and DSR, and returns the replies before DSR's.
     local function replies(data)
@@ -4105,7 +4105,7 @@ describe('terminal input', function()
   end)
 
   -- XTMODKEYS and `CSI > Ps n` change only the resource they name, as in xterm. Nero implements
-  -- only modifyOtherKeys (4); upstream turns it off for resources 0 to 2 and for every
+  -- only modifyOtherKeys (4); Neovim turns it off for resources 0 to 2 and for every
   -- `CSI > Ps n` (#786).
   it('keeps modifyOtherKeys when the program sets another key resource #786', function()
     local function input(data, keys)
@@ -4135,7 +4135,7 @@ describe('terminal input', function()
   end)
 
   -- modifyOtherKeys 3 (xterm patch 398) sends ordinary keys without modifiers as `CSI 27`
-  -- sequences too. Upstream resets modifyOtherKeys for `CSI > 4;3 m` (#787).
+  -- sequences too. Neovim resets modifyOtherKeys for `CSI > 4;3 m` (#787).
   it('sends keys without modifiers as CSI 27 sequences in modifyOtherKeys 3 #787', function()
     --- Sends `data` and DSR, and returns the replies before DSR's.
     local function send(data)
@@ -4176,7 +4176,7 @@ describe('terminal input', function()
 
   -- xterm patch 398 lets a program name modifiers that modifyOtherKeys ignores
   -- (`CSI > 4 ; Pv : Pm m`): an ordinary key with one of them alone sends what it sends without a
-  -- request, and a masked Shift doesn't select the character. Upstream ignores the request (#775).
+  -- request, and a masked Shift doesn't select the character. Neovim ignores the request (#775).
   it('ignores the modifiers that the program masks in modifyOtherKeys #775', function()
     --- Sends `data` and DSR, and returns the replies before DSR's.
     local function send(data)
@@ -4210,7 +4210,7 @@ describe('terminal input', function()
     eq('\027[27;2;13~\027[27;5;97~', input('<S-CR><C-a>'))
   end)
 
-  -- Upstream sends CR alone (#543). As in xterm and the Ghostty app, every CR that a key sends
+  -- Neovim sends CR alone (#543). As in xterm and the Ghostty app, every CR that a key sends
   -- becomes CR LF while LNM is on; pasted text is unchanged.
   it('sends CR LF for each CR of a key while LNM is on', function()
     local function input(keys)
@@ -4246,7 +4246,7 @@ describe('terminal input', function()
     eq('\r', input('<CR>'))
   end)
 
-  -- Upstream ignores mode 9001. Nero sends win32-input-mode key records while the program sets the
+  -- Neovim ignores mode 9001. Nero sends win32-input-mode key records while the program sets the
   -- mode, b:terminal_win32_input is true and no Kitty flags are set (#650).
   it('sends win32-input-mode key records where b:terminal_win32_input is set #650', function()
     local function input(keys)
@@ -4402,8 +4402,8 @@ describe('terminal input', function()
     eq('\027[?1;2$y', reply('\027[?1$p'))
   end)
 
-  -- DA1, DA2 and DA3 answer a request, without a parameter or with 0, as upstream does. Another
-  -- parameter identifies the sender (ECMA-48 8.3.24) and gets no reply, as in xterm; upstream
+  -- DA1, DA2 and DA3 answer a request, without a parameter or with 0, as Neovim does. Another
+  -- parameter identifies the sender (ECMA-48 8.3.24) and gets no reply, as in xterm; Neovim
   -- answers it. DECID, the obsolete form of DA1, answers as DA1 (#766).
   it('answers device attribute requests and DECID #766', function()
     --- Sends `data` and DSR, and returns the replies before DSR's.
@@ -4438,7 +4438,7 @@ describe('terminal input', function()
   end)
 
   -- XTVERSION names Nero's own emulator, with the version that `:version` shows, without its `v`.
-  -- Upstream answers `libghostty` (#768).
+  -- Neovim answers `libghostty` (#768).
   it('answers XTVERSION with its name and version #768', function()
     local name, version = n.exec_capture('version'):match('(%S+) v(%S+)')
     api.nvim_chan_send(chan, '\027[>q\027[5n')
@@ -4448,7 +4448,7 @@ describe('terminal input', function()
   end)
 
   -- ctlseqs defines XTVERSION only with the parameter 0, and xterm answers only that. Another
-  -- parameter gets no reply; upstream answers any parameter (#805).
+  -- parameter gets no reply; Neovim answers any parameter (#805).
   it('answers XTVERSION only without a parameter or with 0 #805', function()
     --- Sends `data` and DSR, and returns the replies before DSR's.
     local function replies(data)
@@ -4476,7 +4476,7 @@ describe('terminal input', function()
 
   -- DECRQSS answers DECSCA and DECSLRM, which the VT510 manual lists among its settings. DECSCA
   -- reports an unprotected pen as 0, its default, as xterm does, and DECSLRM reports the margins
-  -- whether or not DECLRMM is set. Upstream answers `DCS 0 $ r ST` for DECSCA, and for DECSLRM
+  -- whether or not DECLRMM is set. Neovim answers `DCS 0 $ r ST` for DECSCA, and for DECSLRM
   -- while DECLRMM is reset (#769).
   it('answers DECRQSS for DECSCA and DECSLRM #769', function()
     --- Sends `data` and DSR, and returns the replies before DSR's.
@@ -4507,7 +4507,7 @@ describe('terminal input', function()
   end)
 
   -- DEC's reports about hardware and features that Nero doesn't have, as DEC STD 070 and the
-  -- VT510 manual define them, and DECXCPR with the page, which is always 1. Upstream answers the
+  -- VT510 manual define them, and DECXCPR with the page, which is always 1. Neovim answers the
   -- UDK request with `?21n` (locked) and the locator request with `?50n` (locator ready) (#767).
   it('answers DEC device status requests #767', function()
     --- Sends `data` and DSR, and returns the replies before DSR's.
@@ -4887,7 +4887,7 @@ describe('terminal saved cursor', function()
 
   -- Mode 47 switches screens as in xterm and libghostty-vt: it neither saves nor restores the
   -- cursor, and clears neither screen. DECRQM reports 47, like 1047 and 1049, from whether the
-  -- alternate screen is active, as xterm does; upstream reports each mode from when it is set
+  -- alternate screen is active, as xterm does; Neovim reports each mode from when it is set
   -- until it is reset (#553).
   it('switches screens with mode 47 #641', function()
     expect_lines({
@@ -5002,7 +5002,7 @@ describe('terminal saved cursor', function()
   -- While DECLRMM (69) is reset, CSI s is SCOSC and CSI u is SCORC, sharing DECSC's saved cursor.
   -- As in xterm and libghostty-vt, CSI s with parameters does nothing then, and DECSLRM only sets
   -- margins while DECLRMM is set. As in xterm, CSI u with a parameter, `0` included, does nothing.
-  -- Upstream restores the cursor whatever the parameters; the maintainer kept Nero's behavior.
+  -- Neovim restores the cursor whatever the parameters; the maintainer kept Nero's behavior.
   it('saves the cursor with CSI s and restores it with CSI u #559', function()
     expect_lines({
       { '\027[3;5H\027[sX', { '', '', '    X' } },
@@ -5043,7 +5043,7 @@ describe('terminal saved cursor', function()
   -- As in xterm and libghostty-vt, text, IRM, CR and horizontal cursor movement stay within the
   -- left and right margins. Margins are at columns 5-10, and rows 1-3 are filled first where the
   -- expected row shows it. Right of the right margin, CR goes to column 1, as in xterm, and HT and
-  -- CHT go to the next tab stop. Upstream moves CR to the left margin and leaves HT and CHT in
+  -- CHT go to the next tab stop. Neovim moves CR to the left margin and leaves HT and CHT in
   -- place there, and xterm moves HT and CHT back to the right margin; the maintainer kept Nero's
   -- behavior.
   local fill = '\027[1;1H0123456789ABCDEF\r\n0123456789ABCDEF\r\n0123456789ABCDEF'
@@ -5119,8 +5119,8 @@ describe('terminal saved cursor', function()
   -- In origin mode, a CSI sequence moves the cursor only as it defines, as in libghostty-vt and
   -- xterm: a cursor that DECRC restored outside the margins stays there until a sequence moves it,
   -- and the sequences that set a position put it within the margins. VPB and HPB, the inverses of
-  -- VPR and HPR, put it within the margins too (#572), where upstream treats them as CUU and CUB,
-  -- and CHT right of the right margin goes to the next tab stop, as HT does (#564), where upstream
+  -- VPR and HPR, put it within the margins too (#572), where Neovim treats them as CUU and CUB,
+  -- and CHT right of the right margin goes to the next tab stop, as HT does (#564), where Neovim
   -- leaves the cursor in place.
   it('moves a cursor outside the margins only as each sequence defines #748', function()
     local rows = 'r1\r\nr2\r\nr3\r\nr4\r\nr5\r\nr6'
@@ -5171,7 +5171,7 @@ describe('terminal saved cursor', function()
 
   -- VPB and HPB are the inverses of VPR and HPR, as ECMA-48 pairs them: outside origin mode they
   -- move past the top and left margins, and HPB doesn't wrap back to the row above with reverse
-  -- wraparound. Upstream treats them as CUU and CUB, which stop at the margins and wrap back; the
+  -- wraparound. Neovim treats them as CUU and CUB, which stop at the margins and wrap back; the
   -- maintainer kept Nero's behavior.
   it('moves VPB and HPB past the margins, as VPR and HPR #572', function()
     local lines = 'aaaa\r\nbbbb\r\ncccc\r\ndddd'
@@ -5555,7 +5555,7 @@ describe('terminal saved cursor', function()
   -- The default handler marks a prompt at the request's column, a byte of its line (#916). After the
   -- fresh line, that is the first column: 0, or the left margin. A prompt whose text comes in a
   -- later write than OSC 133;A is marked at the end of the line as the handler sees it, as an
-  -- extmark can't be past it, and refreshes don't move the mark. Upstream marks column 0 (#966).
+  -- extmark can't be past it, and refreshes don't move the mark. Neovim marks column 0 (#966).
   it('marks a prompt at its column #966', function()
     local A = osc133('A')
     local margin = '\027[?69h\027[11;80s'
@@ -5602,7 +5602,7 @@ describe('terminal saved cursor', function()
   end)
 
   -- `]]` and `[[` go to the nearest prompt on a line after or before the cursor's, wherever the
-  -- cursor and the mark are in their lines. Upstream searches from the cursor's column of the next
+  -- cursor and the mark are in their lines. Neovim searches from the cursor's column of the next
   -- or previous line, so `]]` skips a prompt left of that column and `[[` one right of it (#963).
   it('jumps to the prompt on the next or previous line #963', function()
     clear()
@@ -6443,7 +6443,7 @@ describe('terminal saved cursor', function()
 
   -- Rows that output pushes into history drop the oldest rows from a full history. After a resize
   -- that cleared the prompt, `out1` and `out2` go first, then the cleared row `p1`. Output that
-  -- comes before the refresh that resizes the terminal comes before the resize, as in upstream,
+  -- comes before the refresh that resizes the terminal comes before the resize, as in Neovim,
   -- since the program gets the new size only at that refresh (#758). The resize then clears the
   -- prompt and the output after it from the first of their rows that history keeps. A cleared row
   -- loses its text in the buffer too.
@@ -6777,7 +6777,7 @@ describe('terminal saved cursor', function()
 
   -- DEC STD 070 resets the Last Column Flag when ICH or DCH is executed, and says both are ignored
   -- when the cursor is outside the left and right margins. Like xterm, Nero keeps a pending wrap
-  -- there. Upstream clears it for ICH (see MAINTAIN.md).
+  -- there. Neovim clears it for ICH (see MAINTAIN.md).
   it('keeps a pending wrap when ICH and DCH are ignored #574', function()
     local wrapped = 'aaaa\r\n\027[?69h\027[10;20s\027[2;21H' .. ('x'):rep(60)
     local kept = { 'aaaa', (' '):rep(20) .. ('x'):rep(60) .. (' '):rep(9) .. 'Z', '' }
@@ -6804,7 +6804,7 @@ describe('terminal saved cursor', function()
   -- As DEC STD 070 lists and xterm and libghostty-vt do, LF, VT, FF, IND and NEL end a pending
   -- wrap also when the cursor stays on its row, so the next character overwrites the last column.
   -- So does RI, also when it scrolls the region at its top margin, as in DEC STD 070 and xterm.
-  -- Upstream keeps the pending wrap there (see MAINTAIN.md).
+  -- Neovim keeps the pending wrap there (see MAINTAIN.md).
   it('ends a pending wrap after a line feed or RI that keeps the cursor on its row #698', function()
     local x80, x79z = ('x'):rep(80), ('x'):rep(79) .. 'Z'
     local s79z = (' '):rep(79) .. 'Z'
@@ -6925,7 +6925,7 @@ describe('terminal saved cursor', function()
       { 'top\027[999;80H\027[?7l漢\027[HX', { 'Xop' } },
       -- Turning autowrap back on before the next character wraps it.
       { '\027[1;80Ha\027[?7l\027[?7hbZ', { (' '):rep(79) .. 'abZ', '' } },
-      -- Upstream shows a combining mark after a wide character that isn't written on the
+      -- Neovim shows a combining mark after a wide character that isn't written on the
       -- character before it (`x́Z`), and in insert mode it clears the last column of the right
       -- margin. The maintainer kept Nero's behavior: the program never sent `x́`, and insert
       -- mode makes room only for a character that is written (#585).
@@ -6970,7 +6970,7 @@ describe('terminal saved cursor', function()
   end)
 
   -- REP repeats the last character printed as the screen shows it: with the combining marks that
-  -- joined it, and in the character set it was printed with. Upstream repeats the character's
+  -- joined it, and in the character set it was printed with. Neovim repeats the character's
   -- code point alone, through the character set in use when REP runs, which shows `éeee` and
   -- `─qqq`. The maintainer kept Nero's behavior (#582).
   it('repeats the character as it is displayed #582', function()
@@ -7106,7 +7106,7 @@ describe('terminal saved cursor', function()
     })
   end)
 
-  -- As in libghostty-vt in grapheme cluster mode, which upstream turns on, a character that takes
+  -- As in libghostty-vt in grapheme cluster mode, which Neovim turns on, a character that takes
   -- no column and continues no cluster is dropped: it doesn't move the cursor and isn't kept in the
   -- line, and the character after it may still continue the cluster before it. Nero used to give
   -- most of them the six columns of the code Nvim draws for them, such as `<200b>`.
@@ -8363,7 +8363,7 @@ describe('terminal resize', function()
   end)
 
   -- The windows resize the terminal when its buffer is refreshed, after every window has its new
-  -- size, as in upstream. So the window changes of one command resize it once, to the final size,
+  -- size, as in Neovim. So the window changes of one command resize it once, to the final size,
   -- or not at all when the size ends where it started (#758).
   it('resizes the terminal once for the window changes before a refresh #758', function()
     local abc = 'a\r\nb\r\nc\027[1;2H'
@@ -8448,7 +8448,7 @@ describe('terminal resize', function()
     end
     -- Records in `_G.scrolls` the view of window `w` at each WinScrolled event for it that changes
     -- its top line or the part of it scrolled off. Not the column that a 'nowrap' window starts at,
-    -- which a terminal resize resets, as in upstream (`resets horizontal scroll on resize #35331` in
+    -- which a terminal resize resets, as in Neovim (`resets horizontal scroll on resize #35331` in
     -- `window_spec.lua`).
     local function record_scrolls(w)
       exec_lua(function(tw)
@@ -8548,7 +8548,7 @@ describe('terminal resize', function()
   -- What the program writes for the tests below: l1 to l20, two lines of 100 characters, x and y,
   -- and a prompt. In a window of 80 columns and 8 rows, lines 1 to 17 are history, and x, line 21,
   -- and y, line 22, take four rows of the screen above the prompt. A window whose cursor is on the
-  -- last line follows the output instead, as in upstream.
+  -- last line follows the output instead, as in Neovim.
   local lines_output = (function()
     local alpha = ('0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'):rep(3)
     local l = {}
@@ -8587,7 +8587,7 @@ describe('terminal resize', function()
   end
 
   -- A window that shows the terminal without following its output keeps its top line and its
-  -- cursor on the text they were on through a resize, also on lines of history, where upstream
+  -- cursor on the text they were on through a resize, also on lines of history, where Neovim
   -- keeps them with `anchor_window_views()` as its lines re-wrap (#759). The editor scrolls the
   -- window to keep the cursor in view at the new width, as it scrolls any window (#947).
   it('keeps the view of a window on the same text through a resize #759', function()
@@ -8636,7 +8636,7 @@ describe('terminal resize', function()
 
   -- Through resizes, also back to the terminal's size, with or without a refresh in between, a
   -- window scrolls as a window that shows a normal buffer does. A scroll that the editor made to
-  -- keep the cursor in view at another width stays, where upstream undoes it with the re-wrap of
+  -- keep the cursor in view at another width stays, where Neovim undoes it with the re-wrap of
   -- the lines that needed it (#947, #956).
   it('scrolls a window through resizes as a window of a normal buffer #956', function()
     for _, case in ipairs({
@@ -8646,7 +8646,7 @@ describe('terminal resize', function()
       { 17, { 22, 10 }, { ':set columns=40 | set columns=80<CR>', ':set columns=60<CR>' } },
       { 17, { 22, 10 }, { ':set columns=40 | set columns=80<CR>2<C-E>5k' } },
       -- 5<C-E> moves the cursor to the last line, where a refresh makes the window follow the output,
-      -- as in upstream, until 3k moves the cursor up. The resize's refresh ends the first step, so
+      -- as in Neovim, until 3k moves the cursor up. The resize's refresh ends the first step, so
       -- that none is due before 3k, as one can be on a slow machine.
       {
         17,
@@ -8987,9 +8987,9 @@ describe('terminal mouse input', function()
   end
 
   -- Compares the bytes of 19 mouse events with 6 sets of modifiers in 9 mouse modes with
-  -- test/functional/fixtures/terminal_mouse.txt, recorded from upstream. Set
+  -- test/functional/fixtures/terminal_mouse.txt, recorded from Neovim. Set
   -- NVIM_TEST_RECORD_MOUSE to a file name to record the rows of the tested binary instead.
-  it('encodes mouse events like upstream in each mouse mode #538', function()
+  it('encodes mouse events like Neovim in each mouse mode #538', function()
     local modes = {
       { 'x10-9', '\027[?9h' },
       { 'normal-1000', '\027[?1000h' },
@@ -9081,7 +9081,7 @@ describe('terminal mouse input', function()
     eq({}, diff)
   end)
 
-  -- Upstream reports every mode set that the program set and has not reset, sends no reports
+  -- Neovim reports every mode set that the program set and has not reset, sends no reports
   -- after rows 1 and 2 although it keeps the click, encodes row 5 in the default format and
   -- keeps an old mode in rows 7 to 9.
   it('follows xterm when a program sets conflicting mouse modes #548', function()
@@ -9141,7 +9141,7 @@ describe('terminal mouse input', function()
     end
   end)
 
-  -- Upstream reports 1016 as recognized and sends SGR-Pixels reports.
+  -- Neovim reports 1016 as recognized and sends SGR-Pixels reports.
   it('ignores SGR-Pixels mode 1016 #551', function()
     open_term('\027[?1003h\027[?1016h')
     send('\027[?1016$p')
@@ -9165,7 +9165,7 @@ describe('terminal mouse input', function()
     eq('\027[67;3;2M\027[32;3;2M', (mouse('left', 'press', 1, 2)))
     eq('\027[35;3;2M', (mouse('left', 'release', 1, 2)))
     screen:try_resize(200, 8)
-    -- Upstream resizes the terminal when it redraws. Wait until the cursor stops at column 200.
+    -- Neovim resizes the terminal when it redraws. Wait until the cursor stops at column 200.
     retry(nil, nil, function()
       send('\0277\027[999;999H\027[6n\0278')
       matches(';200R$', take_input())
@@ -9607,8 +9607,8 @@ describe('terminal reset', function()
   end)
 
   -- A program can't lock the keyboard (KAM) or turn on local echo (SRM), and DECRQM says so;
-  -- upstream stores both settings and reports them. 1049, like 1047, reports whether the
-  -- alternate screen is active; upstream reports each mode only after it was set (#553).
+  -- Neovim stores both settings and reports them. 1049, like 1047, reports whether the
+  -- alternate screen is active; Neovim reports each mode only after it was set (#553).
   it('answers DECRQM for ANSI modes and 1049 #553', function()
     for _, case in ipairs({
       { '', '\027[4$p\027[20$p\027[1$p\027[3$p', '\027[4;2$y\027[20;2$y\027[1;4$y\027[3;0$y' },
@@ -9654,7 +9654,7 @@ describe('terminal reset', function()
   end)
 
   -- A program can't change smooth scrolling (4), key auto-repeat (8), erasing with the default
-  -- background (117) or kitty paste events (5522), and DECRQM says so; upstream reports 4, 8,
+  -- background (117) or kitty paste events (5522), and DECRQM says so; Neovim reports 4, 8,
   -- 5522 and 9001 set after `h`, while nothing changes. DECRQM also reports win32-input-mode (9001)
   -- permanently reset, which the terminal acts on only where b:terminal_win32_input is set (#650).
   it('answers DECRQM for modes a program cannot change #647', function()
@@ -9669,7 +9669,7 @@ describe('terminal reset', function()
   end)
 
   -- A grapheme cluster always takes one cell, as wide as Nvim draws it, so DECRQM reports grapheme
-  -- cluster mode (2027) permanently set, and resetting it changes nothing. Upstream lets a program
+  -- cluster mode (2027) permanently set, and resetting it changes nothing. Neovim lets a program
   -- reset it, and libghostty-vt then counts each character of a cluster separately.
   it('answers DECRQM for grapheme cluster mode 2027 #648', function()
     open_term()
@@ -9685,7 +9685,7 @@ describe('terminal reset', function()
 
   -- XTSAVE (`CSI ? Pm s`) saves the listed modes and XTRESTORE (`CSI ? Pm r`) sets or resets each
   -- to its saved value, with what DECSET or DECRST does. The mouse modes save the selected tracking
-  -- mode and format, as in xterm (#548); upstream saves each mode's own flag.
+  -- mode and format, as in xterm (#548); Neovim saves each mode's own flag.
   it('saves and restores modes with XTSAVE and XTRESTORE #550', function()
     for _, case in ipairs({
       { '\027[?2004h\027[?2004s\027[?2004l\027[?2004r', 2004, 1 },
@@ -9734,7 +9734,7 @@ describe('terminal reset', function()
     end
   end)
 
-  -- A double-width line holds half the columns, as on DEC's terminals and in xterm; upstream
+  -- A double-width line holds half the columns, as on DEC's terminals and in xterm; Neovim
   -- ignores the line-size sequences. DECSTR keeps the line's size, as xterm does (#562). The
   -- buffer has the text as one line either way; the cursor shows where it wrapped.
   it('keeps double-width lines on DECSTR and clears them on RIS #562', function()
@@ -9768,7 +9768,7 @@ describe('terminal reset', function()
     end
   end)
 
-  -- Nero draws reverse video, as xterm does; upstream reports the mode set but doesn't draw it.
+  -- Nero draws reverse video, as xterm does; Neovim reports the mode set but doesn't draw it.
   it('draws reverse video until RIS #554', function()
     clear()
     local screen = Screen.new(20, 4)
@@ -9837,7 +9837,7 @@ end)
 
 -- While mode 40 allows it, `CSI ? 3 h` makes the terminal 132 columns wide whatever the width of
 -- its windows, which follow the cursor sideways, and `CSI ? 3 l` returns it to that width. Both
--- erase the screen and move the cursor home, as in xterm. Upstream makes its grid 132 columns wide
+-- erase the screen and move the cursor home, as in xterm. Neovim makes its grid 132 columns wide
 -- but keeps the window's width, so the text past it is hidden, and keeps the 132 columns after RIS.
 describe('terminal 132-column mode (DECCOLM)', function()
   local chan --- @type integer

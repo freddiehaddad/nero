@@ -328,7 +328,7 @@ local function test_terminal_scrollback(hide_curbuf)
         ^                              |
         {5:-- TERMINAL --}                |
       ]])
-      -- Upstream keeps all the lines, since its limit is approximate. Nero keeps the lines that a
+      -- Neovim keeps all the lines, since its limit is approximate. Nero keeps the lines that a
       -- terminal that stays 10 rows tall keeps: the resize to 5 rows deletes no line, so history
       -- still starts at `line16` (#977).
       eq(19, api.nvim_buf_line_count(0))
@@ -924,7 +924,7 @@ describe(':terminal full reset (RIS) #556', function()
   end)
 
   it('deletes the marks of the last line too', function()
-    -- Upstream keeps the last line, so its marks and extmarks move to line 1 (see MAINTAIN.md).
+    -- Neovim keeps the last line, so its marks and extmarks move to line 1 (see MAINTAIN.md).
     feed_data('abcdef')
     screen:expect([[
       line26                        |
@@ -1387,7 +1387,7 @@ describe("'scrollback' option", function()
     eq(first_line, api.nvim_buf_get_lines(buf, 0, 1, true))
   end)
 
-  -- Upstream keeps every line here, since its limit is approximate. Nero keeps 'scrollback' lines
+  -- Neovim keeps every line here, since its limit is approximate. Nero keeps 'scrollback' lines
   -- exactly, and the resize keeps them all (#977).
   it('DWIM in a narrow window', function()
     Screen.new(80, 24)
@@ -2203,7 +2203,7 @@ describe('scrollback is correct', function()
         end)
 
         -- The terminal gets the new size when its buffer is refreshed, after the output, as in
-        -- upstream (#758), so the result is the same as when the output comes first.
+        -- Neovim (#758), so the result is the same as when the output comes first.
         it('resize first', function()
           command('resize +2 | ' .. send_cmd)
           screen:expect(screen_final)
@@ -2270,7 +2270,7 @@ describe('scrollback is correct', function()
                                       |
       ]]
 
-      -- Upstream keeps all the lines, since its limit is approximate. Nero keeps the lines that a
+      -- Neovim keeps all the lines, since its limit is approximate. Nero keeps the lines that a
       -- terminal that stays 8 rows tall keeps: the resize to 2 rows deletes no line (#977).
       for i, perm in ipairs(perms) do
         it(('permutation %d'):format(i), function()

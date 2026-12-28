@@ -1,4 +1,4 @@
--- Nero-only: how expression text is read, beyond what the upstream tests cover.
+-- Nero-only: how expression text is read, beyond what the Neovim tests cover.
 
 local t = require('test.testutil')
 local n = require('test.functional.testnvim')()

@@ -21,7 +21,7 @@ describe("'virtualedit'", function()
 
   it('ends a motion moved back to the end of a line like $', function()
     -- An exclusive motion that ends in column 1 ends at the end of the line
-    -- before it. Upstream ends it at the start of a last tab, before a cursor
+    -- before it. Neovim ends it at the start of a last tab, before a cursor
     -- inside that tab, and crashes.
     eq({ { 'a  ', '' }, '     ' }, edit({ 'a\t', '' }, '4|d}'))
     for _, case in ipairs({

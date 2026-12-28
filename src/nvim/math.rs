@@ -82,7 +82,7 @@ pub fn xisnan(d: f64) -> bool {
 }
 
 /// The order of floats for `:sort f` and `sort()` with "f": NaN before every
-/// number, so that sorting is a total order. Nero-only: upstream compares NaN
+/// number, so that sorting is a total order. Nero-only: Neovim compares NaN
 /// as smaller than everything, from either side.
 pub fn float_sort_order(a: f64, b: f64) -> std::cmp::Ordering {
     use std::cmp::Ordering;

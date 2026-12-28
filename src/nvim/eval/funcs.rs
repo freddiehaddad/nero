@@ -1117,7 +1117,7 @@ const INTERNAL_FUNC_NAME_MAP: &[(&[u8], i32)] = &[
 ];
 
 /// Open-addressing index of `INTERNAL_FUNC_NAME_MAP`, built at compile time,
-/// like the hash upstream generates for the same lookup.
+/// like the hash Neovim generates for the same lookup.
 const FUNC_INDEX_BITS: u32 = 11;
 const FUNC_INDEX_MASK: usize = (1 << FUNC_INDEX_BITS) - 1;
 const FUNC_INDEX_EMPTY: u16 = u16::MAX;

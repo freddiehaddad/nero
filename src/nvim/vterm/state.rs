@@ -149,7 +149,7 @@ pub(crate) const VT_MODE_UTF8: u32 = 1 << 0;
 
 pub(crate) const CSI_ARG_MISSING: i32 = ((1u32 << 31) - 1) as i32;
 
-/// Whether the DA1 reply includes the clipboard feature (52), as upstream's `terminal_da_clipboard`
+/// Whether the DA1 reply includes the clipboard feature (52), as Neovim's `terminal_da_clipboard`
 /// in `terminal.c`. Functional tests clear it through LuaJIT's FFI so that a program's OSC 52
 /// detection falls back to XTGETTCAP. It is defined here because `terminal.rs` forbids unsafe
 /// code; `AtomicI32` has the layout of the C `int` that the tests declare.
@@ -1242,7 +1242,7 @@ pub(crate) fn unprintable_takes_column(c: i32) -> bool {
 /// Whether the character at `*i` continues the cluster that ends with `last`, given the
 /// grapheme-break state `gstate` after `last`. A character that takes no column and doesn't
 /// continue the cluster is skipped, so the character after it may still continue the cluster:
-/// libghostty-vt drops such a character in grapheme cluster mode, which upstream turns on, and
+/// libghostty-vt drops such a character in grapheme cluster mode, which Neovim turns on, and
 /// compares the next one with the cell before the cursor (#581). A character that starts a new
 /// cluster leaves `gstate` at that start. As `utf_iscomposing()`, but each character's properties
 /// are looked up once, for both questions.
@@ -1628,7 +1628,7 @@ fn decode_and_print(
         loop {
             // A character joins the cluster if it fits in a cell's text, MAX_SCHAR_SIZE - 1
             // bytes, whatever its length (#819). Once one doesn't fit, the rest of the cluster is
-            // dropped, so the cell keeps its start, as upstream's `cell_text()` describes its cut
+            // dropped, so the cell keeps its start, as Neovim's `cell_text()` describes its cut
             // of libghostty-vt's text. Up to 25 bytes even a 6-byte form fits, and the cluster
             // can't have been cut. The decoder gives at most 4 bytes (#820), but the cell's text
             // stays within its buffer without relying on that (#828).
@@ -1951,7 +1951,7 @@ fn reach_right_limit(state: &mut VTermStateFull, width: i32, right_limit: i32) {
 }
 
 /// Sends the DA1 reply: a VT220 (62) with ANSI color (22) and, unless the tests clear
-/// [`terminal_da_clipboard`], the clipboard (52), as upstream (#766).
+/// [`terminal_da_clipboard`], the clipboard (52), as in Neovim (#766).
 fn send_primary_device_attributes(state: &mut VTermStateFull) {
     let reply: &[u8] = if terminal_da_clipboard.load(std::sync::atomic::Ordering::Relaxed) != 0 {
         b"?62;22;52c"
@@ -2559,7 +2559,7 @@ fn set_dec_mode(state: &mut VTermStateFull, num: i32, val: i32) {
             let _ = settermprop_bool(state, VTERM_PROP_THEMEUPDATES, val);
         }
         // Setting mode 2048 reports the size at once, also when it is already set, as the
-        // in-band resize specification requires. Upstream reports only after a resize (#646).
+        // in-band resize specification requires. Neovim reports only after a resize (#646).
         2048 => {
             set_mode_bit(&mut state.mode, MODE_INBAND_RESIZE, val != 0);
             vterm_state_report_size(state);
@@ -2610,7 +2610,7 @@ fn dec_mode_is_set(state: &VTermStateFull, num: i32) -> Option<bool> {
         // Whether 1048 was set last, as in libghostty-vt; DECSC doesn't set it (#643).
         1048 => (state.mode & MODE_SAVE_CURSOR) != 0,
         // Like 1047, whether the alternate screen is active, whichever mode switched to it, as in
-        // xterm. Upstream reports each of 47, 1047 and 1049 as set from when that mode is set until
+        // xterm. Neovim reports each of 47, 1047 and 1049 as set from when that mode is set until
         // it is reset, whichever screen is active (#553, #641).
         47 | 1049 => (state.mode & MODE_ALT_SCREEN) != 0,
         2004 => (state.mode & MODE_BRACKETPASTE) != 0,
@@ -2629,14 +2629,14 @@ fn request_dec_mode(state: &mut VTermStateFull, num: i32) {
         // A program can't change these modes, and DECRQM says so: smooth scrolling (DECSCLM, 4),
         // erasing with the default background (DECECM, 117) and kitty paste events (5522) are
         // permanently reset, and key auto-repeat (DECARM, 8), which the host controls, is
-        // permanently set. Upstream reports 4, 8, 5522 and 9001 set after `h`, while pastes and
+        // permanently set. Neovim reports 4, 8, 5522 and 9001 set after `h`, while pastes and
         // keys still arrive as before (#647). Nero keeps win32-input-mode (9001), but it takes
         // effect only where `b:terminal_win32_input` opts in, which the terminal state can't see,
         // so it is still reported as permanently reset; ConPTY never asks (#650).
         4 | 117 | 5522 | 9001 => 4,
         8 => 3,
         // A grapheme cluster always takes one cell, as wide as Nvim draws it, so grapheme cluster
-        // mode is permanently set. Upstream sets it by default and lets a program reset it, after
+        // mode is permanently set. Neovim sets it by default and lets a program reset it, after
         // which libghostty-vt counts each character of a cluster separately while Nvim still draws
         // the whole cluster (#648).
         2027 => 3,
@@ -2758,7 +2758,7 @@ fn request_ansi_mode(state: &mut VTermStateFull, num: u16) {
         20 => 2 - u8::from((state.mode & MODE_NEWLINE) != 0),
         // A program can neither lock the keyboard (KAM) nor turn on local echo (SRM): a lock looks
         // like a frozen terminal that typing can't recover, and echo would show typed text twice.
-        // Upstream stores both settings without acting on them and reports them (#553).
+        // Neovim stores both settings without acting on them and reports them (#553).
         2 => 4,
         12 => 3,
         // Modes that xterm and libghostty-vt also report as permanently reset.
@@ -3433,7 +3433,7 @@ fn on_csi(
             }
         }
         // DA1, DA2 and DA3 answer only a request: ECMA-48 (8.3.24) makes DA with a parameter other
-        // than 0 an identification of its sender, and xterm answers all three only for 0. Upstream
+        // than 0 an identification of its sender, and xterm answers all three only for 0. Neovim
         // answers any parameter (#766).
         0x63 => {
             // DA - ECMA-48 8.3.24
@@ -3442,7 +3442,7 @@ fn on_csi(
             }
         }
         CMD_DA2 => {
-            // Secondary DA: a VT220 (1), firmware version 10 and no ROM cartridge, as upstream. Vim
+            // Secondary DA: a VT220 (1), firmware version 10 and no ROM cartridge, as in Neovim. Vim
             // keeps the underline color (`t_8u`) for this version, which it drops for libvterm's
             // `>0;100;0c` (#766).
             if csi_arg_or(first_arg, 0) == 0 {
@@ -3450,7 +3450,7 @@ fn on_csi(
             }
         }
         CMD_DA3 => {
-            // Tertiary DA: DECRPTUI with unit ID 0, as upstream; an emulator has no factory ID
+            // Tertiary DA: DECRPTUI with unit ID 0, as in Neovim; an emulator has no factory ID
             // (#766).
             if csi_arg_or(first_arg, 0) == 0 {
                 vterm_push_output_str_bytes(state.vt(), C1_DCS, true, b"!|00000000");
@@ -3598,13 +3598,13 @@ fn on_csi(
                     let reply: &[u8] = match val {
                         // No printer.
                         15 => b"?13n",
-                        // No user-defined keys: Nero doesn't implement DECUDK. Upstream answers
+                        // No user-defined keys: Nero doesn't implement DECUDK. Neovim answers
                         // `?21n` (locked).
                         25 => b"?23n",
                         // The keyboard's language can't be determined. The VT510 adds the status
                         // and type only at level 4, and DA1 reports level 2.
                         26 => b"?27;0n",
-                        // No locator. Upstream answers `?50n`, locator ready.
+                        // No locator. Neovim answers `?50n`, locator ready.
                         55 => b"?53n",
                         // The locator type is unknown.
                         56 => b"?57;0n",
@@ -3658,8 +3658,8 @@ fn on_csi(
         }
         CMD_XTVERSION => {
             // XTVERSION - xterm query version string. The reply names Nero's own emulator, which is
-            // neither libvterm nor libghostty-vt; upstream answers `DCS > | libghostty ST` (#768).
-            // ctlseqs defines only the parameter 0, and xterm answers only that; upstream answers
+            // neither libvterm nor libghostty-vt; Neovim answers `DCS > | libghostty ST` (#768).
+            // ctlseqs defines only the parameter 0, and xterm answers only that; Neovim answers
             // any parameter (#805).
             if csi_arg_or(first_arg, 0) == 0 {
                 request_version_string(state);
@@ -4236,7 +4236,7 @@ fn osc_kitty_color(state: &mut VTermStateFull, frag: VTermStringFragment) {
 }
 
 /// Sets the default foreground, background and cursor colors that OSC 10, 11 and 12 report until
-/// the program sets its own, as upstream's `terminal_update_colors` sets them in libghostty-vt.
+/// the program sets its own, as Neovim's `terminal_update_colors` sets them in libghostty-vt.
 /// Without a cursor color, the cursor is reported in the foreground color (#770).
 pub fn vterm_state_set_default_dynamic_colors(
     state: &mut VTermStateFull,

@@ -4,8 +4,8 @@
 //! The port covers the events that `terminal_send_key()` creates: key presses that are not
 //! composing, with the Shift, Ctrl, Alt and Super modifiers, some of which the text can consume.
 //! It omits release and repeat events, lock and side modifiers, modifier keys and the keys that
-//! upstream never sends. Upstream always treats the macOS Option key as Alt
-//! (`GHOSTTY_OPTION_AS_ALT_TRUE`), so that setting is fixed. Upstream never enables
+//! Neovim never sends. Neovim always treats the macOS Option key as Alt
+//! (`GHOSTTY_OPTION_AS_ALT_TRUE`), so that setting is fixed. Neovim never enables
 //! win32-input-mode; Nero sends its key records (`win32.rs`) when a terminal opts in. While a
 //! program requests modifyOtherKeys, the keys that xterm calls ordinary send xterm's bytes
 //! (`modify_other_keys.rs`).
@@ -14,7 +14,7 @@
 use super::modify_other_keys;
 use super::win32;
 
-/// The keys that upstream's `convert_key()` produces, as libghostty-vt's `key.Key`.
+/// The keys that Neovim's `convert_key()` produces, as libghostty-vt's `key.Key`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Key {
     Unidentified,

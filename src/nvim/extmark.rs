@@ -1178,7 +1178,7 @@ pub fn extmark_splice_impl(
 
 /// Moves the extmarks of `buf` for a splice as `extmark_splice_impl()` does, without `on_bytes` and
 /// without undo: a terminal joins and splits the lines that its program's wrapped lines become, and
-/// reports only `on_lines` for the text it writes, as upstream's terminal does (#971).
+/// reports only `on_lines` for the text it writes, as Neovim's terminal does (#971).
 pub fn extmark_splice_quiet(
     buf: &FileBuf,
     start_row: i32,

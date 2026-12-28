@@ -45,7 +45,7 @@ Once the last `.c` file in `src/nvim/` was ported, the project was still a Rust 
 - **Vendored C libraries ported to in-tree Rust**: `libvterm` (`src/nvim/vterm/`), `libtermkey` (`src/nvim/tui/termkey/`), `unibilium` (`src/nvim/tui/terminfo.rs`), `utf8proc` (`src/nvim/utf8proc.rs`), `libmpack` (`src/mpack/`), `lua-cjson` (`src/cjson/`), `LPeg` (`src/lpeg/`), `git xdiff` (`src/xdiff/`), `xxd` (`src/xxd/`), and `tee` (`src/tee/`).
 - **Retiring `nlua0` and C code generators**: Replaced the C-based Lua bootstrap compiler and `.h.generated.h` C header generators with pure Rust and `cargo xtask`.
 - **Retiring CMake and Zig**: Removed all `CMakeLists.txt`, `.cmake` scripts, and `build.zig` files in favor of a standard `Cargo.toml` workspace and a self-contained `build.rs` that fetches and builds the four remaining external C archives (`libuv`, `LuaJIT`, `luv`, `tree-sitter`) in `.deps/`.
-- **Retiring LuaJIT FFI unit tests**: Upstream's `test/unit/` suite relied on LuaJIT FFI parsing C headers at runtime. We migrated those assertions into native Rust `#[cfg(test)]` unit tests (>1,000 tests) and deleted the C headers.
+- **Retiring LuaJIT FFI unit tests**: Neovim's `test/unit/` suite relied on LuaJIT FFI parsing C headers at runtime. We migrated those assertions into native Rust `#[cfg(test)]` unit tests (>1,000 tests) and deleted the C headers.
 - **Data structure & ownership modernization**: Replaced C grow-arrays (`garray_T`), custom hash tables (`hashtab_T`), manual `xmalloc`/`xfree` lifecycles, C integer aliases (`c_int`, `c_long`), and over 1,000 `static mut` globals with Rust `Vec<T>`, `HashMap`/`BTreeMap`, `Box`/`CString` RAII, fixed-width primitives, and `GlobalState<T>`.
 
 ---
@@ -181,9 +181,9 @@ Compatibility coverage includes nullable containers/strings, scalar kinds throug
 
 The tracked editor implementation is Rust (`edition = "2024"`), with external C libraries built separately as dependencies. Editor graph objects already use shared `Rc` handles and interior mutability; they should not be described as unported raw-pointer lists.
 
-Compatibility remains the primary invariant, not a conclusion inferred from test counts. CI runs Rust unit tests and functional/legacy suites across multiple platforms and optimized configurations. See [BUILD.md](BUILD.md) for current commands, [AGENTS.md](AGENTS.md) for implementation rules, and [MAINTAIN.md](MAINTAIN.md) for the recorded upstream synchronization point.
+Compatibility remains the primary invariant, not a conclusion inferred from test counts. CI runs Rust unit tests and functional/legacy suites across multiple platforms and optimized configurations. See [BUILD.md](BUILD.md) for current commands, [AGENTS.md](AGENTS.md) for implementation rules, and [MAINTAIN.md](MAINTAIN.md) for the recorded Neovim synchronization point.
 
 Further modernization should enforce one concrete invariant at a time: validated representations, bounded borrows around callbacks, and explicit ownership at remaining FFI boundaries. Generational IDs or parser redesigns need a demonstrated benefit beyond the guarantees already provided by shared handles and slice-based APIs.
 
-Published performance measurements and their upstream revision are in [README.md](README.md#performance). Ownership and representation refactors do not imply a speedup: compare relevant release workloads against the unchanged port, including process waits, RPC payloads, API value conversion, stream draining, timer lifecycles, and listener/connection lifecycles.
+Published performance measurements and their Neovim revision are in [README.md](README.md#performance). Ownership and representation refactors do not imply a speedup: compare relevant release workloads against the unchanged port, including process waits, RPC payloads, API value conversion, stream draining, timer lifecycles, and listener/connection lifecycles.
 

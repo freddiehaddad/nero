@@ -11,7 +11,7 @@ Nero is a pure-Rust port of Nvim (which is based on Vim by Bram Moolenaar),
 maintaining 100% compatibility with Nvim's editor, LuaJIT, Msgpack-RPC, and
 Vimscript features. See |vim-differences| for the complete reference.
 
-See |nvim-vision| for the goals of the upstream project.
+See |nvim-vision| for the goals of the Nvim project.
 
 The executable is `nero`. Nvim API names, |$NVIM_APPNAME|, configuration
 directories, plugin package names, and help tags are retained for compatibility.

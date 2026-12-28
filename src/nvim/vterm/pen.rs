@@ -158,7 +158,7 @@ pub struct VTermStateCallbacks {
 }
 
 /// Colors 0 to 15, libghostty-vt's defaults (`Name.default` in `src/terminal/color.zig`), as
-/// upstream. No specification gives them, and `g:terminal_color_N` overrides them (#774).
+/// Neovim. No specification gives them, and `g:terminal_color_N` overrides them (#774).
 const ANSI_COLORS: [[u8; 3]; 16] = [
     [0x1d, 0x1f, 0x21],
     [0xcc, 0x66, 0x66],
@@ -289,7 +289,7 @@ enum ProgramColor {
 /// and cursor, the default that the editor gives and the color that the program set with OSC 10,
 /// 11, 12 or 21, which applies until OSC 110, 111, 112 or 21 restores the default. RIS and DECSTR
 /// keep both, as in xterm and libghostty-vt. With 'termguicolors', the program's foreground and
-/// background also draw the cells in the default colors, as xterm draws them; upstream only
+/// background also draw the cells in the default colors, as xterm draws them; Neovim only
 /// reports them (#809). The cursor color only answers queries.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DynamicColors {

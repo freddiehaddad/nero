@@ -3,7 +3,7 @@
 You can install **Nero** from [pre-built release archives](#pre-built-releases) or [build from source](#install-from-source) with a single Cargo command.
 
 > [!NOTE]
-> System package managers (`winget`, `brew`, `apt`, `pacman`, `dnf`, etc.) distribute upstream C Neovim (`neovim/neovim`). To run Nero, use the release binaries from [`freddiehaddad/nero/releases`](https://github.com/freddiehaddad/nero/releases) or `cargo xtask install`.
+> System package managers (`winget`, `brew`, `apt`, `pacman`, `dnf`, etc.) distribute Neovim (`neovim/neovim`). To run Nero, use the release binaries from [`freddiehaddad/nero/releases`](https://github.com/freddiehaddad/nero/releases) or `cargo xtask install`.
 
 ---
 

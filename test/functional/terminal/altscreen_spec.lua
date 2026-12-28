@@ -176,7 +176,7 @@ describe(':terminal altscreen', function()
       feed('<c-\\><c-n>4k')
       -- The resize pushed line4 and line5, the primary screen's first rows, into history, and kept
       -- the blank row its cursor is on (#653). libvterm pushed blank rows of the alternate screen
-      -- instead (#636). Upstream adds the primary screen's rows to history when the program leaves
+      -- instead (#636). Neovim adds the primary screen's rows to history when the program leaves
       -- the alternate screen, so it shows line3 here, and has 8 lines; adding them at once is an
       -- intentional difference (MAINTAIN.md).
       screen:expect([[

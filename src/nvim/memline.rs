@@ -3557,7 +3557,7 @@ fn ml_sync_swap_blocks(buf: &FileBuf) {
                     bh_page_count: page_count,
                     bh_flags: BH_DIRTY,
                 };
-                // An empty chunk is stored as one empty line, as upstream stores an empty buffer.
+                // An empty chunk is stored as one empty line, as Neovim stores an empty buffer.
                 let count = if total == 0 {
                     pack_swap_page(&mut hp, std::iter::once((&b""[..], false)))
                 } else {
@@ -5601,7 +5601,7 @@ pub fn ml_find_line_or_offset(
         if (!buf.b_p_fixeol.get() || buf.b_p_bin.get()) && !buf.b_p_eol.get() && lnum > line_count {
             size -= i64::from(ffdos + 1);
         }
-        // Like upstream's int, offsets past 2 GiB wrap.
+        // Like Neovim's int, offsets past 2 GiB wrap.
         let size = size as i32;
         if can_cache && size > 0 {
             buf.b_ml.ml_line_offset.set(size as usize);

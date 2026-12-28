@@ -2,11 +2,11 @@
 //! (`src/input/mouse_encode.zig`, the tracking modes and formats of `src/terminal/mouse.zig`, and
 //! the encoder state of `src/terminal/c/mouse_encode.zig`).
 //!
-//! The port covers the events that `send_mouse_event()` creates, as upstream's glue does. Upstream
+//! The port covers the events that `send_mouse_event()` creates, as Neovim's glue does. Neovim
 //! gives the encoder 1x1-pixel cells and a screen of the terminal's size
 //! (`set_mouse_encoder_size()`), so its pixel positions are cell positions; this port takes cell
-//! positions. It always tracks the last reported cell, as upstream enables
-//! `GHOSTTY_MOUSE_ENCODER_OPT_TRACK_LAST_CELL`. It omits buttons 10 and 11, which upstream never
+//! positions. It always tracks the last reported cell, as Neovim enables
+//! `GHOSTTY_MOUSE_ENCODER_OPT_TRACK_LAST_CELL`. It omits buttons 10 and 11, which Neovim never
 //! sends, and the SGR-Pixels format (mode 1016), which Nero does not recognize (#551).
 #![forbid(unsafe_code)]
 
@@ -116,7 +116,7 @@ struct Options {
     any_button_pressed: bool,
 }
 
-/// A mouse encoder with the state of upstream's `GhosttyMouseEncoder`: the selected modes, the
+/// A mouse encoder with the state of Neovim's `GhosttyMouseEncoder`: the selected modes, the
 /// terminal size and the cell of the last report.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Encoder {
@@ -290,7 +290,7 @@ fn button_code(event: &Event, opts: &Options) -> u8 {
     code
 }
 
-/// Whether the position is outside the terminal (`posOutOfViewport`). With upstream's 1x1-pixel
+/// Whether the position is outside the terminal (`posOutOfViewport`). With Neovim's 1x1-pixel
 /// cells, a position one past the last column or row is on the screen's edge, which is inside.
 fn pos_out_of_viewport(event: &Event, opts: &Options) -> bool {
     event.col < 0
@@ -349,7 +349,7 @@ fn push_decimal(out: &mut Vec<u8>, mut n: u32) {
 mod tests {
     //! The applicable tests of libghostty-vt 1.1.0 `src/input/mouse_encode.zig` and
     //! `src/terminal/c/mouse_encode.zig`, with cell positions: none for SGR-Pixels (#551), button
-    //! 10, the C API's buffer sizes or `ghostty_mouse_encoder_reset()`, which upstream never calls.
+    //! 10, the C API's buffer sizes or `ghostty_mouse_encoder_reset()`, which Neovim never calls.
     //! As in those tests, the terminal is 1000x1000 cells unless a test sets another size.
     use super::*;
 

@@ -1612,7 +1612,7 @@ pub fn buf_write(
                         write_info.bw_len = make_bom(&mut write_info.bw_buf, fenc);
                         if write_info.bw_len > 0 {
                             write_info.bw_flags = FIO_NOCONVERT | wb_flags;
-                            // Like upstream, the written byte count excludes the BOM.
+                            // Like Neovim, the written byte count excludes the BOM.
                             if buf_write_bytes(&mut write_info).is_none() {
                                 end = 0;
                             }

@@ -2101,7 +2101,7 @@ pub fn set_empty_rows(wp: &WinInfoInfo, used: i32) {
 /// Scrolls `wp` so that the end of the buffer's last line is at the bottom of the window, adding up
 /// the lines' screen rows as `zb` does, without moving the cursor. With 'smoothscroll' a top line
 /// that doesn't fit shows only its end. The editor then scrolls further only to keep the cursor in
-/// view. Not in upstream: a terminal window follows its program's output with it (#943).
+/// view. Not in Neovim: a terminal window follows its program's output with it (#943).
 ///
 /// `scroll_cursor_bot()` isn't used: called again on an unchanged view, it resets a nonzero
 /// `w_skipcol` and relies on the next redraw to scroll the cursor line back into view, but the

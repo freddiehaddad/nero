@@ -163,7 +163,7 @@ use crate::search::FORWARD;
 const REFRESH_DELAY: u64 = 10;
 const TEXTBUF_SIZE: usize = 0x1fff;
 /// A row's text stops before a cell once this much is written, so the cell's text and the NUL
-/// after it always fit in `textbuf`, as in upstream's `fetch_row_cells()` (#904).
+/// after it always fit in `textbuf`, as in Neovim's `fetch_row_cells()` (#904).
 const TEXTBUF_LIMIT: usize = TEXTBUF_SIZE - MAX_SCHAR_SIZE;
 const SELECTIONBUF_SIZE: usize = 0x0400;
 
@@ -453,8 +453,8 @@ thread_local! {
 ///
 /// The emulator calls back while `with_vterm_mut()` borrows it, and `term_settermprop()` also
 /// borrows the terminal, so callbacks queue such work for `with_vterm_mut()` to run in order once it
-/// has released the borrow. Upstream runs it at once, in the middle of processing the output; the
-/// queue runs it after that output (#531). Pausing the parser after each title would keep upstream's
+/// has released the borrow. Neovim runs it at once, in the middle of processing the output; the
+/// queue runs it after that output (#531). Pausing the parser after each title would keep Neovim's
 /// timing, at the cost of a parser change on the path that all output takes; reconsider that if code
 /// must run before the rest of the output.
 enum TermEffect {
@@ -517,7 +517,7 @@ fn with_vterm<R>(id: TermId, f: impl FnOnce(&VTerm) -> R) -> R {
 ///
 /// Each call runs only the work queued while it borrowed the emulator. A call from that work (for
 /// example `chansend()` from a `b:term_title` watcher) runs its own work before it returns, as
-/// upstream does, and does not run the rest of the outer call's work.
+/// Neovim does, and does not run the rest of the outer call's work.
 #[inline]
 fn with_vterm_mut<R>(id: TermId, f: impl FnOnce(&mut VTerm) -> R) -> R {
     debug_assert!(PENDING_TERM_EFFECTS.with(|effects| effects.borrow().is_empty()));
@@ -610,7 +610,7 @@ pub fn emit_termrequest(req: Box<TermRequestEvent>) {
         return;
     }
 
-    // The handlers see the buffer with the output written so far, as upstream refreshes it first.
+    // The handlers see the buffer with the output written so far, as Neovim refreshes it first.
     // A terminal that isn't refreshed now keeps the rule from before: during a synchronized update
     // (mode 2026), which shows the last frame until it ends, or while it writes its buffer (#950),
     // a request waits for the refresh while it would change the line of a row (#964, #971).
@@ -643,7 +643,7 @@ pub fn emit_termrequest(req: Box<TermRequestEvent>) {
     // The line that shows the cursor's row, and the column as a byte of its text, as for any
     // buffer position (`:help TermRequest`): through the cell of the line, or, on a line that the
     // user changed with 'modifiable', counting the cells of its own text as the cursor does. A row
-    // that history dropped counts back from the oldest line, a line for each row, as upstream
+    // that history dropped counts back from the oldest line, a line for each row, as Neovim
     // numbers it: history no longer knows which of those rows continued the row before (#971).
     let lines = buffer_lines(&buf);
     let (line, cell) = with_term(term_id, |term| {
@@ -781,7 +781,7 @@ fn parse_osc8(str_: &[u8]) -> Option<i32> {
 }
 
 /// Collects an OSC string for `TermRequest`, and an OSC 8 string's hyperlink. Every string is
-/// collected from its start, as upstream does, and reported if a handler exists when it ends: a
+/// collected from its start, as Neovim does, and reported if a handler exists when it ends: a
 /// handler created while a request arrives gets all of it, not part of it or an earlier request
 /// joined to it (#817).
 fn on_osc(command: i32, frag: VTermStringFragment, term_id: Option<&mut TermId>) -> i32 {
@@ -1295,8 +1295,8 @@ pub fn terminal_check_size(term_id: TermId) {
     }
 
     // The emulator is resized when the buffer is refreshed, after every window has its new size,
-    // as in upstream. Changes that end where they started then don't resize it at all. As in
-    // upstream, such a size stays pending, so it still refreshes a terminal in a synchronized
+    // as in Neovim. Changes that end where they started then don't resize it at all. As in
+    // Neovim, such a size stays pending, so it still refreshes a terminal in a synchronized
     // update (#758, #852).
     with_term_mut(term_id, |term| {
         term.pending.size = Some((height, width));
@@ -1993,7 +1993,7 @@ pub fn terminal_paste(count: i32, y_slice: &[NvimString]) {
 }
 
 /// The unshifted codepoint of the text of a key event: the codepoint of one-codepoint text, with
-/// `A`-`Z` in lowercase, or 0. Upstream knows only `a`-`z`, `A`-`Z`, `0`-`9`, `[`, `]`, `\` and `/`,
+/// `A`-`Z` in lowercase, or 0. Neovim knows only `a`-`z`, `A`-`Z`, `0`-`9`, `[`, `]`, `\` and `/`,
 /// so in Kitty mode other keys lose their modifiers (#536).
 fn get_unshifted_codepoint(utf8: &[u8]) -> u32 {
     let Ok(text) = std::str::from_utf8(utf8) else {
@@ -2066,7 +2066,7 @@ fn send_key_event(
 ) {
     // Vim folds Shift into an uppercase letter. While Kitty flags are set, report Shift, as the
     // protocol requires, as consumed by the text, so that the letter is still sent as text unless
-    // "report all keys" is set; upstream reports no Shift (#545). Other modes stay unchanged:
+    // "report all keys" is set; Neovim reports no Shift (#545). Other modes stay unchanged:
     // modifyOtherKeys 2 would send a letter with Shift as `CSI 27;2;65~`.
     let mut consumed_mods = Mods::NONE;
     if opts.kitty_flags != 0 && matches!(utf8, [b'A'..=b'Z']) {
@@ -2082,7 +2082,7 @@ fn send_key_event(
     };
     let mut buf = Vec::new();
     key_encode::encode(&mut buf, &event, &opts);
-    // While LNM (mode 20) is set, every CR becomes CR LF, as in xterm and the Ghostty app; upstream
+    // While LNM (mode 20) is set, every CR becomes CR LF, as in xterm and the Ghostty app; Neovim
     // sends CR alone (#543).
     if newline_mode && buf.contains(&b'\r') {
         let mut crlf = Vec::with_capacity(buf.len() + 1);
@@ -2113,7 +2113,7 @@ fn terminal_send_key(term_id: TermId, mut c: i32, mut modifiers: i32) {
     {
         c += i32::from(b'a' - b'A');
     }
-    // Vim folds Shift into an uppercase letter with Alt; report it, as upstream does not (#536).
+    // Vim folds Shift into an uppercase letter with Alt; report it, as Neovim does not (#536).
     // With Ctrl, an uppercase letter above already has Shift.
     if mods.contains(Mods::ALT) && (i32::from(b'A')..=i32::from(b'Z')).contains(&c) {
         mods |= Mods::SHIFT;
@@ -2416,7 +2416,7 @@ fn put_line_attributes<const PROGRAM: bool>(
             }
         }
         col += cell_width;
-        // As in upstream, a cell without text has only a background: the emulator also keeps
+        // As in Neovim, a cell without text has only a background: the emulator also keeps
         // the foreground of the pen that erased it.
         let blank = cell.schar == 0;
         let fg_type = cell.fg.bytes[0];
@@ -3964,7 +3964,7 @@ fn flush_refresh(term_id: TermId) {
 
 /// Refreshes the terminal now, whether or not it is waiting for the refresh timer, which takes its
 /// list before it refreshes each terminal on it: a request handled during the refresh of another
-/// terminal finds this one off the list but not yet refreshed. As in upstream's
+/// terminal finds this one off the list but not yet refreshed. As in Neovim's
 /// `emit_termrequest()`, autocommands aren't blocked: a buffer-update callback of this refresh can
 /// handle another request, which runs its handlers at once (#964).
 fn refresh_now(term_id: TermId) {
@@ -4043,7 +4043,7 @@ fn refresh_terminal(term_id: TermId) {
 /// lines can run buffer-update callbacks, and through them any editor code. `f` counts the rows
 /// that history gained and dropped when it starts, which output from the callbacks would change,
 /// so output that they send to the terminal waits until `f` returns, and a refresh that they ask
-/// for runs after the one under way (`release_held_work()`). Upstream writes such output at once
+/// for runs after the one under way (`release_held_work()`). Neovim writes such output at once
 /// (#950).
 fn writing_buffer<R>(term_id: TermId, f: impl FnOnce() -> R) -> R {
     with_term_mut(term_id, |t| t.writing_buffer = true);
@@ -4106,7 +4106,7 @@ thread_local! {
     static DEFAULT_COLORS: Cell<Option<DefaultColors>> = const { Cell::new(None) };
 }
 
-/// The default colors that OSC 10, 11 and 12 report, as upstream's `terminal_update_colors`
+/// The default colors that OSC 10, 11 and 12 report, as Neovim's `terminal_update_colors`
 /// computes them: the foreground and background are `Normal`'s with 'termguicolors', otherwise
 /// white on black, or black on white when 'background' is "light"; the cursor color is the
 /// background of the group of the 'guicursor' `t:` entry, unless it is reversed, fully blended or
@@ -4141,8 +4141,8 @@ fn terminal_default_colors() -> DefaultColors {
 
 /// Gives every terminal the default colors that OSC 10, 11 and 12 report, if they changed, when a
 /// terminal opens or 'background', 'guicursor', 'termguicolors', `Normal` or the group of the
-/// 'guicursor' `t:` entry changes, as upstream (#770), and when a group or link that the `t:`
-/// entry's group leads to changes, which upstream doesn't (#804).
+/// 'guicursor' `t:` entry changes, as in Neovim (#770), and when a group or link that the `t:`
+/// entry's group leads to changes, which Neovim doesn't (#804).
 pub fn terminal_update_colors_all() {
     if !for_all_buffers_ptr().any(|buf| buf.terminal.get().opt().is_some()) {
         return;
@@ -4265,7 +4265,7 @@ fn refresh_size(term_id: TermId) -> bool {
         });
         // The windows may have given the terminal back its size before the refresh. A buffer line
         // is a line that the program printed, so a resize changes no line number and the windows
-        // keep their views as for any buffer. Upstream moves each window to the lines that show
+        // keep their views as for any buffer. Neovim moves each window to the lines that show
         // the text of its top line and cursor, which its re-wrap renumbers (`anchor_window_views()`,
         // #759, #971).
         if (currows, curcols) != (i32::from(rows), i32::from(cols)) {
@@ -4317,7 +4317,7 @@ fn refresh_size(term_id: TermId) -> bool {
     });
     channel_term_resize(width as u16, height as u16, &chan);
     // In-band resize reports (mode 2048) must not reach the program before the pty has the new
-    // size. Upstream reports from the emulator's resize, before it resizes the pty (#646).
+    // size. Neovim reports from the emulator's resize, before it resizes the pty (#646).
     if !with_term(term_id, |t| t.closed) {
         with_vterm_mut(term_id, |vt| {
             vterm_state_report_size(vterm_obtain_state(vt))
@@ -4369,7 +4369,7 @@ fn trim_scrollback(term_id: TermId, buf: &FileBuf) {
 
 /// Shows the whole top line of each window of `buf` whose top line is among the first `deleted`
 /// lines, which the terminal is deleting, or does not move with the marks because the window
-/// follows the output (`K_MARK_ADJUST_TERM`), as upstream does for a change above the top line.
+/// follows the output (`K_MARK_ADJUST_TERM`), as Neovim does for a change above the top line.
 /// The terminal keeps the start of the other top lines scrolled off (`changed_terminal_lines()`)
 /// (#943).
 fn reset_dropped_skipcols(buf: &FileBuf, deleted: Linenr) {
@@ -4391,7 +4391,7 @@ fn reset_dropped_skipcols(buf: &FileBuf, deleted: Linenr) {
 /// Writes the terminal's lines into its buffer, one for each line that its program printed: deletes
 /// the lines whose rows history dropped, then turns the lines that the terminal last wrote into the
 /// lines that its rows make now, moving their marks with their text, and reports the change once.
-/// Upstream writes a buffer line for each row (`refresh_scrollback()`, `refresh_screen()`) (#971).
+/// Neovim writes a buffer line for each row (`refresh_scrollback()`, `refresh_screen()`) (#971).
 fn refresh_lines(term_id: TermId, buf: &FileBuf) {
     let chan = with_term(term_id, |t| t.channel_mut());
     channel_term_read_pause(true, &chan);
@@ -4408,7 +4408,7 @@ fn refresh_lines(term_id: TermId, buf: &FileBuf) {
     });
 
     // After a full reset, the lines stay for the refresh to rewrite, but they no longer show what
-    // their marks were set on, so every mark goes, as with `:%d`. Upstream deletes every line but
+    // their marks were set on, so every mark goes, as with `:%d`. Neovim deletes every line but
     // one and moves that line's marks to line 1 (#556).
     if with_term(term_id, |t| t.full_reset) {
         let line_count = buf.b_ml.ml_line_count.get();
@@ -4443,7 +4443,7 @@ fn refresh_lines(term_id: TermId, buf: &FileBuf) {
 }
 
 /// Deletes the lines whose rows history dropped since the terminal last wrote them, the oldest
-/// first, with their marks, as upstream deletes the line of each row that history dropped.
+/// first, with their marks, as Neovim deletes the line of each row that history dropped.
 fn drop_lines(term_id: TermId, buf: &FileBuf) {
     let lines = buffer_lines(buf);
     let (dropped, off) = with_term(term_id, |term| {
@@ -4768,7 +4768,7 @@ fn write_region(term_id: TermId, buf: &FileBuf, region: Region) {
     }
 
     // An empty buffer has one empty line, which the first line written replaces. It is reported
-    // as replaced, as upstream's `refresh_screen()` reports it, so that a client that follows the
+    // as replaced, as Neovim's `refresh_screen()` reports it, so that a client that follows the
     // buffer's changes has its lines.
     let placeholder =
         Linenr::from(old_len == 0 && lnum == 1 && (buf.b_ml.ml_flags.get() & ML_EMPTY) != 0);
@@ -5131,7 +5131,7 @@ fn get_config_string(buf: &FileBuf, key: &[u8]) -> Option<std::ffi::CString> {
 mod tests {
     use super::*;
 
-    /// Upstream's loop in `terminal_receive()`.
+    /// Neovim's loop in `terminal_receive()`.
     fn crlf_reference(data: &[u8]) -> Vec<u8> {
         let mut out = Vec::new();
         for (i, &b) in data.iter().enumerate() {
@@ -5144,7 +5144,7 @@ mod tests {
     }
 
     #[test]
-    fn crlf_output_matches_upstream() {
+    fn crlf_output_matches_neovim() {
         // Every output of up to 8 bytes made of `a`, CR and LF.
         let alphabet = *b"a\r\n";
         for len in 0..=8u32 {

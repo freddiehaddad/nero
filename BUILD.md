@@ -53,9 +53,9 @@ cargo xtask functionaltest --release test/functional/api/version_spec.lua
 cargo xtask oldtest
 cargo xtask oldtest --release test_syntax.vim
 
-# Performance benchmarks (Rust --release or custom upstream C binary)
+# Performance benchmarks (Rust --release or custom Neovim binary)
 cargo xtask benchmark --release
-cargo xtask benchmark --nvim-bin /path/to/upstream/build/bin/nvim
+cargo xtask benchmark --nvim-bin /path/to/neovim/build/bin/nvim
 ```
 
 The functional tests run in the build directory's `Xtest_xdg` (the build directory is `nvim-build` in the Cargo target directory, or the one given with `--build-dir`), or, in a parallel run, in `Xtest_xdg_<group>` for each test group. Five `vim.fs.root()` tests in `test/functional/lua/fs_spec.lua` expect to find the checkout's `Cargo.toml` above that directory and above the `nero` binary, as Neovim's expect its source directory above its build directory. They fail when `CARGO_TARGET_DIR` or `--build-dir` puts the build directory outside the checkout.
@@ -74,7 +74,7 @@ Sharding requires the full functional suite: do not combine it with explicit tes
 
 Run `cargo test -p xtask` when changing test discovery or partitioning. The tests verify that the repository's complete group list is covered exactly once across all shards.
 
-Windows CI runs the three functional shards on separate runners to bound cumulative process/console churn associated with the upstream `0xC0000142` initialization cascade. No tests are retried or removed. Each job logs its selected groups and process-resource counters; DLL-initialization failures remain failures. This isolates the runner condition rather than claiming to repair an identified Neovim memory defect.
+Windows CI runs the three functional shards on separate runners to bound cumulative process/console churn associated with the `0xC0000142` (`STATUS_DLL_INIT_FAILED`) initialization cascade that Neovim's Windows CI also hits ([neovim/neovim#40840](https://github.com/neovim/neovim/issues/40840)). No tests are retried or removed. Each job logs its selected groups and process-resource counters; DLL-initialization failures remain failures. This isolates the runner condition rather than claiming to repair an identified Neovim memory defect.
 
 ### Event ownership and reentrancy
 

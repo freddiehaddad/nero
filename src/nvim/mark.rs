@@ -1680,7 +1680,7 @@ pub fn mark_col_adjust(
 /// `mark_col_adjust()` for the marks of `buf`. With `K_MARK_ADJUST_TERM`, for a terminal that joins
 /// and splits the lines of `buf` when its program's lines wrap and unwrap, `buf` need not be the
 /// current buffer: the windows of every tab page, the current window included, move their cursors
-/// and jumplists with the text. Its caller moves the windows that follow the output. Not in upstream,
+/// and jumplists with the text. Its caller moves the windows that follow the output. Not in Neovim,
 /// whose terminal has a line per row (#971).
 pub fn mark_col_adjust_buf(
     buf: &FileBuf,

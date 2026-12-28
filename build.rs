@@ -374,7 +374,7 @@ fn main() {
         }
     });
     let api_compat = env::var("NVIM_API_LEVEL_COMPAT").unwrap_or_else(|_| "0".to_string());
-    // Like upstream's NVIM_API_PRERELEASE, this is independent of the package version: a new
+    // Like Neovim's NVIM_API_PRERELEASE, this is independent of the package version: a new
     // development cycle keeps the frozen API level stable until its first API change.
     let api_prerelease = env::var("NVIM_API_PRERELEASE").unwrap_or_else(|_| {
         match parse_nvim_metadata(&cargo_toml, "api_prerelease").as_deref() {
@@ -467,7 +467,7 @@ fn main() {
         println!("cargo:rustc-cfg=nvim_have_unibilium");
     }
     if env::var("NVIM_VERSION_CFLAGS").is_err() && profile != "release" {
-        // Like upstream, list the definition only when it is enabled.
+        // Like Neovim, list the definition only when it is enabled.
         let defines = if have_unibilium {
             " -DHAVE_UNIBILIUM"
         } else {

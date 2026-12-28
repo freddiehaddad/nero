@@ -477,7 +477,7 @@ describe(':terminal mouse', function()
         -- On Windows, ConPTY can end the size lines that tty-test prints after a resize with
         -- spaces up to the terminal's width, depending on when they arrive. The terminal keeps
         -- them, so with 'wrap' such a line takes two rows in the 24-column window (#943). These
-        -- tests are about the mouse, so they keep upstream's 'nowrap'.
+        -- tests are about the mouse, so they keep Neovim's 'nowrap'.
         command('setlocal nowrap')
         feed('<c-\\><c-n>:vsp<cr>')
         screen:expect([[

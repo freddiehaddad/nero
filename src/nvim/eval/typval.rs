@@ -2923,7 +2923,7 @@ fn item_compare(si1: &ListSortItem, si2: &ListSortItem, keep_zero: bool, info: &
             tv_get_float(&sort_item_value(si2))
         };
 
-        // uniq() keeps upstream's comparison, by which NaN equals nothing.
+        // uniq() keeps Neovim's comparison, by which NaN equals nothing.
         res = if keep_zero && (v1.is_nan() || v2.is_nan()) {
             -1
         } else {

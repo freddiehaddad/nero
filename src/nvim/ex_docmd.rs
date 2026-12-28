@@ -7902,7 +7902,7 @@ pub fn excmd_get_argt(idx: Cmdidx) -> u32 {
 }
 
 /// Skips the range at the start of command `cmd_in`, stopping at a NUL as
-/// upstream does.
+/// Neovim does.
 pub fn skip_range<'a>(cmd_in: &'a [u8], mut ctx: Option<&mut i32>) -> &'a [u8] {
     let at_end = |cmd: &[u8]| matches!(cmd.first(), None | Some(0));
     let mut cmd = cmd_in;

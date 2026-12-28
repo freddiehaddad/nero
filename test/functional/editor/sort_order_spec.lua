@@ -5,12 +5,12 @@ local describe, it, before_each = t.describe, t.it, t.before_each
 local eq = t.eq
 
 -- Rust's sort functions may panic when the comparator is not a total order;
--- upstream's sorts accept any comparator.
+-- Neovim's sorts accept any comparator.
 describe('sort order', function()
   before_each(n.clear)
 
-  it('of sort() with a compare function that is not a total order is upstream order', function()
-    -- glibc's merge sort, which upstream's sort() uses, takes the left item
+  it('of sort() with a compare function that is not a total order matches Neovim', function()
+    -- glibc's merge sort, which Neovim's sort() uses, takes the left item
     -- unless the function returns more than zero.
     eq({ 1, 2, 3, 4, 5, 6, 7, 8, 9 }, n.eval('sort([5, 3, 9, 1, 7, 2, 8, 6, 4], {a, b -> a > b})'))
     -- 3, 10, 17 and 24 compare smaller than everything, from either side, as
@@ -50,7 +50,7 @@ describe('sort order', function()
   end)
 
   it('of :sort f and sort() with "f" puts NaN before every number', function()
-    -- Upstream compares NaN as smaller than everything, from either side,
+    -- Neovim compares NaN as smaller than everything, from either side,
     -- which leaves the numbers around it unsorted. See MAINTAIN.md.
     n.api.nvim_buf_set_lines(0, 0, -1, true, { '5', 'nan', '2', '8', 'NaN', '1', '9', '3' })
     n.command('sort f')

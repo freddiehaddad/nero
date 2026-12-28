@@ -183,7 +183,7 @@ For more advanced profiling, consider `perf` + `flamegraph`.
 
 USDT PROFILING (POWERFUL)
 
-Upstream Nvim builds can expose USDT probes via `NVIM_PROBE` ([#12036](https://github.com/neovim/neovim/pull/12036)).
+Nvim builds can expose USDT probes via `NVIM_PROBE` ([#12036](https://github.com/neovim/neovim/pull/12036)).
 
 > USDT is basically a way to define stable probe points in userland binaries.
 > The benefit of bcc is the ability to define logic to go along with the probe
@@ -400,10 +400,10 @@ Then, in another terminal:
 
 -- See `nvim_argv` in https://github.com/neovim/neovim/blob/master/test/functional/testnvim.lua.
 
-USING LLDB TO STEP THROUGH UPSTREAM LUA FFI UNIT TESTS
+USING LLDB TO STEP THROUGH NVIM'S LUA FFI UNIT TESTS
 
 For Nero's Rust unit tests, use `cargo test --lib`. The following example
-is for the legacy upstream Lua FFI suite.
+is for Nvim's legacy Lua FFI suite.
 
 >
     lldb build/bin/nvim -- -l test/runner.lua --lpath=./build/?.lua test/unit/

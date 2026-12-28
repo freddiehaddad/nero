@@ -184,12 +184,12 @@ pub fn vec_to_cstring(mut v: Vec<u8>) -> CString {
     CString::from_vec_with_nul(v).unwrap_or_default()
 }
 
-/// Sorts `v` by `compare` the way glibc's `qsort()` does, which upstream uses
+/// Sorts `v` by `compare` the way glibc's `qsort()` does, which Neovim uses
 /// for `sort()`: a stable merge sort that halves each run and takes the left
 /// item unless `compare` puts it after the right one. Unlike
 /// `slice::sort_by()`, which may panic when `compare` is not a total order,
 /// it accepts any `compare`, such as a user's compare function, and then
-/// orders the items as upstream does on Linux.
+/// orders the items as Neovim does on Linux.
 pub fn qsort_by<T>(v: &mut [T], mut compare: impl FnMut(&T, &T) -> Ordering) {
     let mut order: Vec<usize> = (0..v.len()).collect();
     let mut scratch = vec![0; v.len()];
@@ -197,7 +197,7 @@ pub fn qsort_by<T>(v: &mut [T], mut compare: impl FnMut(&T, &T) -> Ordering) {
     permute(v, &mut order);
 }
 
-/// Sorts `v` by `compare` like upstream's `mergesort_list()`: a stable merge
+/// Sorts `v` by `compare` like Neovim's `mergesort_list()`: a stable merge
 /// sort that merges runs of 1, 2, 4, ... items from the left, taking the left
 /// item unless `compare` puts it after the right one. Like `qsort_by()`, it
 /// accepts a `compare` that is not a total order.
@@ -566,7 +566,7 @@ pub const fn fx_hashset<T>() -> FxHashSet<T> {
 }
 
 /// Interned NUL-terminated strings, each identified by its position in insertion order, as
-/// upstream's `Set(cstr_t)` with `set_put_idx()`. A lookup takes expected constant time.
+/// Neovim's `Set(cstr_t)` with `set_put_idx()`. A lookup takes expected constant time.
 pub struct CStrSet {
     keys: Vec<std::rc::Rc<CStr>>,
     index: FxHashMap<std::rc::Rc<CStr>, u32>,

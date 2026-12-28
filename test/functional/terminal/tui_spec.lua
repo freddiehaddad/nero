@@ -4924,7 +4924,7 @@ describe('TUI', function()
   -- order, so once the child has the answer to a query that it sends after startup, it has handled
   -- the answers to its startup queries. On Windows, ConPTY passes no XTGETTCAP to this terminal and
   -- answers DECRQSS itself, so the later query there is a DECRQSS for the scroll region, which the
-  -- TUI never sends. Upstream checks instead that no DECRQSS for SGR arrives, with a pattern that
+  -- TUI never sends. Neovim checks instead that no DECRQSS for SGR arrives, with a pattern that
   -- includes the terminator, which TermRequest reports separately, so that check can never fail
   -- (#611).
   it('does not query the terminal for truecolor support if $COLORTERM is set', function()

@@ -1287,7 +1287,7 @@ pub const fn hlf_name_ptr(idx: usize) -> Option<&'static std::ffi::CStr> {
 pub static test_disable_char_avail: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-/// Whether to show the file info after the next redraw. Exported, as upstream's global, so that
+/// Whether to show the file info after the next redraw. Exported, as Neovim's global, so that
 /// oldtests can read it through LuaJIT's FFI (`Ntest_getvalue()` in
 /// `test/old/testdir/runtest.vim`).
 #[allow(non_upper_case_globals, unsafe_code)]

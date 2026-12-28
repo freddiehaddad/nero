@@ -1975,7 +1975,7 @@ mod tests {
         vterm_free(vt);
     }
 
-    /// Bounds of CSI parameter lists and of numbers, as in upstream's parser (#539).
+    /// Bounds of CSI parameter lists and of numbers, as in Neovim's parser (#539).
     #[test]
     fn spec_02parser_bounds() {
         let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -3523,7 +3523,7 @@ mod tests {
         assert_eq!(after(b"\x1b['}"), (1, 79));
         assert_eq!(after(b"\x1b['~"), (1, 79));
         // Outside left and right margins at columns 10-20, ICH and DCH are ignored and keep it, as
-        // in xterm. Upstream clears it for ICH (see MAINTAIN.md).
+        // in xterm. Neovim clears it for ICH (see MAINTAIN.md).
         push(b"\x1b[10;20s", vt);
         assert_eq!(after(b"\x1b[@"), (2, 10));
         assert_eq!(after(b"\x1b[P"), (2, 10));
@@ -3535,7 +3535,7 @@ mod tests {
         // LF, VT, FF, IND, NEL and RI end a pending wrap also when the cursor stays on its row, as
         // DEC STD 070, xterm and libghostty-vt do, so the next character overwrites the last
         // column. That includes RI that scrolls the region at its top margin, as in DEC STD 070
-        // and xterm, where upstream keeps it (see MAINTAIN.md, #698).
+        // and xterm, where Neovim keeps it (see MAINTAIN.md, #698).
         let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_test_output();
         let vt = init();
@@ -5439,7 +5439,7 @@ mod tests {
 
     #[test]
     fn spec_18state_default_palette() {
-        // The default palette is upstream's: libghostty-vt's colors 0 to 15, and xterm's color
+        // The default palette is Neovim's: libghostty-vt's colors 0 to 15, and xterm's color
         // cube and grays, as OSC 4 reports them in Neovim master (#774).
         let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_test_output();
@@ -6195,7 +6195,7 @@ mod tests {
         format!("output {}\n", hex.join(","))
     }
 
-    /// The keyboard state of libghostty-vt 1.1.0, as upstream nightly
+    /// The keyboard state of libghostty-vt 1.1.0, as Neovim nightly
     /// v0.14.0-dev-26+gf6ee388dae reported it through `nvim_open_term()`: after each setup,
     /// DECRQM of modes 1, 66, 67, 1035, 1036 and 1039, the modifyOtherKeys state from
     /// XTQMODKEYS (`CSI ? 4 m`) and DECRQSS (`> 4 m`), and the Kitty keyboard flags (`CSI ? u`).
@@ -6824,7 +6824,7 @@ mod tests {
 
     #[test]
     fn spec_26state_query_device_attributes() {
-        // DA1, DA2 and DA3 answer a request (no parameter or 0) as upstream does, and not an
+        // DA1, DA2 and DA3 answer a request (no parameter or 0) as Neovim does, and not an
         // identification (any other parameter), as ECMA-48 8.3.24 defines it. DECID, as `ESC Z`
         // or the C1 control, answers as DA1 (#766).
         let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -7056,7 +7056,7 @@ mod tests {
         }
     }
 
-    /// DECRQM of the ANSI modes (`CSI Ps $ p`) and of 1049, as upstream nightly
+    /// DECRQM of the ANSI modes (`CSI Ps $ p`) and of 1049, as Neovim nightly
     /// v0.14.0-dev-26+gf6ee388dae answers them, except that KAM (2) and SRM (12) can't be changed
     /// and 1049 reports the alternate screen that 1047 switched to (#553).
     #[test]
@@ -7115,7 +7115,7 @@ mod tests {
         check(b"", b"\x1b[4$p", "\x1b[4;2$y");
         check(b"\x1b[;99;4h", b"\x1b[4$p", "\x1b[4;1$y");
         check(b"\x1b[;99;4l", b"\x1b[4$p", "\x1b[4;2$y");
-        // Upstream reports `2;1` and `12;2`.
+        // Neovim reports `2;1` and `12;2`.
         check(b"\x1b[2h", b"\x1b[2$p", "\x1b[2;4$y");
         check(b"\x1b[12l", b"\x1b[12$p", "\x1b[12;3$y");
         // DECRQM asks about the first parameter's mode and ignores the rest (#749); libghostty-vt
@@ -7128,18 +7128,18 @@ mod tests {
         check(b"\x1b[?1049h", b"\x1b[?1049$p", "\x1b[?1049;1$y");
         check(b"", b"\x1b[?1047$p", "\x1b[?1047;1$y");
         check(b"\x1b[?1049l", b"\x1b[?1049$p", "\x1b[?1049;2$y");
-        // Upstream reports `?1049;2`.
+        // Neovim reports `?1049;2`.
         check(b"\x1b[?1047h", b"\x1b[?1049$p", "\x1b[?1049;1$y");
         check(b"\x1b[?1047l", b"\x1b[?1049$p", "\x1b[?1049;2$y");
         check(b"", b"\x1b[?47$p", "\x1b[?47;2$y");
         check(b"\x1b[?47h", b"\x1b[?47$p", "\x1b[?47;1$y");
-        // Upstream reports `?1047;2` (#641).
+        // Neovim reports `?1047;2` (#641).
         check(b"", b"\x1b[?1047$p", "\x1b[?1047;1$y");
         check(b"\x1b[?47l", b"\x1b[?47$p", "\x1b[?47;2$y");
         check(b"", b"\x1b[?1048$p", "\x1b[?1048;2$y");
         check(b"\x1b[?1048h", b"\x1b[?1048$p", "\x1b[?1048;1$y");
         check(b"\x1b[?1048l\x1b7", b"\x1b[?1048$p", "\x1b[?1048;2$y");
-        // Upstream reports `?4;1`, `?8;1`, `?5522;1` and `?9001;1` after `h`, and `?8;2` after `l`
+        // Neovim reports `?4;1`, `?8;1`, `?5522;1` and `?9001;1` after `h`, and `?8;2` after `l`
         // (#647). Mode 9001 is kept for key encoding but reported as before (#650).
         for num in [4, 117, 5522, 9001] {
             let query = format!("\x1b[?{num}$p");
@@ -7151,7 +7151,7 @@ mod tests {
         check(b"\x1b[?8l", b"\x1b[?8$p", "\x1b[?8;3$y");
         // DECSCLM is not IRM.
         check(b"\x1b[?4h", b"\x1b[4$p", "\x1b[4;2$y");
-        // Upstream reports `?2027;1` until `l`, and `?2027;2` after it (#648).
+        // Neovim reports `?2027;1` until `l`, and `?2027;2` after it (#648).
         check(b"", b"\x1b[?2027$p", "\x1b[?2027;3$y");
         check(b"\x1b[?2027l", b"\x1b[?2027$p", "\x1b[?2027;3$y");
         check(b"\x1b[?2027h", b"\x1b[?2027$p", "\x1b[?2027;3$y");
@@ -8416,7 +8416,7 @@ mod tests {
         vterm_free(vt);
     }
 
-    /// `t/62screen_damage.test` from libvterm 0.3.3, the version Neovim vendored; upstream's
+    /// `t/62screen_damage.test` from libvterm 0.3.3, the version Neovim vendored; Neovim's
     /// `vterm_spec.lua` leaves it pending. libvterm's harness also prints the damaged cells from
     /// inside the damage callback, which can't read the screen here while a write holds it, so the
     /// text is checked after each step where it is still what the callback would have seen.

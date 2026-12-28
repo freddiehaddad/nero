@@ -171,7 +171,7 @@ describe(':terminal', function()
   end)
 
   -- Each query gets a reply that names the selections that it names, in its order and each once,
-  -- as xterm does, or "s0" when it names none, as a write does then (#631). Upstream answers "c"
+  -- as xterm does, or "s0" when it names none, as a write does then (#631). Neovim answers "c"
   -- for a single other name, and nothing for several. Data other than "?" gets no reply.
   it('answers a query with an empty clipboard that names its selections #807', function()
     local term = exec_lua(function()
@@ -306,7 +306,7 @@ describe(':terminal', function()
     end)
   end)
 
-  -- xterm sets every selection a write names; upstream ignores a write that names more than one.
+  -- xterm sets every selection a write names; Neovim ignores a write that names more than one.
   it('sets the register of each selection that a write names #631', function()
     exec_lua(function()
       _G.copies = {}

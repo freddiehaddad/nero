@@ -655,7 +655,7 @@ pub(super) struct NfaRegprog {
     pub state: Vec<NfaState>,
 }
 
-/// A position in what a match reads: a byte offset in the matched string (`None` for upstream's
+/// A position in what a match reads: a byte offset in the matched string (`None` for Neovim's
 /// NULL), or a line and column when matching buffer lines.
 #[derive(Clone, Copy)]
 pub(super) struct RegPos {
@@ -959,7 +959,7 @@ impl NfaThread {
 pub(super) struct NfaList {
     pub t: Vec<NfaThread>,
     pub n: i32,
-    /// The number of threads the list has room for, counted like upstream: the list grows
+    /// The number of threads the list has room for, counted like Neovim: the list grows
     /// when it is full, and fails when that would take more than 'maxmempattern'.
     pub len: usize,
     pub id: i32,
@@ -968,7 +968,7 @@ pub(super) struct NfaList {
     /// behind it; zero otherwise.
     pub queued_end: usize,
     /// While addstate_here() adds what follows the thread at this index, the positions being
-    /// added are that thread's: upstream edits them in place. Once the list grows, upstream
+    /// added are that thread's: Neovim edits them in place. Once the list grows, Neovim
     /// edits a copy and the thread keeps the positions it had then.
     pub expanding: Option<usize>,
 }
@@ -1139,13 +1139,13 @@ impl Interrupt {
 /// What a match reads.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Target {
-    /// One string (upstream's `rex.reg_match`).
+    /// One string (Neovim's `rex.reg_match`).
     Str,
-    /// Lines of a buffer (upstream's `rex.reg_mmatch`).
+    /// Lines of a buffer (Neovim's `rex.reg_mmatch`).
     Lines,
 }
 
-/// One match: what it reads, where it is, and the group positions it has found (upstream's
+/// One match: what it reads, where it is, and the group positions it has found (Neovim's
 /// `rex`).
 pub(super) struct Regexec<'a> {
     target: Target,
@@ -1299,7 +1299,7 @@ impl<'a> Regexec<'a> {
         rex
     }
 
-    /// Matching buffer lines (upstream's `REG_MULTI`).
+    /// Matching buffer lines (Neovim's `REG_MULTI`).
     #[inline(always)]
     pub(super) fn reg_multi(&self) -> bool {
         self.target == Target::Lines
@@ -1489,7 +1489,7 @@ impl<'a> Regexec<'a> {
 }
 
 /// How the engines mark the position of a group in buffer lines that is not set: line -1, as
-/// upstream does. Matches leave the engines with such positions as `None`.
+/// Neovim does. Matches leave the engines with such positions as `None`.
 pub(super) const UNSET_LPOS: Lpos = Lpos { lnum: -1, col: -1 };
 
 /// A group position from the engines, or `None` when it is not set.
@@ -3106,7 +3106,7 @@ impl Regexec<'_> {
 
     /// Compares at most `*n` bytes of `s1` and `s2`, strings without NUL, ignoring case when
     /// `reg_ic` is set; on a match ignoring case `*n` is set to the length matched in `s2`. A
-    /// negative `*n` is a huge length, as upstream's conversion to `size_t` makes it.
+    /// negative `*n` is a huge length, as Neovim's conversion to `size_t` makes it.
     pub(super) fn cstrncmp(&self, s1_b: &[u8], s2_b: &[u8], n: &mut i32) -> i32 {
         if self.reg_icombine
             && let Some(pattern) = s1_b.get(..*n as usize)

@@ -5689,7 +5689,7 @@ pub fn find_name_end<'a>(
         return bytes;
     }
 
-    // Like upstream, every step stops at a NUL.
+    // Like Neovim, every step stops at a NUL.
     let at_end = |idx: usize| matches!(bytes.get(idx), None | Some(0));
     let mut mb_nest: i32 = 0;
     let mut br_nest: i32 = 0;

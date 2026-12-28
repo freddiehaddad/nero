@@ -23,7 +23,7 @@ local fn = n.fn
 describe(':terminal window', function()
   before_each(clear)
 
-  -- A terminal window sets 'wrap' and 'smoothscroll', where upstream sets 'nowrap' (#943).
+  -- A terminal window sets 'wrap' and 'smoothscroll', where Neovim sets 'nowrap' (#943).
   it('sets local values of window options #29325', function()
     command('setglobal nowrap nosmoothscroll list')
     command('terminal')
@@ -74,7 +74,7 @@ describe(':terminal window', function()
   it('resets horizontal scroll on resize #35331', function()
     skip(is_os('win'), 'Too flaky on Windows')
     local screen = tt.setup_screen(0, { testprg('shell-test'), 'INTERACT' })
-    -- Upstream's terminal windows set 'nowrap', which this horizontal scroll needs; Nero's set
+    -- Neovim's terminal windows set 'nowrap', which this horizontal scroll needs; Nero's set
     -- 'wrap' (#943).
     command('setlocal nowrap')
     command('set statusline=%{win_getid()} splitright')
@@ -89,7 +89,7 @@ describe(':terminal window', function()
                                                         |*5
       {5:-- TERMINAL --}                                    |
     ]])
-    -- Upstream's buffer gets the two rows of the narrower terminal. Nero keeps the line that the
+    -- Neovim's buffer gets the two rows of the narrower terminal. Nero keeps the line that the
     -- program printed whole (#971), so the window scrolls sideways to its cursor, as it does for
     -- any line longer than a 'nowrap' window, and the buffer has a line fewer than the screen.
     command('vnew | wincmd p')
@@ -129,7 +129,7 @@ describe(':terminal window', function()
       table.insert(lines, ('L%02d'):format(i) .. ('.'):rep((i * 7) % 35))
     end
     api.nvim_chan_send(chan, table.concat(lines, '\r\n'))
-    -- Waits for the terminal's refresh at the window's width. Upstream waits for the last line,
+    -- Waits for the terminal's refresh at the window's width. Neovim waits for the last line,
     -- which is too long for half the window, to be wrapped or not. Nero keeps each line that the
     -- program printed whole (#971), so the line stays.
     local function wait_refresh()
@@ -249,7 +249,7 @@ describe(':terminal window narrower than its terminal #943', function()
     feed('i')
     screen:expect(terminal_view)
     eq({ 3, 20, 6, 2 }, view())
-    -- Normal mode draws the marker, as in any buffer. The cursor moves back a cell, as upstream's
+    -- Normal mode draws the marker, as in any buffer. The cursor moves back a cell, as Neovim's
     -- does, and the view stays.
     feed([[<C-\><C-N>]])
     screen:expect([[
@@ -471,7 +471,7 @@ describe(':terminal window narrower than its terminal #943', function()
   end)
 
   it('keeps spaces written at the end of a line, which can take another row', function()
-    -- The terminal keeps the spaces a program writes at the end of a line, as upstream does since
+    -- The terminal keeps the spaces a program writes at the end of a line, as Neovim does since
     -- neovim/neovim#16423: completion plugins read "$ ls " as "$ ls" without them, and the cursor
     -- could not reach the space in Normal mode. A program can write them up to the last column, as
     -- ConPTY on Windows can after a resize. A window narrower than the terminal then shows them in
@@ -1029,7 +1029,7 @@ describe(':terminal window narrower than its terminal #943', function()
     eq({ 1, 20, 1, 30 }, view())
   end)
 
-  -- Other buffers keep upstream's rule (`changed_lines()`): a change above the top line of a window
+  -- Other buffers keep Neovim's rule (`changed_lines()`): a change above the top line of a window
   -- shows that line from its start.
   it('shows the whole top line of another buffer after a change above it', function()
     command('enew | setlocal smoothscroll')
@@ -1188,7 +1188,7 @@ describe(':terminal window', function()
       ]])
       feed_data('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ')
       -- A line that the program printed is one line, which the window wraps as it wraps any line, so
-      -- its second row has no number, where upstream has a line for each row (#971).
+      -- its second row has no number, where Neovim has a line for each row (#971).
       screen:expect([[
         {121:1 }tty ready                                       |
         {121:2 }rows: 6, cols: 48                               |
@@ -1238,7 +1238,7 @@ describe(':terminal window', function()
       ]])
       feed_data('\n\n\n\n\nabcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ')
       -- A line that the program printed is one line, which the window wraps as it wraps any line, so
-      -- its second row has no number, where upstream has a line for each row (#971).
+      -- its second row has no number, where Neovim has a line for each row (#971).
       screen:expect([[
         {121:++4  }                                             |
         {121:++5  }                                             |
@@ -1258,7 +1258,7 @@ describe(':terminal window', function()
         {121:++   }TUVWXYZ^                                      |
         {5:-- TERMINAL --}                                    |
       ]])
-      -- Line 10, which upstream reaches with the text above, widens the number, so the terminal
+      -- Line 10, which Neovim reaches with the text above, widens the number, so the terminal
       -- gets narrower.
       feed_data('\n')
       screen:expect([[
@@ -1447,7 +1447,7 @@ describe(':terminal window', function()
     -- to the terminal's width, 25 columns, depending on when the line arrives. The terminal keeps
     -- them, so with 'wrap' the line takes two rows in the 24-column window, which then doesn't show
     -- the last line, and its ruler says "Top" (see "keeps spaces written at the end of a line" in
-    -- the #943 tests). This test is about statuslines, so it keeps upstream's 'nowrap'.
+    -- the #943 tests). This test is about statuslines, so it keeps Neovim's 'nowrap'.
     command('file foo | set ruler | setlocal nowrap | vsplit')
     screen:expect([[
       tty ready                │tty ready               |
@@ -1696,7 +1696,7 @@ describe(':terminal window', function()
     -- to the terminal's width, 25 columns, depending on when the line arrives. The terminal keeps
     -- them, so with 'wrap' the line takes two rows in the 24-column window (see "keeps spaces
     -- written at the end of a line" in the #943 tests). This test is about other options, so it
-    -- keeps upstream's 'nowrap'.
+    -- keeps Neovim's 'nowrap'.
     command([[
       file foo
       setlocal cursorline nowrap

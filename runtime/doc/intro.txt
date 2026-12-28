@@ -67,7 +67,7 @@ To install or upgrade Nero, you can...
 - Build from source:
   https://github.com/freddiehaddad/nero/blob/master/INSTALL.md#install-from-source
 
-System package managers currently distribute upstream Nvim, not Nero.
+System package managers currently distribute Nvim, not Nero.
 
 ------------------------------------------------------------------------------
 Un-installing Nero                                      *uninstall*

@@ -696,7 +696,7 @@ fn handle_unknown_csi(tui: &mut TUIData, key: &TermKeyKey) {
                     let width_chars = args[2];
                     // The terminal answers the TUI turning mode 2048 on with a report of its size.
                     // If the TUI already has that size, resizing would only clear the screen,
-                    // erasing a message that is shown. Upstream resizes for every report. Later
+                    // erasing a message that is shown. Neovim resizes for every report. Later
                     // reports always resize: one with an unchanged size means that the terminal
                     // resized and restored its screen, which may have cut off text (#656).
                     let initial = std::mem::take(&mut tui.awaiting_initial_size_report);

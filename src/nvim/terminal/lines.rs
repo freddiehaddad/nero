@@ -1,5 +1,5 @@
 //! The lines that a terminal writes into its buffer: one for each line that its program printed,
-//! the rows that a line wraps onto joined into it (#971). Not in upstream, whose terminal writes a
+//! the rows that a line wraps onto joined into it (#971). Not in Neovim, whose terminal writes a
 //! buffer line for each row.
 //!
 //! `Published` remembers which rows each buffer line shows, as the terminal last wrote them. A

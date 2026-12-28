@@ -1103,7 +1103,7 @@ impl MpackParseHandler for TypvalParser<'_> {
                 );
             }
             MpackTokenType::MpackTokenMap => {
-                // Like upstream's `xcalloc()`, reserve the pairs without writing them.
+                // Like Neovim's `xcalloc()`, reserve the pairs without writing them.
                 node.data[1] = MpackData::MapPairs(Vec::with_capacity(node.tok.length as usize));
             }
             MpackTokenType::MpackTokenNone => std::process::abort(),

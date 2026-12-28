@@ -1,6 +1,6 @@
-# The bytes that :terminal sends for keys, recorded from upstream Nvim
+# The bytes that :terminal sends for keys, recorded from Neovim
 # v0.14.0-dev-26+gf6ee388dae (libghostty-vt 1.1.0) on Windows by the test "encodes keys like
-# upstream in each keyboard mode" in test/functional/terminal/buffer_spec.lua, with
+# Neovim in each keyboard mode" in test/functional/terminal/buffer_spec.lua, with
 # NVIM_TEST_RECORD_KEYS set.
 #
 # Each row has the keyboard mode, the key as passed to nvim_input() ("flags-query" for the reply

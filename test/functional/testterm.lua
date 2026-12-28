@@ -40,7 +40,7 @@ end
 --- before the editor sees a request of the program (TermRequest), such as an OSC that it doesn't
 --- know, the terminal refreshes its buffer at the size that its windows give it. Nero keeps each
 --- line that the program printed whole through a resize (#971), so tests can't wait for a line to
---- re-wrap, as upstream's do.
+--- re-wrap, as Neovim's do.
 --- @param chan integer
 function M.refresh_term(chan)
   exec_lua(function(ch)

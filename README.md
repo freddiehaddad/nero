@@ -7,12 +7,12 @@
 
 **Nero** is [Neovim](https://github.com/neovim/neovim) with its entire C codebase and CMake build system replaced by Rust and Cargo.
 
-It is a drop-in replacement for upstream Neovim, not a from-scratch rewrite with missing features. Your `init.lua`, keymaps, colorschemes, LSP servers, and plugins work without changes.
+It is a drop-in replacement for Neovim, not a from-scratch rewrite with missing features. Your `init.lua`, keymaps, colorschemes, LSP servers, and plugins work without changes.
 
 ### What stays the same
 
 - **Full plugin compatibility**: If a Lua or Vimscript plugin works in Neovim, it works here too—unmodified—on the same embedded LuaJIT runtime and editor API.
-- **Built-in LSP, Treesitter, and diagnostics**: Ships with the same `runtime/` standard library (`vim.lsp`, `vim.treesitter`, `vim.diagnostic`) and tracks upstream `neovim/neovim` continuously.
+- **Built-in LSP, Treesitter, and diagnostics**: Ships with the same `runtime/` standard library (`vim.lsp`, `vim.treesitter`, `vim.diagnostic`) and tracks Neovim (`neovim/neovim`) continuously.
 - **External GUIs and RPC clients**: Speaks the exact same Msgpack-RPC protocol, so graphical frontends, language hosts, and remote plugins connect without changes.
 - **Every Vim feature you rely on**: Macros, registers, marks, folds, diff mode, spell checking, quickfix, terminal buffers, and `:help`.
 
@@ -110,7 +110,7 @@ cargo xtask lint              # run clippy, stylua, error-code, and vimdoc linte
 - [PORTING.md](./PORTING.md): Porting strategy, pitfalls encountered, and lessons learned.
 - [BUILD.md](./BUILD.md): Prerequisites, platform build instructions, and `cargo xtask` reference.
 - [CONTRIBUTING.md](./CONTRIBUTING.md): Workflow, testing, linting, and pull request guidelines.
-- [MAINTAIN.md](./MAINTAIN.md): Upstream `neovim/neovim` sync process and release packaging.
+- [MAINTAIN.md](./MAINTAIN.md): Neovim (`neovim/neovim`) sync process and release packaging.
 - [AGENTS.md](./AGENTS.md): Architecture, soundness invariants, and rules for AI coding agents.
 
 ## License

@@ -1256,7 +1256,7 @@ mod tests {
         );
     }
 
-    /// `fuzzy_match_str_in_line()` as upstream composes it from
+    /// `fuzzy_match_str_in_line()` as Neovim composes it from
     /// `find_word_start()`, `find_word_end()` and `vim_iswordp()`.
     fn fuzzy_match_str_in_line_by_steps(line: &[u8], pat: &[u8]) -> Option<FuzzyWordMatch> {
         use crate::charset::vim_iswordp;

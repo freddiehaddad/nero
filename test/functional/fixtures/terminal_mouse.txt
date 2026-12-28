@@ -1,6 +1,6 @@
-# The bytes that :terminal sends for mouse events, recorded from upstream Nvim
+# The bytes that :terminal sends for mouse events, recorded from Neovim
 # v0.14.0-dev-26+gf6ee388dae (libghostty-vt 1.1.0) on Windows by the test "encodes mouse events
-# like upstream in each mouse mode #538" in test/functional/terminal/buffer_spec.lua, with
+# like Neovim in each mouse mode #538" in test/functional/terminal/buffer_spec.lua, with
 # NVIM_TEST_RECORD_MOUSE set.
 #
 # Each row has the mouse mode, the modifiers, button, action and grid position as passed to

@@ -2837,7 +2837,7 @@ mod tests {
         assert_eq!(guess(missing, format!("{dir}{sep}{skipped}")), missing);
         assert_eq!(guess(name, format!("{dir}{sep}{skipped}")), found);
         assert_eq!(guess(name, format!("{skipped}{sep}{dir}")), found);
-        // As upstream, an empty entry ends the search.
+        // As in Neovim, an empty entry ends the search.
         assert_eq!(guess(name, format!("{sep}{dir}")), name);
     }
 

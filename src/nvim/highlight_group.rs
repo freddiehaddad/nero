@@ -1101,7 +1101,7 @@ pub fn set_hl_group(id: i32, attrs: HlAttrs, dict: &KeyDictHighlight, link_id: i
         terminal_update_colors_all();
         ui_mode_info_set();
     } else if term_cursor_uses_syn_id(id) {
-        // Upstream doesn't update the terminals' cursor color for a group that the cursor's group
+        // Neovim doesn't update the terminals' cursor color for a group that the cursor's group
         // links to (#804).
         terminal_update_colors_all();
     }
@@ -1253,7 +1253,7 @@ pub fn do_highlight(line_in: &CStr, forceit: bool, init: bool) {
                                 false
                             }
                         });
-                        // Upstream doesn't update the terminals' cursor color for a link (#804).
+                        // Neovim doesn't update the terminals' cursor color for a link (#804).
                         if changed && term_cursor_uses_syn_id(from_id) {
                             terminal_update_colors_all();
                         }
@@ -2090,7 +2090,7 @@ pub fn syn_list_header(did_header: bool, outlen: i32, id: i32, force_newline: bo
 
 fn set_hl_attr(idx: i32) {
     if !store_hl_attr(idx) && term_cursor_uses_syn_id(idx + 1) {
-        // Upstream doesn't update the terminals' cursor color for a group that the cursor's group
+        // Neovim doesn't update the terminals' cursor color for a group that the cursor's group
         // links to (#804).
         terminal_update_colors_all();
     }

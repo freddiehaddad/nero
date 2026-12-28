@@ -377,7 +377,7 @@ pub fn ui_client_dict2hlattrs(d: Dict, rgb: bool) -> HlAttrs {
     attrs
 }
 
-/// Logs why the args of UI event `name` don't match `types` (upstream's `ui_client_check_args()`).
+/// Logs why the args of UI event `name` don't match `types` (Neovim's `ui_client_check_args()`).
 /// `ObjectTypeNil` accepts any type.
 fn ui_client_log_invalid_args(name: &CStr, args: &Array, types: &[ObjectType]) {
     if args.size < types.len() {

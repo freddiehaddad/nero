@@ -1,8 +1,8 @@
 # Terminal emulator (`src/nvim/vterm/`)
 
-The emulator behind `:terminal` and `nvim_open_term()`. It started as a Rust port of upstream's
+The emulator behind `:terminal` and `nvim_open_term()`. It started as a Rust port of Neovim's
 in-tree copy of [libvterm](https://www.leonerd.org.uk/code/libvterm/) (vendored from libvterm
-0.3.3). Upstream replaced libvterm with libghostty-vt in neovim/neovim#43184; Nero keeps and
+0.3.3). Neovim replaced libvterm with libghostty-vt in neovim/neovim#43184; Nero keeps and
 extends this emulator instead
 ([#519](https://github.com/freddiehaddad/nero/issues/519), decision 1).
 
@@ -10,7 +10,7 @@ The key encoding for the child process (`key_encode.rs`, and `win32.rs` for win3
 the keyboard modes that select it (Kitty keyboard flags, modifyOtherKeys, and DEC modes 66, 67,
 1035, 1036, 1039 and 9001), and the mouse encoding (`mouse_encode.rs`) and the mouse modes it
 reads, are ported from [libghostty-vt](https://github.com/ghostty-org/ghostty) 1.1.0, which
-upstream uses for `:terminal`. See [LICENSE](LICENSE).
+Neovim uses for `:terminal`. See [LICENSE](LICENSE).
 
 The editor's side of the terminal, which writes the emulator's rows into the buffer, is
 `src/nvim/terminal.rs` and `src/nvim/terminal/lines.rs`.
@@ -29,7 +29,7 @@ The editor's side of the terminal, which writes the emulator's rows into the buf
 | `key_encode.rs`, `modify_other_keys.rs`, `win32.rs` | Key encoding: libghostty-vt's encoder, xterm's modifyOtherKeys for ordinary keys, and win32-input-mode records. |
 | `mouse_encode.rs` | Mouse encoding, from libghostty-vt. |
 | `keyboard.rs`, `mouse.rs` | They keep the names of libvterm's files, but hold the state's types (`VTermStateFull`, the pen, saved cursors) and bracketed paste, and the core and parser types (`VTerm`, `VTermParser`, `VTermPos`). |
-| `vterm_test.rs` | Unit tests, ported from upstream's `test/unit/vterm_spec.lua` and its `vterm_test.c` harness (both removed upstream with libvterm in `0828fb2061`), with Nero's own. Test names keep libvterm's numbered groups, such as `spec_13state_edit` and `spec_69screen_resize_keeps_prompt_marks`. |
+| `vterm_test.rs` | Unit tests, ported from Neovim's `test/unit/vterm_spec.lua` and its `vterm_test.c` harness (both removed from Neovim with libvterm in `0828fb2061`), with Nero's own. Test names keep libvterm's numbered groups, such as `spec_13state_edit` and `spec_69screen_resize_keeps_prompt_marks`. |
 
 ## From the program's output to the buffer
 
@@ -89,7 +89,7 @@ by their text instead of their rows.
   `HistoryRow`s ([#523](https://github.com/freddiehaddad/nero/issues/523)).
 - **'scrollback' is exact.** It counts printed lines, not rows (`push_history_row()`,
   `drop_oldest_line()`). When a line starts beyond the limit, the oldest line goes with all its
-  rows. Upstream limits history by bytes, so its 'scrollback' is approximate.
+  rows. Neovim limits history by bytes, so its 'scrollback' is approximate.
 - **Long lines.** A line in history ends at the row that reaches `HISTORY_LINE_CELLS` (10,000)
   cells, and each piece counts as a line
   ([#908](https://github.com/freddiehaddad/nero/issues/908)), so taking a line back onto the screen
@@ -108,7 +108,7 @@ by their text instead of their rows.
 
 - Only the primary screen re-wraps, and only when the width changes. History is not re-wrapped:
   its rows keep the width they were printed at, and the buffer shows each printed line whole. On
-  WSL, 20 width changes with 100,000 lines of history take about 9 ms of CPU, where upstream,
+  WSL, 20 width changes with 100,000 lines of history take about 9 ms of CPU, where Neovim,
   which re-wraps history, takes about 1.5 s (`test/benchmark/terminal_spec.lua`).
 - The line that continues from history onto the screen is taken back whole and re-wrapped at the
   new width ([#909](https://github.com/freddiehaddad/nero/issues/909),
@@ -126,11 +126,11 @@ by their text instead of their rows.
 
 The emulator follows the specifications (ECMA-48, DEC STD 070, xterm's control sequences, and the
 specifications of extensions such as OSC 133 and the Kitty keyboard protocol), what users expect
-and what is correct, not what libvterm, libghostty-vt or upstream happen to do. Each difference
-from upstream is a row in MAINTAIN.md's
-[intentional differences](../../../MAINTAIN.md#4-intentional-differences-from-upstream), with the
-tests that cover it. A change to behavior that upstream shares still needs the maintainer's
-approval ([AGENTS.md](../../../AGENTS.md#upstream-bugs)).
+and what is correct, not what libvterm, libghostty-vt or Neovim happen to do. Each difference
+from Neovim is a row in MAINTAIN.md's
+[intentional differences](../../../MAINTAIN.md#4-intentional-differences-from-neovim), with the
+tests that cover it. A change to behavior that Neovim shares still needs the maintainer's
+approval ([AGENTS.md](../../../AGENTS.md#neovim-bugs)).
 
 ## Tests
 
@@ -138,6 +138,6 @@ approval ([AGENTS.md](../../../AGENTS.md#upstream-bugs)).
 - Functional tests: `cargo xtask functionaltest --release test/functional/terminal`
   (`buffer_spec.lua`, `scrollback_spec.lua` and `window_spec.lua` cover the line model).
 - Benchmarks: `cargo xtask benchmark --release test/benchmark/terminal_spec.lua`, against the
-  unchanged build and upstream. Small differences in output throughput can come from where the
+  unchanged build and Neovim. Small differences in output throughput can come from where the
   compiler places functions, with the same instructions
   ([#598](https://github.com/freddiehaddad/nero/issues/598)).

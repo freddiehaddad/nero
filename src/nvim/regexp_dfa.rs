@@ -2,7 +2,7 @@
 
 //! A lazy DFA for the NFA programs that only read characters and test line and word
 //! boundaries. It finds the match the NFA engine finds, in ASCII text, reading each byte with
-//! a table lookup. Nero-only: upstream has no DFA.
+//! a table lookup. Nero-only: Neovim has no DFA.
 //!
 //! The NFA engine keeps its threads in priority order: it starts a thread at each position
 //! until a match is found, keeps one thread per state, and when a thread matches it drops the

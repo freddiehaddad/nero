@@ -285,7 +285,7 @@ it(':terminal keeps the underline color in the scrollback and through a resize #
   ]])
 end)
 
--- As kitty, foot and VTE do; upstream's reply leaves the underline color out.
+-- As kitty, foot and VTE do; Neovim's reply leaves the underline color out.
 it(':terminal reports the underline color in a DECRQSS SGR reply #632', function()
   clear()
   local chan = exec_lua(function()
@@ -360,7 +360,7 @@ it('CursorLine and CursorColumn work in :terminal buffer in Normal mode', functi
   ]])
   command('set cursorline cursorcolumn')
   feed('j10w')
-  -- The output is one line, which the window wraps as it wraps any line, where upstream has a line
+  -- The output is one line, which the window wraps as it wraps any line, where Neovim has a line
   -- for each row (#971). As in any buffer, 'cursorline' highlights all its rows, and 'cursorcolumn'
   -- the cursor's column of each line, which the first line doesn't reach.
   screen:expect([[
@@ -681,7 +681,7 @@ describe(':terminal palette', function()
     ]])
   end)
 
-  -- Upstream draws a cell in a changed color only when the program writes more output, and a
+  -- Neovim draws a cell in a changed color only when the program writes more output, and a
   -- history line never; Nero, like xterm, draws them again at once.
   it('draws the cells in a changed color again at once, in history too', function()
     open_term()
@@ -793,7 +793,7 @@ describe(':terminal palette', function()
     end)
   end)
 
-  -- As in xterm; upstream reads `#fff` as ffffff, `rgb:8000/8000/8000` as 7f7f7f and
+  -- As in xterm; Neovim reads `#fff` as ffffff, `rgb:8000/8000/8000` as 7f7f7f and
   -- `rgbi:0.5/0.25/1` as 7f3fff, accepts `123456`, and rejects `RGB:12/34/56`.
   it('reads a color specification as XParseColor does', function()
     open_term()
@@ -845,7 +845,7 @@ end)
 
 -- With 'termguicolors', the foreground and background that a program sets with OSC 10, 11 or 21
 -- draw the cells in the default colors, as xterm draws them, until the program restores them.
--- Upstream only reports them (#809).
+-- Neovim only reports them (#809).
 describe(':terminal default colors', function()
   local screen
   local chan --- @type integer
@@ -1013,7 +1013,7 @@ describe(':terminal', function()
     ]])
   end)
 
-  it('keeps DEL in a URL, as upstream does #620', function()
+  it('keeps DEL in a URL, as Neovim does #620', function()
     local screen = Screen.new(50, 3)
     screen:add_extra_attr_ids({ [100] = { url = 'http://ex\127ample.com/' } })
     local chan = api.nvim_open_term(0, {})

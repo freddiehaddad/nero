@@ -143,7 +143,7 @@ impl LoopChange {
 }
 
 /// What loops keep track of while matching: where matching last reached each loop's BACK
-/// (upstream's `backpos`; a pass that ends where the previous one ended matched nothing), and the
+/// (Neovim's `backpos`; a pass that ends where the previous one ended matched nothing), and the
 /// pass count of each `\{n,m}` loop (`brace_count` in [`Regexec`]). Added entries and count
 /// changes go on `log`. A saved position records how long the log was, and restoring it undoes
 /// the changes made since, so that matching that backs up continues with the counts it had there.
@@ -175,7 +175,7 @@ impl LoopState {
     /// Records that matching reached the BACK at `scan`. Returns false when the input is where
     /// it was the last time matching got there: the pass matched nothing.
     ///
-    /// Like upstream, backing up does not move an entry back. When an abandoned attempt moved
+    /// Like Neovim, backing up does not move an entry back. When an abandoned attempt moved
     /// it, a pass that matches nothing after backing up goes unnoticed, and a loop can repeat
     /// until E363: `\(x\=\)\+y` on "x" (#163). Moving entries back fixes that, but nested loops
     /// then try every way to split the text: `\%(\%(\a\)*\)*c$` on "c" and 24 letters takes
@@ -183,7 +183,7 @@ impl LoopState {
     ///
     /// A pass that matches nothing ends the loop here, while the NFA engine takes one such pass
     /// first, so their groups can differ: `\(a\|\)*` on "aa" gives group 1 "a" here and "" in
-    /// the NFA engine. Upstream does the same and `:help` does not say which is right.
+    /// the NFA engine. Neovim does the same and `:help` does not say which is right.
     #[inline(always)]
     fn pass(&mut self, rex: &Regexec<'_>, scan: usize) -> bool {
         if let Some(idx) = self.backpos.iter().position(|bp| bp.bp_scan == scan) {
@@ -330,7 +330,7 @@ fn operand_cmp(prog: &[u8], idx: usize) -> u8 {
     prog[idx + 7]
 }
 
-/// Moves the current position past the character there (upstream's ADVANCE_REGINPUT()).
+/// Moves the current position past the character there (Neovim's ADVANCE_REGINPUT()).
 #[inline(always)]
 fn advance_reginput(rex: &mut Regexec<'_>) {
     let step = utfc_ptr2len(rex.rest()) as usize;
@@ -432,7 +432,7 @@ fn character_match_len(rex: &Regexec<'_>, op: i32, rest: &[u8], literal: &[u8]) 
 
 /// What the literal after a repeat starts with, to skip positions where it cannot match: its first
 /// byte, that byte in the other case, and with 'ignorecase' its first character folded, else 0
-/// (upstream's nextb and nextb_ic).
+/// (Neovim's nextb and nextb_ic).
 #[inline(always)]
 fn star_next_literal(rex: &Regexec<'_>, prog: &[u8], next: Option<usize>) -> (i32, i32, i32) {
     let Some(next_idx) = next.filter(|_| op_fn(prog, next) == EXACTLY) else {
@@ -1778,7 +1778,7 @@ fn regatom(flagp: &mut i32) -> Option<usize> {
                         // NFA engine reads it otherwise: in a pattern for a string "[^x\n]" does
                         // not match a newline, a collection it reads as a class, such as
                         // "[^0-9\n]", also matches a line break, and "\n" before "-" is the
-                        // newline character. Upstream does the same; `:help /[\n]` and the
+                        // newline character. Neovim does the same; `:help /[\n]` and the
                         // patterns in use disagree on which is right, so all are kept.
                         if let Some(ret_idx) = ret
                             && ret_idx != JUST_CALC_SIZE
@@ -3135,7 +3135,7 @@ fn undo_groups_after(rex: &mut Regexec<'_>, trail: &mut Vec<GroupUndo>, len: usi
 }
 
 /// What an item on the backtracking stack is for, with what it needs when matching gets back to
-/// it: upstream's `rs_state` together with `rs_no` and the member of `rs_un` that it uses.
+/// it: Neovim's `rs_state` together with `rs_no` and the member of `rs_un` that it uses.
 #[derive(Clone, Copy)]
 enum Regstate {
     /// `\%(` or `\%)` (`RS_NOPEN`).
@@ -3170,7 +3170,7 @@ enum Regstate {
     Star { long: bool, save: Regsave },
 }
 
-/// An item on the backtracking stack (upstream's `regitem_T`).
+/// An item on the backtracking stack (Neovim's `regitem_T`).
 #[derive(Clone, Copy)]
 struct Regitem {
     rs_state: Regstate,
@@ -3191,7 +3191,7 @@ struct BtRegStack {
     stars: Vec<Regstar>,
     behinds: Vec<Regbehind>,
     behinds_len: usize,
-    /// Not counted for 'maxmempattern', like upstream's `backpos`: its log grows with the passes
+    /// Not counted for 'maxmempattern', like Neovim's `backpos`: its log grows with the passes
     /// of loops, whose items are on the stack, and keeps only the first change to each thing in
     /// the operand of a `\@>` that matched.
     loops: LoopState,
@@ -3231,7 +3231,7 @@ impl BtRegStack {
             + self.trail.len() * size_of::<GroupUndo>()
     }
 
-    /// The bytes allocated for the stack (upstream's `regstack.ga_maxlen`).
+    /// The bytes allocated for the stack (Neovim's `regstack.ga_maxlen`).
     fn allocated_bytes(&self) -> usize {
         self.items.capacity() * size_of::<Regitem>()
             + self.stars.capacity() * size_of::<Regstar>()
@@ -3973,7 +3973,7 @@ fn regmatch_inner(
                                 }
                             }
                             // A group that ends before it starts gives a negative length, and like
-                            // upstream the input then moves back.
+                            // Neovim the input then moves back.
                             rex.set_input(rex.input.saturating_add_signed(len as isize));
                         }
                         x if (ZREF + 1..=ZREF + 9).contains(&x) => {

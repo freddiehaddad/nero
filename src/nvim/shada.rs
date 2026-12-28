@@ -533,7 +533,7 @@ impl FileMarksMap {
 
     /// Returns the marks of every file, most recently used file first. Files
     /// used at the same time keep the order they were added in, as the stable
-    /// glibc qsort() keeps them upstream.
+    /// glibc qsort() keeps them in Neovim.
     fn by_recency(&mut self) -> Vec<&mut FileMarks> {
         let mut all: Vec<&mut FileMarks> = self.file_marks.iter_mut().collect();
         all.sort_by_key(|fm| std::cmp::Reverse(fm.greatest_timestamp));
