@@ -495,7 +495,7 @@ fn legacy(out: &mut Vec<u8>, event: &KeyEvent<'_>, opts: &Options) {
 
     // Without text, only the ESC prefix of an unshifted codepoint remains.
     if event.utf8.is_empty() {
-        legacy_alt_prefix(out, event, binding_mods, opts);
+        legacy_alt_prefix(out, event, binding_mods);
         return;
     }
 
@@ -521,7 +521,7 @@ fn legacy(out: &mut Vec<u8>, event: &KeyEvent<'_>, opts: &Options) {
         return;
     }
 
-    if legacy_alt_prefix(out, event, binding_mods, opts) {
+    if legacy_alt_prefix(out, event, binding_mods) {
         return;
     }
 
@@ -533,15 +533,12 @@ fn legacy(out: &mut Vec<u8>, event: &KeyEvent<'_>, opts: &Options) {
     out.extend_from_slice(event.utf8);
 }
 
-/// Writes the text of an Alt-modified key with an ESC prefix if mode 1036 is set, and returns
-/// whether it did (`legacyAltPrefix`). Alt counts only if the text does not reflect it.
-fn legacy_alt_prefix(
-    out: &mut Vec<u8>,
-    event: &KeyEvent<'_>,
-    binding_mods: Mods,
-    opts: &Options,
-) -> bool {
-    if !binding_mods.contains(Mods::ALT) || !opts.alt_esc_prefix {
+/// Writes the text of an Alt-modified key with an ESC prefix, and returns whether it did
+/// (`legacyAltPrefix`). Alt counts only if the text does not reflect it. libghostty-vt sends the
+/// text without Alt while mode 1036 is off; xterm then sends an ESC prefix unless `eightBitInput`
+/// sets the eighth bit, which Nero doesn't implement, so Alt is never lost (#795).
+fn legacy_alt_prefix(out: &mut Vec<u8>, event: &KeyEvent<'_>, binding_mods: Mods) -> bool {
+    if !binding_mods.contains(Mods::ALT) {
         return false;
     }
 
@@ -1386,37 +1383,41 @@ mod tests {
         );
     }
 
+    // Alt is an ESC prefix also while mode 1036 is off, as in xterm without `eightBitInput`
+    // (#795).
     #[test]
     fn legacy_alt_prefix() {
-        let opts = Options {
-            alt_esc_prefix: true,
-            ..legacy_opts()
-        };
-        assert_eq!(enc(Key::Unidentified, ALT, "c", 0, opts), "\x1bc");
-        // Only the unshifted codepoint.
-        assert_eq!(
-            enc(Key::Unidentified, ALT, "", u32::from('e'), opts),
-            "\x1be"
-        );
-        for text in ["\u{e9}", "\u{151}", "\u{754c}", "\u{1f600}"] {
-            let cp = u32::from(text.chars().next().unwrap());
+        for alt_esc_prefix in [true, false] {
+            let opts = Options {
+                alt_esc_prefix,
+                ..legacy_opts()
+            };
+            assert_eq!(enc(Key::Unidentified, ALT, "c", 0, opts), "\x1bc");
+            // Only the unshifted codepoint.
             assert_eq!(
-                enc(Key::Unidentified, ALT, text, cp, opts),
-                format!("\x1b{text}")
+                enc(Key::Unidentified, ALT, "", u32::from('e'), opts),
+                "\x1be"
+            );
+            for text in ["\u{e9}", "\u{151}", "\u{754c}", "\u{1f600}"] {
+                let cp = u32::from(text.chars().next().unwrap());
+                assert_eq!(
+                    enc(Key::Unidentified, ALT, text, cp, opts),
+                    format!("\x1b{text}")
+                );
+            }
+            assert_eq!(
+                enc(Key::Unidentified, ALT, "", 0x754c, opts),
+                "\x1b\u{754c}"
+            );
+            assert_eq!(
+                enc(Key::Unidentified, ALT, "\u{1f600}", 0, opts),
+                "\x1b\u{1f600}"
+            );
+            assert_eq!(
+                enc(Key::Unidentified, ALT, "\u{444}", 0, opts),
+                "\x1b\u{444}"
             );
         }
-        assert_eq!(
-            enc(Key::Unidentified, ALT, "", 0x754c, opts),
-            "\x1b\u{754c}"
-        );
-        assert_eq!(
-            enc(Key::Unidentified, ALT, "\u{1f600}", 0, opts),
-            "\x1b\u{1f600}"
-        );
-        assert_eq!(
-            enc(Key::Unidentified, ALT, "\u{444}", 0, opts),
-            "\x1b\u{444}"
-        );
     }
 
     #[cfg(target_os = "macos")]

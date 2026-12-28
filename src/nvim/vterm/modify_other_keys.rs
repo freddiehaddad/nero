@@ -379,15 +379,14 @@ pub(super) fn encode(out: &mut Vec<u8>, event: &KeyEvent<'_>, opts: &Options) ->
         }
     }
 
-    // The plain key. xterm sends Alt as an ESC prefix with `metaSendsEscape` (mode 1036). Without
-    // it, Nero keeps the ESC prefix of a control character and drops Alt from other text, as
-    // without a request.
+    // The plain key. xterm sends Alt as an ESC prefix with `metaSendsEscape` (mode 1036), and
+    // without it unless `eightBitInput` sets the eighth bit, which Nero doesn't implement (#795).
     let mut bytes = kd.bytes();
     // `?` with Ctrl, which X11 leaves as it is, is DEL. Only the mask sends it as the plain key.
     if bytes == b"?" && evt_state & CONTROL_MASK != 0 {
         bytes = b"\x7f";
     }
-    if evt_state & MOD1_MASK != 0 && (opts.alt_esc_prefix || is_control_utf8(bytes)) {
+    if evt_state & MOD1_MASK != 0 {
         out.push(0x1b);
     }
     out.extend_from_slice(bytes);
@@ -745,16 +744,17 @@ mod tests {
         String::from_utf8(out).unwrap()
     }
 
-    // Without mode 1036, Alt is in the parameter where xterm reports it, and an ESC prefix on a
-    // control character or a `CSI 27` sequence that leaves it out. Text drops it, as without a
-    // request.
+    // Without mode 1036, Alt is in the parameter where xterm reports it, and an ESC prefix on a key
+    // or a `CSI 27` sequence that leaves it out, as xterm sends it without `eightBitInput` (#795).
     #[test]
     fn alt_without_mode_1036() {
         let one = Options {
             alt_esc_prefix: false,
             ..mok(ModifyOtherKeys::One)
         };
-        assert_eq!(enc("alt+a", one), "a");
+        assert_eq!(enc("alt+a", one), "\x1ba");
+        assert_eq!(enc("alt+shift+a", one), "\x1bA");
+        assert_eq!(enc("alt+space", one), "\x1b ");
         assert_eq!(enc("ctrl+alt+a", one), "\x1b\x01");
         assert_eq!(enc("ctrl+alt+1", one), "\x1b[27;7;49~");
         assert_eq!(enc("alt+Escape", one), "\x1b\x1b");

@@ -3844,6 +3844,32 @@ describe('terminal input', function()
     eq('\027[1;9D\027[119;9u', exec_lua([[return _G.input_data]]))
   end)
 
+  -- While mode 1036 (metaSendsEscape) is off, Alt is still an ESC prefix, as xterm sends it without
+  -- eightBitInput, so a held Alt is never lost (#795). In modifyOtherKeys state 1 the mode decides
+  -- whether Alt is in the CSI 27 parameter or an ESC prefix.
+  it('sends Alt as an ESC prefix while mode 1036 is off #795', function()
+    local function input(keys)
+      feed(keys)
+      return exec_lua(function()
+        local data = _G.input_data
+        _G.input_data = ''
+        return data
+      end)
+    end
+    api.nvim_chan_send(chan, '\027[?1036l')
+    poke_eventloop()
+    eq(
+      '\027a\027A\0271\027 \027ä\027\001\027\027\027\127',
+      input('<M-a><M-A><M-1><M-Space><M-ä><M-C-a><M-Esc><M-BS>')
+    )
+    api.nvim_chan_send(chan, '\027[>4;1m')
+    poke_eventloop()
+    eq('\027a\027[27;7;49~', input('<M-a><M-C-1>'))
+    api.nvim_chan_send(chan, '\027[?1036h')
+    poke_eventloop()
+    eq('\027a\027\027[27;5;49~', input('<M-a><M-C-1>'))
+  end)
+
   -- Compares the bytes of 421 keys in 9 keyboard modes, and the reply to `CSI ? u`, with
   -- test/functional/fixtures/terminal_keys.txt, recorded from Neovim, where
   -- terminal_keys_nero.txt replaces the rows in which Nero differs from Neovim (#536, #545,
