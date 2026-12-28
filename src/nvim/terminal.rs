@@ -465,7 +465,7 @@ enum TermEffect {
     /// unlike terminal IDs, so this cannot reach a terminal that an earlier effect opened.
     Output { chan_id: u64, bytes: Vec<u8> },
     /// A new title for `b:term_title` of the buffer with handle `buf_handle`, whose dict watchers can
-    /// run any code.
+    /// run any code. A title in a job's output goes through the job's queue instead (#533).
     Title {
         buf_handle: ObjHandle,
         title: Vec<u8>,
@@ -488,9 +488,7 @@ fn run_term_effect(effect: TermEffect) {
                 channel_term_write(&bytes, &chan);
             }
         }
-        TermEffect::Title { buf_handle, title } => {
-            buf_set_term_title(handle_get_buffer_opt(buf_handle).as_deref(), &title);
-        }
+        TermEffect::Title { buf_handle, title } => term_title_event(buf_handle, &title),
     }
 }
 
@@ -2670,6 +2668,35 @@ fn buf_set_term_title(buf: Option<&FileBuf>, title: &[u8]) {
     status_redraw_buf(buf_ref);
 }
 
+/// Gives the buffer of `term` the title `title`, which ended in the output being written.
+///
+/// Its `b:term_title` dict watchers can run any code. While the editor reads the program's output
+/// it is waiting for events, so code that waits for a key, an event or a job there (the hit-enter
+/// prompt after an error, `input()`, `jobwait()`) would wait inside the wait: the editor would
+/// stop with an error or a crash (#533). The title then waits in the queue of the terminal's
+/// channel, as the job's callbacks do: the main loop and `jobwait()` set it ahead of the
+/// `TermRequest` of the same string, so its handlers still see the new title. Output written by
+/// `chansend()` or `nvim_chan_send()` still sets it before the call returns.
+///
+/// The terminal closes through the same queue once the job's output ends, after its titles, and a
+/// terminal buffer can only be wiped, so the title reaches the terminal it was written for unless
+/// the buffer is gone.
+fn set_title_after_write(term: &Terminal, title: Vec<u8>) {
+    let buf_handle = term.buf_handle;
+    if crate::event::r#loop::loop_is_polling(crate::event::r#loop::main_loop()) {
+        let events = crate::msgpack_rpc::channel::find_channel_opt(term.opts.chan_id)
+            .map_or_else(main_loop_events, |chan| chan.events);
+        multiqueue_put_event(events, Event::TermTitle { buf_handle, title });
+    } else {
+        queue_term_effect(TermEffect::Title { buf_handle, title });
+    }
+}
+
+/// Sets `b:term_title` of the buffer with handle `buf_handle`, unless the buffer was wiped.
+pub fn term_title_event(buf_handle: ObjHandle, title: &[u8]) {
+    buf_set_term_title(handle_get_buffer_opt(buf_handle).as_deref(), title);
+}
+
 fn term_settermprop(prop: VTermProp, val: &mut VTermValue, term_id: Option<&mut TermId>) -> i32 {
     let term_id = *term_id.unwrap();
     with_term_mut(term_id, |term| match prop {
@@ -2687,10 +2714,7 @@ fn term_settermprop(prop: VTermProp, val: &mut VTermValue, term_id: Option<&mut 
             let flen = frag.len();
 
             if frag.initial() && frag.final_() {
-                queue_term_effect(TermEffect::Title {
-                    buf_handle: term.buf_handle,
-                    title: frag.as_bytes().to_vec(),
-                });
+                set_title_after_write(term, frag.as_bytes().to_vec());
                 return 1;
             }
 
@@ -2702,10 +2726,8 @@ fn term_settermprop(prop: VTermProp, val: &mut VTermValue, term_id: Option<&mut 
             term.title.extend_from_slice(frag.as_bytes());
 
             if frag.final_() {
-                queue_term_effect(TermEffect::Title {
-                    buf_handle: term.buf_handle,
-                    title: std::mem::take(&mut term.title),
-                });
+                let title = std::mem::take(&mut term.title);
+                set_title_after_write(term, title);
             }
             1
         }

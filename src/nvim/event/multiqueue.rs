@@ -62,6 +62,10 @@ pub enum Event {
         fd: i32,
     },
     TermRequest(Box<crate::terminal::TermRequestEvent>),
+    TermTitle {
+        buf_handle: crate::msgpack_rpc::packer::ObjHandle,
+        title: Vec<u8>,
+    },
     TermStateChange(crate::msgpack_rpc::packer::ObjHandle),
     TermSyncFlush(crate::msgpack_rpc::packer::ObjHandle),
     TermVisibility,
@@ -183,6 +187,9 @@ impl Event {
                 crate::os::shell::out_data_event(str_copy, fd);
             }
             Self::TermRequest(ev) => crate::terminal::emit_termrequest(ev),
+            Self::TermTitle { buf_handle, title } => {
+                crate::terminal::term_title_event(buf_handle, &title);
+            }
             Self::TermStateChange(buf_handle) => {
                 crate::terminal::terminal_state_change_event(buf_handle);
             }

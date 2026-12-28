@@ -234,6 +234,11 @@ pub fn loop_init(loop_: &'static Loop) {
     }
 }
 
+/// Whether `loop_` is inside `uv_run()`, where a callback can't wait for keys or events.
+pub fn loop_is_polling(loop_: &Loop) -> bool {
+    loop_.recursive.get() != 0
+}
+
 fn loop_uv_run(loop_: &Loop, ms: i64) -> bool {
     assert!(loop_.initialized.get());
     assert_eq!(loop_.recursive.replace(1), 0, "recursive uv_run");

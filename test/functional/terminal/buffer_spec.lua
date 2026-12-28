@@ -3733,6 +3733,84 @@ describe(':terminal buffer', function()
     end)
   end)
 
+  -- The job prints OSC 2. On Windows the console host passes the title on as OSC 0.
+  local titled_job = { testprg('shell-test'), '-t', '\027]2;SOME_TITLE\007' }
+
+  describe('lets a b:term_title watcher wait when a job sets the title #533', function()
+    --- Starts the job in a buffer whose `b:term_title` watcher runs `body` when the title is
+    --- SOME_TITLE. Returns a screen.
+    local function watch_job_title(body)
+      local screen = Screen.new(50, 7)
+      api.nvim_set_var('prog', testprg('shell-test'))
+      n.exec(([[
+        function OnTitle(d, k, z) abort
+          if a:z.new ==# 'SOME_TITLE'
+            %s
+          endif
+        endfunction
+        call dictwatcheradd(b:, 'term_title', 'OnTitle')
+      ]]):format(body))
+      fn.jobstart(titled_job, { term = true })
+      return screen
+    end
+
+    it('at the hit-enter prompt of an error', function()
+      local screen = watch_job_title([[echoerr 'title error']])
+      screen:expect({ any = 'title error.*Press ENTER' })
+      feed('<CR>')
+      eq('SOME_TITLE', api.nvim_buf_get_var(0, 'term_title'))
+      assert_alive()
+    end)
+
+    it('in input()', function()
+      local screen = watch_job_title([[let g:answer = input('Answer: ')]])
+      screen:expect({ any = 'Answer: ' })
+      feed('yes<CR>')
+      eq('yes', api.nvim_get_var('answer'))
+      assert_alive()
+    end)
+
+    it('in jobwait()', function()
+      watch_job_title([[let g:waited = jobwait([jobstart([g:prog, 'EXIT', '3'])])]])
+      retry(nil, nil, function()
+        eq({ 3 }, api.nvim_get_var('waited'))
+      end)
+      assert_alive()
+    end)
+  end)
+
+  it('sets the title of a job before TermRequest handlers see it #533', function()
+    exec_lua(function()
+      _G.titles = {}
+      vim.api.nvim_create_autocmd('TermRequest', {
+        callback = function(ev)
+          local title = ev.data.sequence:match('^\027%][02];(.*)')
+          if title then
+            table.insert(_G.titles, { title, vim.b[ev.buf].term_title })
+          end
+        end,
+      })
+    end)
+    fn.jobstart(titled_job, { term = true })
+    retry(nil, nil, function()
+      local titles = exec_lua('return _G.titles')
+      eq({ 'SOME_TITLE', 'SOME_TITLE' }, titles[#titles])
+    end)
+    for _, title in ipairs(exec_lua('return _G.titles')) do
+      eq(title[1], title[2])
+    end
+  end)
+
+  it('sets the title of a job before jobwait() returns #533', function()
+    eq(
+      'SOME_TITLE',
+      exec_lua(function(job)
+        vim.fn.jobwait({ vim.fn.jobstart(job, { term = true }) })
+        return vim.b.term_title
+      end, titled_job)
+    )
+  end)
+
   it('using NameBuff in BufFilePre does not interfere with buffer rename', function()
     local oldbuf = api.nvim_get_current_buf()
     n.exec([[
