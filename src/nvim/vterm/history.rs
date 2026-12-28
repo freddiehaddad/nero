@@ -622,8 +622,8 @@ pub struct PoppedLine {
     pub rows: usize,
     /// How many of them left history.
     pub removed: usize,
-    /// Whether a row that starts a line left history: a row that doesn't continue another, or the
-    /// oldest row.
+    /// Whether a row that starts a line left history: a row that doesn't continue another or
+    /// count with the line above it (#981), or the oldest row.
     pub line_left: bool,
 }
 
@@ -672,7 +672,9 @@ pub fn pop_line<H: SbHistory + ?Sized>(
             info: history.info(i),
         });
     }
-    let line_left = !history.info(taken - 1).continuation() || taken == len;
+    let line_left = !(history.info(taken - 1).continuation()
+        || history.info(taken - 1).broken_wrap())
+        || taken == len;
     let kept = keep(cells).min(cells.len());
     if kept == 0 {
         history.remove_newest(taken);
@@ -1061,6 +1063,33 @@ mod tests {
         assert!(cells == sb_cells("efghij__"));
         assert!(history.is_empty());
         assert_eq!(pop(&mut history, 6, true, 0).0, None);
+    }
+
+    #[test]
+    fn pop_line_takes_back_a_broken_wrap_without_a_line() {
+        // Rows that a cleared prompt made lines of their own come back one at a time, of any
+        // width, and history loses a line only with the row that starts their printed line
+        // (#981).
+        let mut broken = VTermLineInfo::default();
+        broken.set_broken_wrap(true);
+        let mut history = history_of(&[
+            ("o1__", line_info(false, false)),
+            ("    ", line_info(false, false)),
+            ("    ", broken),
+            ("    ", broken),
+        ]);
+        for line_left in [false, false, true] {
+            let (popped, _, _) = pop(&mut history, 6, true, 0);
+            assert_eq!(
+                popped,
+                Some(PoppedLine {
+                    rows: 1,
+                    removed: 1,
+                    line_left,
+                })
+            );
+        }
+        assert_eq!(rows_of(&history), [("o1".into(), false, false)]);
     }
 
     #[test]

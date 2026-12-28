@@ -1740,6 +1740,205 @@ describe(':terminal resize', function()
       eq(100 + rows, api.nvim_buf_line_count(buf))
     end)
   end)
+
+  -- A resize clears a prompt that the shell redraws (OSC 133 `redraw`), here `p$ ` and 90 `x`, which
+  -- take 5 rows at 20 columns, 3 of them in history. Each cleared row stays a blank line of its own:
+  -- rows that come back onto a larger screen come back one at a time, so the shell, which moves up
+  -- as many rows as it drew, redraws the prompt where it was. The blank lines count as the one line
+  -- that they were, so the resize deletes no old line, and once the shell has redrawn the prompt,
+  -- history keeps 'scrollback' lines (#981).
+  describe('clears a prompt in history #981', function()
+    local x90 = ('x'):rep(90)
+    local function osc133(s)
+      return '\027]133;' .. s .. '\007'
+    end
+    local function prompt(redraw)
+      return osc133('A;redraw=' .. redraw) .. 'p$ ' .. osc133('B') .. x90
+    end
+    -- What the shell sends after the resize: readline (`redraw=last`) clears each row on its way up
+    -- to where it drew the prompt, zsh moves up and clears to the end of the screen.
+    local function redraw_prompt(chan, redraw)
+      local up = redraw == 'last' and '\r\027[K' .. ('\027[A\r\027[K'):rep(4) or '\027[4A\r\027[J'
+      api.nvim_chan_send(chan, up .. prompt(redraw))
+    end
+    local function lines_from(first, last, ...)
+      local lines = {}
+      for i = first, last do
+        table.insert(lines, ('L%02d'):format(i))
+      end
+      return vim.list_extend(lines, { ... })
+    end
+    local function expect_lines(buf, expected, msg)
+      retry(nil, nil, function()
+        local lines = api.nvim_buf_get_lines(buf, 0, -1, true)
+        for i, line in ipairs(lines) do
+          lines[i] = line:gsub('%s+$', '')
+        end
+        eq(expected, lines, msg)
+      end)
+    end
+    -- A terminal 2 rows by 20 columns with 'scrollback' 10 and full history: `L22` to `L30` and the
+    -- prompt's line.
+    local function open_full(redraw)
+      command('new | wincmd p | resize 2 | vnew | wincmd p | vertical resize 20')
+      local buf = api.nvim_get_current_buf()
+      local chan = open_term_with_input()
+      api.nvim_set_option_value('scrollback', 10, { buf = buf })
+      wait_term_size(chan, 2, 20)
+      api.nvim_chan_send(chan, table.concat(lines_from(1, 30), '\r\n') .. '\r\n' .. prompt(redraw))
+      expect_lines(buf, lines_from(22, 30, 'p$ ' .. x90))
+      return buf, chan
+    end
+    local function resize(chan, cmd, rows, cols)
+      command(cmd)
+      wait_term_size(chan, rows, cols)
+    end
+
+    for _, redraw in ipairs({ '1', 'last' }) do
+      it(('deletes no line, redraw=%s'):format(redraw), function()
+        local cleared = lines_from(22, 30, '', '', '', '', '')
+        for _, steps in ipairs({
+          { { 'vertical resize 30', 2, 30 } },
+          { { 'vertical resize 12', 2, 12 }, { 'vertical resize 20', 2, 20 } },
+          { { 'vertical resize 30', 2, 30 }, { 'vertical resize 20', 2, 20 } },
+          { { 'resize 6 | vertical resize 30', 6, 30 } },
+        }) do
+          clear()
+          local buf, chan = open_full(redraw)
+          for _, step in ipairs(steps) do
+            resize(chan, unpack(step))
+            expect_lines(buf, cleared, step[1])
+          end
+        end
+      end)
+
+      it(('gives the shell the rows of the prompt back, redraw=%s'):format(redraw), function()
+        local buf, chan = open_full(redraw)
+        resize(chan, 'resize 6 | vertical resize 30', 6, 30)
+        redraw_prompt(chan, redraw)
+        expect_lines(buf, lines_from(22, 30, 'p$ ' .. x90, ''))
+      end)
+
+      it(('keeps as many lines after the shell redraws, redraw=%s'):format(redraw), function()
+        local buf, chan = open_full(redraw)
+        resize(chan, 'vertical resize 30', 2, 30)
+        redraw_prompt(chan, redraw)
+        -- The new prompt is a line, and the 3 blank lines are one.
+        expect_lines(buf, lines_from(23, 30, '', '', '', 'p$ ' .. x90))
+        local function output(n)
+          local lines = {}
+          for i = 1, n do
+            lines[i] = ('M%d'):format(i)
+          end
+          return lines
+        end
+        api.nvim_chan_send(chan, '\r\n' .. table.concat(output(9), '\r\n') .. '\r\n')
+        expect_lines(
+          buf,
+          vim.list_extend({ '', '', '', 'p$ ' .. x90 }, vim.list_extend(output(9), { '' }))
+        )
+        -- They go together.
+        api.nvim_chan_send(chan, 'M10\r\n')
+        expect_lines(buf, vim.list_extend({ 'p$ ' .. x90 }, vim.list_extend(output(10), { '' })))
+      end)
+
+      -- Without a redraw, the rows of the prompt count as its one line wherever they go: into
+      -- history with output, back onto a taller screen and into history again, through another
+      -- re-wrap, and into history in the resize that clears them. A step is a resize (command,
+      -- rows, columns) or a number of output lines `M<n>`, then the first of `L01` to `L30` that
+      -- the buffer still holds before the 5 blank lines and the output so far.
+      it(
+        ('counts the rows of the prompt as one line wherever they go, redraw=%s'):format(redraw),
+        function()
+          for _, steps in ipairs({
+            {
+              { 'vertical resize 30', 2, 30, 22 },
+              { 2, 22 },
+              { 3, 25 },
+              { 3, 28 },
+            },
+            { { 'resize 6 | vertical resize 30', 6, 30, 22 }, { 6, 22 }, { 3, 25 } },
+            {
+              { 'vertical resize 30', 2, 30, 22 },
+              { 'resize 6', 6, 30, 22 },
+              { 6, 22 },
+              { 3, 25 },
+            },
+            {
+              { 'vertical resize 30', 2, 30, 22 },
+              { 'vertical resize 25', 2, 25, 22 },
+              { 4, 24 },
+              { 3, 27 },
+            },
+            {
+              { 'resize 6', 6, 20 },
+              { 'resize 2 | vertical resize 30', 2, 30, 22 },
+              { 'resize 6', 6, 30, 22 },
+              { 6, 22 },
+              { 3, 25 },
+            },
+          }) do
+            clear()
+            local buf, chan = open_full(redraw)
+            local m = 0
+            local done = {}
+            for _, step in ipairs(steps) do
+              local first --- @type integer?
+              if type(step[1]) == 'string' then
+                resize(chan, step[1], step[2], step[3])
+                first = step[4]
+              else
+                local out = {}
+                for _ = 1, step[1] do
+                  m = m + 1
+                  out[#out + 1] = ('\r\nM%d'):format(m)
+                end
+                api.nvim_chan_send(chan, table.concat(out))
+                first = step[2]
+              end
+              done[#done + 1] = type(step[1]) == 'string' and step[1]
+                or ('%d lines'):format(step[1])
+              if first then
+                local expected = lines_from(first, 30, '', '', '', '', '')
+                for i = 1, m do
+                  expected[#expected + 1] = ('M%d'):format(i)
+                end
+                expect_lines(buf, expected, table.concat(done, ', '))
+              end
+            end
+          end
+        end
+      )
+
+      -- A program that writes over a row of the cleared prompt without erasing it leaves the row
+      -- counting with the line above it, so history keeps one line more than 'scrollback', also
+      -- after a re-wrap takes the row back from history. With `redraw=1` the next resize clears the
+      -- row again.
+      it(
+        ('keeps counting a cleared row that a program writes over, redraw=%s'):format(redraw),
+        function()
+          local y40 = ('y'):rep(40)
+          local buf, chan = open_full(redraw)
+          resize(chan, 'vertical resize 30', 2, 30)
+          api.nvim_chan_send(chan, '\r\027[A' .. y40 .. '\r\n')
+          local written = lines_from(22, 30, '', '', '', y40, '')
+          expect_lines(buf, written)
+          local kept = redraw == 'last' and { '', '', '', y40, '' } or { '', '', '', '', '', '' }
+          resize(chan, 'vertical resize 25', 2, 25)
+          expect_lines(buf, lines_from(22, 30, unpack(kept)))
+          resize(chan, 'vertical resize 30', 2, 30)
+          expect_lines(buf, lines_from(22, 30, unpack(kept)))
+          api.nvim_chan_send(chan, '\r\nM1\r\nM2')
+          expect_lines(buf, vim.list_extend(lines_from(23, 30, unpack(kept)), { 'M1', 'M2' }))
+          api.nvim_chan_send(chan, '\r\nM3\r\nM4\r\nM5')
+          expect_lines(
+            buf,
+            vim.list_extend(lines_from(26, 30, unpack(kept)), { 'M1', 'M2', 'M3', 'M4', 'M5' })
+          )
+        end
+      )
+    end
+  end)
 end)
 
 describe('pending scrollback line handling', function()

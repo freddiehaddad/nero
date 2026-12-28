@@ -7553,6 +7553,11 @@ local options = {
         kept whole, so the scrollback of a program that prints very long lines
         can take a lot of memory; lower 'scrollback' for such programs.
 
+        When a resize clears a shell prompt so that the shell can draw it
+        again (OSC 133 "redraw"), each row of the prompt in the scrollback
+        stays as a blank line, where the shell expects it. These blank lines
+        count as the one line that the prompt was.
+
         While the terminal is smaller than the largest size it has had, the
         scrollback can hold more than 'scrollback' lines: as many more as
         resizing moved into it from the screen and not back, up to the most

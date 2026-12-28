@@ -492,6 +492,22 @@ impl VTermLineInfo {
     pub fn set_spacer_head(&mut self, val: bool) {
         self.flags = (self.flags & !(0x01 << 4)) | (u32::from(val) << 4);
     }
+    /// Whether the row continued the row above it until a resize cleared one of them for a shell
+    /// that redraws its prompt (OSC 133 `redraw`). Each such row stays a blank line of its own, so
+    /// that it comes back from history as a row and the shell, which moves up as many rows as it
+    /// drew, redraws the prompt where it was. 'scrollback' counts the row with the line above it,
+    /// so the resize doesn't change how many lines history holds. An edit that ends the wrap into
+    /// the row or erases the whole row ends this too (#981). A program that writes over the row
+    /// without erasing it or wrapping into it leaves this set, so history keeps one line more than
+    /// 'scrollback' for each such row, and drops it with the line above it.
+    #[inline]
+    pub const fn broken_wrap(&self) -> bool {
+        ((self.flags >> 7) & 0x01) != 0
+    }
+    #[inline]
+    pub fn set_broken_wrap(&mut self, val: bool) {
+        self.flags = (self.flags & !(0x01 << 7)) | (u32::from(val) << 7);
+    }
     /// The row's OSC 133 prompt mark (#690).
     #[inline]
     pub const fn prompt_mark(&self) -> PromptMark {
@@ -625,13 +641,14 @@ pub type VTermSbMarksFn =
 pub type VTermSbBlankFn =
     fn(rows: usize, blank: &VTermScreenCell, own_lines: bool, user: Option<&mut TermId>);
 
-/// The line info that history keeps of a row with line info `info`: its prompt mark, its wrap and
-/// its padding before a wide character that wrapped (#888). A row comes back from history as a
-/// single-width line.
+/// The line info that history keeps of a row with line info `info`: its prompt mark, its wrap, a
+/// wrap that a cleared prompt broke (#981) and its padding before a wide character that wrapped
+/// (#888). A row comes back from history as a single-width line.
 fn sb_lineinfo(info: VTermLineInfo) -> VTermLineInfo {
     let mut kept = VTermLineInfo::default();
     kept.set_prompt_mark(info.prompt_mark());
     kept.set_continuation(info.continuation());
+    kept.set_broken_wrap(info.broken_wrap());
     kept.set_spacer_head(info.spacer_head());
     kept
 }
@@ -2174,6 +2191,7 @@ fn take_back_line(
             let mut row_info = VTermLineInfo::default();
             let first = taken.starts[k].len() == 1;
             row_info.set_continuation(!first || info.continuation());
+            row_info.set_broken_wrap(first && info.broken_wrap());
             row_info.set_prompt_mark(if first {
                 info.prompt_mark()
             } else {
@@ -2291,6 +2309,15 @@ fn resize_buffer(
     // such row a line of its own, `blank_line` (#691).
     let cleared = |row: i32| clear.is_some_and(|clear| clear.contains(row));
     let blank_line = |row: i32| reflowing && cleared(row);
+    // A re-wrap makes each row that it clears, here or in history, a line of its own, as
+    // libghostty-vt's `reflowBlankRow` does, so the row after one starts a line too (#765).
+    let after_blank = |row: i32| {
+        if row == 0 {
+            reflowing && clear.is_some_and(|clear| clear.history > 0)
+        } else {
+            blank_line(row - 1)
+        }
+    };
 
     // The blanks a resize creates have the default colors and no attributes, as libghostty-vt's
     // new cells do, not the program's pen (#713).
@@ -2310,6 +2337,13 @@ fn resize_buffer(
             old_lineinfo
                 .get(row as usize)
                 .map_or(PromptMark::None, VTermLineInfo::prompt_mark)
+        };
+        // Whether `row`, the first row of a line on the new screen, counts with the line above it
+        // for 'scrollback': a clear ended its wrap, in this resize or an earlier one (#981).
+        let broken_wrap = |row: i32| {
+            old_lineinfo.get(row as usize).is_some_and(|info| {
+                info.broken_wrap() || (info.continuation() && (blank_line(row) || after_blank(row)))
+            })
         };
         // The cells of `row` that belong to its line when the next row continues it: all but the
         // last one when a wide character skipped it to wrap, as libghostty-vt drops a spacer head
@@ -2568,6 +2602,7 @@ fn resize_buffer(
                     }
                     let mut info = VTermLineInfo::default();
                     info.set_prompt_mark(mark_of(old_row_start));
+                    info.set_broken_wrap(broken_wrap(old_row_start));
                     new_lineinfo_vec[new_row as usize] = info;
                     new_row += 1;
                     continue;
@@ -2814,6 +2849,7 @@ fn resize_buffer(
                     info.set_continuation(
                         new_cols <= old_cols && old.is_some_and(|old| old.continuation()),
                     );
+                    info.set_broken_wrap(old.is_some_and(|old| old.broken_wrap()));
                     info.set_spacer_head(
                         new_cols == old_cols
                             && !cleared(src_row)
@@ -2821,6 +2857,7 @@ fn resize_buffer(
                     );
                 } else {
                     info.set_continuation(new_row > new_row_start);
+                    info.set_broken_wrap(new_row == new_row_start && broken_wrap(old_row_start));
                 }
                 info.set_prompt_mark(mark);
                 new_row += 1;
@@ -2875,21 +2912,17 @@ fn resize_buffer(
             .callbacks
             .is_some_and(|cbs| cbs.sb_pushline.is_some())
         {
-            // A re-wrap makes each row that it clears, here or in history, a line of its own, as
-            // libghostty-vt's `reflowBlankRow` does, so the row after one starts a line too (#765).
-            let after_blank = |row: i32| {
-                if row == 0 {
-                    reflowing && clear.is_some_and(|clear| clear.history > 0)
-                } else {
-                    blank_line(row - 1)
-                }
-            };
             for row in 0..=old_row {
                 let mut info = statefields.lineinfos[bufidx]
                     .get(row as usize)
                     .copied()
                     .unwrap_or_default();
-                info.set_continuation(info.continuation() && !blank_line(row) && !after_blank(row));
+                // A row that a cleared row ends the wrap into still counts with the line above it
+                // (#981).
+                if info.continuation() && (blank_line(row) || after_blank(row)) {
+                    info.set_continuation(false);
+                    info.set_broken_wrap(true);
+                }
                 // A cleared row goes into history blank (#691).
                 let pushed = if cleared(row) {
                     sb_pushline_blank(screen, &blank, info)
@@ -3161,6 +3194,7 @@ fn resize_buffer(
                 }
                 cells[col..].fill(blank);
                 info.set_continuation(split || k > 0 || first_info.continuation());
+                info.set_broken_wrap(!split && k == 0 && first_info.broken_wrap());
                 info.set_prompt_mark(if split || k > 0 {
                     mark_at(start).wrapped()
                 } else {

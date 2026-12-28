@@ -2792,7 +2792,9 @@ impl HistoryLine {
 /// printed lines and keeps at most `size`, and keeps `line` the count of the newest line, or counts
 /// it first when it is `None`. The row starts a line of its own if the line it continues already
 /// has `HISTORY_LINE_CELLS` cells, or if history is empty. A row that starts a line when history
-/// has `size` lines drops the oldest line first, all its rows, and reuses its first row (#971).
+/// has `size` lines drops the oldest line first, all its rows, and reuses its first row (#971). A
+/// row whose wrap a cleared prompt broke starts a buffer line but counts with the line above it
+/// (#981).
 fn push_history_row(
     history: &mut VecDeque<HistoryRow>,
     line: &mut Option<HistoryLine>,
@@ -2804,16 +2806,20 @@ fn push_history_row(
     let mut newest = line.unwrap_or_else(|| HistoryLine::newest(history));
     debug_assert_eq!(newest, HistoryLine::newest(history));
     let continues = !history.is_empty() && info.continuation() && newest.cells < HISTORY_LINE_CELLS;
+    let broken = !continues && !history.is_empty() && info.broken_wrap();
     let mut reused = None;
-    if !continues {
+    if !continues && !broken {
         if *lines >= size {
             reused = drop_oldest_line(history, lines);
         }
         *lines += 1;
+    }
+    if !continues {
         newest = HistoryLine::default();
     }
     let mut row = reused.unwrap_or_default();
     info.set_continuation(continues);
+    info.set_broken_wrap(broken);
     encode(&mut row, info);
     newest.cells += row.cols();
     newest.rows += 1;
@@ -2821,12 +2827,18 @@ fn push_history_row(
     *line = Some(newest);
 }
 
+/// Whether the row belongs to the printed line of the row before it: it continues that line, or
+/// continued it until a cleared prompt broke the wrap (#971, #981).
+fn counts_with_line_above(row: &HistoryRow) -> bool {
+    row.info().continuation() || row.info().broken_wrap()
+}
+
 /// Drops the oldest printed line of `history`, which has `lines` lines, with all its rows: the
 /// oldest row starts a line whether or not it continues another, and the rows after it that
-/// continue it go with it (#971). Returns the oldest row.
+/// belong to it go with it (#971, #981). Returns the oldest row.
 fn drop_oldest_line(history: &mut VecDeque<HistoryRow>, lines: &mut usize) -> Option<HistoryRow> {
     let oldest = history.pop_back()?;
-    while history.back().is_some_and(|row| row.info().continuation()) {
+    while history.back().is_some_and(counts_with_line_above) {
         history.pop_back();
     }
     *lines -= 1;
@@ -2838,9 +2850,9 @@ fn drop_oldest_line(history: &mut VecDeque<HistoryRow>, lines: &mut usize) -> Op
 fn count_history_lines(history: &VecDeque<HistoryRow>) -> usize {
     let starts = history
         .iter()
-        .filter(|row| !row.info().continuation())
+        .filter(|row| !counts_with_line_above(row))
         .count();
-    starts + usize::from(history.back().is_some_and(|row| row.info().continuation()))
+    starts + usize::from(history.back().is_some_and(counts_with_line_above))
 }
 
 fn term_sb_pop(
@@ -2918,7 +2930,8 @@ fn term_sb_marks(each: &mut dyn FnMut(VTermLineInfo) -> bool, term_id: Option<&m
 
 /// Clears the newest `rows` rows of history, which leaves no padding before a wide character that
 /// wrapped (#888), and with `own_lines` makes each a line of its own; the next refresh writes
-/// their lines again (#691, #765, #971).
+/// their lines again (#691, #765, #971). A row that continued the row above it keeps counting with
+/// that line for 'scrollback' (`broken_wrap`), so the clear deletes no old line (#981).
 fn term_sb_blank(
     rows: usize,
     blank: &VTermScreenCell,
@@ -2934,16 +2947,12 @@ fn term_sb_blank(
         if own_lines {
             term.sb_line = None;
         }
-        let len = term.sb_buffer.len();
-        for (k, row) in term.sb_buffer.iter_mut().take(rows).enumerate() {
+        for row in term.sb_buffer.iter_mut().take(rows) {
             row.fill(blank);
             row.info_mut().set_spacer_head(false);
             if own_lines && row.info().continuation() {
                 row.info_mut().set_continuation(false);
-                // The oldest row already starts a line.
-                if k + 1 < len {
-                    term.sb_lines += 1;
-                }
+                row.info_mut().set_broken_wrap(true);
             }
         }
         let number = term.sb_rows - rows as u64;
@@ -5164,16 +5173,28 @@ mod tests {
         cols: usize,
         continues: bool,
     ) -> bool {
-        let mut lines = count_history_lines(history);
         let mut info = VTermLineInfo::default();
         info.set_continuation(continues);
+        push_info(history, line, size, cols, info).continuation()
+    }
+
+    /// Pushes a row of `cols` blank cells with `info` into a history that keeps `size` lines, and
+    /// returns the line info that history kept.
+    fn push_info(
+        history: &mut VecDeque<HistoryRow>,
+        line: &mut Option<HistoryLine>,
+        size: usize,
+        cols: usize,
+        info: VTermLineInfo,
+    ) -> VTermLineInfo {
+        let mut lines = count_history_lines(history);
         let cells = vec![VTermScreenCell::default(); cols];
         push_history_row(history, line, &mut lines, size, info, |row, info| {
             row.encode_cells(&cells, info);
         });
         assert_eq!(lines, count_history_lines(history));
         assert!(lines <= size);
-        history[0].info().continuation()
+        history[0].info()
     }
 
     #[test]
@@ -5237,6 +5258,31 @@ mod tests {
     }
 
     #[test]
+    fn history_counts_a_broken_wrap_with_the_line_above() {
+        // A row whose wrap a cleared prompt broke starts a buffer line of its own, but counts with
+        // the line above it: a history that keeps 2 lines takes it without dropping one, and
+        // drops it with that line (#981).
+        let mut broken = VTermLineInfo::default();
+        broken.set_broken_wrap(true);
+        let mut history = VecDeque::new();
+        let mut line = None;
+        push(&mut history, &mut line, 2, 80, false);
+        push(&mut history, &mut line, 2, 80, false);
+        let kept = push_info(&mut history, &mut line, 2, 80, broken);
+        assert!(kept.broken_wrap() && !kept.continuation());
+        assert_eq!(line, Some(HistoryLine { cells: 80, rows: 1 }));
+        assert_eq!(history.len(), 3);
+        push(&mut history, &mut line, 2, 80, false);
+        assert_eq!(history.len(), 3);
+        push(&mut history, &mut line, 2, 80, false);
+        assert_eq!(history.len(), 2);
+        // In an empty history the row starts a line that counts.
+        let mut history = VecDeque::new();
+        let mut line = None;
+        assert!(!push_info(&mut history, &mut line, 2, 80, broken).broken_wrap());
+    }
+
+    #[test]
     fn history_line_count_matches_a_recount() {
         let mut seed = 0x2545_f491_4f6c_dd1du64;
         let mut next = |n: u64| {
@@ -5251,7 +5297,10 @@ mod tests {
             for _ in 0..3000 {
                 let cols = 1 + next(300) as usize;
                 let continues = next(10) > 0;
-                push(&mut history, &mut line, size, cols, continues);
+                let mut info = VTermLineInfo::default();
+                info.set_continuation(continues);
+                info.set_broken_wrap(!continues && next(3) == 0);
+                push_info(&mut history, &mut line, size, cols, info);
                 assert_eq!(line, Some(HistoryLine::newest(&history)));
                 assert!(line.unwrap().cells < HISTORY_LINE_CELLS + 300);
                 // Another change makes the next push count again.

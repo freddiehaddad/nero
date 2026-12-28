@@ -534,13 +534,19 @@ fn updatecursor(state: &mut VTermStateFull, oldpos: &VTermPos, cancel_phantom: i
 fn erase(state: &mut VTermStateFull, rect: VTermRect, selective: i32) {
     if rect.end_col == state.cols {
         // Each row erased to its end no longer wraps into the next row, and the column that a
-        // wrapped wide character skipped there is erased (#592).
+        // wrapped wide character skipped there is erased (#592). A row erased whole no longer
+        // holds a row of a line that a resize cleared for a shell that redraws its prompt, so it
+        // counts as a line of its own again (#981).
         let rows = state.rows;
         state.with_lineinfo_mut(|lineinfo| {
             for row in rect.start_row.max(0)..rect.end_row.min(rows) {
                 lineinfo[row as usize].set_spacer_head(false);
+                if rect.start_col <= 0 {
+                    lineinfo[row as usize].set_broken_wrap(false);
+                }
                 if row + 1 < rows {
                     lineinfo[(row + 1) as usize].set_continuation(false);
+                    lineinfo[(row + 1) as usize].set_broken_wrap(false);
                 }
             }
         });
@@ -556,12 +562,14 @@ fn erase(state: &mut VTermStateFull, rect: VTermRect, selective: i32) {
 /// Ends the soft wrap into `row`, so it no longer continues the row above it. libghostty-vt does
 /// this wherever an edit changes what follows a row, so that a resize doesn't join lines that were
 /// never one line (`rowClearWrap`, #680). The column that a wrapped wide character skipped at the
-/// end of the row above becomes an ordinary blank (#592).
+/// end of the row above becomes an ordinary blank (#592). A wrap that a cleared prompt broke ends
+/// too, so the row counts as a line of its own (#981).
 fn end_wrap_into(state: &VTermStateFull, row: i32) {
     if (0..=state.rows).contains(&row) {
         state.with_lineinfo_mut(|lineinfo| {
             if let Some(info) = lineinfo.get_mut(row as usize) {
                 info.set_continuation(false);
+                info.set_broken_wrap(false);
             }
             if row > 0 {
                 lineinfo[(row - 1) as usize].set_spacer_head(false);
@@ -1875,6 +1883,7 @@ fn make_room_slow(
                 let row = state.pos.row as usize;
                 state.with_lineinfo_mut(|li| {
                     li[row].set_continuation(true);
+                    li[row].set_broken_wrap(false);
                     if row > 0 {
                         li[row - 1].set_spacer_head(spacer_head);
                     }
@@ -2198,6 +2207,7 @@ fn decaln(state: &mut VTermStateFull) {
     state.with_lineinfo_mut(|lineinfo| {
         for info in lineinfo.iter_mut().take(rows) {
             info.set_continuation(false);
+            info.set_broken_wrap(false);
             info.set_prompt_mark(PromptMark::None);
         }
     });

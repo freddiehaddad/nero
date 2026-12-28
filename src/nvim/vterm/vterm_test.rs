@@ -1442,6 +1442,22 @@ mod tests {
         assert_eq!(info.continuation(), exp_cont);
     }
 
+    /// Marks `row` as a row whose wrap a cleared prompt broke, as a resize does (#981).
+    fn set_broken_wrap(row: usize, _state: TestVt) {
+        TEST_VT.with_borrow(|vt| {
+            vt.as_ref()
+                .unwrap()
+                .state_ref()
+                .with_lineinfo_mut(|lineinfo| lineinfo[row].set_broken_wrap(true));
+        });
+    }
+
+    fn broken_wrap(row: i32, _state: TestVt) -> bool {
+        TEST_VT.with_borrow(|vt| {
+            vterm_state_get_lineinfo(vt.as_ref().unwrap().state_ref(), row).broken_wrap()
+        })
+    }
+
     /// Asserts the OSC 133 prompt marks of the active screen's first rows (#690).
     fn prompt_marks(expected: &[PromptMark], _state: TestVt) {
         let got: Vec<PromptMark> = TEST_VT.with_borrow(|vt| {
@@ -3822,6 +3838,44 @@ mod tests {
             wrapped();
             push(keep, vt);
             lineinfo(0, false, false, true, state);
+        }
+        vterm_free(vt);
+    }
+
+    #[test]
+    fn spec_13state_edits_end_broken_wraps() {
+        // A row whose wrap a cleared prompt broke counts with the line above it for 'scrollback'
+        // until an edit ends what is left of the wrap: text that wraps into it, an erase of the
+        // row above to its end, a write of the row above's last column, a deleted character in the
+        // row above (DCH), an erase of the whole row, and DECALN, also on the top row, which has
+        // no row above. Writes in the row and erases of part of it keep it (#981).
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let state = wantstate(vt, StateOpts::default());
+        resize(5, 10, vt);
+        for (row, edit, keeps) in [
+            (2, "\x1b[2;1HAAAAAAAAAAB", false),
+            (2, "\x1b[2;5H\x1b[K", false),
+            (2, "\x1b[2;10HZ", false),
+            (2, "\x1b[2;5H\x1b[P", false),
+            (2, "\x1b[3;1H\x1b[2K", false),
+            (2, "\x1b[3;1H\x1b[K", false),
+            (2, "\x1b#8", false),
+            (0, "\x1b#8", false),
+            (2, "\x1b[3;1HXYZ", true),
+            (2, "\x1b[3;5H\x1b[K", true),
+            (2, "\x1b[3;5H\x1b[1K", true),
+            (2, "\x1b[2;5H\x1b[1K", true),
+        ] {
+            push(b"\x1b[2J\x1b[H", vt);
+            set_broken_wrap(row, state);
+            push(edit.as_bytes(), vt);
+            assert_eq!(
+                broken_wrap(row as i32, state),
+                keeps,
+                "{edit:?} on row {row}"
+            );
         }
         vterm_free(vt);
     }
@@ -12013,6 +12067,38 @@ mod tests {
         push(format!("\x1b[1;1Hp$ \x1b[2;3Hzz{c}").as_bytes(), vt);
         resize(3, 20, vt);
         screen_row(0, format!("p${}zz", " ".repeat(10)).as_bytes(), screen, 20);
+        vterm_free(vt);
+    }
+
+    #[test]
+    fn spec_69screen_wrap_ends_wrap_that_resize_broke() {
+        // A cursor saved with DECSC while it waits to wrap at the end of a prompt's row keeps
+        // waiting at the new right edge when a narrower screen clears the prompt, and the row
+        // below, which continued that row, counts with the line above it for 'scrollback'. Text
+        // written after DECRC wraps into that row, which makes it a row of the line above it again
+        // (#981).
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let state = wantstate(vt, StateOpts::default());
+        let screen = wantscreen(
+            vt,
+            ScreenOpts {
+                a: true,
+                r: true,
+                ..ScreenOpts::default()
+            },
+        );
+        resize(6, 10, vt);
+        reset(Some(state), Some(screen));
+        push(b"out\r\n\x1b]133;A;redraw=1\x07AAAAAAAAAA\x1b7B", vt);
+        resize(6, 8, vt);
+        cursor(2, 1, state);
+        assert!(broken_wrap(2, state));
+        push(b"\x1b8C", vt);
+        cursor(2, 1, state);
+        assert!(!broken_wrap(2, state));
+        lineinfo(2, false, false, true, state);
         vterm_free(vt);
     }
 

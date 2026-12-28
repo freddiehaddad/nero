@@ -13,8 +13,10 @@ from the connected program.
 
 Each line that the program prints is one buffer line, however many rows of
 the terminal it fills, as if the output went to a file: windows wrap it
-('wrap'), and resizing the terminal doesn't split or join lines. The
-alternate screen of a full-screen program has a line for each row.
+('wrap'), and resizing the terminal doesn't split or join lines, except that
+a prompt cleared for the shell to draw again leaves a blank line for each of
+its rows ('scrollback'). The alternate screen of a full-screen program has a
+line for each row.
 
 Terminal buffers behave like normal buffers, except:
 - With 'modifiable', lines can be edited but not deleted.

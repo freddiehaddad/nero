@@ -194,7 +194,9 @@ These existing features changed their behavior.
 • |:terminal| keeps each line that a program prints as one buffer line,
   however many rows it fills, in the scrollback too, so searches, motions,
   yanks and marks see the whole line, and resizing the terminal doesn't
-  split or join lines. 'scrollback' counts these lines. |terminal|
+  split or join lines, except that a prompt cleared for the shell to draw
+  again leaves a blank line for each of its rows. 'scrollback' counts these
+  lines, and counts the blank lines of a cleared prompt as one. |terminal|
 
 ==============================================================================
 REMOVED FEATURES                                                 *news-removed*
