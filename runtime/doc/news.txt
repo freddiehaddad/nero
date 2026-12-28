@@ -203,6 +203,10 @@ These existing features changed their behavior.
 • The |TUI| reads the key codes `ESC [ 1 ~` and `ESC [ 4 ~` as <Home> and
   <End>, unless |terminfo| names them <Find> and <Select>, so Home and End
   work in PuTTY with its default $TERM, "xterm".
+• The |TUI| asks the terminal for its numeric keypad instead of its
+  application keypad, so the number pad types digits in terminals that ignore
+  numlock in the application keypad, such as PuTTY. Set "keypad_xmit" in
+  |$NVIM_TERMDEFS| to ask for the application keypad.
 
 ==============================================================================
 REMOVED FEATURES                                                 *news-removed*

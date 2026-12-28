@@ -814,6 +814,7 @@ fn terminfo_start(tui: &mut TUIData) {
 
     patch_terminfo_bugs(tui, term, colorterm, vtev, konsolev, iterm_env, nsterm);
     augment_terminfo(tui, term, vtev, konsolev, weztermv, iterm_env, nsterm);
+    use_numeric_keypad(tui);
     apply_termdefs(tui);
 
     let has_set_underline_style = tui.ti.defs[K_TERM_SET_UNDERLINE_STYLE].is_some();
@@ -2498,6 +2499,42 @@ fn terminfo_set_str(tui: &mut TUIData, str_: TerminfoDef, val: &'static CStr) {
     tui.ti.defs[str_] = Some(std::borrow::Cow::Borrowed(val));
 }
 
+/// Makes the terminfo `keypad_xmit` string ask for the numeric keypad (DECKPNM, `ESC >`) instead
+/// of the application keypad (DECKPAM, `ESC =`), keeping the rest, such as cursor key mode. In the
+/// application keypad some terminals (PuTTY) send `ESC O w` for the 7 key even with Num Lock on,
+/// which Nero reads as keypad Home, so typing 7 would move the cursor (#996). `$NVIM_TERMDEFS` can
+/// still ask for the application keypad.
+fn use_numeric_keypad(tui: &mut TUIData) {
+    if let Some(xmit) = &tui.ti.defs[K_TERM_KEYPAD_XMIT]
+        && let Some(numeric) = numeric_keypad_xmit(xmit.to_bytes())
+    {
+        tui.ti.defs[K_TERM_KEYPAD_XMIT] = Some(std::borrow::Cow::Owned(
+            std::ffi::CString::new(numeric).unwrap(),
+        ));
+    }
+}
+
+/// Returns `xmit` with each `ESC =` replaced by `ESC >`, or `None` if it has none.
+fn numeric_keypad_xmit(xmit: &[u8]) -> Option<Vec<u8>> {
+    const APPLICATION: &[u8] = b"\x1b=";
+    const NUMERIC: &[u8] = b"\x1b>";
+    if !xmit.windows(APPLICATION.len()).any(|w| w == APPLICATION) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(xmit.len());
+    let mut rest = xmit;
+    while !rest.is_empty() {
+        if let Some(after) = rest.strip_prefix(APPLICATION) {
+            out.extend_from_slice(NUMERIC);
+            rest = after;
+        } else {
+            out.push(rest[0]);
+            rest = &rest[1..];
+        }
+    }
+    Some(out)
+}
+
 fn term_has_truecolor(tui: &mut TUIData, colorterm: Option<&[u8]>) -> bool {
     if colorterm == Some(b"truecolor") || colorterm == Some(b"24bit") {
         return true;
@@ -3023,5 +3060,21 @@ mod tests {
 
         assert_eq!(parse_sscanf_int(Some(b"  120cols")), Some(120));
         assert_eq!(parse_sscanf_int(Some(b"abc")), None);
+    }
+
+    #[test]
+    fn keypad_xmit_asks_for_the_numeric_keypad() {
+        let xmit = numeric_keypad_xmit;
+        // xterm, PuTTY, tmux, screen, st and others.
+        assert_eq!(xmit(b"\x1b[?1h\x1b="), Some(b"\x1b[?1h\x1b>".to_vec()));
+        // rxvt.
+        assert_eq!(xmit(b"\x1b="), Some(b"\x1b>".to_vec()));
+        assert_eq!(
+            xmit(b"\x1b=\x1b[?1h$<5>"),
+            Some(b"\x1b>\x1b[?1h$<5>".to_vec())
+        );
+        assert_eq!(xmit(b"\x1b[?1h"), None);
+        assert_eq!(xmit(b"\x1b[=1h="), None);
+        assert_eq!(xmit(b""), None);
     }
 }

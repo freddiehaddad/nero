@@ -2448,6 +2448,23 @@ describe('TUI', function()
     expect_child_buf_lines({ 'XabcY' })
   end)
 
+  -- A terminal that ignores Num Lock in the application keypad, as PuTTY does, sends ESC O w there
+  -- for the number pad's 7, which Nero reads as keypad Home. The TUI asks for the numeric keypad,
+  -- so 7 types 7 (#996). The kitty keyboard protocol, which the TUI turns on, sends 7 in either
+  -- keypad mode, so the test turns it off. On Windows, ConPTY decides what the keys send.
+  it('types number pad digits in a terminal whose keypad ignores Num Lock #996', function()
+    -- Wait until the TUI has turned on the kitty keyboard protocol.
+    poke_both_eventloop()
+    child_session:request('nvim_ui_send', '\027[<u\027[?1035l\027]2;numlock ignored\027\\')
+    retry(nil, nil, function()
+      eq('numlock ignored', api.nvim_buf_get_var(0, 'term_title'))
+    end)
+    feed_data('iab')
+    expect_child_buf_lines({ 'ab' })
+    n.feed('<k7>X')
+    expect_child_buf_lines({ 'ab7X' })
+  end)
+
   it('supports Super and Meta modifiers', function()
     feed_data('i')
     feed_data('\022\027[106;9u') -- Super + j
@@ -4860,6 +4877,24 @@ describe('TUI', function()
       eq('--- Terminal info --- {{{\n', string.match(log, '%-%-%- Terminal.-\n')) -- }}}
       ok(#log > 50)
     end)
+  end)
+
+  -- The TUI asks for cursor key mode and the numeric keypad, not the application keypad, unless
+  -- $NVIM_TERMDEFS asks for it (#996).
+  it('asks the terminal for the numeric keypad #996', function()
+    local logfile = 'Xtest_tui_keypad_log'
+    finally(function()
+      os.remove(logfile)
+    end)
+    nvim_tui('-V3' .. logfile)
+    assert_log('keypad_xmit%s*= ' .. vim.pesc('^[[?1h^[>') .. '\n', logfile, 9999)
+
+    os.remove(logfile)
+    nvim_tui(
+      '-V3' .. logfile,
+      { NVIM_TERMDEFS = vim.json.encode({ keypad_xmit = '\027[?1h\027=' }) }
+    )
+    assert_log('keypad_xmit%s*= ' .. vim.pesc('^[[?1h^[=') .. '\n', logfile, 9999)
   end)
 
   it('uses $NVIM_TERMDEFS to override terminfo', function()

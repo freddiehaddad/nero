@@ -208,8 +208,13 @@ Note:
   |mouse-using| |mouse-scroll-keys| |<MouseMove>|.
 - Availability of some keys (<Help>, <S-Right>, …) depends on the UI or host
   terminal.
-- If numlock is on the |TUI| receives plain ASCII values, so mapping <k0>,
-  <k1>, ..., <k9> and <kPoint> will not work.
+- The |TUI| asks the terminal for its numeric keypad, so with numlock on the
+  number pad types what is printed on its keys, and with numlock off it acts
+  as the cursor and editing keys (<Home>, <Up>, …). Most terminals then send
+  the same codes as the other keys, so mapping <k0>, …, <k9>, <kPlus>,
+  <kHome> and the other number pad keys works only if the terminal reports
+  them separately: the kitty keyboard protocol does for keys that don't type
+  text, such as <kHome> and <kEnter>. |tui-input|
 - Nvim supports mapping multibyte chars with modifiers such as `<M-ä>`. Which
   combinations actually work depends on the UI or host terminal.
 - When a key is pressed using a meta or alt modifier and no mapping exists for
