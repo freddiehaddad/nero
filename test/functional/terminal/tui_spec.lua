@@ -2439,6 +2439,15 @@ describe('TUI', function()
     wait_for_mode('i')
   end)
 
+  -- PuTTY sends ESC [ 1 ~ and ESC [ 4 ~ for Home and End, also with its default $TERM, xterm,
+  -- whose terminfo doesn't name them (#999).
+  it('reads ESC [ 1 ~ and ESC [ 4 ~ as Home and End #999', function()
+    feed_data('iabc')
+    expect_child_buf_lines({ 'abc' })
+    feed_data('\027[1~X\027[4~Y')
+    expect_child_buf_lines({ 'XabcY' })
+  end)
+
   it('supports Super and Meta modifiers', function()
     feed_data('i')
     feed_data('\022\027[106;9u') -- Super + j

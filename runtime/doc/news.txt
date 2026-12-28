@@ -200,6 +200,9 @@ These existing features changed their behavior.
 • Resizing a |:terminal| no longer deletes lines of the scrollback: while the
   terminal is smaller than it has been, the scrollback also keeps the lines
   that the larger terminal showed. |'scrollback'|
+• The |TUI| reads the key codes `ESC [ 1 ~` and `ESC [ 4 ~` as <Home> and
+  <End>, unless |terminfo| names them <Find> and <Select>, so Home and End
+  work in PuTTY with its default $TERM, "xterm".
 
 ==============================================================================
 REMOVED FEATURES                                                 *news-removed*

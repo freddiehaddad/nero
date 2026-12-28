@@ -1463,4 +1463,38 @@ mod tests {
             assert_eq!(termkey_getkey(tk, &mut key), TERMKEY_RES_NONE);
         }
     }
+
+    #[test]
+    fn csi_1_and_4_tilde_are_home_and_end_unless_terminfo_names_them() {
+        use crate::tui::terminfo::terminfo_from_builtin;
+        let mut key = TermKeyKey::new();
+        for (term, home, end) in [
+            (&b"xterm-256color"[..], TERMKEY_SYM_HOME, TERMKEY_SYM_END),
+            (b"putty-256color", TERMKEY_SYM_HOME, TERMKEY_SYM_END),
+            (
+                b"rxvt-unicode-256color",
+                TERMKEY_SYM_FIND,
+                TERMKEY_SYM_SELECT,
+            ),
+        ] {
+            let ti = terminfo_from_builtin(Some(term), &mut None);
+            let mut tk = termkey_new_abstract(Some(&ti), 0).unwrap();
+            let tk = &mut tk;
+            for (bytes, sym) in [(&b"\x1b[1~"[..], home), (b"\x1b[4~", end)] {
+                push(tk, bytes);
+                assert_eq!(termkey_getkey(tk, &mut key), TERMKEY_RES_KEY);
+                assert_eq!(
+                    (key.r#type, key.code.sym),
+                    (TERMKEY_TYPE_KEYSYM, sym),
+                    "{term:?} {bytes:?}"
+                );
+            }
+            push(tk, b"\x1b[4;5~");
+            assert_eq!(termkey_getkey(tk, &mut key), TERMKEY_RES_KEY);
+            assert_eq!(
+                (key.code.sym, key.modifiers),
+                (TERMKEY_SYM_END, TERMKEY_KEYMOD_CTRL)
+            );
+        }
+    }
 }
