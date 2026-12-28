@@ -8,6 +8,7 @@ use lines::{LineOp, NewLine, OldLine};
 use crate::option::{K_OPT_BUFTYPE, OPT_LOCAL, OptInt, SB_MAX, set_option_value};
 use crate::vterm::state::VTERM_SELECTION_PRIMARY;
 
+use crate::api::extmark::nvim_create_namespace;
 use crate::api::private::helpers::{
     api_free_object, dict_get_value, dict_set_var, integer_obj, string_obj,
 };
@@ -45,8 +46,8 @@ use crate::eval::typval::{
     tv_list_append_bytes, tv_list_append_list,
 };
 use crate::eval::vars::{
-    VV_LNUM, VV_TERMREQUEST, VV_VIRTNUM, get_globvar_dict, get_vim_var_nr, set_vim_var_bytes,
-    set_vim_var_nr,
+    MAXCOL, VV_LNUM, VV_TERMREQUEST, VV_VIRTNUM, get_globvar_dict, get_vim_var_nr,
+    set_vim_var_bytes, set_vim_var_nr,
 };
 use crate::eval::{K_LIST_LEN_MAY_KNOW_CONST, eval_call_provider, get_v_event, restore_v_event};
 use crate::event::r#loop::loop_queues;
@@ -157,7 +158,7 @@ use crate::eval::funcs::{
     HL_UNDERDOTTED, HL_UNDERDOUBLE, HL_UNDERLINE,
 };
 use crate::ex_getln::{CTRL_BSL, CTRL_O, K_EVENT, K_LUA};
-use crate::extmark::{K_EXTMARK_NOOP, K_EXTMARK_UNDO, extmark_splice_quiet};
+use crate::extmark::{K_EXTMARK_NOOP, K_EXTMARK_UNDO, extmark_clear, extmark_splice_quiet};
 use crate::search::FORWARD;
 
 const REFRESH_DELAY: u64 = 10;
@@ -1052,6 +1053,12 @@ pub fn terminal_alloc(buf: &FileBuf, mut opts: TerminalOptions) -> TermId {
         }
         deleted_lines_buf(buf, 1, line_count);
     }
+
+    // If the buffer is reused, clear the previous "[Process exited]" message. TermOpen would be too
+    // late: the new process may exit before that.
+    let ns = nvim_create_namespace(cstr_slice_as_string(b"nvim.terminal.exitmsg\0")) as u32;
+    extmark_clear(buf, ns, 0, 0, MAXLNUM, MAXCOL as Colnr);
+
     let tick = buf_get_changedtick(buf);
     with_term_mut(term_id, |t| t.written_tick = tick);
 

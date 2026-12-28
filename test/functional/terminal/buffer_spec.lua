@@ -2821,7 +2821,6 @@ describe(':terminal buffer', function()
           vim.g.did_termclose = {
             buftype = vim.bo[ev.buf].buftype,
             exitmsg = #vim.api.nvim_buf_get_extmarks(ev.buf, ns, 0, -1, {}),
-            deferred = #vim.api.nvim_get_autocmds({ event = 'TermOpen', buf = ev.buf }),
           }
         end,
       })
@@ -2881,6 +2880,42 @@ describe(':terminal buffer', function()
         end
       end)
     end
+  end)
+
+  it('exit message is shown if process exits before default TermOpen handler #43157', function()
+    -- Without --headless, Nvim waits for a UI before it creates the default autocommands, so this
+    -- TermOpen handler is called before the default one.
+    clear({ args_rm = { '--headless' } })
+    api.nvim_create_autocmd('TermOpen', {
+      command = [[call wait(10000, 'exists("g:did_termclose")')]],
+      nested = true,
+    })
+    check_term_rep('REPFAST', 200, 10000)
+  end)
+
+  it('exit message of a reused buffer is replaced by the new process #329', function()
+    local ns = api.nvim_create_namespace('nvim.terminal.exitmsg')
+    local function exitmsgs()
+      local msgs = {}
+      for _, mark in ipairs(api.nvim_buf_get_extmarks(0, ns, 0, -1, { details = true })) do
+        table.insert(msgs, mark[4].virt_text[1][1])
+      end
+      return msgs
+    end
+    fn.jobstart({ testprg('shell-test'), 'EXIT', '3' }, { term = true })
+    retry(nil, nil, function()
+      eq({ '[Process exited 3]' }, exitmsgs())
+    end)
+    command('setlocal nomodified')
+    local id = fn.jobstart({ testprg('tty-test') }, { term = true })
+    -- The old message goes as soon as the new process starts.
+    eq({}, exitmsgs())
+    fn.jobstop(id)
+    retry(nil, nil, function()
+      local msgs = exitmsgs()
+      eq(1, #msgs)
+      matches('^%[Process exited %-?%d+%]$', msgs[1])
+    end)
   end)
 
   it('scrollback is correct if buffer update callbacks poll for uv events', function()
