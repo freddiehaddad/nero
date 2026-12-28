@@ -6906,6 +6906,649 @@ mod tests {
         vterm_free(vt);
     }
 
+    /// Hex-encodes `bytes` in uppercase, as XTGETTCAP replies do.
+    fn tcap_hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|b| format!("{b:02X}")).collect()
+    }
+
+    /// An XTGETTCAP request for `names`.
+    fn tcap_request(names: &[&[u8]]) -> String {
+        let hex: Vec<String> = names.iter().map(|name| tcap_hex(name)).collect();
+        format!("\x1bP+q{}\x1b\\", hex.join(";"))
+    }
+
+    /// The reply for a capability that the terminal has, with its value unless it is a boolean.
+    fn tcap_found(name: &[u8], value: Option<&[u8]>) -> String {
+        let value = value.map_or(String::new(), |v| format!("={}", tcap_hex(v)));
+        format!("\x1bP1+r{}{value}\x1b\\", tcap_hex(name))
+    }
+
+    /// The reply for a capability that the terminal lacks.
+    fn tcap_missing(name: &[u8]) -> String {
+        format!("\x1bP0+r{}\x1b\\", tcap_hex(name))
+    }
+
+    #[test]
+    fn spec_26state_query_termcap() {
+        // XTGETTCAP (`DCS + q`) answers each name, in order, in one write: `1+r` and the value for
+        // a capability that the terminal has, `0+r` and the name for one it lacks, and `0+r` alone
+        // for an empty name or one that isn't hex (#771).
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let _state = wantstate(vt, StateOpts::default());
+        for (name, reply) in [
+            (b"Tc".as_slice(), tcap_found(b"Tc", None)),
+            (b"colors", tcap_found(b"colors", Some(b"256"))),
+            // xterm's meanings: the number of colors, and 8 bits for each RGB channel.
+            (b"Co", tcap_found(b"Co", Some(b"256"))),
+            (b"RGB", tcap_found(b"RGB", Some(b"8"))),
+            (b"kcuu1", tcap_found(b"kcuu1", Some(b"\x1bOA"))),
+            (b"cr", tcap_found(b"cr", Some(b"\r"))),
+            // A string with parameters stays terminfo text, for the program to expand.
+            (
+                b"setrgbf",
+                tcap_found(b"setrgbf", Some(b"\\E[38:2:%p1%d:%p2%d:%p3%dm")),
+            ),
+            // Shift+F3 sends `CSI 13;2~`; libghostty-vt's entry gives `CSI 1;2R`, which is also
+            // a cursor position report.
+            (b"kf15", tcap_found(b"kf15", Some(b"\x1b[13;2~"))),
+            (
+                b"acsc",
+                tcap_found(
+                    b"acsc",
+                    Some(b"``aaffggiijjkkllmmnnooppqqrrssttuuvvwwxxyyzz{{||}}~~"),
+                ),
+            ),
+            // libghostty-vt's entry has these, but the terminal lacks them: keypad Enter sends
+            // `\r` (mode 1035), Alt sends an ESC prefix rather than the 8th bit, mouse reports put
+            // the column first, the DA2 and XTVERSION replies don't match the patterns, and the
+            // size follows the window.
+            (b"kent", tcap_missing(b"kent")),
+            (b"km", tcap_missing(b"km")),
+            (b"xm", tcap_missing(b"xm")),
+            (b"rv", tcap_missing(b"rv")),
+            (b"xr", tcap_missing(b"xr")),
+            (b"cols", tcap_missing(b"cols")),
+            (b"lines", tcap_missing(b"lines")),
+            // No terminfo entry describes the terminal.
+            (b"TN", tcap_missing(b"TN")),
+            (b"xyzzy", tcap_missing(b"xyzzy")),
+        ] {
+            push(tcap_request(&[name]).as_bytes(), vt);
+            expect_output(reply.as_bytes());
+        }
+        // Several names get their replies in order, in one write.
+        push(tcap_request(&[b"Tc", b"xyzzy", b"colors"]).as_bytes(), vt);
+        let replies = tcap_found(b"Tc", None) + &tcap_missing(b"xyzzy");
+        expect_output((replies + &tcap_found(b"colors", Some(b"256"))).as_bytes());
+        // Lowercase hex works, and the reply is uppercase.
+        push(b"\x1bP+q6b63757531\x1b\\", vt);
+        expect_output(tcap_found(b"kcuu1", Some(b"\x1bOA")).as_bytes());
+        // An empty name, an odd number of digits or a character that isn't hex gets `0+r` alone,
+        // as in xterm; an empty request is one empty name.
+        push(b"\x1bP+q5463;;544E;546;zz;\x1b\\", vt);
+        let bad = "\x1bP0+r\x1b\\";
+        let replies = tcap_found(b"Tc", None) + bad + &tcap_missing(b"TN") + bad + bad + bad;
+        expect_output(replies.as_bytes());
+        push(b"\x1bP+q\x1b\\", vt);
+        expect_output(bad.as_bytes());
+        // A request can arrive in pieces.
+        push(b"\x1bP+q54", vt);
+        expect_nothing();
+        push(b"63;5", vt);
+        expect_nothing();
+        push(b"44E\x1b\\", vt);
+        expect_output((tcap_found(b"Tc", None) + &tcap_missing(b"TN")).as_bytes());
+        // A request that CAN cuts off leaves nothing for the next one.
+        push(b"\x1bP+q54", vt);
+        push(b"\x18\x1bP+q54", vt);
+        push(b"63\x1b\\", vt);
+        expect_output(tcap_found(b"Tc", None).as_bytes());
+        // A request longer than `MAX_REQUEST_LEN` gets no reply, as in libghostty-vt, whole or in
+        // pieces.
+        let max = crate::vterm::xtgettcap::MAX_REQUEST_LEN;
+        for len in [max, max + 1] {
+            let name = vec![b'Z'; len];
+            push(&[b"\x1bP+q".as_slice(), &name, b"\x1b\\"].concat(), vt);
+            let pieces = [&name[..len / 2], &name[len / 2..]];
+            push(&[b"\x1bP+q".as_slice(), pieces[0]].concat(), vt);
+            push(&[pieces[1], b"\x1b\\"].concat(), vt);
+            if len == max {
+                expect(format!("output {0}\noutput {0}", "1b,50,30,2b,72,1b,5c").as_bytes());
+            } else {
+                expect_nothing();
+            }
+        }
+        vterm_free(vt);
+
+        // The request still triggers TermRequest, after the reply.
+        clear_test_output();
+        let vt = init();
+        let _state = wantstate(
+            vt,
+            StateOpts {
+                f: true,
+                ..StateOpts::default()
+            },
+        );
+        push(b"\x1bP+q5463\x1b\\", vt);
+        let reply = output_line(tcap_found(b"Tc", None).as_bytes());
+        assert_eq!(
+            String::from_utf8_lossy(&take_test_output()),
+            reply + "dcs [+q5463]\n"
+        );
+        vterm_free(vt);
+    }
+
+    /// A parameter of a terminfo string, for `tparm()`.
+    #[derive(Clone, Copy)]
+    enum TParam<'a> {
+        Num(i32),
+        Str(&'a [u8]),
+    }
+
+    /// Expands the terminfo string `src` with `params`, as curses' `tparm()` and `tputs()` do, for
+    /// the escapes and `%` operations that XTGETTCAP's values use. Delays (`$<…>`) are dropped.
+    fn tparm(src: &[u8], params: &[TParam]) -> Vec<u8> {
+        fn num(p: TParam) -> i32 {
+            match p {
+                TParam::Num(n) => n,
+                TParam::Str(_) => panic!("expected a number"),
+            }
+        }
+        // The position after the `%e` or `%;` that ends the branch starting at `i`, skipping
+        // nested conditionals; `%e` ends it only for `stop_at_else`.
+        fn skip_branch(src: &[u8], mut i: usize, stop_at_else: bool) -> usize {
+            let mut depth = 0;
+            while i + 1 < src.len() {
+                if src[i] != b'%' {
+                    i += 1;
+                    continue;
+                }
+                let op = src[i + 1];
+                i += 2;
+                match op {
+                    b'?' => depth += 1,
+                    b';' if depth == 0 => return i,
+                    b';' => depth -= 1,
+                    b'e' if depth == 0 && stop_at_else => return i,
+                    _ => {}
+                }
+            }
+            src.len()
+        }
+
+        let mut p = params.to_vec();
+        p.resize(9, TParam::Num(0));
+        let mut stack: Vec<TParam> = Vec::new();
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < src.len() {
+            let c = src[i];
+            i += 1;
+            match c {
+                b'\\' => {
+                    let e = src[i];
+                    i += 1;
+                    match e {
+                        b'E' | b'e' => out.push(0x1b),
+                        b'n' | b'l' => out.push(b'\n'),
+                        b'r' => out.push(b'\r'),
+                        b't' => out.push(b'\t'),
+                        b'b' => out.push(0x08),
+                        b'f' => out.push(0x0c),
+                        b's' => out.push(b' '),
+                        b'0'..=b'7' => {
+                            let digits = std::str::from_utf8(&src[i - 1..i + 2]).unwrap();
+                            out.push(u8::from_str_radix(digits, 8).unwrap());
+                            i += 2;
+                        }
+                        _ => out.push(e),
+                    }
+                }
+                b'^' => {
+                    out.push(src[i] & 0x1f);
+                    i += 1;
+                }
+                b'$' if src.get(i) == Some(&b'<') => {
+                    i += src[i..].iter().position(|&b| b == b'>').unwrap() + 1;
+                }
+                b'%' => {
+                    let op = src[i];
+                    i += 1;
+                    match op {
+                        b'%' => out.push(b'%'),
+                        b'i' => {
+                            p[0] = TParam::Num(num(p[0]) + 1);
+                            p[1] = TParam::Num(num(p[1]) + 1);
+                        }
+                        b'p' => {
+                            stack.push(p[usize::from(src[i] - b'1')]);
+                            i += 1;
+                        }
+                        b'{' => {
+                            let end = i + src[i..].iter().position(|&b| b == b'}').unwrap();
+                            let n = std::str::from_utf8(&src[i..end]).unwrap().parse().unwrap();
+                            stack.push(TParam::Num(n));
+                            i = end + 1;
+                        }
+                        b'c' => out.push(num(stack.pop().unwrap()) as u8),
+                        b's' => match stack.pop().unwrap() {
+                            TParam::Str(s) => out.extend_from_slice(s),
+                            TParam::Num(_) => panic!("expected a string"),
+                        },
+                        b'd' => {
+                            out.extend_from_slice(num(stack.pop().unwrap()).to_string().as_bytes())
+                        }
+                        b'0'..=b'9' => {
+                            // `%2.2X`: a width and precision, then the conversion.
+                            let end = i + src[i..]
+                                .iter()
+                                .position(|b| b.is_ascii_alphabetic())
+                                .unwrap();
+                            let spec = std::str::from_utf8(&src[i - 1..end]).unwrap();
+                            let digits: usize = spec.rsplit('.').next().unwrap().parse().unwrap();
+                            let n = num(stack.pop().unwrap());
+                            let text = match src[end] {
+                                b'X' => format!("{n:0digits$X}"),
+                                b'x' => format!("{n:0digits$x}"),
+                                b'd' => format!("{n:0digits$}"),
+                                conv => panic!("unsupported conversion {}", conv as char),
+                            };
+                            out.extend_from_slice(text.as_bytes());
+                            i = end + 1;
+                        }
+                        b'+' | b'-' | b'*' | b'/' | b'm' | b'&' | b'|' | b'^' | b'=' | b'<'
+                        | b'>' => {
+                            let b = num(stack.pop().unwrap());
+                            let a = num(stack.pop().unwrap());
+                            stack.push(TParam::Num(match op {
+                                b'+' => a + b,
+                                b'-' => a - b,
+                                b'*' => a * b,
+                                b'/' => a / b,
+                                b'm' => a % b,
+                                b'&' => a & b,
+                                b'|' => a | b,
+                                b'^' => a ^ b,
+                                b'=' => i32::from(a == b),
+                                b'<' => i32::from(a < b),
+                                _ => i32::from(a > b),
+                            }));
+                        }
+                        b'?' | b';' => {}
+                        b't' => {
+                            if num(stack.pop().unwrap()) == 0 {
+                                i = skip_branch(src, i, true);
+                            }
+                        }
+                        b'e' => i = skip_branch(src, i, false),
+                        _ => panic!("unsupported %{}", op as char),
+                    }
+                }
+                _ => out.push(c),
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn tparm_expands_terminfo_strings() {
+        let num = TParam::Num;
+        for (src, params, expanded) in [
+            (
+                b"\\E[%i%p1%d;%p2%dH".as_slice(),
+                vec![num(2), num(3)],
+                b"\x1b[3;4H".as_slice(),
+            ),
+            (b"%p1%c\\E[%p2%{1}%-%db", vec![num(65), num(3)], b"A\x1b[2b"),
+            (b"\\E[?5h$<100/>\\E[?5l", vec![], b"\x1b[?5h\x1b[?5l"),
+            (
+                b"\\E]52;%p1%s;%p2%s\\007",
+                vec![TParam::Str(b"c"), TParam::Str(b"aGk=")],
+                b"\x1b]52;c;aGk=\x07",
+            ),
+            (b"%p1%{255}%*%{1000}%/%2.2X\\:^J", vec![num(500)], b"7F:\n"),
+        ] {
+            assert_eq!(
+                tparm(src, &params),
+                expanded,
+                "{}",
+                String::from_utf8_lossy(src)
+            );
+        }
+        let setaf = b"\\E[%?%p1%{8}%<%t3%p1%d%e%p1%{16}%<%t9%p1%{8}%-%d%e38;5;%p1%d%;m";
+        for (color, expanded) in [
+            (1, b"\x1b[31m".as_slice()),
+            (12, b"\x1b[94m"),
+            (200, b"\x1b[38;5;200m"),
+        ] {
+            assert_eq!(tparm(setaf, &[num(color)]), expanded);
+        }
+    }
+
+    /// The parameters that `spec_26state_termcap_claims` expands the capability `name` with: each
+    /// run is one list.
+    fn tcap_test_params(name: &[u8]) -> Vec<Vec<TParam<'static>>> {
+        use TParam::{Num, Str};
+        match name {
+            b"rep" => vec![vec![Num(i32::from(b'A')), Num(3)]],
+            b"Ms" => vec![vec![Str(b"c"), Str(b"aGk=")]],
+            b"initc" => vec![vec![Num(1), Num(1000), Num(500), Num(0)]],
+            b"setal" | b"Setulc" => vec![vec![Num(0x123456)]],
+            b"sgr" => vec![vec![Num(1); 9], vec![Num(0); 9]],
+            b"setaf" | b"setab" => vec![vec![Num(2)], vec![Num(12)], vec![Num(200)]],
+            b"Sync" | b"XM" => vec![vec![Num(1)], vec![Num(0)]],
+            _ => vec![(2..=10).map(Num).collect()],
+        }
+    }
+
+    /// A capability's string as a program sends it: terminfo text, which has parameters (`%`) or
+    /// delays (`$<`), expanded with `params`, or the bytes themselves.
+    fn tcap_expand(value: &[u8], params: &[TParam]) -> Vec<u8> {
+        if value.contains(&b'%') || value.windows(2).any(|w| w == b"$<") {
+            tparm(value, params)
+        } else {
+            value.to_vec()
+        }
+    }
+
+    /// Each capability `name` in `names`, from the XTGETTCAP table and expanded with the first of
+    /// `tcap_test_params()`, concatenated.
+    fn tcap_sequence(names: &[&[u8]]) -> Vec<u8> {
+        names
+            .iter()
+            .flat_map(|&name| {
+                let Some(crate::vterm::xtgettcap::Value::Str(value)) =
+                    crate::vterm::xtgettcap::lookup(name)
+                else {
+                    panic!(
+                        "{} is not a string capability",
+                        String::from_utf8_lossy(name)
+                    );
+                };
+                tcap_expand(value, &tcap_test_params(name)[0])
+            })
+            .collect()
+    }
+
+    #[test]
+    fn spec_26state_termcap_claims() {
+        // Each string capability that XTGETTCAP reports for a program to send does what it names
+        // (#771). The terminal handles each sequence: none reaches the fallbacks, which see only
+        // sequences it doesn't handle, apart from OSC and DCS strings, which they always see. The
+        // modes each sets or resets report so through DECRQM; DECSCLM (4) is permanently reset.
+        // Keys, and the reports and pastes that the terminal sends (`PS`, `PE`, `u6` and `u8`),
+        // go the other way, and `acsc` maps characters.
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut checked = 0;
+        for &(name, value) in &crate::vterm::xtgettcap::CAPS {
+            let crate::vterm::xtgettcap::Value::Str(value) = value else {
+                continue;
+            };
+            if name.starts_with(b"k") || [&b"PS"[..], b"PE", b"u6", b"u8", b"acsc"].contains(&name)
+            {
+                continue;
+            }
+            for params in tcap_test_params(name) {
+                let mut seq = tcap_expand(value, &params);
+                // A title starts with `tsl` or `TS` and ends with `fsl`.
+                if name == b"tsl" || name == b"TS" {
+                    seq.extend_from_slice(b"title\x07");
+                }
+                let what = format!(
+                    "{} = {:?}",
+                    String::from_utf8_lossy(name),
+                    String::from_utf8_lossy(&seq)
+                );
+                clear_test_output();
+                let vt = init();
+                let _state = wantstate(
+                    vt,
+                    StateOpts {
+                        f: true,
+                        ..StateOpts::default()
+                    },
+                );
+                push(&seq, vt);
+                let log = String::from_utf8_lossy(&take_test_output()).into_owned();
+                assert!(
+                    !log.lines()
+                        .any(|l| l.starts_with("csi ") || l.starts_with("control ")),
+                    "{what}: {log}"
+                );
+                // The modes that `CSI ? Pm h` or `l` and `CSI Pm h` or `l` leave set or reset.
+                let mut modes: Vec<(bool, i32, bool)> = Vec::new();
+                for (start, _) in seq.windows(2).enumerate().filter(|(_, w)| w == b"\x1b[") {
+                    let rest = &seq[start + 2..];
+                    let private = rest.first() == Some(&b'?');
+                    let params_at = usize::from(private);
+                    let len = rest[params_at..]
+                        .iter()
+                        .position(|b| !b.is_ascii_digit() && *b != b';')
+                        .unwrap_or(rest.len() - params_at);
+                    let set = match rest.get(params_at + len) {
+                        Some(b'h') => true,
+                        Some(b'l') => false,
+                        _ => continue,
+                    };
+                    for mode in std::str::from_utf8(&rest[params_at..params_at + len])
+                        .unwrap()
+                        .split(';')
+                        .filter_map(|m| m.parse().ok())
+                    {
+                        modes.retain(|&(p, m, _)| (p, m) != (private, mode));
+                        modes.push((private, mode, set));
+                    }
+                }
+                for (private, mode, set) in modes {
+                    let leader = if private { "?" } else { "" };
+                    push(format!("\x1b[{leader}{mode}$p").as_bytes(), vt);
+                    let allowed = if set { ["1", "3"] } else { ["2", "4"] };
+                    let replies = allowed
+                        .map(|v| output_line(format!("\x1b[{leader}{mode};{v}$y").as_bytes()));
+                    let reply = String::from_utf8_lossy(&take_test_output()).into_owned();
+                    assert!(
+                        replies.contains(&reply),
+                        "{what}: mode {leader}{mode}: {reply}"
+                    );
+                }
+                vterm_free(vt);
+                checked += 1;
+            }
+        }
+        assert!(checked > 100, "{checked}");
+
+        // The attributes and colors that the SGR capabilities set, the others reset, as DECRQSS
+        // reports the pen.
+        clear_test_output();
+        let vt = init();
+        let _state = wantstate(vt, StateOpts::default());
+        let reset_pen = output_line(b"\x1bP1$r0m\x1b\\");
+        for (set, reset) in [
+            (&b"bold"[..], &b"norm"[..]),
+            (b"dim", b"norm"),
+            (b"sitm", b"ritm"),
+            (b"smul", b"rmul"),
+            (b"smul2", b"rmul"),
+            (b"Smulx", b"rmul"),
+            (b"smso", b"rmso"),
+            (b"rev", b"rmso"),
+            (b"blink", b"sgr0"),
+            (b"invis", b"opaq"),
+            (b"smxx", b"rmxx"),
+            (b"Smol", b"Rmol"),
+            (b"setaf", b"op"),
+            (b"setab", b"op"),
+            (b"setrgbf", b"op"),
+            (b"setrgbb", b"op"),
+            (b"setal", b"sgr0"),
+            (b"Setulc", b"sgr0"),
+            (b"sgr", b"sgr0"),
+        ] {
+            let what = String::from_utf8_lossy(set);
+            push(&tcap_sequence(&[b"sgr0", set]), vt);
+            push(b"\x1bP$qm\x1b\\", vt);
+            assert_ne!(
+                String::from_utf8_lossy(&take_test_output()),
+                reset_pen,
+                "{what}"
+            );
+            push(&tcap_sequence(&[reset]), vt);
+            push(b"\x1bP$qm\x1b\\", vt);
+            assert_eq!(
+                String::from_utf8_lossy(&take_test_output()),
+                reset_pen,
+                "{what}"
+            );
+        }
+        // The margins that the margin capabilities set, as DECRQSS reports them, from column 3 to
+        // 4 for the parameters 2 and 3.
+        for (names, margins) in [
+            (&[&b"smglp"[..]][..], "3;80"),
+            (&[b"smgrp"], "1;3"),
+            (&[b"smglr"], "3;4"),
+            (&[b"Enmg", b"Cmg"], "3;4"),
+            (&[b"smglr", b"Clmg"], "1;80"),
+            (&[b"smglr", b"mgc"], "1;80"),
+            (&[b"Enmg", b"Cmg", b"Dsmg"], "1;80"),
+        ] {
+            push(b"\x1b[?69l", vt);
+            push(&tcap_sequence(names), vt);
+            push(b"\x1bP$qs\x1b\\", vt);
+            expect_output(format!("\x1bP1$r{margins}s\x1b\\").as_bytes());
+        }
+        vterm_free(vt);
+    }
+
+    /// The bytes of the one `output` line that the terminal logged since the last check.
+    fn take_output_bytes() -> Vec<u8> {
+        let log = String::from_utf8_lossy(&take_test_output()).into_owned();
+        log.strip_prefix("output ")
+            .and_then(|l| l.strip_suffix('\n'))
+            .unwrap_or_else(|| panic!("{log}"))
+            .split(',')
+            .map(|b| u8::from_str_radix(b, 16).unwrap())
+            .collect()
+    }
+
+    /// Reads `reply` with the terminfo format `format`, as ncurses' `terminfo.src` describes `u6`
+    /// and `u8` for tack(1m), which reads them as scanf(3) does: `%d` reads a number, `%i` makes the
+    /// numbers count from 1, `%[…]` reads any number of the characters in the brackets, and `\E` is
+    /// ESC. The numbers, counting from 0, or `None` if the reply doesn't match.
+    fn tcap_scan(format: &[u8], reply: &[u8]) -> Option<Vec<i32>> {
+        let mut numbers = Vec::new();
+        let mut from_one = false;
+        let (mut f, mut r) = (0, 0);
+        while f < format.len() {
+            match format[f..] {
+                [b'%', b'i', ..] => {
+                    from_one = true;
+                    f += 2;
+                }
+                [b'%', b'd', ..] => {
+                    let len = reply[r..].iter().take_while(|b| b.is_ascii_digit()).count();
+                    let n: i32 = std::str::from_utf8(&reply[r..r + len]).ok()?.parse().ok()?;
+                    numbers.push(n);
+                    r += len;
+                    f += 2;
+                }
+                [b'%', b'[', ..] => {
+                    let close = f + format[f..].iter().position(|&b| b == b']')?;
+                    let set = &format[f + 2..close];
+                    r += reply[r..].iter().take_while(|b| set.contains(b)).count();
+                    f = close + 1;
+                }
+                [b'\\', b'E', ..] => {
+                    (reply.get(r) == Some(&0x1b)).then_some(())?;
+                    r += 1;
+                    f += 2;
+                }
+                [c, ..] => {
+                    (reply.get(r) == Some(&c)).then_some(())?;
+                    r += 1;
+                    f += 1;
+                }
+                [] => unreachable!(),
+            }
+        }
+        if from_one {
+            numbers.iter_mut().for_each(|n| *n -= 1);
+        }
+        (r == reply.len()).then_some(numbers)
+    }
+
+    #[test]
+    fn spec_26state_termcap_reports() {
+        // The strings that XTGETTCAP reports for what the terminal sends a program are what it
+        // sends (#771): the pastes and focus changes that `BE` and `fe` turn on, the cursor
+        // position that `u7` asks for, read with `u6`, the device attributes that `u9` asks for,
+        // read with `u8`, and the start of a mouse report in the format that `XM` turns on.
+        // `spec_26state_termcap_claims` covers the strings that a program sends, and
+        // `buffer_spec.lua` the keys.
+        use crate::vterm::mouse_encode::{Action, Button, Encoder, Event};
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let value = |name: &[u8]| -> &'static [u8] {
+            match crate::vterm::xtgettcap::lookup(name) {
+                Some(crate::vterm::xtgettcap::Value::Str(value)) => value,
+                _ => panic!(
+                    "{} is not a string capability",
+                    String::from_utf8_lossy(name)
+                ),
+            }
+        };
+        clear_test_output();
+        let vt = init();
+        let state = wantstate(vt, StateOpts::default());
+
+        push(&tcap_sequence(&[b"BE", b"fe"]), vt);
+        vterm_keyboard_start_paste(vt);
+        expect_output(value(b"PS"));
+        vterm_keyboard_end_paste(vt);
+        expect_output(value(b"PE"));
+        vterm_state_focus_in(state);
+        expect_output(value(b"kxIN"));
+        vterm_state_focus_out(state);
+        expect_output(value(b"kxOUT"));
+
+        // Row 3, column 5, which a program reading the reply with `u6` gets as 2 and 4.
+        push(b"\x1b[3;5H", vt);
+        push(&tcap_sequence(&[b"u7"]), vt);
+        let reply = take_output_bytes();
+        assert_eq!(
+            tcap_scan(value(b"u6"), &reply),
+            Some(vec![2, 4]),
+            "{reply:?}"
+        );
+
+        push(&tcap_sequence(&[b"u9"]), vt);
+        let reply = take_output_bytes();
+        assert_eq!(tcap_scan(value(b"u8"), &reply), Some(vec![]), "{reply:?}");
+
+        push(&tcap_sequence(&[b"XM"]), vt);
+        let (tracking, format) = TEST_VT.with_borrow(|vt| {
+            crate::vterm::state::vterm_state_mouse_modes(vt.as_ref().unwrap().state_ref())
+        });
+        let mut encoder = Encoder::new(80, 25);
+        encoder.set_modes(tracking, format);
+        let mut report = Vec::new();
+        let press = Event {
+            action: Action::Press,
+            button: Some(Button::Left),
+            mods: crate::vterm::key_encode::Mods::NONE,
+            col: 4,
+            row: 2,
+        };
+        encoder.encode(&mut report, &press, true);
+        assert!(
+            report.starts_with(value(b"kmous")),
+            "{:?}",
+            String::from_utf8_lossy(&report)
+        );
+        vterm_free(vt);
+    }
+
     #[test]
     fn spec_26state_query_cpr_origin() {
         // In origin mode, CPR and DECXCPR report the position relative to the top and left

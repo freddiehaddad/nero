@@ -25,8 +25,8 @@ THE SOFTWARE.
 ----
 
 The key encoder (key_encode.rs), the mouse encoder (mouse_encode.rs), the keyboard and mouse modes
-in keyboard.rs and state.rs, and the palette color parsing (color.rs) and palette (pen.rs) are
-ported from libghostty-vt 1.1.0:
+in keyboard.rs and state.rs, the palette color parsing (color.rs) and palette (pen.rs), and the
+XTGETTCAP capabilities (xtgettcap.rs) are ported from libghostty-vt 1.1.0:
 
 MIT License
 

@@ -170,6 +170,9 @@ pub struct VTermStateFull {
     /// The text of an OSC 4, 10 to 19, 104 or 110 to 119 string that arrives in more than one
     /// fragment, up to one byte more than `MAX_PALETTE_STRING_LEN`.
     pub palette_string: Vec<u8>,
+    /// The text of an XTGETTCAP request that arrives in more than one fragment, up to one byte
+    /// more than `xtgettcap::MAX_REQUEST_LEN`.
+    pub termcap_request: Vec<u8>,
     /// The colors that OSC 10, 11 and 12 report (#770).
     pub dynamic_colors: crate::vterm::pen::DynamicColors,
     pub bold_is_highbright: i32,

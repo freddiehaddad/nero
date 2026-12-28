@@ -4990,6 +4990,164 @@ describe('terminal input', function()
     end)
   end)
 
+  -- XTGETTCAP: a program asks for terminfo capabilities by name (#771). Each name gets one reply,
+  -- in order. Neovim master doesn't answer a name that it lacks, answers some that the terminal
+  -- lacks (`kent`, `cols`), and gives the modified F3 keys values that the terminal doesn't send.
+  describe('XTGETTCAP #771', function()
+    local function hex(s)
+      return (s:gsub('.', function(c)
+        return ('%02X'):format(c:byte())
+      end))
+    end
+
+    local function unhex(s)
+      return (s:gsub('%x%x', function(h)
+        return string.char(tonumber(h, 16))
+      end))
+    end
+
+    --- Sends `data` and DSR, and returns the replies before DSR's.
+    local function replies(data)
+      api.nvim_chan_send(chan, data .. '\027[5n')
+      local got
+      retry(nil, nil, function()
+        got = exec_lua('return _G.input_data')
+        eq('\027[0n', got:sub(-4))
+      end)
+      exec_lua('_G.input_data = ""')
+      return got:sub(1, -5)
+    end
+
+    --- The replies to a request for `elements` (hex-encoded names, or anything else), each
+    --- `{ found, name, value }`.
+    local function query(elements)
+      local got = replies('\027P+q' .. table.concat(elements, ';') .. '\027\\')
+      local answers = {}
+      for status, body in got:gmatch('\027P([01])%+r([^\027]*)\027\\') do
+        local name, value = body:match('^(%x*)=?(%x*)$')
+        table.insert(answers, { status == '1', unhex(name), value ~= '' and unhex(value) or nil })
+      end
+      eq('', (got:gsub('\027P[01]%+r[^\027]*\027\\', '')))
+      return answers
+    end
+
+    it('answers each name once, in order', function()
+      local names = { 'Tc', 'RGB', 'setrgbf', 'setrgbb', 'Ms', 'TN', 'kent', 'cols', 'xyzzy' }
+      local elements = {}
+      for i, name in ipairs(names) do
+        elements[i] = hex(name)
+      end
+      table.insert(elements, 'zz')
+      table.insert(elements, '')
+      eq({
+        -- What Nvim asks for at startup: true color and the clipboard.
+        { true, 'Tc', nil },
+        { true, 'RGB', '8' },
+        { true, 'setrgbf', '\\E[38:2:%p1%d:%p2%d:%p3%dm' },
+        { true, 'setrgbb', '\\E[48:2:%p1%d:%p2%d:%p3%dm' },
+        { true, 'Ms', '\\E]52;%p1%s;%p2%s\\007' },
+        -- No terminfo entry describes the terminal, keypad Enter sends `\r` like Enter, and the
+        -- size follows the window.
+        { false, 'TN', nil },
+        { false, 'kent', nil },
+        { false, 'cols', nil },
+        { false, 'xyzzy', nil },
+        -- Elements that aren't hex-encoded names.
+        { false, '', nil },
+        { false, '', nil },
+      }, query(elements))
+    end)
+
+    it('reports the bytes that each key sends', function()
+      -- Each key capability and the key that sends it.
+      local keys = {
+        { 'kbs', '<BS>' },
+        { 'kcbt', '<S-Tab>' },
+        { 'kcub1', '<Left>' },
+        { 'kcud1', '<Down>' },
+        { 'kcuf1', '<Right>' },
+        { 'kcuu1', '<Up>' },
+        { 'kdch1', '<Del>' },
+        { 'kend', '<End>' },
+        { 'kent', '<kEnter>' },
+        { 'khome', '<Home>' },
+        { 'kich1', '<Insert>' },
+        { 'kind', '<S-Down>' },
+        { 'kri', '<S-Up>' },
+        { 'knp', '<PageDown>' },
+        { 'kpp', '<PageUp>' },
+      }
+      -- `kDC` is Shift+Delete, `kDC3` Alt+Delete, and so on, with xterm's modifier parameters.
+      local mods =
+        { [''] = 'S-', ['3'] = 'M-', ['4'] = 'M-S-', ['5'] = 'C-', ['6'] = 'C-S-', ['7'] = 'C-M-' }
+      for _, base in ipairs({
+        { 'kDC', 'Del' },
+        { 'kDN', 'Down' },
+        { 'kEND', 'End' },
+        { 'kHOM', 'Home' },
+        { 'kIC', 'Insert' },
+        { 'kLFT', 'Left' },
+        { 'kNXT', 'PageDown' },
+        { 'kPRV', 'PageUp' },
+        { 'kRIT', 'Right' },
+        { 'kUP', 'Up' },
+      }) do
+        for _, suffix in ipairs({ '', '3', '4', '5', '6', '7' }) do
+          table.insert(keys, { base[1] .. suffix, ('<%s%s>'):format(mods[suffix], base[2]) })
+        end
+      end
+      -- `kf1` to `kf63` are F1 to F12, then with Shift, Control, Control+Shift, Alt and
+      -- Alt+Shift, 12 at a time.
+      local fmods = { '', 'S-', 'C-', 'C-S-', 'M-', 'M-S-' }
+      for i = 1, 63 do
+        local key = ('<%sF%d>'):format(fmods[math.floor((i - 1) / 12) + 1], (i - 1) % 12 + 1)
+        table.insert(keys, { 'kf' .. i, key })
+      end
+
+      -- After `smkx`, as curses sends it.
+      api.nvim_chan_send(chan, '\027[?1h\027=')
+      local elements = {}
+      for i, key in ipairs(keys) do
+        elements[i] = hex(key[1])
+      end
+      local reported = {} ---@type [string, string, string][]
+      for i, answer in ipairs(query(elements)) do
+        eq(keys[i][1], answer[2])
+        if answer[1] then
+          table.insert(reported, { keys[i][1], keys[i][2], answer[3] })
+        end
+      end
+      eq(true, #reported > 100, #reported)
+
+      local typed = {}
+      for i, key in ipairs(reported) do
+        typed[i] = key[2] .. '|'
+      end
+      feed(table.concat(typed))
+      local sent ---@type string[]
+      retry(nil, nil, function()
+        sent = vim.split(exec_lua('return _G.input_data'), '|', { plain = true })
+        eq(#reported + 1, #sent)
+      end)
+      for i, key in ipairs(reported) do
+        eq(key[3], sent[i], ('%s (%s)'):format(key[1], key[2]))
+      end
+    end)
+
+    it('triggers TermRequest after it sends its reply', function()
+      exec_lua(function()
+        _G.requests = {}
+        vim.api.nvim_create_autocmd('TermRequest', {
+          callback = function(ev)
+            table.insert(_G.requests, { ev.data.sequence, _G.input_data })
+          end,
+        })
+      end)
+      eq('\027P1+r5463\027\\', replies('\027P+q5463\027\\'))
+      eq({ { '\027P+q5463', '\027P1+r5463\027\\' } }, exec_lua('return _G.requests'))
+    end)
+  end)
+
   it('unknown special keys are not sent', function()
     feed('aaa<Help>bbb')
     eq('aaabbb', exec_lua([[return _G.input_data]]))

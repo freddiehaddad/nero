@@ -22,6 +22,7 @@ The editor's side of the terminal, which writes the emulator's rows into the buf
 | `vterm.rs` | The `VTerm` instance: its size, and the bytes it sends to the program (replies and encoded input). |
 | `parser.rs` | Splits the program's output into text, controls, and ESC, CSI, OSC, DCS, APC, PM and SOS sequences (`vterm_input_write()`). |
 | `state.rs` | Acts on them: the cursor, modes, margins, character sets, tab stops, replies, OSC 133 prompt marks, and the line info of each row (`VTermLineInfo`). |
+| `xtgettcap.rs` | The terminfo capabilities that XTGETTCAP (`DCS + q`) reports, and its replies. |
 | `pen.rs`, `color.rs`, `x11_colors.rs` | SGR and the pen; OSC 4, 104, 10 to 19, 110 to 119 and 21 colors; X11 color names. |
 | `encoding.rs` | Character sets: UTF-8, and the 94-character sets that ESC sequences designate (US ASCII, DEC Special Graphics and the United Kingdom set). |
 | `screen.rs` | The cells of the primary and alternate screens, damage, `VTermLineInfo`, the callbacks to the editor (`VTermScreenCallbacks`), and resizes (`resize_buffer()`). |

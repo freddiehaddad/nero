@@ -17,3 +17,4 @@ pub mod vterm;
 pub mod vterm_test;
 mod win32;
 mod x11_colors;
+mod xtgettcap;

@@ -51,6 +51,7 @@ use crate::vterm::vterm::{
     vterm_push_output_bytes_slice, vterm_push_output_ctrl_bytes, vterm_push_output_str_bytes,
     vterm_scroll_rect,
 };
+use crate::vterm::xtgettcap;
 
 pub type VTermSelectionMask = i32;
 
@@ -725,6 +726,7 @@ fn vterm_state_new(vt: &mut VTerm) -> Box<VTermStateFull> {
         default_bg: Default::default(),
         palette: Default::default(),
         palette_string: Vec::new(),
+        termcap_request: Vec::new(),
         dynamic_colors: Default::default(),
         bold_is_highbright: 0,
         protected_cell: 0,
@@ -4074,23 +4076,31 @@ fn color_string<'a>(
     state: &mut VTermStateFull,
     frag: &VTermStringFragment<'a>,
 ) -> Option<std::borrow::Cow<'a, [u8]>> {
+    whole_string(&mut state.palette_string, frag, MAX_PALETTE_STRING_LEN)
+}
+
+/// Collects a string that can arrive in fragments in `buf`. Returns the text after the final
+/// fragment, or `None` before it, and for a string longer than `limit`.
+fn whole_string<'a>(
+    buf: &mut Vec<u8>,
+    frag: &VTermStringFragment<'a>,
+    limit: usize,
+) -> Option<std::borrow::Cow<'a, [u8]>> {
     if frag.initial() && frag.final_() {
         let text = frag.as_bytes();
-        return (text.len() <= MAX_PALETTE_STRING_LEN).then_some(std::borrow::Cow::Borrowed(text));
+        return (text.len() <= limit).then_some(std::borrow::Cow::Borrowed(text));
     }
     if frag.initial() {
-        state.palette_string.clear();
+        buf.clear();
     }
-    let room = (MAX_PALETTE_STRING_LEN + 1).saturating_sub(state.palette_string.len());
+    let room = (limit + 1).saturating_sub(buf.len());
     let bytes = frag.as_bytes();
-    state
-        .palette_string
-        .extend_from_slice(&bytes[..bytes.len().min(room)]);
+    buf.extend_from_slice(&bytes[..bytes.len().min(room)]);
     if !frag.final_() {
         return None;
     }
-    let text = std::mem::take(&mut state.palette_string);
-    (text.len() <= MAX_PALETTE_STRING_LEN).then_some(std::borrow::Cow::Owned(text))
+    let text = std::mem::take(buf);
+    (text.len() <= limit).then_some(std::borrow::Cow::Owned(text))
 }
 
 /// Applies OSC 4 (set or query palette colors) or OSC 104 (reset them) once the whole string has
@@ -4581,13 +4591,36 @@ fn request_status_string(state: &mut VTermStateFull, frag: VTermStringFragment) 
     }
 }
 
+/// Answers an XTGETTCAP request once the whole string has arrived, with one reply for each name,
+/// in order, in one write (#771). A request longer than `xtgettcap::MAX_REQUEST_LEN` gets none.
+fn request_termcap(state: &mut VTermStateFull, frag: VTermStringFragment) {
+    let Some(request) = whole_string(
+        &mut state.termcap_request,
+        &frag,
+        xtgettcap::MAX_REQUEST_LEN,
+    ) else {
+        return;
+    };
+    let mut replies = Vec::new();
+    xtgettcap::push_replies(&mut replies, &request);
+    vterm_push_output_bytes_slice(state.vt(), &replies);
+}
+
 fn on_dcs(command: &[u8], frag: VTermStringFragment, state: Option<&mut VTermStateFull>) -> i32 {
     let state = state.unwrap();
-    // The fallback sees DECRQSS too: every DCS triggers TermRequest (`:help TermRequest`).
-    let status_request = command == b"$q";
-    if status_request {
-        request_status_string(state, frag);
-    }
+    // The fallback sees DECRQSS and XTGETTCAP too: every DCS triggers TermRequest
+    // (`:help TermRequest`).
+    let handled = match command {
+        b"$q" => {
+            request_status_string(state, frag);
+            true
+        }
+        b"+q" => {
+            request_termcap(state, frag);
+            true
+        }
+        _ => false,
+    };
     if let Some(fallbacks) = state.fallbacks
         && let Some(cb) = fallbacks.dcs
         && cb(command, frag, state.term_opt().as_mut()) != 0
@@ -4595,7 +4628,7 @@ fn on_dcs(command: &[u8], frag: VTermStringFragment, state: Option<&mut VTermSta
         return 1;
     }
 
-    i32::from(status_request)
+    i32::from(handled)
 }
 
 fn on_apc(frag: VTermStringFragment, state: Option<&mut VTermStateFull>) -> i32 {

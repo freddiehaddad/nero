@@ -5003,10 +5003,12 @@ describe('TUI', function()
     end)
   end)
 
-  -- The terminal answers every XTGETTCAP query as found, and answers DECRQSS with its pen, so a
-  -- truecolor query of either kind would make the child set 'termguicolors'. A terminal answers in
-  -- order, so once the child has the answer to a query that it sends after startup, it has handled
-  -- the answers to its startup queries. On Windows, ConPTY passes no XTGETTCAP to this terminal and
+  -- The terminal answers XTGETTCAP itself, so the child's query for TestSentinel, which it lacks,
+  -- comes back not found before the handler below answers it as found (#771). The handler answers
+  -- every XTGETTCAP query as found, and the terminal answers DECRQSS with its pen, so a truecolor
+  -- query of either kind would make the child set 'termguicolors'. A terminal answers in order, so
+  -- once the child has the answer to a query that it sends after startup, it has handled the
+  -- answers to its startup queries. On Windows, ConPTY passes no XTGETTCAP to this terminal and
   -- answers DECRQSS itself, so the later query there is a DECRQSS for the scroll region, which the
   -- TUI never sends. Neovim checks instead that no DECRQSS for SGR arrives, with a pattern that
   -- includes the terminator, which TermRequest reports separately, so that check can never fail
@@ -5065,8 +5067,13 @@ describe('TUI', function()
         {}
       )
     end
+    -- On Windows, the DECRQSS reply sets it; elsewhere, the terminal's own XTGETTCAP reply.
+    local sentinel = is_os('win')
     retry(nil, nil, function()
-      eq({ true, true }, { child_session:request('nvim_eval', [[get(g:, 'sentinel', v:null)]]) })
+      eq(
+        { true, sentinel },
+        { child_session:request('nvim_eval', [[get(g:, 'sentinel', v:null)]]) }
+      )
     end)
     local xtgettcap = eval("get(g:, 'xtgettcap', {})")
     if not is_os('win') then
@@ -5152,6 +5159,47 @@ describe('TUI', function()
 
     -- osc52 should be cleared from termfeatures
     eq({ true, {} }, { child_session:request('nvim_eval', 'g:termfeatures') })
+  end)
+
+  it("finds OSC 52 support in the terminal's own XTGETTCAP reply", function()
+    -- When DA1 doesn't list the clipboard, the terminal's own XTGETTCAP reply tells the child
+    -- that it has OSC 52, without a TermRequest handler (#771).
+    t.skip(is_os('win'), 'ConPTY passes no XTGETTCAP to the terminal')
+    clear()
+    if not exec_lua('return pcall(require, "ffi")') then
+      pending('N/A: missing LuaJIT FFI')
+    end
+    exec_lua(function()
+      local ffi = require('ffi')
+      ffi.cdef [[
+        extern int terminal_da_clipboard;
+      ]]
+      ffi.C.terminal_da_clipboard = 0
+    end)
+    finally(function()
+      exec_lua(function()
+        local ffi = require('ffi')
+        ffi.C.terminal_da_clipboard = 1
+      end)
+    end)
+
+    local child_server = new_pipename()
+    screen = tt.setup_child_nvim({
+      '--listen',
+      child_server,
+      '--clean',
+    }, {
+      env = {
+        VIMRUNTIME = os.getenv('VIMRUNTIME'),
+      },
+    })
+
+    screen:expect({ any = '%[No Name%]' })
+
+    local child_session = n.connect(child_server)
+    retry(nil, 1000, function()
+      eq({ true, { osc52 = true } }, { child_session:request('nvim_eval', 'g:termfeatures') })
+    end)
   end)
 
   it('determines OSC 52 support from DA1 response', function()

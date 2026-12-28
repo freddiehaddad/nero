@@ -152,6 +152,9 @@ TERMINAL
 • |:terminal| draws the default foreground and background colors that a
   program sets with OSC 10, 11 or 21, if 'termguicolors' is set.
   |terminal-colors|
+• |:terminal| answers XTGETTCAP queries ("DCS + q"): a program, such as Nvim
+  running in the terminal, can ask which terminfo capabilities the terminal
+  has and what they send, when the terminfo database doesn't describe it.
 
 TREESITTER
 
