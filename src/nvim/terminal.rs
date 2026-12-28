@@ -68,7 +68,9 @@ use crate::highlight::{
     syn_attr2entry,
 };
 use crate::highlight_group::{name_to_color, syn_id2attr};
-use crate::input::{K_PASTE_START, map_execute_lua, merge_modifiers, paste_repeat, requeue_key};
+use crate::input::{
+    K_PASTE_START, keypad_main_key, map_execute_lua, merge_modifiers, paste_repeat, requeue_key,
+};
 use crate::input_cmdatom::{Cmdarg, atom_term_enter};
 use crate::keycodes::{
     DEL, ESC, K_BS, K_COMMAND, K_DEL, K_DOWN, K_END, K_F1, K_F2, K_F3, K_F4, K_F5, K_F6, K_F7,
@@ -2106,10 +2108,38 @@ fn send_key_event(
     }
 }
 
+/// Whether the program can tell a keypad key that types a character, or a keypad arrow, from the
+/// main key: it uses the Kitty keyboard protocol, win32-input-mode key records, or the application
+/// keypad while mode 1035 is off. Otherwise Terminal mode sends the main key that `vgetc()` turns
+/// it into, as Neovim does, so that Alt, Ctrl and Shift with it send what they send with the main
+/// key (#794).
+fn keypad_keys_distinct(opts: &key_encode::Options) -> bool {
+    opts.kitty_flags != 0
+        || opts.win32_input
+        || (opts.keypad_key_application && !opts.ignore_keypad_with_numlock)
+}
+
+/// The keypad key that `vgetc()` read and turned into `c`, or `c`. A key that `vungetc()` puts
+/// back keeps `vgetc_char` of the last key read, so the keypad key counts only if it turns into
+/// `c` with the same modifiers.
+fn pressed_keypad_key(c: i32, modifiers: i32) -> i32 {
+    let typed = input_state().vgetc_char.get();
+    if keypad_main_key(typed) == Some(c) && input_state().vgetc_mod_mask.get() == modifiers {
+        typed
+    } else {
+        c
+    }
+}
+
 fn terminal_send_key(term_id: TermId, mut c: i32, mut modifiers: i32) {
     // Convert K_ZERO back to ASCII
     if c == K_ZERO {
         c = CTRL_AT;
+    }
+
+    let encode_state = key_encode_state(term_id);
+    if keypad_keys_distinct(&encode_state.0) {
+        c = pressed_keypad_key(c, modifiers);
     }
 
     c = unsimplify_key(c, &mut modifiers);
@@ -2127,13 +2157,7 @@ fn terminal_send_key(term_id: TermId, mut c: i32, mut modifiers: i32) {
     }
 
     if let Some(key) = convert_key(c) {
-        send_key_event(
-            term_id,
-            key_encode_state(term_id),
-            key,
-            mods,
-            numpad_text(key),
-        );
+        send_key_event(term_id, encode_state, key, mods, numpad_text(key));
         return;
     }
 
@@ -2141,7 +2165,6 @@ fn terminal_send_key(term_id: TermId, mut c: i32, mut modifiers: i32) {
         return;
     }
 
-    let encode_state = key_encode_state(term_id);
     if c < 0x20 || c == DEL {
         // With win32-input-mode, a control character is sent as the key record of Ctrl with the
         // key that Vim names it by (#650).
@@ -3060,17 +3083,17 @@ fn convert_key(key: i32) -> Option<Key> {
         K_PAGEUP => Key::PageUp,
         K_PAGEDOWN => Key::PageDown,
 
-        K_K0 | K_KINS => Key::Numpad(0),
-        K_K1 | K_KEND => Key::Numpad(1),
-        K_K2 | K_KDOWN => Key::Numpad(2),
-        K_K3 | K_KPAGEDOWN => Key::Numpad(3),
-        K_K4 | K_KLEFT => Key::Numpad(4),
-        K_K5 | K_KORIGIN => Key::Numpad(5),
-        K_K6 | K_KRIGHT => Key::Numpad(6),
-        K_K7 | K_KHOME => Key::Numpad(7),
-        K_K8 | K_KUP => Key::Numpad(8),
-        K_K9 | K_KPAGEUP => Key::Numpad(9),
-        K_KDEL | K_KPOINT => Key::NumpadDecimal,
+        K_K0 => Key::Numpad(0),
+        K_K1 => Key::Numpad(1),
+        K_K2 => Key::Numpad(2),
+        K_K3 => Key::Numpad(3),
+        K_K4 => Key::Numpad(4),
+        K_K5 => Key::Numpad(5),
+        K_K6 => Key::Numpad(6),
+        K_K7 => Key::Numpad(7),
+        K_K8 => Key::Numpad(8),
+        K_K9 => Key::Numpad(9),
+        K_KPOINT => Key::NumpadDecimal,
         K_KENTER => Key::NumpadEnter,
         K_KPLUS => Key::NumpadAdd,
         K_KMINUS => Key::NumpadSubtract,
@@ -3078,6 +3101,19 @@ fn convert_key(key: i32) -> Option<Key> {
         K_KDIVIDE => Key::NumpadDivide,
         K_KCOMMA => Key::NumpadComma,
         K_KEQUAL => Key::NumpadEqual,
+        // The keypad keys with Num Lock off. Neovim sends the digit keys for them, which type the
+        // digits (#794).
+        K_KUP => Key::NumpadUp,
+        K_KDOWN => Key::NumpadDown,
+        K_KLEFT => Key::NumpadLeft,
+        K_KRIGHT => Key::NumpadRight,
+        K_KPAGEUP => Key::NumpadPageUp,
+        K_KPAGEDOWN => Key::NumpadPageDown,
+        K_KHOME => Key::NumpadHome,
+        K_KEND => Key::NumpadEnd,
+        K_KINS => Key::NumpadInsert,
+        K_KDEL => Key::NumpadDelete,
+        K_KORIGIN => Key::NumpadBegin,
 
         K_F1 => Key::F(1),
         K_F2 => Key::F(2),
@@ -5571,5 +5607,34 @@ mod tests {
         let rows = TermRows::new(&history, &vt);
         assert!(history[0].one_byte_cells());
         assert_eq!(text(rows, line), "x".repeat(2 * TEXTBUF_LIMIT));
+    }
+
+    /// The keypad key that `vgetc()` turned into a main key comes back only if `vgetc_char` turns
+    /// into that key with the same modifiers, as a key that `vungetc()` puts back leaves
+    /// `vgetc_char` of the last key read (#794).
+    #[test]
+    fn pressed_keypad_key_is_the_key_vgetc_read() {
+        let _editor = crate::main_init::test_editor();
+        let read = |c, modifiers| {
+            input_state().vgetc_char.set(c);
+            input_state().vgetc_mod_mask.set(modifiers);
+        };
+        let ctrl = i32::from(MOD_MASK_CTRL);
+        let one = i32::from(b'1');
+
+        read(K_KENTER, 0);
+        assert_eq!(pressed_keypad_key(CTRL_M, 0), K_KENTER);
+        assert_eq!(pressed_keypad_key(one, 0), one);
+        assert_eq!(pressed_keypad_key(CTRL_M, ctrl), CTRL_M);
+        read(K_K1, ctrl);
+        assert_eq!(pressed_keypad_key(one, ctrl), K_K1);
+        assert_eq!(pressed_keypad_key(one, 0), one);
+        read(K_KUP, 0);
+        assert_eq!(pressed_keypad_key(K_UP, 0), K_KUP);
+        // A main key, or a keypad key that vgetc() leaves as it is.
+        read(CTRL_M, 0);
+        assert_eq!(pressed_keypad_key(CTRL_M, 0), CTRL_M);
+        read(K_KHOME, 0);
+        assert_eq!(pressed_keypad_key(K_KHOME, 0), K_KHOME);
     }
 }

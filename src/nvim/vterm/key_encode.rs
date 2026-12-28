@@ -14,7 +14,7 @@
 use super::modify_other_keys;
 use super::win32;
 
-/// The keys that Neovim's `convert_key()` produces, as libghostty-vt's `key.Key`.
+/// The keys that `convert_key()` produces, as libghostty-vt's `key.Key`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Key {
     Unidentified,
@@ -42,6 +42,19 @@ pub(crate) enum Key {
     NumpadEnter,
     NumpadComma,
     NumpadEqual,
+    /// The keypad keys with Num Lock off: the arrows, PageUp, PageDown, Home, End, Insert, Delete
+    /// and Begin, the key that types 5 with Num Lock on (#794).
+    NumpadLeft,
+    NumpadRight,
+    NumpadUp,
+    NumpadDown,
+    NumpadPageUp,
+    NumpadPageDown,
+    NumpadHome,
+    NumpadEnd,
+    NumpadInsert,
+    NumpadDelete,
+    NumpadBegin,
     /// A function key, `1..=25`.
     F(u8),
 }
@@ -341,6 +354,20 @@ fn kitty_entry(key: Key) -> Option<(u32, u8)> {
         Key::NumpadAdd => (57413, b'u'),
         Key::NumpadEnter => (57414, b'u'),
         Key::NumpadEqual => (57415, b'u'),
+        Key::NumpadLeft => (57417, b'u'),
+        Key::NumpadRight => (57418, b'u'),
+        Key::NumpadUp => (57419, b'u'),
+        Key::NumpadDown => (57420, b'u'),
+        Key::NumpadPageUp => (57421, b'u'),
+        Key::NumpadPageDown => (57422, b'u'),
+        Key::NumpadHome => (57423, b'u'),
+        Key::NumpadEnd => (57424, b'u'),
+        Key::NumpadInsert => (57425, b'u'),
+        Key::NumpadDelete => (57426, b'u'),
+        // The protocol gives Begin `CSI 1 E` or `CSI 57427 ~`, and kitty sends `CSI E`.
+        // libghostty-vt's `CSI 57427 u` is neither, and fish reads it as a private-use character
+        // (#794).
+        Key::NumpadBegin => (1, b'E'),
         Key::Unidentified | Key::NumpadComma | Key::Numpad(_) | Key::F(_) => return None,
     })
 }
@@ -741,6 +768,17 @@ fn function_key_entries(key: Key) -> &'static [Entry] {
         Key::NumpadSubtract => keypad_entries!(b"\x1bOm", b"m", b"-"),
         Key::NumpadAdd => keypad_entries!(b"\x1bOk", b"k", b"+"),
         Key::NumpadEnter => keypad_entries!(b"\x1bOM", b"M", b"\r"),
+        Key::NumpadUp => cursor_entries!(b"A", b"\x1b[A", b"\x1bOA"),
+        Key::NumpadDown => cursor_entries!(b"B", b"\x1b[B", b"\x1bOB"),
+        Key::NumpadRight => cursor_entries!(b"C", b"\x1b[C", b"\x1bOC"),
+        Key::NumpadLeft => cursor_entries!(b"D", b"\x1b[D", b"\x1bOD"),
+        Key::NumpadBegin => cursor_entries!(b"E", b"\x1b[E", b"\x1bOE"),
+        Key::NumpadHome => cursor_entries!(b"H", b"\x1b[H", b"\x1bOH"),
+        Key::NumpadEnd => cursor_entries!(b"F", b"\x1b[F", b"\x1bOF"),
+        Key::NumpadInsert => tilde_entries!(b"\x1b[2;", b"\x1b[2~"),
+        Key::NumpadDelete => tilde_entries!(b"\x1b[3;", b"\x1b[3~"),
+        Key::NumpadPageUp => tilde_entries!(b"\x1b[5;", b"\x1b[5~"),
+        Key::NumpadPageDown => tilde_entries!(b"\x1b[6;", b"\x1b[6~"),
 
         Key::Backspace => entries![
             modified(SHIFT, b"\x7f"),
@@ -1532,6 +1570,68 @@ mod tests {
         assert_eq!(enc(Key::Numpad(1), NONE, "1", 0, numlock), "1");
     }
 
+    /// The keypad keys with Num Lock off send what the keys they stand for send, in either keypad
+    /// mode (#794).
+    #[test]
+    fn legacy_keypad_navigation_keys() {
+        let cursor = Options {
+            cursor_key_application: true,
+            ..legacy_opts()
+        };
+        let app = Options {
+            keypad_key_application: true,
+            ..legacy_opts()
+        };
+        #[rustfmt::skip]
+        let cases = [
+            (Key::NumpadUp, "\x1b[A", "\x1bOA", "\x1b[1;5A"),
+            (Key::NumpadDown, "\x1b[B", "\x1bOB", "\x1b[1;5B"),
+            (Key::NumpadRight, "\x1b[C", "\x1bOC", "\x1b[1;5C"),
+            (Key::NumpadLeft, "\x1b[D", "\x1bOD", "\x1b[1;5D"),
+            (Key::NumpadBegin, "\x1b[E", "\x1bOE", "\x1b[1;5E"),
+            (Key::NumpadHome, "\x1b[H", "\x1bOH", "\x1b[1;5H"),
+            (Key::NumpadEnd, "\x1b[F", "\x1bOF", "\x1b[1;5F"),
+            (Key::NumpadInsert, "\x1b[2~", "\x1b[2~", "\x1b[2;5~"),
+            (Key::NumpadDelete, "\x1b[3~", "\x1b[3~", "\x1b[3;5~"),
+            (Key::NumpadPageUp, "\x1b[5~", "\x1b[5~", "\x1b[5;5~"),
+            (Key::NumpadPageDown, "\x1b[6~", "\x1b[6~", "\x1b[6;5~"),
+        ];
+        for (key, normal, application, ctrl) in cases {
+            assert_eq!(enc(key, NONE, "", 0, legacy_opts()), normal, "{key:?}");
+            assert_eq!(enc(key, NONE, "", 0, app), normal, "{key:?}");
+            assert_eq!(enc(key, NONE, "", 0, cursor), application, "{key:?}");
+            assert_eq!(enc(key, CTRL, "", 0, legacy_opts()), ctrl, "{key:?}");
+        }
+    }
+
+    /// Kitty codes of the keypad keys with Num Lock off. Begin is `CSI E`, as the protocol and
+    /// kitty give it (#794).
+    #[test]
+    fn kitty_keypad_navigation_keys() {
+        let opts = kitty_opts(DISAMBIGUATE);
+        #[rustfmt::skip]
+        let cases = [
+            (Key::NumpadLeft, "\x1b[57417u", "\x1b[57417;5u"),
+            (Key::NumpadRight, "\x1b[57418u", "\x1b[57418;5u"),
+            (Key::NumpadUp, "\x1b[57419u", "\x1b[57419;5u"),
+            (Key::NumpadDown, "\x1b[57420u", "\x1b[57420;5u"),
+            (Key::NumpadPageUp, "\x1b[57421u", "\x1b[57421;5u"),
+            (Key::NumpadPageDown, "\x1b[57422u", "\x1b[57422;5u"),
+            (Key::NumpadHome, "\x1b[57423u", "\x1b[57423;5u"),
+            (Key::NumpadEnd, "\x1b[57424u", "\x1b[57424;5u"),
+            (Key::NumpadInsert, "\x1b[57425u", "\x1b[57425;5u"),
+            (Key::NumpadDelete, "\x1b[57426u", "\x1b[57426;5u"),
+            (Key::NumpadBegin, "\x1b[E", "\x1b[1;5E"),
+        ];
+        for (key, plain, ctrl) in cases {
+            assert_eq!(enc(key, NONE, "", 0, opts), plain, "{key:?}");
+            assert_eq!(enc(key, CTRL, "", 0, opts), ctrl, "{key:?}");
+        }
+        // Keypad Enter is a key of its own, unlike Enter.
+        assert_eq!(enc(Key::NumpadEnter, NONE, "", 0, opts), "\x1b[57414u");
+        assert_eq!(enc(Key::Enter, NONE, "", 0, opts), "\r");
+    }
+
     #[test]
     fn legacy_f1_through_f5() {
         let opts = legacy_opts();
@@ -1673,6 +1773,17 @@ mod tests {
             Key::NumpadEnter,
             Key::NumpadComma,
             Key::NumpadEqual,
+            Key::NumpadLeft,
+            Key::NumpadRight,
+            Key::NumpadUp,
+            Key::NumpadDown,
+            Key::NumpadPageUp,
+            Key::NumpadPageDown,
+            Key::NumpadHome,
+            Key::NumpadEnd,
+            Key::NumpadInsert,
+            Key::NumpadDelete,
+            Key::NumpadBegin,
         ]
         .into_iter()
         .map(|key| (key, "", key.codepoint().unwrap_or(0)))

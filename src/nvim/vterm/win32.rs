@@ -6,8 +6,8 @@
 //! Nero has no key data from Windows, so the port covers libghostty-vt's fallback path, which
 //! builds a record from the key and its text with the tables of a US layout. It omits the virtual
 //! key code, scan code and character that a caller can pass from Windows, lock and side
-//! modifiers, modifier and lock keys, Pause, Ghostty's keypad navigation keys, composing and the
-//! macOS Option key, which Nero always treats as Alt.
+//! modifiers, modifier and lock keys, Pause, composing and the macOS Option key, which Nero always
+//! treats as Alt.
 //!
 //! Nero names only the keys that `convert_key()` knows; a character key arrives as its text with
 //! `Key::Unidentified`, for which libghostty-vt has no record. `encode()` finds the key that types
@@ -94,12 +94,16 @@ impl Record {
     /// (`Record.fromEvent`).
     fn from_event(event: &Event<'_>) -> Option<Self> {
         let mods = event.mods;
-        let physical = event.key;
+
+        // The keypad's navigation keys are the keypad digit keys with Num Lock off, as Windows
+        // reports them.
+        let (physical, nav_key) =
+            num_lock_off_digit_key(event.key).map_or((event.key, false), |digit| (digit, true));
 
         // A keypad digit key that typed its digit means Num Lock is on. Nero gets no lock state, so
         // this is the only way it is on.
         let nav_vk = num_lock_off_virtual_key(physical);
-        let num_lock = nav_vk.is_some() && typed_num_lock_char(event, physical);
+        let num_lock = nav_vk.is_some() && !nav_key && typed_num_lock_char(event, physical);
 
         // Every record carries the side of each held modifier. Nero doesn't know the side, so it
         // reports the left one.
@@ -359,6 +363,29 @@ fn us_layout_chars(k: Physical) -> Option<[u8; 2]> {
     }
 }
 
+/// The keypad digit key that is a keypad navigation key with Num Lock off, or `None` for another
+/// key (the keys of `Record.fromEvent`'s `nav_key`).
+fn num_lock_off_digit_key(k: Physical) -> Option<Physical> {
+    let Physical::Named(key) = k else {
+        return None;
+    };
+    let digit = match key {
+        Key::NumpadInsert => Key::Numpad(0),
+        Key::NumpadEnd => Key::Numpad(1),
+        Key::NumpadDown => Key::Numpad(2),
+        Key::NumpadPageDown => Key::Numpad(3),
+        Key::NumpadLeft => Key::Numpad(4),
+        Key::NumpadBegin => Key::Numpad(5),
+        Key::NumpadRight => Key::Numpad(6),
+        Key::NumpadHome => Key::Numpad(7),
+        Key::NumpadUp => Key::Numpad(8),
+        Key::NumpadPageUp => Key::Numpad(9),
+        Key::NumpadDelete => Key::NumpadDecimal,
+        _ => return None,
+    };
+    Some(Physical::Named(digit))
+}
+
 /// The virtual key code a keypad key types with Num Lock off, or `None` if Num Lock doesn't change
 /// it (`numLockOffVirtualKey`).
 fn num_lock_off_virtual_key(k: Physical) -> Option<u8> {
@@ -534,6 +561,17 @@ fn scan_code(k: Physical) -> u16 {
             Key::NumpadDecimal => 0x53,
             Key::NumpadEqual => 0x59,
             Key::NumpadComma => 0x7e,
+            Key::NumpadLeft
+            | Key::NumpadRight
+            | Key::NumpadUp
+            | Key::NumpadDown
+            | Key::NumpadPageUp
+            | Key::NumpadPageDown
+            | Key::NumpadHome
+            | Key::NumpadEnd
+            | Key::NumpadInsert
+            | Key::NumpadDelete
+            | Key::NumpadBegin => num_lock_off_digit_key(k).map_or(0, scan_code),
             Key::F(n) => FUNCTION
                 .get(usize::from(n.wrapping_sub(1)))
                 .copied()
@@ -867,6 +905,25 @@ mod tests {
             (P, k(Key::NumpadMultiply), NONE, NONE, "*", n, "\x1b[106;55;42;1;0;1_"),
             (P, k(Key::NumpadDivide), NONE, NONE, "/", n, "\x1b[111;53;47;1;256;1_"),
             (P, k(Key::NumpadEqual), NONE, NONE, "", n, "\x1b[12;89;0;1;0;1_"),
+            // Ghostty's own keypad navigation keys, which Windows reports as the digit keys with
+            // Num Lock off. Not captured. Nero has no lock state, so its keypad Insert has no Num
+            // Lock case.
+            (P, k(Key::NumpadUp), NONE, NONE, "", n, "\x1b[38;72;0;1;0;1_"),
+            // The other keys, from the virtual key codes above (#794). Not captured.
+            (P, k(Key::NumpadInsert), NONE, NONE, "", n, "\x1b[45;82;0;1;0;1_"),
+            (P, k(Key::NumpadEnd), NONE, NONE, "", n, "\x1b[35;79;0;1;0;1_"),
+            (P, k(Key::NumpadDown), NONE, NONE, "", n, "\x1b[40;80;0;1;0;1_"),
+            (P, k(Key::NumpadPageDown), NONE, NONE, "", n, "\x1b[34;81;0;1;0;1_"),
+            (P, k(Key::NumpadLeft), NONE, NONE, "", n, "\x1b[37;75;0;1;0;1_"),
+            (P, k(Key::NumpadBegin), NONE, NONE, "", n, "\x1b[12;76;0;1;0;1_"),
+            (P, k(Key::NumpadRight), NONE, NONE, "", n, "\x1b[39;77;0;1;0;1_"),
+            (P, k(Key::NumpadHome), NONE, NONE, "", n, "\x1b[36;71;0;1;0;1_"),
+            (P, k(Key::NumpadPageUp), NONE, NONE, "", n, "\x1b[33;73;0;1;0;1_"),
+            (P, k(Key::NumpadDelete), NONE, NONE, "", n, "\x1b[46;83;0;1;0;1_"),
+            (R, k(Key::NumpadHome), CTRL, NONE, "", n, "\x1b[36;71;0;0;8;1_"),
+            (P, k(Key::NumpadHome), SHIFT, NONE, "", n, "\x1b[36;71;0;1;16;1_"),
+            // A navigation key is never Num Lock's digit, whatever its codepoint.
+            (R, k(Key::NumpadHome), NONE, NONE, "", '7', "\x1b[36;71;0;0;0;1_"),
             // A keypad digit key whose text or unshifted codepoint is its digit means Num Lock is
             // on, even if the mods don't say so. Not captured.
             (P, k(Key::Numpad(8)), NONE, NONE, "8", '8', "\x1b[104;72;56;1;32;1_"),
@@ -875,6 +932,9 @@ mod tests {
             (P, k(Key::NumpadDecimal), NONE, NONE, ",", ',', "\x1b[110;83;44;1;32;1_"),
         ];
         check(cases);
+        // A keypad navigation key is at its digit key.
+        assert_eq!(scan_code(k(Key::NumpadHome)), 0x47);
+        assert_eq!(scan_code(k(Key::NumpadDelete)), 0x53);
     }
 
     #[test]

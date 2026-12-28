@@ -1791,6 +1791,36 @@ fn add_byte_to_showcmd(state: &mut GotcharsState, byte: u8) {
     }
 }
 
+/// The main key that a keypad key types, which `vgetc()` returns for it, or `None` for another
+/// key. Terminal mode uses it to send the keypad key that was pressed (#794).
+pub fn keypad_main_key(c: i32) -> Option<i32> {
+    Some(match c {
+        K_KPLUS => b'+' as i32,
+        K_KMINUS => b'-' as i32,
+        K_KDIVIDE => b'/' as i32,
+        K_KMULTIPLY => b'*' as i32,
+        K_KENTER => CAR,
+        K_KPOINT => b'.' as i32,
+        K_KCOMMA => b',' as i32,
+        K_KEQUAL => b'=' as i32,
+        K_K0 => b'0' as i32,
+        K_K1 => b'1' as i32,
+        K_K2 => b'2' as i32,
+        K_K3 => b'3' as i32,
+        K_K4 => b'4' as i32,
+        K_K5 => b'5' as i32,
+        K_K6 => b'6' as i32,
+        K_K7 => b'7' as i32,
+        K_K8 => b'8' as i32,
+        K_K9 => b'9' as i32,
+        K_KUP => K_UP,
+        K_KDOWN => K_DOWN,
+        K_KLEFT => K_LEFT,
+        K_KRIGHT => K_RIGHT,
+        _ => return None,
+    })
+}
+
 /// Get the next input character.
 pub fn vgetc() -> i32 {
     let mut c: i32;
@@ -1916,24 +1946,6 @@ pub fn vgetc() -> i32 {
             }
 
             match c {
-                K_KPLUS => c = b'+' as i32,
-                K_KMINUS => c = b'-' as i32,
-                K_KDIVIDE => c = b'/' as i32,
-                K_KMULTIPLY => c = b'*' as i32,
-                K_KENTER => c = CAR,
-                K_KPOINT => c = b'.' as i32,
-                K_KCOMMA => c = b',' as i32,
-                K_KEQUAL => c = b'=' as i32,
-                K_K0 => c = b'0' as i32,
-                K_K1 => c = b'1' as i32,
-                K_K2 => c = b'2' as i32,
-                K_K3 => c = b'3' as i32,
-                K_K4 => c = b'4' as i32,
-                K_K5 => c = b'5' as i32,
-                K_K6 => c = b'6' as i32,
-                K_K7 => c = b'7' as i32,
-                K_K8 => c = b'8' as i32,
-                K_K9 => c = b'9' as i32,
                 K_XHOME | K_ZHOME => {
                     if input_state().mod_mask.get() == MOD_MASK_SHIFT as i32 {
                         c = K_S_HOME;
@@ -1956,11 +1968,15 @@ pub fn vgetc() -> i32 {
                         c = K_END;
                     }
                 }
-                K_KUP | K_XUP => c = K_UP,
-                K_KDOWN | K_XDOWN => c = K_DOWN,
-                K_KLEFT | K_XLEFT => c = K_LEFT,
-                K_KRIGHT | K_XRIGHT => c = K_RIGHT,
-                _ => {}
+                K_XUP => c = K_UP,
+                K_XDOWN => c = K_DOWN,
+                K_XLEFT => c = K_LEFT,
+                K_XRIGHT => c = K_RIGHT,
+                _ => {
+                    if let Some(main) = keypad_main_key(c) {
+                        c = main;
+                    }
+                }
             }
 
             break;

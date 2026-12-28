@@ -2404,6 +2404,31 @@ describe('TUI', function()
     ]])
   end)
 
+  -- A program in :terminal receives the keypad key that a Kitty-protocol terminal reports: keypad
+  -- Home with Num Lock off sends Home, where Neovim sends 7 (#794).
+  it('sends keypad keys from kitty keyboard protocol to a terminal #794', function()
+    child_exec_lua([[
+      _G.input_data = ''
+      vim.api.nvim_open_term(0, {
+        on_input = function(_, _, _, data)
+          _G.input_data = _G.input_data .. data
+        end,
+      })
+      vim.cmd.startinsert()
+    ]])
+    wait_for_mode('t')
+    feed_data('\027[57423u') -- KP_HOME
+    feed_data('\027[57424u') -- KP_END
+    feed_data('\027[57426u') -- KP_DELETE
+    feed_data('\027[57427u') -- KP_BEGIN
+    feed_data('\027[57423;5u') -- CTRL + KP_HOME
+    feed_data('\027[57414u') -- KP_ENTER
+    feed_data('\027[57400u') -- KP_1
+    retry(nil, nil, function()
+      eq('\027[H\027[F\027[3~\027[E\027[1;5H\r1', child_exec_lua('return _G.input_data'))
+    end)
+  end)
+
   it('supports Super and Meta modifiers', function()
     feed_data('i')
     feed_data('\022\027[106;9u') -- Super + j

@@ -3826,9 +3826,11 @@ describe('terminal input', function()
     eq('aaa\0bbb\027\001', exec_lua([[return _G.input_data]]))
   end)
 
+  -- Neovim feeds <KP0>, <KP1> and the others and <KPPeriod>, which name the keys with Num Lock off
+  -- (<kInsert>, <kEnd>, ..., <kDel>); these send Insert, End and the others (#794).
   it('sends normal-mode keypad keys as generated text', function()
-    feed('<KP0><KP1><KP3><KP5><KP7><KP9>')
-    feed('<KPPeriod><KPDiv><KPMult><KPMinus><KPPlus><KPComma><KPEquals>')
+    feed('<k0><k1><k3><k5><k7><k9>')
+    feed('<kPoint><KPDiv><KPMult><KPMinus><KPPlus><KPComma><KPEquals>')
     eq('013579./*-+,=', exec_lua([[return _G.input_data]]))
   end)
 
@@ -3845,8 +3847,8 @@ describe('terminal input', function()
   -- Compares the bytes of 421 keys in 9 keyboard modes, and the reply to `CSI ? u`, with
   -- test/functional/fixtures/terminal_keys.txt, recorded from Neovim, where
   -- terminal_keys_nero.txt replaces the rows in which Nero differs from Neovim (#536, #545,
-  -- #657, #789). Set NVIM_TEST_RECORD_KEYS to a file name to record the rows of the tested binary
-  -- instead.
+  -- #657, #789, #794). Set NVIM_TEST_RECORD_KEYS to a file name to record the rows of the tested
+  -- binary instead.
   it('encodes keys like Neovim in each keyboard mode', function()
     local chars = { 'a', 'A', 'z', '1', ';', '[', '/', 'Space', 'Bslash', 'ä' }
     local char_mods =
@@ -3876,7 +3878,8 @@ describe('terminal input', function()
       'F37',
     }
     local special_mods = { '', 'S-', 'C-', 'M-', 'D-', 'T-', 'C-S-', 'M-C-', 'D-S-' }
-    -- Without a mapping, vgetc() turns the first 9 into the characters they type.
+    -- Without a mapping, vgetc() turns the first 9 into the characters they type, which Terminal
+    -- mode sends unless the program can tell keypad keys apart, as with Kitty flags (#794).
     local keypad = {
       'k0',
       'k5',
@@ -4015,6 +4018,73 @@ describe('terminal input', function()
       end
     end
     eq({}, diff)
+  end)
+
+  -- Keypad Home, End, PageUp, PageDown, Insert, Delete and Begin (Num Lock off) send what Home and
+  -- the others send; Neovim sends the digit under them. The other keypad keys send what the key
+  -- they type sends, as in Neovim, unless the program can tell keypad keys apart: with Kitty flags,
+  -- win32-input-mode records, or the application keypad while mode 1035 is off (#794).
+  it('sends the keypad key that was pressed #794', function()
+    local function input(keys)
+      feed(keys)
+      return exec_lua(function()
+        local data = _G.input_data
+        _G.input_data = ''
+        return data
+      end)
+    end
+    local function send(data)
+      api.nvim_chan_send(chan, data)
+      poke_eventloop()
+    end
+
+    local nav = '<kHome><kEnd><kPageUp><kPageDown><kInsert><kDel><kOrigin><C-kHome><S-kEnd>'
+    local nav_bytes = '\027[H\027[F\027[5~\027[6~\027[2~\027[3~\027[E\027[1;5H\027[1;2F'
+    eq(nav_bytes, input(nav))
+    eq('\r1+\027[A\027\r', input('<kEnter><k1><kPlus><kUp><M-kEnter>'))
+    send('\027[>4;2m')
+    eq(nav_bytes, input(nav))
+    eq('\r\027[27;2;13~', input('<kEnter><S-kEnter>'))
+    send('\027[>4;0m')
+
+    -- The application keypad, with mode 1035 on as by default, then off. With 1035 on, Alt still
+    -- adds ESC, as with the main keys.
+    send('\027=')
+    eq('\r1\027[H\027\r\0271', input('<kEnter><k1><kHome><M-kEnter><M-k1>'))
+    send('\027[?1035l')
+    eq(
+      '\027OM\027Oq\027Ok\027O2M\027O5q\027[A\027[H\027[E',
+      input('<kEnter><k1><kPlus><S-kEnter><C-k1><kUp><kHome><kOrigin>')
+    )
+    send('\027[?1h')
+    eq('\027OH\027OE\027OA', input('<kHome><kOrigin><kUp>'))
+    send('\027[?1l\027>')
+    eq('\r1', input('<kEnter><k1>'))
+    send('\027[?1035h')
+
+    send('\027[>1u')
+    eq(
+      '\027[57414u1\027[57400;5u\027[57423u\027[E\027[1;5E\027[57419u\r',
+      input('<kEnter><k1><C-k1><kHome><kOrigin><C-kOrigin><kUp><CR>')
+    )
+    -- A mapping sends the key it maps to.
+    command('tnoremap <kEnter> <CR>')
+    command('tnoremap <F2> <kEnter>')
+    eq('\r\027[57414u', input('<kEnter><F2>'))
+    command('tunmap <kEnter>')
+    command('tunmap <F2>')
+    send('\027[<u')
+
+    -- The press and release records of a key.
+    local function key(vk, sc, uc, cs)
+      return ('\027[%d;%d;%d;1;%d;1_\027[%d;%d;%d;0;%d;1_'):format(vk, sc, uc, cs, vk, sc, uc, cs)
+    end
+    command('let b:terminal_win32_input = v:true')
+    send('\027[?9001h')
+    eq(
+      key(36, 71, 0, 0) .. key(46, 83, 0, 8) .. key(97, 79, 49, 32) .. key(13, 28, 13, 256),
+      input('<kHome><C-kDel><k1><kEnter>')
+    )
   end)
 
   -- Neovim sends these keys as their text, without modifiers, and Alt+Shift+a without Shift
@@ -4264,7 +4334,7 @@ describe('terminal input', function()
     send('\027[20h')
     eq('\r\n', input('<CR>'))
     eq('\027\r\n', input('<M-CR>'))
-    -- Without a mapping, vgetc() turns keypad Enter into CR.
+    -- Keypad Enter sends what Enter sends, until the program can tell keypad keys apart (#794).
     eq('\r\n', input('<kEnter>'))
     -- Until the program asks for modifyOtherKeys, Shift+Return sends CR (#657).
     eq('\r\n', input('<S-CR>'))
@@ -4398,6 +4468,9 @@ describe('terminal input', function()
       { '<C-CR>', 'KEY Enter Control' },
       { '<CR>', 'KEY Enter 0' },
       { '<C-Space>', 'KEY Spacebar Control' },
+      -- Keypad Home with Num Lock off is Home, and keypad 1 with Num Lock on is NumPad1 (#794).
+      { '<kHome>', 'KEY Home 0' },
+      { '<k1>', 'KEY NumPad1 0' },
     }) do
       feed(case[1])
       want[#want + 1] = case[2]
