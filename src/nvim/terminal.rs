@@ -320,8 +320,9 @@ pub struct Terminal {
     opts: TerminalOptions,
     textbuf: [u8; TEXTBUF_SIZE],
     /// The rows of history, the newest first. Each keeps its OSC 133 prompt mark (#756), whether
-    /// it continues the row above it (#765) and whether its last column is the padding before a
-    /// wide character that wrapped (#888), which it takes back onto the screen.
+    /// it continues the row above it (#765), whether a cleared prompt broke that wrap (#981) and
+    /// whether its last column is the padding before a wide character that wrapped (#888), which
+    /// it takes back onto the screen.
     sb_buffer: VecDeque<HistoryRow>,
     /// The cells and rows of the newest line of history, which `term_sb_push` keeps; `None` after
     /// another change, until the next push counts them again.

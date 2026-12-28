@@ -599,9 +599,10 @@ pub struct VTermSavedPos {
 /// Adds a row to history with the line info that history keeps for the row's return to the
 /// screen, as libghostty-vt's history rows keep theirs: its OSC 133 prompt mark (#756), whether it
 /// continues the row above it, so that a prompt that the shell redraws is followed up through
-/// history (#765), and whether its last column is the padding before a wide character that wrapped
-/// (#888). `sb_lineinfo` gives that line info. The row is lent: `row.cell(col)` gives each cell as
-/// `vterm_screen_get_cell` would.
+/// history (#765), whether a cleared prompt broke that wrap, so that 'scrollback' counts the row
+/// with the line above it (#981), and whether its last column is the padding before a wide
+/// character that wrapped (#888). `sb_lineinfo` gives that line info. The row is lent:
+/// `row.cell(col)` gives each cell as `vterm_screen_get_cell` would.
 pub type VTermSbPushLineFn =
     fn(row: SbRow<'_>, info: VTermLineInfo, user: Option<&mut TermId>) -> i32;
 /// A row of history that cells taken back from it came from: the first of its cells, counted from
@@ -636,8 +637,9 @@ pub type VTermSbMarksFn =
 /// Replaces every cell of the newest `rows` rows of history with `blank`, keeping their prompt
 /// marks and no padding, for a prompt that the shell redraws after a resize (#691). With
 /// `own_lines`, for a re-wrap, each row also becomes a line of its own, as libghostty-vt's
-/// `reflowBlankRow` makes it; otherwise the rows keep their wraps, as `clearPromptForRedraw` keeps
-/// them (#765).
+/// `reflowBlankRow` makes it, and a row that continued the row above it keeps counting with that
+/// line for 'scrollback' (#981); otherwise the rows keep their wraps, as `clearPromptForRedraw`
+/// keeps them (#765).
 pub type VTermSbBlankFn =
     fn(rows: usize, blank: &VTermScreenCell, own_lines: bool, user: Option<&mut TermId>);
 

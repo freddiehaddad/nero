@@ -197,6 +197,9 @@ These existing features changed their behavior.
   split or join lines, except that a prompt cleared for the shell to draw
   again leaves a blank line for each of its rows. 'scrollback' counts these
   lines, and counts the blank lines of a cleared prompt as one. |terminal|
+• Resizing a |:terminal| no longer deletes lines of the scrollback: while the
+  terminal is smaller than it has been, the scrollback also keeps the lines
+  that the larger terminal showed. |'scrollback'|
 
 ==============================================================================
 REMOVED FEATURES                                                 *news-removed*
