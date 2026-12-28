@@ -475,6 +475,9 @@ fn legacy(out: &mut Vec<u8>, event: &KeyEvent<'_>, opts: &Options) {
         if !ime_text {
             match unrequested_modified_key(event.key, mods) {
                 Some(plain) => out.extend_from_slice(plain),
+                // The parameter reports Super with the bit that xterm documents as Meta
+                // (Super+Up is `CSI 1;9A`), as Neovim, kitty and Alacritty do; xterm itself
+                // doesn't report Super. Without it, a program cannot tell Super+Up from Up (#796).
                 None => seq.write(out, mods),
             }
             return;
