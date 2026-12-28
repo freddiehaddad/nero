@@ -116,6 +116,9 @@ const CSI_SS3S: [TiKeyInfo; 64] = {
     tbl[(b'D' - 0x40) as usize] = ki(TERMKEY_TYPE_KEYSYM, TERMKEY_SYM_LEFT);
     tbl[(b'E' - 0x40) as usize] = ki(TERMKEY_TYPE_KEYSYM, TERMKEY_SYM_BEGIN);
     tbl[(b'F' - 0x40) as usize] = ki(TERMKEY_TYPE_KEYSYM, TERMKEY_SYM_END);
+    // The keypad's middle key with Num Lock off, as PuTTY (`ESC O G`) and the Linux console
+    // (`ESC [ G`) send it (#998).
+    tbl[(b'G' - 0x40) as usize] = ki(TERMKEY_TYPE_KEYSYM, TERMKEY_SYM_BEGIN);
     tbl[(b'H' - 0x40) as usize] = ki(TERMKEY_TYPE_KEYSYM, TERMKEY_SYM_HOME);
     tbl[(b'P' - 0x40) as usize] = ki(TERMKEY_TYPE_FUNCTION, 1);
     tbl[(b'Q' - 0x40) as usize] = ki(TERMKEY_TYPE_FUNCTION, 2);
@@ -785,9 +788,7 @@ fn peekkey_csi_csi(
         b'R' => handle_csi_r(tk, key, cmd_i32, &params, np_i32),
         b'y' => handle_csi_y(tk, key, cmd_i32, &params, np_i32),
         b'~' => handle_csifunc(tk, key, cmd_i32, &params, np_i32),
-        b'A'..=b'F' | b'H' | b'P'..=b'S' | b'Z' => {
-            handle_csi_ss3_full(tk, key, cmd_i32, &params, np_i32)
-        }
+        b'A'..=b'H' | b'P'..=b'S' | b'Z' => handle_csi_ss3_full(tk, key, cmd_i32, &params, np_i32),
         _ => TERMKEY_RES_NONE,
     };
 

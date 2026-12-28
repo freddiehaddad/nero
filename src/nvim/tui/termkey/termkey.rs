@@ -1441,4 +1441,26 @@ mod tests {
         assert_eq!(key.code.codepoint, i32::from(b'P'));
         assert_eq!(key.modifiers, TERMKEY_KEYMOD_ALT);
     }
+
+    #[test]
+    fn keypad_middle_key_is_begin() {
+        let mut tk = termkey_new_abstract(None, 0).unwrap();
+        let tk = &mut tk;
+        let mut key = TermKeyKey::new();
+        for (bytes, modifiers) in [
+            (&b"\x1bOE"[..], 0),
+            (b"\x1bOG", 0),
+            (b"\x1b[G", 0),
+            (b"\x1b[1;5G", TERMKEY_KEYMOD_CTRL),
+        ] {
+            push(tk, bytes);
+            assert_eq!(termkey_getkey(tk, &mut key), TERMKEY_RES_KEY);
+            assert_eq!(
+                (key.r#type, key.code.sym, key.modifiers),
+                (TERMKEY_TYPE_KEYSYM, TERMKEY_SYM_BEGIN, modifiers),
+                "{bytes:?}"
+            );
+            assert_eq!(termkey_getkey(tk, &mut key), TERMKEY_RES_NONE);
+        }
+    }
 }

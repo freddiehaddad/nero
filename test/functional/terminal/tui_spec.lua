@@ -2429,6 +2429,16 @@ describe('TUI', function()
     end)
   end)
 
+  -- With Num Lock off, PuTTY sends ESC O G for the number pad's middle key and the Linux console
+  -- sends ESC [ G. Like xterm's ESC O E, they do nothing (#998).
+  it("ignores the number pad's middle key #998", function()
+    feed_data('iab')
+    expect_child_buf_lines({ 'ab' })
+    feed_data('\027OG\027[G\027OEc')
+    expect_child_buf_lines({ 'abc' })
+    wait_for_mode('i')
+  end)
+
   it('supports Super and Meta modifiers', function()
     feed_data('i')
     feed_data('\022\027[106;9u') -- Super + j
