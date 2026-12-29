@@ -2396,7 +2396,10 @@ pub fn parse_winhl_opt(winhl: Option<&CStr>, mut wp: Option<&WinInfoInfo>) -> bo
             w.w_ns_hl_winhl
                 .set(nvim_create_namespace(NvimString::new()) as i32);
         } else {
-            with_decor_provider_mut(w.w_ns_hl_winhl.get(), true, |dp| dp.hl_valid += 1);
+            with_decor_provider_mut(w.w_ns_hl_winhl.get(), true, |dp| {
+                dp.hl_valid += 1;
+                dp.hl_def_valid += 1;
+            });
         }
         ns_hl = w.w_ns_hl_winhl.get();
         if w.w_ns_hl.get() <= 0 {

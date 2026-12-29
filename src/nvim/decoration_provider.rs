@@ -41,6 +41,8 @@ pub struct DecorProvider {
     pub conceal_line: LuaRef,
     pub conceal: LuaRef,
     pub hl_valid: i32,
+    /// Bumped when the provider is set, so `ns_get_hl()` asks `_on_hl_def` again.
+    pub hl_def_valid: i32,
     pub hl_cached: bool,
     pub error_count: u8,
 }
@@ -79,6 +81,7 @@ const fn decor_provider_init(ns_id: NS) -> DecorProvider {
         conceal_line: LUA_NOREF,
         conceal: LUA_NOREF,
         hl_valid: -1,
+        hl_def_valid: 0,
         hl_cached: false,
         error_count: 0,
     }

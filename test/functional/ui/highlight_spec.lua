@@ -2708,6 +2708,7 @@ describe('highlight namespaces', function()
       [8] = { foreground = Screen.colors.Gray20 },
       [9] = { foreground = Screen.colors.Blue },
       [10] = { bold = true, foreground = Screen.colors.SeaGreen },
+      [11] = { background = Screen.colors.DarkGrey, foreground = Screen.colors.Crimson },
     }
 
     ns1 = api.nvim_create_namespace 'grungy'
@@ -2835,6 +2836,120 @@ describe('highlight namespaces', function()
     api.nvim__inspect_cell(1, 0, 0)
     command('redraw!')
     screen:expect { grid = grid, unchanged = true }
+  end)
+
+  it('keep their highlights when a decoration provider is set for them #1010', function()
+    api.nvim_set_hl(ns1, 'Special', { fg = 'Crimson' })
+    api.nvim_buf_set_lines(0, 0, -1, true, { 'text' })
+    api.nvim_buf_set_extmark(0, api.nvim_create_namespace('marks'), 0, 0, {
+      end_col = 4,
+      hl_group = 'Special',
+    })
+    command('split | enew')
+    api.nvim_win_set_hl_ns(0, ns2)
+    api.nvim_set_hl_ns(ns1)
+    local grid = [[
+      {4:^                         }|
+      {5:~                        }|*3
+      {6:[No Name]                }|
+      {11:text}{2:                     }|
+      {3:~                        }|*2
+      {7:[No Name] [+]            }|
+                               |
+    ]]
+    screen:expect { grid = grid }
+    local nontext = api.nvim_get_hl(ns1, { name = 'NonText' })
+    eq(true, nontext.italic)
+
+    exec_lua(function(...)
+      for _, ns in ipairs({ ... }) do
+        vim.api.nvim_set_decoration_provider(ns, {})
+      end
+    end, ns1, ns2)
+    command('redraw!')
+    screen:expect { grid = grid, unchanged = true }
+    eq(nontext, api.nvim_get_hl(ns1, { name = 'NonText' }))
+  end)
+
+  it('ask _on_hl_def again when a decoration provider is set again #1010', function()
+    local ns = api.nvim_create_namespace('computed')
+    api.nvim_set_hl(ns, 'Normal', { bg = 'DarkGrey' })
+    --- Sets the decoration provider of `ns`, whose `_on_hl_def` defines the groups of `groups`.
+    local function provide(groups)
+      exec_lua(function(ns_id, defs)
+        vim.api.nvim_set_decoration_provider(ns_id, {
+          _on_hl_def = function(_, _, name)
+            -- Without fallback = false, the group falls back to the global one.
+            return defs[name] and vim.tbl_extend('force', defs[name], { fallback = false })
+          end,
+        })
+      end, ns, groups)
+    end
+    provide({ NonText = { bg = 'DarkOrange4', fg = 'DarkCyan', italic = true } })
+    api.nvim_set_hl_ns(ns)
+    screen:expect {
+      grid = [[
+      {2:^                         }|
+      {3:~                        }|*8
+                               |
+    ]],
+    }
+
+    -- The new provider's NonText replaces the one that the previous provider computed, while
+    -- Normal keeps its nvim_set_hl() definition.
+    provide({ Normal = { bg = 'DarkMagenta' }, NonText = { fg = 'Crimson' } })
+    command('redraw!')
+    screen:expect {
+      grid = [[
+      {2:^                         }|
+      {11:~                        }|*8
+                               |
+    ]],
+    }
+    eq({ fg = Screen.colors.Crimson }, api.nvim_get_hl(ns, { name = 'NonText' }))
+  end)
+
+  it("ask _on_hl_def again when 'winhighlight' changes #1010", function()
+    command('set winhighlight=Search:IncSearch')
+    local winhl_ns = api.nvim_get_hl_ns({ winid = 0 })
+    api.nvim_set_hl(winhl_ns, 'NonText', { bg = 'DarkGrey', fg = 'Crimson' })
+    exec_lua(function(ns)
+      _G.nontext = { bg = 'DarkMagenta', fg = 'Crimson', fallback = false }
+      vim.api.nvim_set_decoration_provider(ns, {
+        _on_hl_def = function(_, _, name)
+          return name == 'NonText' and _G.nontext or nil
+        end,
+      })
+    end, winhl_ns)
+    screen:expect {
+      grid = [[
+      ^                         |
+      {11:~                        }|*8
+                               |
+    ]],
+    }
+
+    -- A change of 'winhighlight' replaces the groups of its namespace, so NonText is computed, and
+    -- computed again at the next change.
+    command('set winhighlight=Search:Visual')
+    screen:expect {
+      grid = [[
+      ^                         |
+      {5:~                        }|*8
+                               |
+    ]],
+    }
+    exec_lua(function()
+      _G.nontext = { bg = 'DarkOrange4', fg = 'DarkCyan', italic = true, fallback = false }
+    end)
+    command('set winhighlight=Search:IncSearch')
+    screen:expect {
+      grid = [[
+      ^                         |
+      {3:~                        }|*8
+                               |
+    ]],
+    }
   end)
 
   it('redraws correctly when ns=0', function()

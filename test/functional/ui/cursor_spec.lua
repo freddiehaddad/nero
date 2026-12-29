@@ -334,11 +334,17 @@ describe('ui/cursor', function()
     command('highlight Normal guifg=#777777')
     expect(0x999999, 0x777777)
 
-    -- A decoration provider for the namespace drops the highlights it had (#1010), which the cursor
-    -- follows like the text.
+    -- A decoration provider for the namespace keeps the highlights it has, and computes the ones it
+    -- lacks; Neovim master drops them (#1010).
     exec_lua(function()
-      vim.api.nvim_set_decoration_provider(ns, {})
+      vim.api.nvim_set_decoration_provider(ns, {
+        _on_hl_def = function(_, _, name)
+          return name == 'Bar' and { bg = '#aaaaaa', fallback = false } or nil
+        end,
+      })
     end)
+    expect(0x999999, 0xaaaaaa)
+    api.nvim_set_hl_ns(0)
     expect(0x222222, 0x313131)
 
     -- A window's namespace doesn't change them.

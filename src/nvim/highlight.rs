@@ -203,9 +203,12 @@ pub struct ColorKey {
 pub struct ColorItem {
     pub attr_id: i32,
     pub link_id: i32,
+    /// The `hl_valid` (`nvim_set_hl()`) or `hl_def_valid` (`_on_hl_def`) that the item is current
+    /// for, depending on `from_hl_def`.
     pub version: i32,
     pub is_default: bool,
     pub link_global: bool,
+    pub from_hl_def: bool,
 }
 
 pub type NSHlAttr = [std::cell::Cell<i32>; HLF_COUNT];
@@ -443,6 +446,7 @@ pub fn ns_hl_def(
         version,
         is_default: (attrs.rgb_ae_attr & HL_DEFAULT) != 0,
         link_global: (attrs.rgb_ae_attr & HL_GLOBAL) != 0,
+        from_hl_def: false,
     };
     hl_st(|st| st.ns_hls.borrow_mut().insert(key, it));
     if ns_id == screen_state().ns_hl_global.get() {
@@ -468,20 +472,28 @@ pub fn ns_get_hl(ns_hl: &mut NS, hl_id: i32, link: bool, nodefault: bool) -> i32
     }
 
     let ns_id = *ns_hl;
-    let (hl_valid, hl_def) =
-        with_decor_provider_mut(ns_id, true, |p| (p.hl_valid, p.hl_def)).unwrap();
+    let (hl_valid, hl_def_valid, hl_def) =
+        with_decor_provider_mut(ns_id, true, |p| (p.hl_valid, p.hl_def_valid, p.hl_def)).unwrap();
     let key = ColorKey {
         ns_id,
         syn_id: hl_id,
     };
+    // A group without an item is one that `_on_hl_def` hasn't computed yet.
     let mut it = hl_st(|st| st.ns_hls.borrow().get(&key).copied()).unwrap_or(ColorItem {
         attr_id: -1,
         link_id: -1,
         version: -1,
         is_default: false,
         link_global: false,
+        from_hl_def: true,
     });
-    let mut valid_item = it.version >= hl_valid;
+    // Neovim also recomputes the `nvim_set_hl()` groups when a decoration provider is set, which
+    // drops them (#1010).
+    let mut valid_item = if it.from_hl_def {
+        it.version >= hl_def_valid
+    } else {
+        it.version >= hl_valid
+    };
 
     if !valid_item && hl_def != LUA_NOREF && hl_st(|st| st.ns_get_hl_recursive.get()) == 0 {
         let mut args_storage = [const { Object::Nil }; 3];
@@ -523,8 +535,9 @@ pub fn ns_get_hl(ns_hl: &mut NS, hl_id: i32, link: bool, nodefault: bool) -> i32
         } else {
             hl_get_syn_attr(ns_id, hl_id, attrs)
         };
-        let cur_hl_valid = with_decor_provider_mut(ns_id, true, |p| p.hl_valid).unwrap();
-        it.version = cur_hl_valid - i32::from(tmp);
+        let cur_hl_def_valid = with_decor_provider_mut(ns_id, true, |p| p.hl_def_valid).unwrap();
+        it.version = cur_hl_def_valid - i32::from(tmp);
+        it.from_hl_def = true;
         it.is_default = (attrs.rgb_ae_attr & HL_DEFAULT) != 0;
         it.link_global = (attrs.rgb_ae_attr & HL_GLOBAL) != 0;
         hl_st(|st| st.ns_hls.borrow_mut().insert(key, it));

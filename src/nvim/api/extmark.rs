@@ -1409,13 +1409,17 @@ pub fn nvim_set_decoration_provider(
         }
 
         p.state = K_DECOR_PROVIDER_ACTIVE;
-        p.hl_valid += 1;
+        p.hl_def_valid += 1;
         p.hl_cached = false;
     });
-    // A new `hl_valid` drops the namespace's highlights that the provider doesn't define again;
-    // Neovim doesn't update the cursor for them (#1008).
-    if ns_id as NS == screen_state().ns_hl_global.get() && cursor_mode_uses_hl_groups() {
-        cursor_colors_changed();
+    // Only the namespace's highlights that `_on_hl_def` computed are recomputed. Neovim recomputes
+    // them all, which drops the `nvim_set_hl()` ones (#1010), and doesn't rebuild the selected
+    // namespace's built-in groups (#1009) or update the cursor (#1008) for them.
+    if ns_id as NS == screen_state().ns_hl_global.get() {
+        screen_state().need_highlight_changed.set(true);
+        if cursor_mode_uses_hl_groups() {
+            cursor_colors_changed();
+        }
     }
     redraw_all_later(UPD_NOT_VALID);
     Ok(())
