@@ -2596,23 +2596,15 @@ mod tests {
     }
 
     #[test]
-    fn spec_11state_movecursor_origin_outside() {
-        // In origin mode, a CSI sequence moves the cursor only as it defines, as in libghostty-vt
-        // and xterm: a cursor that DECRC restored outside the margins stays there until a
-        // sequence moves it, and the sequences that set a position keep it within the margins
-        // (#748). VPB and HPB, the inverses of VPR and HPR, keep it within them too (#572), and CHT
-        // right of the right margin goes to the next tab stop, as HT does (#564).
-        const ABOVE: &[u8] = b"\x1b[2;3r\x1b[?6h\x1b7\x1b[5;6r\x1b8";
-        const BELOW: &[u8] = b"\x1b[4;5r\x1b[?6h\x1b[2;1H\x1b7\x1b[1;2r\x1b8";
-        const LEFT: &[u8] = b"\x1b[?69h\x1b[1;9s\x1b[?6h\x1b[3;2H\x1b7\x1b[4;8s\x1b8";
-        const RIGHT: &[u8] = b"\x1b[?69h\x1b[1;9s\x1b[?6h\x1b[3;8H\x1b7\x1b[2;4s\x1b8";
-
+    fn spec_11state_movecursor_origin() {
+        // In origin mode, CBT stops at the left margin, as libghostty-vt's `horizontalTabBack`
+        // does, and goes on to the tab stop otherwise (#748). A double-width row holds half the
+        // columns in origin mode too.
         let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let run = |setup: &[u8], seq: &[u8]| {
+        let run = |seq: &[u8]| {
             clear_test_output();
             let vt = init();
             let _ = wantstate(vt, StateOpts::default());
-            push(setup, vt);
             push(seq, vt);
             let mut pos = VTermPos { row: 0, col: 0 };
             TEST_VT.with_borrow(|vt| {
@@ -2621,62 +2613,12 @@ mod tests {
             vterm_free(vt);
             (pos.row, pos.col)
         };
-        for (setup, seq, pos) in [
-            // Rows 4-5 are the region, and the cursor is on row 1.
-            (ABOVE, b"".as_slice(), (1, 0)),
-            (ABOVE, b"\x1b[m", (1, 0)),
-            (ABOVE, b"\x1b[K", (1, 0)),
-            (ABOVE, b"\x1b[A", (0, 0)),
-            (ABOVE, b"\x1b[B", (2, 0)),
-            (ABOVE, b"\x1b[C", (1, 1)),
-            (ABOVE, b"\x1b[E", (2, 0)),
-            (ABOVE, b"\x1b[F", (0, 0)),
-            (ABOVE, b"\x1b[I", (1, 8)),
-            (ABOVE, b"\x1b[H", (4, 0)),
-            (ABOVE, b"\x1b[9;9H", (5, 8)),
-            (ABOVE, b"\x1b[9;9f", (5, 8)),
-            (ABOVE, b"\x1b[2d", (5, 0)),
-            (ABOVE, b"\x1b[3G", (4, 2)),
-            (ABOVE, b"\x1b[3`", (4, 2)),
-            (ABOVE, b"\x1b[2e", (5, 0)),
-            (ABOVE, b"\x1b[2a", (4, 2)),
-            (ABOVE, b"\x1b[k", (4, 0)),
-            (ABOVE, b"\x1b[j", (4, 0)),
-            // Rows 0-1 are the region, and the cursor is on row 4.
-            (BELOW, b"\x1b[m", (4, 0)),
-            (BELOW, b"\x1b[A", (3, 0)),
-            (BELOW, b"\x1b[B", (5, 0)),
-            (BELOW, b"\x1b[2e", (1, 0)),
-            (BELOW, b"\x1b[k", (1, 0)),
-            // Columns 3-7 are the margins, and the cursor is in column 1 of row 2.
-            (LEFT, b"\x1b[m", (2, 1)),
-            (LEFT, b"\x1b[D", (2, 0)),
-            (LEFT, b"\x1b[C", (2, 2)),
-            (LEFT, b"\x1b[3G", (2, 5)),
-            (LEFT, b"\x1b[2a", (2, 5)),
-            (LEFT, b"\x1b[2d", (1, 3)),
-            (LEFT, b"\x1b[2e", (4, 3)),
-            (LEFT, b"\x1b[j", (2, 3)),
-            (LEFT, b"\x1b[Z", (2, 1)),
-            // Columns 1-3 are the margins, and the cursor is in column 7 of row 2.
-            (RIGHT, b"\x1b[m", (2, 7)),
-            (RIGHT, b"\x1b[C", (2, 8)),
-            (RIGHT, b"\x1b[D", (2, 6)),
-            (RIGHT, b"\x1b[3G", (2, 3)),
-            (RIGHT, b"\x1b[2d", (1, 3)),
-            (RIGHT, b"\x1b[2e", (4, 3)),
-            (RIGHT, b"\x1b[j", (2, 3)),
-            (RIGHT, b"\x1b[I", (2, 8)),
-            (RIGHT, b"\x1b[Z", (2, 1)),
-        ] {
-            let name = String::from_utf8_lossy(seq);
-            assert_eq!(run(setup, seq), pos, "{}", name.escape_debug());
-        }
-        // A double-width row holds half the columns in origin mode too.
-        assert_eq!(run(b"\x1b#6\x1b[?6h", b"\x1b[1;80H"), (0, 39));
-        assert_eq!(run(b"\x1b#6\x1b[?6h\x1b[2;80H", b"\x1b[d"), (0, 39));
+        // Margins at columns 3-7, and the cursor in column 5.
+        assert_eq!(run(b"\x1b[?69h\x1b[4;8s\x1b[?6h\x1b[1;3H\x1b[Z"), (0, 3));
+        assert_eq!(run(b"\x1b[?69h\x1b[4;8s\x1b[1;6H\x1b[Z"), (0, 0));
+        assert_eq!(run(b"\x1b#6\x1b[?6h\x1b[1;80H"), (0, 39));
+        assert_eq!(run(b"\x1b#6\x1b[?6h\x1b[2;80H\x1b[d"), (0, 39));
     }
-
     #[test]
     fn spec_11state_movecursor_reverse_wrap() {
         // With autowrap set, BS and CUB continue at the end of the row above with reverse
@@ -6483,14 +6425,12 @@ mod tests {
     }
 
     /// XTMODKEYS with a modifier mask ends as other CSI sequences do (#775): like `CSI > 4 ; 2 m`,
-    /// it leaves a cursor that DECRC restored below the scroll region in origin mode where it is,
-    /// as no CSI sequence moves the cursor beyond what it defines (#748), and logs no move. Not a
-    /// libghostty-vt test.
+    /// it leaves the cursor where it is in origin mode, as no CSI sequence moves the cursor beyond
+    /// what it defines (#748), and logs no move. Not a libghostty-vt test.
     #[test]
     fn modify_other_keys_mask_ends_sequence() {
-        // The cursor is saved on row 5, the top of the region in origin mode, and restored there
-        // after the region becomes rows 1 to 3.
-        const SETUP: &[u8] = b"\x1b[5;10r\x1b[?6h\x1b7\x1b[1;3r\x1b8";
+        // The cursor is on row 7, the third row of the region in origin mode.
+        const SETUP: &[u8] = b"\x1b[5;10r\x1b[?6h\x1b[3;1H";
 
         let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let run = |seq: &[u8]| {
@@ -6513,7 +6453,7 @@ mod tests {
             (log, pos.row, pos.col)
         };
         let plain = run(b"\x1b[>4;2m");
-        assert_eq!(plain, (String::new(), 4, 0));
+        assert_eq!(plain, (String::new(), 6, 0));
         assert_eq!(run(b""), plain);
         assert_eq!(run(b"\x1b[>4;2:1m"), plain);
     }
@@ -7567,7 +7507,7 @@ mod tests {
         expect_output(b"\x1b[?2;3;1R");
         push(b"\x1b[99;99H\x1b[6n", vt);
         expect_output(b"\x1b[6;31R");
-        // DECRC restores the cursor above and left of the margins.
+        // DECRC restores the cursor into the margins, at their top-left corner (#802).
         push(b"\x1b8\x1b[6n", vt);
         expect_output(b"\x1b[1;1R");
         // Outside origin mode, the position is on the screen, whatever the margins.
@@ -7579,6 +7519,77 @@ mod tests {
         vterm_free(vt);
     }
 
+    #[test]
+    fn spec_27state_restore_cursor_origin_margins() {
+        // In origin mode, DECRC and SCORC move a position outside the margins to the nearest one
+        // inside them, as DEC STD 070 specifies, so that the cursor never leaves the margins. A
+        // position inside them stays, whatever the margins were when it was saved, and a cursor
+        // saved outside origin mode is restored as saved. A pending wrap ends if the column
+        // changes. libghostty-vt restores the position outside the margins, and xterm does above
+        // or left of them (#802).
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let run = |seq: &[u8]| {
+            clear_test_output();
+            let vt = init();
+            let _ = wantstate(vt, StateOpts::default());
+            push(seq, vt);
+            let mut pos = VTermPos { row: 0, col: 0 };
+            TEST_VT.with_borrow(|vt| {
+                vterm_state_get_cursorpos(vt.as_ref().unwrap().state_ref(), &mut pos);
+            });
+            vterm_free(vt);
+            (pos.row, pos.col)
+        };
+        for (seq, pos) in [
+            // Saved on row 1, restored with the region at rows 4-5.
+            (b"\x1b[2;3r\x1b[?6h\x1b7\x1b[5;6r\x1b8".as_slice(), (4, 0)),
+            // Saved on row 4, restored with the region at rows 0-1.
+            (b"\x1b[4;5r\x1b[?6h\x1b[2;1H\x1b7\x1b[1;2r\x1b8", (1, 0)),
+            // Saved in column 1, restored with the margins at columns 3-7.
+            (
+                b"\x1b[?69h\x1b[1;9s\x1b[?6h\x1b[3;2H\x1b7\x1b[4;8s\x1b8",
+                (2, 3),
+            ),
+            // Saved in column 7, restored with the margins at columns 1-3.
+            (
+                b"\x1b[?69h\x1b[1;9s\x1b[?6h\x1b[3;8H\x1b7\x1b[2;4s\x1b8",
+                (2, 3),
+            ),
+            // Saved on row 1 in column 1, restored with the margins at rows 4-9 and columns 9-39.
+            (
+                b"\x1b[?69h\x1b[2;3r\x1b[2;3s\x1b[?6h\x1b7\x1b[5;10r\x1b[10;40s\x1b8",
+                (4, 9),
+            ),
+            // Saved on row 10, the third row of the region at rows 8-15, and restored there with
+            // the whole screen as the region, not on its third row as on the VT420 and later.
+            (b"\x1b[?6h\x1b[9;16r\x1b[3;40H\x1b7\x1b[r\x1b8", (10, 39)),
+            (b"\x1b[2;3r\x1b[?6h\x1b[s\x1b[5;6r\x1b[u", (4, 0)),
+            (b"\x1b[2;3r\x1b[?6h\x1b[?1049h\x1b[5;6r\x1b[?1049l", (4, 0)),
+            (b"\x1b[2;1H\x1b7\x1b[5;6r\x1b[?6h\x1b8", (1, 0)),
+            // The pending wrap in column 8 ends when the column becomes 3, so `Z` is written there
+            // and waits to wrap.
+            (
+                b"\x1b[?69h\x1b[1;9s\x1b[?6h\x1b[3;9Hx\x1b7\x1b[2;4s\x1b8Z",
+                (2, 3),
+            ),
+            // It stays when only the row changes, so `Z` wraps to row 4.
+            (
+                b"\x1b[?69h\x1b[1;9s\x1b[?6h\x1b[2;9Hx\x1b7\x1b[4;5r\x1b8Z",
+                (4, 1),
+            ),
+        ] {
+            let name = String::from_utf8_lossy(seq);
+            assert_eq!(run(seq), pos, "{}", name.escape_debug());
+        }
+
+        // CPR reports the restored position within the margins.
+        clear_test_output();
+        let vt = init();
+        let _state = wantstate(vt, StateOpts::default());
+        push(b"\x1b[4;5r\x1b[?6h\x1b[2;1H\x1b7\x1b[1;2r\x1b8\x1b[6n", vt);
+        expect_output(b"\x1b[2;1R");
+        vterm_free(vt);
+    }
     #[test]
     fn spec_27state_reset() {
         let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -11016,8 +11027,9 @@ mod tests {
         // and ends a pending wrap, even when the cursor stays. A row with text, even a space, or
         // with a background color isn't empty; a row erased with only an underline or a text color
         // is. The cursor goes up with its row, or to the top-left corner when its row went into
-        // history, even in origin mode. The rows the scroll adds have the default colors, and the
-        // pen stays. The alternate screen discards the rows (#688). U+FF10 is 2 columns wide.
+        // history (#688), and in origin mode then to the nearest position within the margins
+        // (#802). The rows the scroll adds have the default colors, and the pen stays. The
+        // alternate screen discards the rows (#688). U+FF10 is 2 columns wide.
         let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_test_output();
         let vt = init();
@@ -11051,7 +11063,17 @@ mod tests {
             let screen = run(b"a\r\nb\r\nc\x1b[22J", abc, (0, 0));
             screen_row(0, b"", screen, 10);
             run(b"a\r\nb\r\nc\x1b[?22J", abc, (0, 0));
-            run(b"a\r\nb\r\nc\x1b[2;4r\x1b[?6h\x1b[22J", abc, (0, 0));
+            run(b"a\r\nb\r\nc\x1b[2;4r\x1b[?6h\x1b[22J", abc, (1, 0));
+            run(
+                b"a\r\nb\r\nc\x1b[2;4r\x1b[?6h\x1b[3;2H\x1b[22J",
+                abc,
+                (1, 1),
+            );
+            run(
+                b"a\r\nb\r\nc\x1b[2;4r\x1b[?69h\x1b[3;8s\x1b[?6h\x1b[22J",
+                abc,
+                (1, 2),
+            );
             run(
                 b"a\r\nb\r\nc\x1b[2;4r\x1b[?69h\x1b[2;5s\x1b[5;4H\x1b[22J",
                 abc,
@@ -11159,9 +11181,9 @@ mod tests {
         // prompt, as libghostty-vt's `eraseDisplay` does: while the cursor writes a prompt or input,
         // when the last row with text, or a row below it, is marked as a prompt. A row without
         // text, even with a background color, doesn't count, and a space is text. The scroll is
-        // `CSI 22 J`'s: the cursor goes up with its row, or to the top-left corner, even in origin
-        // mode. DECCOLM, which erases the screen, does the same. The alternate screen only erases
-        // (#690).
+        // `CSI 22 J`'s: the cursor goes up with its row, or to the top-left corner, and in origin
+        // mode then to the nearest position within the margins (#802). DECCOLM, which erases the
+        // screen, does the same. The alternate screen only erases (#690).
         let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_test_output();
         let vt = init();
@@ -11215,7 +11237,7 @@ mod tests {
         run(
             &format!("\x1b[3;5r\x1b[?6ha{a}p${b}\x1b[2J"),
             b"sb_pushline 10 =\nsb_pushline 10 =\nsb_pushline 10 = 61\nsb_pushline 10 prompt = 70 24",
-            (0, 0),
+            (2, 0),
         );
         // Not at a prompt.
         run(&format!("a\r\n{a}p${c}\x1b[2J"), b"", (1, 2));

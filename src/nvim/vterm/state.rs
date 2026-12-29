@@ -403,6 +403,22 @@ fn cursor_pos_for_set(state: &VTermStateFull) -> (i32, i32) {
     }
 }
 
+/// Moves the cursor to the nearest position within the top, bottom, left and right margins, as DEC
+/// STD 070's DECRC does in origin mode, and returns whether its column changed (#802).
+fn move_cursor_into_margins(state: &mut VTermStateFull) -> bool {
+    let row = state
+        .pos
+        .row
+        .clamp(state.scrollregion_top, scrollregion_bottom(state) - 1);
+    let col = state
+        .pos
+        .col
+        .clamp(scrollregion_left(state), scrollregion_right(state) - 1);
+    let col_changed = col != state.pos.col;
+    state.pos = VTermPos { row, col };
+    col_changed
+}
+
 /// Moves the cursor to the 1-based `row` and `col`, where 0 is 1, as CUP does, and ends a pending
 /// wrap, as libghostty-vt's `setCursorPos` does: in origin mode both are relative to the top and
 /// left margins and stop at the bottom and right margins, and otherwise they stop at the screen's
@@ -945,7 +961,8 @@ fn scroll_clear_rows(state: &VTermStateFull) -> i32 {
 /// screen would, whatever the scroll region and margins are, and ends a pending wrap. The rows the
 /// scroll adds are blank in the default colors, as the rows libghostty-vt's page list grows by,
 /// not erased with the pen as a line feed's are. The cursor moves up with its row, or to the
-/// top-left corner when its row went into history (#688).
+/// top-left corner when its row went into history (#688), and in origin mode then to the nearest
+/// position within the margins, where libghostty-vt can leave it above them (#802).
 fn scroll_clear(state: &mut VTermStateFull) {
     let count = scroll_clear_rows(state);
     if count > 0 {
@@ -968,6 +985,9 @@ fn scroll_clear(state: &mut VTermStateFull) {
             state.pos.row -= count;
         } else {
             state.pos = VTermPos { row: 0, col: 0 };
+        }
+        if (state.mode & MODE_ORIGIN) != 0 {
+            move_cursor_into_margins(state);
         }
     }
     state.at_phantom = 0;
@@ -2175,6 +2195,13 @@ fn savecursor(state: &mut VTermStateFull, save: i32) {
         if state.pos.col > state.cols - 1 {
             state.pos.col = state.cols - 1;
         }
+        // In origin mode, a position outside the margins becomes the nearest one inside them, as
+        // DEC STD 070 specifies, so that the cursor never leaves them. A pending wrap ends if the
+        // column changes, as after any other move. libghostty-vt restores the position outside the
+        // margins, and xterm does above or left of them (#802).
+        if (state.mode & MODE_ORIGIN) != 0 && move_cursor_into_margins(state) {
+            state.at_phantom = 0;
+        }
 
         // The restored wrap flag stands, so the cursor move doesn't cancel it.
         updatecursor(state, &oldpos, 0);
@@ -3246,8 +3273,8 @@ fn on_csi(
                         return 1;
                     }
                 }
-                // libghostty-vt's `cursorReload` can leave the cursor above the scroll region in
-                // origin mode, where it stays, as after ED 2 at a prompt (#748).
+                // In origin mode the cursor ends within the margins, as after ED 2 at a prompt
+                // (#802).
                 22 => scroll_clear(state),
                 _ => {}
             }

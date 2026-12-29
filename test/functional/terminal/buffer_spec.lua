@@ -5486,57 +5486,48 @@ describe('terminal saved cursor', function()
     eq('\027[4;6R', take_input())
   end)
 
-  -- In origin mode, a CSI sequence moves the cursor only as it defines, as in libghostty-vt and
-  -- xterm: a cursor that DECRC restored outside the margins stays there until a sequence moves it,
-  -- and the sequences that set a position put it within the margins. VPB and HPB, the inverses of
-  -- VPR and HPR, put it within the margins too (#572), where Neovim treats them as CUU and CUB,
-  -- and CHT right of the right margin goes to the next tab stop, as HT does (#564), where Neovim
-  -- leaves the cursor in place.
-  it('moves a cursor outside the margins only as each sequence defines #748', function()
+  -- In origin mode, DECRC and SCORC move a position outside the margins to the nearest one inside
+  -- them, as DEC STD 070 specifies, so the program's next character stays within the margins and
+  -- CPR reports where the cursor is. A position inside them stays, whatever the margins were when
+  -- it was saved, and a cursor saved outside origin mode is restored as saved. A pending wrap ends
+  -- if the column changes. Neovim restores the position outside the margins, and xterm does above
+  -- or left of them. In origin mode, CBT stops at the left margin, as in Neovim (#748).
+  it('restores the cursor within the margins in origin mode #802', function()
     local rows = 'r1\r\nr2\r\nr3\r\nr4\r\nr5\r\nr6'
-    -- DECRC restores the cursor above, below, left or right of the margins.
+    -- The cursor is saved above, below, left or right of where the margins are when it's restored.
     local above = rows .. '\027[2;3r\027[?6h\0277\027[5;6r\0278'
     local below = rows .. '\027[4;5r\027[?6h\027[2;1H\0277\027[1;2r\0278'
     local left = rows .. '\027[?69h\027[1;9s\027[?6h\027[3;2H\0277\027[4;8s\0278'
     local right = rows .. '\027[?69h\027[1;9s\027[?6h\027[3;8H\0277\027[2;4s\0278'
+    local lr = rows .. '\027[?69h\027[1;9s\027[?6h'
     expect_lines({
-      { above .. '\027[mZ', { 'r1', 'Z2', 'r3', 'r4', 'r5', 'r6' } },
-      { above .. '\027[KZ', { 'r1', 'Z', 'r3', 'r4', 'r5', 'r6' } },
-      { above .. '\027[AZ', { 'Z1', 'r2', 'r3', 'r4', 'r5', 'r6' } },
-      { above .. '\027[BZ', { 'r1', 'r2', 'Z3', 'r4', 'r5', 'r6' } },
-      { above .. '\027[CZ', { 'r1', 'rZ', 'r3', 'r4', 'r5', 'r6' } },
-      { above .. '\027[EZ', { 'r1', 'r2', 'Z3', 'r4', 'r5', 'r6' } },
-      { above .. '\027[FZ', { 'Z1', 'r2', 'r3', 'r4', 'r5', 'r6' } },
-      { above .. '\027[IZ', { 'r1', 'r2      Z', 'r3', 'r4', 'r5', 'r6' } },
-      { above .. 'x\027[2bZ', { 'r1', 'xxxZ', 'r3', 'r4', 'r5', 'r6' } },
-      { above .. '\027[@Z', { 'r1', 'Zr2', 'r3', 'r4', 'r5', 'r6' } },
-      { above .. '\027[PZ', { 'r1', 'Z', 'r3', 'r4', 'r5', 'r6' } },
-      { above .. '\027[LZ', { 'r1', 'Z2', 'r3', 'r4', 'r5', 'r6' } },
-      { above .. '\027[SZ', { 'r1', 'Z2', 'r3', 'r4', 'r6', '' } },
-      { above .. '\027[JZ', { 'r1', 'Z', '', '', '', '' } },
-      { above .. '\027[2eZ', { 'r1', 'r2', 'r3', 'r4', 'r5', 'Z6' } },
-      { above .. '\027[kZ', { 'r1', 'r2', 'r3', 'r4', 'Z5', 'r6' } },
-      { above .. '\027[jZ', { 'r1', 'r2', 'r3', 'r4', 'Z5', 'r6' } },
-      { below .. '\027[mZ', { 'r1', 'r2', 'r3', 'r4', 'Z5', 'r6' } },
-      { below .. '\027[AZ', { 'r1', 'r2', 'r3', 'Z4', 'r5', 'r6' } },
-      { below .. '\027[BZ', { 'r1', 'r2', 'r3', 'r4', 'r5', 'Z6' } },
-      { below .. '\027[SZ', { 'r1', 'r2', '', 'r3', 'r4', 'Z5', 'r6' } },
-      { below .. '\027[kZ', { 'r1', 'Z2', 'r3', 'r4', 'r5', 'r6' } },
-      { left .. '\027[mZ', { 'r1', 'r2', 'rZ', 'r4', 'r5', 'r6' } },
-      { left .. '\027[DZ', { 'r1', 'r2', 'Z3', 'r4', 'r5', 'r6' } },
-      { left .. '\027[CZ', { 'r1', 'r2', 'r3Z', 'r4', 'r5', 'r6' } },
-      { left .. '\027[3GZ', { 'r1', 'r2', 'r3   Z', 'r4', 'r5', 'r6' } },
-      { left .. '\027[2aZ', { 'r1', 'r2', 'r3   Z', 'r4', 'r5', 'r6' } },
-      { left .. '\027[ZZ', { 'r1', 'r2', 'rZ', 'r4', 'r5', 'r6' } },
-      { left .. '\027[jZ', { 'r1', 'r2', 'r3 Z', 'r4', 'r5', 'r6' } },
-      { right .. '\027[mZ', { 'r1', 'r2', 'r3     Z', 'r4', 'r5', 'r6' } },
-      { right .. '\027[CZ', { 'r1', 'r2', 'r3      Z', 'r4', 'r5', 'r6' } },
-      { right .. '\027[DZ', { 'r1', 'r2', 'r3    Z', 'r4', 'r5', 'r6' } },
-      { right .. '\027[AZ', { 'r1', 'r2     Z', 'r3', 'r4', 'r5', 'r6' } },
-      { right .. 'x\027[2bZ', { 'r1', 'r2', 'r3     xxxZ', 'r4', 'r5', 'r6' } },
-      { right .. '\027[jZ', { 'r1', 'r2', 'r3 Z', 'r4', 'r5', 'r6' } },
-      { right .. '\027[IZ', { 'r1', 'r2', 'r3      Z', 'r4', 'r5', 'r6' } },
+      { above .. 'Z', { 'r1', 'r2', 'r3', 'r4', 'Z5', 'r6' } },
+      { below .. 'Z', { 'r1', 'Z2', 'r3', 'r4', 'r5', 'r6' } },
+      { left .. 'Z', { 'r1', 'r2', 'r3 Z', 'r4', 'r5', 'r6' } },
+      { right .. 'Z', { 'r1', 'r2', 'r3 Z', 'r4', 'r5', 'r6' } },
+      { rows .. '\027[2;3r\027[?6h\027[s\027[5;6r\027[uZ', { 'r1', 'r2', 'r3', 'r4', 'Z5', 'r6' } },
+      -- Row 3, the second of rows 2-5, stays row 3 when the region becomes the whole screen.
+      {
+        rows .. '\027[2;5r\027[?6h\027[2;1H\0277\027[r\0278Z',
+        { 'r1', 'r2', 'Z3', 'r4', 'r5', 'r6' },
+      },
+      { rows .. '\027[2;1H\0277\027[5;6r\027[?6h\0278Z', { 'r1', 'Z2', 'r3', 'r4', 'r5', 'r6' } },
+      -- `x` in column 9 waits to wrap. It stops waiting when the column becomes 4, and not when
+      -- only the row changes.
+      {
+        lr .. '\027[3;9Hx\0277\027[2;4s\0278Z',
+        { 'r1', 'r2', 'r3 Z    x', 'r4', 'r5', 'r6' },
+      },
+      {
+        lr .. '\027[2;9Hx\0277\027[4;5r\0278Z',
+        { 'r1', 'r2      x', 'r3', 'r4', 'Z5', 'r6' },
+      },
+      { rows .. '\027[?69h\027[4;8s\027[?6h\027[3;3H\027[ZZ', { 'r1', 'r2', 'r3 Z', 'r4' } },
+      { rows .. '\027[?69h\027[4;8s\027[3;6H\027[ZZ', { 'r1', 'r2', 'Z3', 'r4' } },
     })
+    open_term()
+    send(below .. '\027[6n')
+    eq('\027[2;1R', take_input())
   end)
 
   -- VPB and HPB are the inverses of VPR and HPR, as ECMA-48 pairs them: outside origin mode they
@@ -6090,10 +6081,11 @@ describe('terminal saved cursor', function()
         fin = '\027[H\027[2JZ\027[H\027[2JY',
       },
       { pre .. A .. 'p$ ' .. B, all, fin = '\027[H\027[?2JZ' },
-      -- The cursor stays where the scroll moved it, also above the region in origin mode.
+      -- The cursor stays where the scroll moved it, and in origin mode then goes to the nearest
+      -- position within the margins (#802).
       {
         '\027[3;5r\027[?6ha' .. A .. 'p$' .. B,
-        { '', '', 'a', 'p$', 'Z' },
+        { '', '', 'a', 'p$', '', '', 'Z' },
         fin = '\027[2JZ',
       },
       -- Only blank rows below the prompt, even with a background color.

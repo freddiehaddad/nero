@@ -1050,11 +1050,19 @@ describe(':terminal CSI 22 J', function()
       -- An empty last parameter is dropped.
       { base .. '\027[22;JZ', moved },
       -- The cursor goes up with its row, or to the top-left corner when its row went into
-      -- history, even in origin mode. Margins don't limit the scroll.
-      { base .. '\027[2;4r\027[?6h\027[22JZ', moved },
+      -- history, and in origin mode then to the nearest position within the margins (#802).
+      -- Margins don't limit the scroll.
+      {
+        base .. '\027[2;4r\027[?6h\027[22JZ',
+        { 'out1', 'out2', 'p$', '', 'Z', '', '', '', '' },
+      },
       {
         base .. '\027[2;4r\027[?6h\027[3;2H\027[22JZ',
-        { 'out1', 'out2', 'p$', ' Z', '', '', '', '', '' },
+        { 'out1', 'out2', 'p$', '', ' Z', '', '', '', '' },
+      },
+      {
+        base .. '\027[2;4r\027[?69h\027[3;8s\027[?6h\027[22JZ',
+        { 'out1', 'out2', 'p$', '', '  Z', '', '', '', '' },
       },
       {
         base .. '\027[2;4r\027[6;3H\027[22JZ',
@@ -1102,39 +1110,6 @@ describe(':terminal CSI 22 J', function()
       command('resize 6')
       local term = api.nvim_open_term(0, {})
       api.nvim_chan_send(term, case[1])
-      retry(nil, nil, function()
-        eq(case[2], lines(), vim.inspect(case[1]))
-      end)
-    end
-  end)
-
-  -- In origin mode, the cursor stays above the scroll region, where CSI 22 J put it, until a
-  -- sequence moves it, as in libghostty-vt: no sequence moves it into the margins unless it
-  -- defines that (#748).
-  it('leaves the cursor above the scroll region in origin mode #748', function()
-    local base = 'out1\r\nout2\r\np$\027[2;4r\027[?6h\027[22J'
-    --- The lines with `text` on screen row `row`.
-    local function at(row, text)
-      local ls = { 'out1', 'out2', 'p$', '', '', '', '', '', '' }
-      ls[3 + row] = text
-      return ls
-    end
-    for _, case in ipairs({
-      { 'Z', at(1, 'Z') },
-      { '\027[KZ', at(1, 'Z') },
-      { '\027[mZ', at(1, 'Z') },
-      { '\027[AZ', at(1, 'Z') },
-      { '\027[3CZ', at(1, '   Z') },
-      { '\027[BZ', at(2, 'Z') },
-      { '\027[1;1HZ', at(2, 'Z') },
-      { '\nZ', at(2, 'Z') },
-      { '\027[9BZ', at(4, 'Z') },
-      { '\027MZ', at(1, 'Z') },
-    }) do
-      clear()
-      command('resize 6')
-      local term = api.nvim_open_term(0, {})
-      api.nvim_chan_send(term, base .. case[1])
       retry(nil, nil, function()
         eq(case[2], lines(), vim.inspect(case[1]))
       end)
