@@ -4752,10 +4752,9 @@ describe('terminal input', function()
   end)
 
   describe('OSC 10, 11 and 12 #770', function()
-    --- Sends `data` and DSR to the terminal of channel `term`, by default `chan`'s, and returns the
-    --- replies before DSR's.
-    local function replies(data, term)
-      api.nvim_chan_send(term or chan, data .. '\027[5n')
+    --- Waits for the reply to DSR, which the terminal sends after the replies to what came before
+    --- it, and returns those replies.
+    local function received()
       local got
       retry(nil, nil, function()
         got = exec_lua('return _G.input_data')
@@ -4763,6 +4762,13 @@ describe('terminal input', function()
       end)
       exec_lua('_G.input_data = ""')
       return got:sub(1, -5)
+    end
+
+    --- Sends `data` and DSR to the terminal of channel `term`, by default `chan`'s, and returns the
+    --- replies before DSR's.
+    local function replies(data, term)
+      api.nvim_chan_send(term or chan, data .. '\027[5n')
+      return received()
     end
 
     --- The replies to OSC 10, 11 and 12 queries that report `fg`, `bg` and `cursor`, each a
@@ -4967,6 +4973,264 @@ describe('terminal input', function()
       eq(colors('000000', 'ffffff', 'a3a3a3'), replies(query))
       Screen.new(50, 7, { ext_hlstate = true })
       eq(colors('000000', 'ffffff', 'a3a3a3'), replies(query))
+    end)
+
+    --- The foreground and background, in `rrggbb` form, that `screen` draws the cell at `row` and
+    --- `col` in.
+    local function drawn(screen, row, col)
+      local cell = screen._grids[1].rows[row + 1][col + 1]
+      local attrs = (screen._attr_table[cell.hl_id] or {})[1] or {}
+      local fg = attrs.foreground or screen.default_colors.rgb_fg
+      local bg = attrs.background or screen.default_colors.rgb_bg
+      if attrs.reverse then
+        fg, bg = bg, fg
+      end
+      return ('%06x'):format(fg), ('%06x'):format(bg)
+    end
+
+    -- With 'termguicolors', OSC 10 and 11 report the colors that the screen draws the terminal's
+    -- window in: its Normal, or NormalFloat in a float, with its 'winhighlight' and highlight
+    -- namespace, and Normal's where its group sets none. Neovim master reports the global Normal's
+    -- (#806).
+    it("report the colors of the terminal's window #806", function()
+      feed([[<C-\><C-N>]])
+      local screen = Screen.new(50, 10)
+      command('set termguicolors')
+      command('highlight Normal guifg=#101010 guibg=#202020')
+      command('highlight NormalFloat guifg=#c1c1c1 guibg=#c2c2c2')
+      --- Expects the screen to draw the cell at `row` and `col` in `fg` on `bg`, and OSC 10 and 11
+      --- to report them. The cursor has no color, so OSC 12 reports `fg`.
+      local function expect(fg, bg, row, col)
+        screen:expect({
+          condition = function()
+            eq({ fg, bg }, { drawn(screen, row, col) })
+          end,
+        })
+        eq(colors(fg, bg, fg), replies(query))
+      end
+      expect('101010', '202020', 1, 10)
+      command('highlight WinNormal guifg=#b1b1b1 guibg=#b2b2b2')
+      command('setlocal winhighlight=Normal:WinNormal')
+      expect('b1b1b1', 'b2b2b2', 1, 10)
+      command('highlight Half guibg=#f2f2f2')
+      command('setlocal winhighlight=Normal:Half')
+      expect('101010', 'f2f2f2', 1, 10)
+      command('highlight Rev gui=reverse guifg=#e5e5e5 guibg=#e6e6e6')
+      command('setlocal winhighlight=Normal:Rev')
+      expect('e6e6e6', 'e5e5e5', 1, 10)
+      command('setlocal winhighlight=')
+      local ns = api.nvim_create_namespace('win')
+      api.nvim_set_hl(ns, 'Normal', { fg = '#a1a1a1', bg = '#a2a2a2' })
+      api.nvim_win_set_hl_ns(0, ns)
+      expect('a1a1a1', 'a2a2a2', 1, 10)
+      api.nvim_win_set_hl_ns(0, 0)
+      expect('101010', '202020', 1, 10)
+
+      local split = api.nvim_get_current_win()
+      local term = api.nvim_get_current_buf()
+      local float = api.nvim_open_win(term, true, {
+        relative = 'editor',
+        row = 3,
+        col = 10,
+        width = 30,
+        height = 4,
+      })
+      expect('c1c1c1', 'c2c2c2', 4, 20)
+      command('highlight NormalFloat guifg=#d1d1d1 guibg=#d2d2d2')
+      expect('d1d1d1', 'd2d2d2', 4, 20)
+      eq(
+        '\027]21;foreground=rgb:d1/d1/d1;background=rgb:d2/d2/d2\007',
+        replies('\027]21;foreground=?;background=?\007')
+      )
+      -- The program's colors still take precedence.
+      eq('', replies('\027]11;#010203\007'))
+      eq(colors('d1d1d1', '010203', 'd1d1d1'), replies(query))
+      eq('', replies('\027]111\007'))
+      eq(colors('d1d1d1', 'd2d2d2', 'd1d1d1'), replies(query))
+      -- Without 'termguicolors', 'background' decides them, as before.
+      command('set notermguicolors')
+      eq(colors('000000', 'ffffff', '000000'), replies(query))
+      command('set termguicolors')
+      eq(colors('d1d1d1', 'd2d2d2', 'd1d1d1'), replies(query))
+
+      -- Each terminal has its own: a new one in the float, while the first is in the split. It
+      -- has the colors of its window at once, before the screen is drawn again.
+      api.nvim_set_option_value('winhighlight', 'Normal:WinNormal', { win = split })
+      local chan2 = exec_lua(function(q)
+        local buf = vim.api.nvim_create_buf(true, false)
+        vim.api.nvim_win_set_buf(0, buf)
+        local id = vim.api.nvim_open_term(buf, {
+          on_input = function(_, _, _, data)
+            _G.input_data = _G.input_data .. data
+          end,
+        })
+        vim.api.nvim_chan_send(id, q .. '\027[5n')
+        return id
+      end, query)
+      eq(colors('d1d1d1', 'd2d2d2', 'd1d1d1'), received())
+      screen:expect({
+        condition = function()
+          eq({ 'd1d1d1', 'd2d2d2' }, { drawn(screen, 4, 20) })
+          eq({ 'b1b1b1', 'b2b2b2' }, { drawn(screen, 1, 5) })
+        end,
+      })
+      eq(colors('d1d1d1', 'd2d2d2', 'd1d1d1'), replies(query, chan2))
+      eq(colors('b1b1b1', 'b2b2b2', 'b1b1b1'), replies(query))
+
+      -- A terminal in no window, or only in a hidden float, reports the global Normal's.
+      api.nvim_set_current_win(split)
+      api.nvim_win_set_buf(float, term)
+      api.nvim_win_set_config(float, { hide = true })
+      command('enew')
+      screen:expect({
+        condition = function()
+          eq({ 'b1b1b1', 'b2b2b2' }, { drawn(screen, 0, 10) })
+        end,
+      })
+      eq(colors('101010', '202020', '101010'), replies(query))
+      -- Nor does the window that the editor borrows to run code in the buffer count, even shown.
+      api.nvim_win_close(float, true)
+      exec_lua(function(term_chan, q)
+        local buf = vim.api.nvim_get_chan_info(term_chan).buffer
+        vim.api.nvim_buf_call(buf, function()
+          vim.api.nvim_win_set_config(0, { hide = false })
+          vim.cmd('redraw')
+          vim.api.nvim_chan_send(term_chan, q .. '\027[5n')
+          vim.api.nvim_win_set_config(0, { hide = true })
+        end)
+      end, chan, query)
+      eq(colors('101010', '202020', '101010'), received())
+      -- Shown again, in a window that isn't the current one, it has that window's colors once the
+      -- screen draws it.
+      api.nvim_open_win(term, false, {
+        relative = 'editor',
+        row = 3,
+        col = 10,
+        width = 30,
+        height = 4,
+      })
+      screen:expect({
+        condition = function()
+          eq({ 'd1d1d1', 'd2d2d2' }, { drawn(screen, 4, 20) })
+        end,
+      })
+      eq(colors('d1d1d1', 'd2d2d2', 'd1d1d1'), replies(query))
+    end)
+
+    -- The window is the current window if it shows the terminal, else the window that the
+    -- terminal was last used in if it still shows it, else the first window that shows it, the
+    -- current tab page's first. NormalNC doesn't count (#806).
+    it('report the colors of the window that the terminal was last used in #806', function()
+      feed([[<C-\><C-N>]])
+      local screen = Screen.new(50, 12)
+      command('set termguicolors')
+      command('highlight Normal guifg=#101010 guibg=#202020')
+      command('highlight NormalFloat guifg=#c1c1c1 guibg=#c2c2c2')
+      command('highlight WinA guifg=#a1a1a1 guibg=#a2a2a2')
+      command('highlight WinNC guifg=#d1d1d1 guibg=#d2d2d2')
+      command('highlight WinB guifg=#b1b1b1 guibg=#b2b2b2')
+      command('highlight WinY guifg=#e1e1e1 guibg=#e2e2e2')
+      -- The cursor has the same color in every window.
+      command('highlight TermCursor gui=NONE guibg=#abcdef')
+      local term = api.nvim_get_current_buf()
+      local a = api.nvim_get_current_win()
+      command('setlocal winhighlight=Normal:WinA,NormalNC:WinNC')
+      eq(colors('a1a1a1', 'a2a2a2', 'abcdef'), replies(query))
+      command('new')
+      eq(colors('a1a1a1', 'a2a2a2', 'abcdef'), replies(query))
+      local float = api.nvim_open_win(term, false, {
+        relative = 'editor',
+        row = 1,
+        col = 5,
+        width = 20,
+        height = 3,
+      })
+      -- The float took the 'winhighlight' that the buffer last had, in `a`. Without it, entering
+      -- the float doesn't redraw it.
+      api.nvim_set_option_value('winhighlight', '', { win = float })
+      eq(colors('a1a1a1', 'a2a2a2', 'abcdef'), replies(query))
+      screen:expect({
+        condition = function()
+          eq({ 'c1c1c1', 'c2c2c2' }, { drawn(screen, 1, 10) })
+        end,
+      })
+      api.nvim_set_current_win(float)
+      eq(colors('c1c1c1', 'c2c2c2', 'abcdef'), replies(query))
+      command('wincmd p')
+      eq(colors('c1c1c1', 'c2c2c2', 'abcdef'), replies(query))
+      -- The float no longer shows it.
+      api.nvim_win_set_buf(float, api.nvim_create_buf(true, false))
+      eq(colors('a1a1a1', 'a2a2a2', 'abcdef'), replies(query))
+      local b = api.nvim_open_win(term, false, { split = 'below', win = a })
+      api.nvim_set_option_value('winhighlight', 'Normal:WinB', { win = b })
+      eq(colors('a1a1a1', 'a2a2a2', 'abcdef'), replies(query))
+      command('tabnew')
+      eq(colors('a1a1a1', 'a2a2a2', 'abcdef'), replies(query))
+      local y = api.nvim_open_win(term, false, { split = 'right', win = 0 })
+      api.nvim_set_option_value('winhighlight', 'Normal:WinY', { win = y })
+      eq(colors('e1e1e1', 'e2e2e2', 'abcdef'), replies(query))
+      command('tabprevious')
+      eq(colors('a1a1a1', 'a2a2a2', 'abcdef'), replies(query))
+      api.nvim_win_close(a, true)
+      eq(colors('b1b1b1', 'b2b2b2', 'abcdef'), replies(query))
+    end)
+
+    -- `CSI ? 996 n` reports whether the background of the terminal's window is dark: by
+    -- 'background' for the global Normal background, otherwise by its brightness. A program that
+    -- sets mode 2031 is told when that changes. Neovim master reports 'background' (#806).
+    it("report whether the background of the terminal's window is dark #806", function()
+      feed([[<C-\><C-N>]])
+      local screen = Screen.new(50, 10)
+      command('set termguicolors background=dark')
+      command('highlight Normal guifg=#e0e0e0 guibg=#202020')
+      command('highlight NormalFloat guifg=#202020 guibg=#e0e0e0')
+      eq('', replies('\027[?2031h'))
+      eq('\027[?997;1n', replies('\027[?996n'))
+      --- Waits until the terminal has sent `want`, and empties `_G.input_data`.
+      local function expect_input(want)
+        retry(nil, nil, function()
+          eq(want, exec_lua('return _G.input_data'))
+        end)
+        exec_lua('_G.input_data = ""')
+      end
+      local split = api.nvim_get_current_win()
+      local float = api.nvim_open_win(0, true, {
+        relative = 'editor',
+        row = 3,
+        col = 10,
+        width = 30,
+        height = 4,
+      })
+      screen:expect({
+        condition = function()
+          eq({ '202020', 'e0e0e0' }, { drawn(screen, 4, 20) })
+        end,
+      })
+      expect_input('\027[?997;2n')
+      eq('\027[?997;2n', replies('\027[?996n'))
+      -- 'background' doesn't change it for the window's own background.
+      command('set background=light')
+      eq('\027[?997;2n', replies('\027[?996n'))
+      command('set background=dark')
+      eq('\027[?997;2n', replies('\027[?996n'))
+      -- Without 'termguicolors', 'background' decides it.
+      command('set notermguicolors')
+      expect_input('\027[?997;1n')
+      eq('\027[?997;1n', replies('\027[?996n'))
+      command('set termguicolors')
+      expect_input('\027[?997;2n')
+      api.nvim_set_current_win(split)
+      expect_input('\027[?997;1n')
+      eq('\027[?997;1n', replies('\027[?996n'))
+      command('set background=light')
+      expect_input('\027[?997;2n')
+      -- Brightness counts green most and blue least: green is light, and magenta dark.
+      api.nvim_set_current_win(float)
+      command('highlight NormalFloat guifg=#000000 guibg=#00ff00')
+      eq('\027[?997;2n', replies('\027[?996n'))
+      command('highlight NormalFloat guifg=#000000 guibg=#ff00ff')
+      expect_input('\027[?997;1n')
+      eq('\027[?997;1n', replies('\027[?996n'))
     end)
   end)
 

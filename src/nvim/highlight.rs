@@ -213,6 +213,36 @@ pub struct ColorItem {
 
 pub type NSHlAttr = [std::cell::Cell<i32>; HLF_COUNT];
 
+/// The colors of a window's normal text, `w_hl_attr_normal`: its foreground and background, -1
+/// where it sets none, and whether it is in reverse video. A window keeps them as colors because
+/// renumbering the attributes changes their numbers (#1009), and a window of another tab page
+/// keeps its old number until it is drawn again. The terminal that the window shows reports them
+/// (#806).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WinNormalColors {
+    pub fg: RgbValue,
+    pub bg: RgbValue,
+    pub reverse: bool,
+}
+
+impl WinNormalColors {
+    /// The colors of a window that sets none, or hasn't been drawn yet.
+    pub const NONE: Self = Self {
+        fg: -1,
+        bg: -1,
+        reverse: false,
+    };
+
+    fn of_attr(attr: i32) -> Self {
+        let attrs = syn_attr2entry(attr);
+        Self {
+            fg: attrs.rgb_fg_color,
+            bg: attrs.rgb_bg_color,
+            reverse: (attrs.rgb_ae_attr & HL_INVERSE) != 0,
+        }
+    }
+}
+
 use crate::api::private::helpers::has_key;
 
 struct HighlightModuleState {
@@ -698,6 +728,8 @@ pub fn update_window_hl(wp: &WinInfoInfo, invalid: bool) {
             wp.w_hl_attr_normal.get(),
         ));
     }
+    wp.w_hl_normal_colors
+        .set(WinNormalColors::of_attr(wp.w_hl_attr_normal.get()));
 
     wp.with_config_mut(|cfg| cfg.shadow = false);
     if wp.w_floating.get() && wp.config_border() {

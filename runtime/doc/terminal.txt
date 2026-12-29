@@ -210,17 +210,36 @@ Editor highlighting (|syntax-highlighting|, |highlight-groups|, etc.) has
 higher precedence: it is applied after terminal colors are resolved.
 
 Programs can ask for the default foreground, background and cursor colors
-with OSC 10, 11 and 12. The foreground and background are the colors of
-|hl-Normal| if 'termguicolors' is set, otherwise (or if Normal has none)
-white on black, or black on white if 'background' is "light". The cursor
-color is the background color of the highlight group of the "t:" entry in
-'guicursor', or the foreground color if there is no such group, or it has no
-background color, or it is reversed or fully blended. Programs can change
-these colors with OSC 10, 11 and 12, and restore them with OSC 110, 111 and
-112. If 'termguicolors' is set, the foreground and background colors that a
-program sets also draw the text and cells in the default colors, in history
-too, in place of |hl-Normal| and 'winhighlight'. The cursor color is only
-reported.
+with OSC 10, 11 and 12. If 'termguicolors' is set, the foreground and
+background are the colors that the screen last drew the terminal's window
+in: those of |hl-Normal|, or |hl-NormalFloat| in a floating window, with the
+window's 'winhighlight' and highlight namespace (|nvim_win_set_hl_ns()|).
+|hl-NormalNC| doesn't count. The window is the current window if it shows
+the terminal, otherwise the window that the terminal was last current in if
+it still shows it, otherwise the first window that shows it, those of the
+current tab page first. A terminal that no window shows (or only hidden
+floats) uses the global |hl-Normal|. A color that the group doesn't set is
+the global |hl-Normal|'s. Without 'termguicolors', or if that has none
+either, the foreground is white and the background black, or the other way
+round if 'background' is "light". The colors are swapped if the group is
+reversed. The cursor color is the same for every terminal: the background
+color of the highlight group of the "t:" entry in 'guicursor', or the
+foreground color if there is no such group, or it has no background color,
+or it is reversed or fully blended. Programs can change these colors with
+OSC 10, 11 and 12, and restore them with OSC 110, 111 and 112. If
+'termguicolors' is set, the foreground and background colors that a program
+sets also draw the text and cells in the default colors, in history too, in
+place of |hl-Normal| and 'winhighlight'. The cursor color is only reported.
+
+Programs can ask whether the background is dark with "CSI ? 996 n", which
+replies "CSI ? 997 ; 1 n" for dark and "CSI ? 997 ; 2 n" for light. If
+'termguicolors' is set and the group of the terminal's window (see above)
+sets a background color or is reversed, the background is dark if its
+brightness, 0.299 red + 0.587 green + 0.114 blue with each from 0 to 1, is
+below one half; otherwise 'background' decides. A program that sets mode
+2031 is sent the reply after the answer changes, for example when
+'background' changes or the terminal moves to a window with another
+background.
 
 Programs can also ask for, set and restore these colors with kitty's color
 protocol, OSC 21 (https://sw.kovidgoyal.net/kitty/color-stack/), with the

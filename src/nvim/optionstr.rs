@@ -63,9 +63,7 @@ use crate::spell::{
 use crate::spellfile::spell_check_msm;
 use crate::spellsuggest::{spell_apply_sps, spell_check_sps};
 use crate::strings::{format_to_buf, gettext, vim_strchr};
-use crate::terminal::{
-    terminal_notify_theme, terminal_update_colors_all, terminal_update_default_cursor_all,
-};
+use crate::terminal::{terminal_update_colors_all, terminal_update_default_cursor_all};
 use crate::ui::ui_has;
 use crate::window::{FcsChars, LcsChars, WinInfoInfo, check_colorcolumn, global_stl_height};
 use crate::winfloat::{win_config_float, win_previewpopup_config};
@@ -1430,11 +1428,7 @@ pub fn did_set_background<'a>(args: &mut Optset<'a>) -> Option<&'a CStr> {
         init_highlight(false, false);
     }
 
-    for buf in for_all_buffers_ptr() {
-        if let Some(term) = buf.terminal_opt() {
-            terminal_notify_theme(term, dark);
-        }
-    }
+    // The terminals whose background changes between dark and light tell their programs (#806).
     terminal_update_colors_all();
 
     None

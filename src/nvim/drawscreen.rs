@@ -1077,6 +1077,9 @@ pub fn update_screen() -> bool {
         cmdline_state().cmdline_was_last_drawn.set(false);
     }
 
+    // The windows on the screen now decide the colors of the terminals that they show (#806).
+    crate::terminal::terminal_check_colors();
+
     if !restore_curwin.is_null() {
         set_curwin(restore_curwin);
         workspace_state().curbuf.set(curwin().w_buffer.get());
@@ -3134,6 +3137,9 @@ pub fn redraw_statuslines() {
     if screen_state().need_maketitle.get() {
         maketitle();
     }
+
+    // A change of the current window can change the colors of the terminals (#806).
+    crate::terminal::terminal_check_colors();
 }
 
 pub fn win_redraw_last_status(frp: &Frame) {

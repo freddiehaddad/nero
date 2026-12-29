@@ -183,9 +183,10 @@ These existing features changed their behavior.
 • |:terminal| programs that reset the cursor style (DECSCUSR 0) get the "t:"
   cursor specified by 'guicursor' instead of a blinking block.
 • |:terminal| answers OSC 10, 11 and 12 color queries itself, instead of a
-  default |TermRequest| handler, with the |hl-Normal| colors if
-  'termguicolors' is set and the color of the 'guicursor' cursor.
-  |terminal-colors|
+  default |TermRequest| handler, with the colors of the terminal's window
+  (|hl-Normal|, |hl-NormalFloat|, 'winhighlight') if 'termguicolors' is set
+  and the color of the 'guicursor' cursor. "CSI ? 996 n" and mode 2031
+  report whether the window's background is dark. |terminal-colors|
 • |:verbose| shows "Last set from API client" for settings and definitions
   invoked by non-UI |RPC|, e.g. by |nvim_command()| or |nvim_exec_lua()|.
 • |TermRequest| reports the cursor column in bytes, like other buffer

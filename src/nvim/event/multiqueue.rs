@@ -69,6 +69,7 @@ pub enum Event {
     TermStateChange(crate::msgpack_rpc::packer::ObjHandle),
     TermSyncFlush(crate::msgpack_rpc::packer::ObjHandle),
     TermVisibility,
+    TermTheme,
     TermClipboardSet {
         mask: i32,
         data: CString,
@@ -195,6 +196,7 @@ impl Event {
             }
             Self::TermSyncFlush(buf_handle) => crate::terminal::on_sync_flush(buf_handle),
             Self::TermVisibility => crate::terminal::terminal_visibility_event(),
+            Self::TermTheme => crate::terminal::terminal_theme_event(),
             Self::TermClipboardSet { mask, data } => {
                 crate::terminal::term_clipboard_set(mask, data);
             }

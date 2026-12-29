@@ -29,7 +29,7 @@ use crate::channel::{
 use crate::charset::is_special;
 use crate::context::{
     CtxSwitch, ctx_restore, ctx_switch, handle_get_buffer, handle_get_buffer_opt,
-    handle_get_window_opt, is_ctx_win,
+    handle_get_window, handle_get_window_opt, is_ctx_win,
 };
 use crate::cursor::{Colnr, CursorPos, Linenr, check_cursor_col, coladvance};
 use crate::cursor_shape::{
@@ -64,8 +64,8 @@ use crate::globals::*;
 use crate::grid::{schar_get_bytes, schar_len};
 use crate::highlight::HlAttrs;
 use crate::highlight::{
-    HL_BG_INDEXED, HL_FG_INDEXED, RgbValue, hl_add_url, hl_combine_attr, hl_get_term_attr,
-    syn_attr2entry,
+    HL_BG_INDEXED, HL_FG_INDEXED, RgbValue, WinNormalColors, hl_add_url, hl_combine_attr,
+    hl_get_term_attr, syn_attr2entry,
 };
 use crate::highlight_group::name_to_color;
 use crate::input::{
@@ -396,6 +396,18 @@ pub struct Terminal {
     pending: TermPending,
     streamed_paste: bool,
     theme_updates: bool,
+    /// The colors of the window whose colors the terminal reports, as the screen last drew it, or
+    /// `None` without one (#806).
+    win_colors: Option<WinNormalColors>,
+    /// The handle of the window that the terminal was last used in: the last window that showed
+    /// it as the current window when the screen was drawn, or 0 (#806).
+    last_win: ObjHandle,
+    /// The default colors that OSC 10, 11, 12 and 21 report, and whether the background is dark,
+    /// which `CSI ? 996 n` and mode 2031 report, as the terminal last computed them (#806).
+    colors: Option<(DefaultColors, bool)>,
+    /// The background changed between dark and light, and `terminal_theme_event()` will tell the
+    /// program (#806).
+    theme_changed: bool,
     synchronized_output: bool,
     sync_flush_pending: bool,
     color_set: [bool; 16],
@@ -981,6 +993,10 @@ pub fn terminal_alloc(buf: &FileBuf, mut opts: TerminalOptions) -> TermId {
         pending: TermPending::new(),
         streamed_paste: false,
         theme_updates: false,
+        win_colors: None,
+        last_win: 0,
+        colors: None,
+        theme_changed: false,
         synchronized_output: false,
         sync_flush_pending: false,
         color_set: [false; 16],
@@ -1039,9 +1055,10 @@ pub fn terminal_alloc(buf: &FileBuf, mut opts: TerminalOptions) -> TermId {
         state.visible = visible;
     }
     VTERMS.with(|vts| vts.borrow_mut()[idx] = Some(vt));
-    // The new terminal gets the colors that the others have, after they are brought up to date.
-    DEFAULT_COLORS.set(None);
-    terminal_update_colors_all();
+    // The colors of the window that shows the terminal, as the screen last drew it (#806).
+    let cursor = terminal_cursor_color();
+    let win = colors_window(term_id).map(|wp| wp.w_hl_normal_colors.get());
+    apply_terminal_colors(term_id, win, cursor);
 
     if (buf.b_ml.ml_flags.get() & ML_EMPTY) == 0 {
         let line_count = buf.b_ml.ml_line_count.get();
@@ -2592,7 +2609,7 @@ pub fn terminal_suspended(term_id: TermId) -> bool {
     with_term(term_id, |t| t.suspended)
 }
 
-pub fn terminal_notify_theme(term_id: TermId, dark: bool) {
+fn terminal_notify_theme(term_id: TermId, dark: bool) {
     if !with_term(term_id, |t| t.theme_updates) {
         return;
     }
@@ -2774,10 +2791,12 @@ fn term_bell(_data: Option<&mut TermId>) -> i32 {
     1
 }
 
-fn term_theme(dark: &mut bool, _data: Option<&mut TermId>) -> i32 {
-    {
-        *dark = opt_vars().p_bg.first_byte() == b'd';
-    }
+/// Whether the background of terminal `term_id`'s window is dark, for `CSI ? 996 n` (#806).
+/// Neovim answers with 'background'.
+fn term_theme(dark: &mut bool, term_id: Option<&mut TermId>) -> i32 {
+    let term_id = *term_id.unwrap();
+    *dark = with_term(term_id, |term| term.colors.map(|(_, dark)| dark))
+        .unwrap_or_else(|| opt_vars().p_bg.first_byte() == b'd');
     1
 }
 
@@ -4163,69 +4182,248 @@ pub fn terminal_update_default_cursor_all() {
     }
 }
 
-/// The default foreground, background and cursor colors of the terminals.
+/// The default foreground, background and cursor colors of a terminal.
 type DefaultColors = ([u8; 3], [u8; 3], Option<[u8; 3]>);
 
 thread_local! {
-    /// The default colors as last computed, which every terminal has.
-    static DEFAULT_COLORS: Cell<Option<DefaultColors>> = const { Cell::new(None) };
+    /// `terminal_theme_event()` is queued (#806).
+    static THEME_EVENT_PENDING: Cell<bool> = const { Cell::new(false) };
 }
 
-/// The default colors that OSC 10, 11 and 12 report, as Neovim's `terminal_update_colors`
-/// computes them: the foreground and background are `Normal`'s with 'termguicolors', otherwise
-/// white on black, or black on white when 'background' is "light"; the cursor color is the
-/// background of the group of the 'guicursor' `t:` entry, unless it is reversed, fully blended or
-/// has none (#770), in the namespace that `nvim_set_hl_ns()` selects, as the UIs draw it (#1008).
-fn terminal_default_colors() -> DefaultColors {
-    let rgb = |color: RgbValue| [(color >> 16) as u8, (color >> 8) as u8, color as u8];
-    let dark = opt_vars().p_bg.first_byte() == b'd';
-    let tgc = opt_vars().p_tgc.get();
-    let normal_fg = crate::drawscreen::screen_state().normal_fg.get();
-    let normal_bg = crate::drawscreen::screen_state().normal_bg.get();
-    let fg = match (tgc && normal_fg >= 0, dark) {
-        (true, _) => normal_fg,
-        (false, true) => 0xffffff,
-        (false, false) => 0x000000,
-    };
-    let bg = match (tgc && normal_bg >= 0, dark) {
-        (true, _) => normal_bg,
-        (false, true) => 0x000000,
-        (false, false) => 0xffffff,
-    };
+/// Whether `wp` shows terminal `term_id`: a window of the user's, not one that the editor runs
+/// code in a buffer with, nor a hidden float (#806).
+fn window_shows(wp: &WinInfoInfo, term_id: TermId) -> bool {
+    !is_ctx_win(wp)
+        && !wp.config_hide()
+        && !wp.w_buffer.get().is_null()
+        && wp.buf().terminal.get() == term_id
+}
+
+/// The window whose colors terminal `term_id` reports (#806): the current window if it shows the
+/// terminal, which becomes the window that the terminal was last used in; otherwise that window,
+/// if it still shows the terminal; otherwise the first window that shows it, those of the current
+/// tab page first.
+fn colors_window(term_id: TermId) -> Option<WinPtr> {
+    let cur = curwin();
+    if window_shows(&cur, term_id) {
+        with_term_mut(term_id, |term| term.last_win = cur.handle);
+        return Some(cur);
+    }
+    let last = with_term(term_id, |term| term.last_win);
+    if let Some(wp) = handle_get_window(last).filter(|wp| window_shows(wp, term_id)) {
+        return Some(wp);
+    }
+    let tab = curtab();
+    std::iter::once(tab.clone())
+        .chain(for_all_tabpages_ptr().filter(|tp| *tp != tab))
+        .find_map(|tp| for_all_windows_in_tab_ptr(&tp).find(|wp| window_shows(wp, term_id)))
+}
+
+/// Whether `color` is dark: its brightness, 0.299 R + 0.587 G + 0.114 B with each component from
+/// 0 to 1, is below one half, as Neovim's detection of the background of its own terminal decides.
+fn is_dark(color: RgbValue) -> bool {
+    let [r, g, b] = [(color >> 16) & 0xff, (color >> 8) & 0xff, color & 0xff];
+    299 * r + 587 * g + 114 * b < 500 * 255
+}
+
+/// The bytes of `color`, in `0xRRGGBB` form.
+fn rgb_bytes(color: RgbValue) -> [u8; 3] {
+    [(color >> 16) as u8, (color >> 8) as u8, color as u8]
+}
+
+/// The default cursor color of the terminals: the background of the group of the 'guicursor' `t:`
+/// entry, unless it is reversed, fully blended or has none (#770), in the namespace that
+/// `nvim_set_hl_ns()` selects, as the UIs draw it (#1008). Reading the group can call the
+/// namespace's `on_hl_def` Lua callback.
+fn terminal_cursor_color() -> Option<[u8; 3]> {
     let id = shape_table_entry(SHAPE_IDX_TERM).id;
-    let cursor = (!opt_vars().p_guicursor.is_empty() && id != 0)
+    (!opt_vars().p_guicursor.is_empty() && id != 0)
         .then(|| syn_attr2entry(cursor_hl_attr(id)))
         .filter(|attrs| {
             attrs.hl_blend != 100
                 && (attrs.rgb_ae_attr & HL_INVERSE) == 0
                 && attrs.rgb_bg_color >= 0
         })
-        .map(|attrs| rgb(attrs.rgb_bg_color));
-    (rgb(fg), rgb(bg), cursor)
+        .map(|attrs| rgb_bytes(attrs.rgb_bg_color))
+}
+
+/// The default colors that OSC 10, 11 and 12 report for a terminal whose window has the colors
+/// `win`, as the screen last drew it, or `None` without a window, with the cursor color `cursor`
+/// (`terminal_cursor_color()`), and whether the background is dark, which `CSI ? 996 n` reports
+/// (#806).
+///
+/// With 'termguicolors', the foreground and background are the window's: `Normal`, or `NormalFloat`
+/// in a float, with its 'winhighlight' and highlight namespace, and `Normal`'s where it sets none,
+/// swapped in reverse video. Neovim's `terminal_update_colors` gives every terminal `Normal`'s.
+/// Without 'termguicolors', or a color, they are white on black, or black on white when
+/// 'background' is "light". The background is dark as 'background' says when it is `Normal`'s, or
+/// without 'termguicolors', otherwise when the color is dark (`is_dark()`).
+fn terminal_colors(win: Option<WinNormalColors>, cursor: Option<[u8; 3]>) -> (DefaultColors, bool) {
+    let dark = opt_vars().p_bg.first_byte() == b'd';
+    let tgc = opt_vars().p_tgc.get();
+    let normal_fg = crate::drawscreen::screen_state().normal_fg.get();
+    let normal_bg = crate::drawscreen::screen_state().normal_bg.get();
+    let global_fg = match (tgc && normal_fg >= 0, dark) {
+        (true, _) => normal_fg,
+        (false, true) => 0xffffff,
+        (false, false) => 0x000000,
+    };
+    let global_bg = match (tgc && normal_bg >= 0, dark) {
+        (true, _) => normal_bg,
+        (false, true) => 0x000000,
+        (false, false) => 0xffffff,
+    };
+    let win = win.filter(|_| tgc).unwrap_or(WinNormalColors::NONE);
+    let mut fg = if win.fg >= 0 { win.fg } else { global_fg };
+    let mut bg = if win.bg >= 0 { win.bg } else { global_bg };
+    if win.reverse {
+        std::mem::swap(&mut fg, &mut bg);
+    }
+    let dark = if win.bg < 0 && !win.reverse {
+        dark
+    } else {
+        is_dark(bg)
+    };
+    ((rgb_bytes(fg), rgb_bytes(bg), cursor), dark)
+}
+
+/// Calls `f` with each terminal that has a buffer, which can open and close terminals.
+fn for_each_buffer_terminal(f: impl FnMut(TermId)) {
+    for_each_buffer_terminal_where(|_| true, f);
+}
+
+/// Calls `f` with each terminal that has a buffer and for which `pred` is true, which can open and
+/// close terminals.
+fn for_each_buffer_terminal_where(pred: impl Fn(&Terminal) -> bool, mut f: impl FnMut(TermId)) {
+    let mut idx = 0;
+    while let Some(next) = TERMINALS.with(|terms| {
+        let terms = terms.borrow();
+        let pos = terms.get(idx..)?.iter().position(|term| {
+            term.as_ref()
+                .is_some_and(|term| term.buf_handle != 0 && pred(term))
+        })?;
+        Some(idx + pos)
+    }) {
+        f(TermId((next + 1) as u32));
+        idx = next + 1;
+    }
+}
+
+/// Gives terminal `term_id` the default colors for the colors `win` of its window and the cursor
+/// color `cursor`, if they changed, and queues `terminal_theme_event()` if its background changed
+/// between dark and light (#806).
+fn apply_terminal_colors(term_id: TermId, win: Option<WinNormalColors>, cursor: Option<[u8; 3]>) {
+    let (colors, dark) = terminal_colors(win, cursor);
+    let before = with_term_mut(term_id, |term| {
+        term.win_colors = win;
+        term.colors.replace((colors, dark))
+    });
+    if before.map(|(colors, _)| colors) != Some(colors) {
+        let (fg, bg, cursor) = colors;
+        with_vterm_mut(term_id, |vt| {
+            vterm_state_set_default_dynamic_colors(vterm_obtain_state(vt), fg, bg, cursor);
+        });
+    }
+    if before.is_some_and(|(_, was_dark)| was_dark != dark) {
+        with_term_mut(term_id, |term| term.theme_changed = true);
+        if !THEME_EVENT_PENDING.replace(true) {
+            multiqueue_put_event(main_loop_events(), Event::TermTheme);
+        }
+    }
 }
 
 /// Gives every terminal the default colors that OSC 10, 11 and 12 report, if they changed, when a
 /// terminal opens or 'background', 'guicursor', 'termguicolors', `Normal` or the group of the
 /// 'guicursor' `t:` entry changes, as in Neovim (#770), and when a group or link that the `t:`
 /// entry's group leads to changes, or the highlight namespace, which Neovim doesn't (#804, #1008).
+/// Each terminal keeps the colors of its window from the last redraw (#806).
 pub fn terminal_update_colors_all() {
-    if !for_all_buffers_ptr().any(|buf| buf.terminal.get().opt().is_some()) {
+    let cursor = terminal_cursor_color();
+    for_each_buffer_terminal(|term_id| {
+        let win = with_term(term_id, |term| term.win_colors);
+        apply_terminal_colors(term_id, win, cursor);
+    });
+}
+
+/// Called when the screen shows the current state of the windows: after a redraw, and after
+/// redrawing the status lines, which show a change of the current window without a redraw. Gives
+/// each terminal the colors of its window, if they changed (#806). Neovim reports the global
+/// `Normal`'s for every terminal. Runs no Lua: the cursor color doesn't depend on the window, and
+/// `terminal_update_colors_all()` follows its changes.
+///
+/// Only a terminal that a window showed at the last check, which has window colors, or that a
+/// window shows now can have new colors. The first are checked one by one; for the second, the
+/// windows are walked once, and only while a terminal has no window colors, so a terminal in no
+/// window adds no search of the windows.
+pub fn terminal_check_colors() {
+    // Only a terminal without window colors can be shown now and not at the last check.
+    let unshown = TERMINALS.with(|terms| {
+        terms
+            .borrow()
+            .iter()
+            .flatten()
+            .any(|term| term.buf_handle != 0 && term.win_colors.is_none())
+    });
+    for_each_buffer_terminal_where(|term| term.win_colors.is_some(), check_terminal_colors);
+    if !unshown {
         return;
     }
-    let colors = terminal_default_colors();
-    if DEFAULT_COLORS.get() == Some(colors) {
-        return;
+    // The terminals that a window shows now and didn't at the last check. Checking one gives it
+    // window colors, so another window that shows it doesn't check it again. A check runs no code
+    // that can change the windows.
+    for tp in for_all_tabpages_ptr() {
+        for wp in for_all_windows_in_tab_ptr(&tp) {
+            let buf = wp.buf();
+            let term_id = if buf.is_null() {
+                TermId::NULL
+            } else {
+                buf.terminal.get()
+            };
+            if !term_id.is_null()
+                && window_shows(&wp, term_id)
+                && with_term_opt(term_id, |term| {
+                    term.buf_handle != 0 && term.win_colors.is_none()
+                }) == Some(true)
+            {
+                check_terminal_colors(term_id);
+            }
+        }
     }
-    DEFAULT_COLORS.set(Some(colors));
-    let (fg, bg, cursor) = colors;
-    for buf in for_all_buffers_ptr() {
-        let Some(term_id) = buf.terminal.get().opt() else {
-            continue;
-        };
-        with_vterm_mut(term_id, |vt| {
-            vterm_state_set_default_dynamic_colors(vterm_obtain_state(vt), fg, bg, cursor);
+}
+
+/// Gives terminal `term_id` the colors of its window, if they changed (#806).
+fn check_terminal_colors(term_id: TermId) {
+    let win = colors_window(term_id).map(|wp| wp.w_hl_normal_colors.get());
+    // `terminal_alloc()` gave the terminal its colors.
+    let (before, cursor) = with_term(term_id, |term| {
+        let cursor = term.colors.and_then(|((_, _, cursor), _)| cursor);
+        (term.win_colors, cursor)
+    });
+    if before != win {
+        apply_terminal_colors(term_id, win, cursor);
+    }
+}
+
+/// Tells the program of each terminal whose background changed between dark and light that it
+/// did, if it set mode 2031: from an event, since the change can come from a redraw, and the
+/// report can call an `nvim_open_term()` callback (#806). Neovim tells every terminal when
+/// 'background' changes.
+pub fn terminal_theme_event() {
+    THEME_EVENT_PENDING.set(false);
+    for_each_buffer_terminal(|term_id| {
+        // The report to an earlier terminal can close this one, and a new one can take its ID.
+        let dark = TERMINALS.with(|terms| {
+            let mut terms = terms.borrow_mut();
+            let term = terms.get_mut((term_id.0 - 1) as usize)?.as_mut()?;
+            if !std::mem::take(&mut term.theme_changed) || term.closed {
+                return None;
+            }
+            term.colors.map(|(_, dark)| dark)
         });
-    }
+        if let Some(dark) = dark {
+            terminal_notify_theme(term_id, dark);
+        }
+    });
 }
 
 /// Draws again the terminals whose program set a foreground or background color, when

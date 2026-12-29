@@ -420,6 +420,8 @@ pub struct WinInfoInfo {
     w_ns_set: std::cell::RefCell<crate::memory::FxHashSet<u32>>,
     pub w_hl_id_normal: std::cell::Cell<i32>,
     pub w_hl_attr_normal: std::cell::Cell<i32>,
+    /// The colors of `w_hl_attr_normal` (#806).
+    pub w_hl_normal_colors: std::cell::Cell<crate::highlight::WinNormalColors>,
     pub w_hl_attr_normalnc: std::cell::Cell<i32>,
     pub w_hl_needs_update: std::cell::Cell<i32>,
     pub w_prev: crate::globals::CloneCell<crate::globals::WinPtr>,
@@ -961,6 +963,7 @@ impl WinInfoInfo {
             w_ns_set: std::cell::RefCell::new(crate::memory::fx_hashset()),
             w_hl_id_normal: std::cell::Cell::new(0),
             w_hl_attr_normal: std::cell::Cell::new(0),
+            w_hl_normal_colors: std::cell::Cell::new(crate::highlight::WinNormalColors::NONE),
             w_hl_attr_normalnc: std::cell::Cell::new(0),
             w_hl_needs_update: std::cell::Cell::new(0),
             w_prev: crate::globals::CloneCell::new(crate::globals::WinPtr::NULL),
