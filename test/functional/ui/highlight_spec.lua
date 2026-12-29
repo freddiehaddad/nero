@@ -2952,6 +2952,99 @@ describe('highlight namespaces', function()
     }
   end)
 
+  -- Each answer defines the group as given. Neovim keeps the link of the group's previous
+  -- answer, which then wins over the colors of a new answer, or over an empty one (#1014).
+  it('use each _on_hl_def answer as given #1014', function()
+    api.nvim_buf_set_lines(0, 0, -1, true, { 'text' })
+    api.nvim_buf_set_extmark(0, api.nvim_create_namespace('marks'), 0, 0, {
+      end_col = 4,
+      hl_group = 'Foo',
+    })
+    api.nvim_set_hl(0, 'Bar', { fg = 'Blue' })
+    local ns = api.nvim_create_namespace('computed')
+    api.nvim_set_hl_ns(ns)
+    --- Sets the decoration provider of `ns`, whose `_on_hl_def` answers `_G.foo` for Foo.
+    local function provide()
+      exec_lua(function(ns_id)
+        vim.api.nvim_set_decoration_provider(ns_id, {
+          _on_hl_def = function(_, _, name)
+            if name == 'Foo' then
+              return _G.foo
+            end
+          end,
+        })
+      end, ns)
+    end
+    --- Expects "text" drawn in `attr`, or without a highlight if nil, and Foo in `ns` to be `def`.
+    local function expect(attr, def)
+      command('redraw!')
+      local text = attr and ('{%d:^text}'):format(attr) or '^text'
+      screen:expect {
+        grid = text
+          .. (' '):rep(21)
+          .. '|\n'
+          .. '{1:~                        }|*8\n'
+          .. '                         |\n',
+      }
+      eq(def, api.nvim_get_hl(ns, { name = 'Foo' }))
+    end
+
+    -- A new provider, after one that answered a link.
+    exec_lua('_G.foo = { link = "Bar", fallback = false }')
+    provide()
+    expect(9, { link = 'Bar' })
+    exec_lua('_G.foo = { bg = "DarkGrey", fg = "Crimson", fallback = false }')
+    provide()
+    expect(11, { bg = Screen.colors.DarkGrey, fg = Screen.colors.Crimson })
+    -- An empty answer uses the global Foo, which is undefined.
+    exec_lua('_G.foo = { link = "Bar", fallback = false }')
+    provide()
+    expect(9, { link = 'Bar' })
+    exec_lua('_G.foo = nil')
+    provide()
+    expect(nil, {})
+
+    -- With fallback = true, the answer is asked again at each lookup, and uses the global Foo
+    -- unless it has a link.
+    exec_lua('_G.foo = { link = "Bar", fallback = true }')
+    provide()
+    expect(9, { link = 'Bar' })
+    exec_lua('_G.foo = { bg = "DarkGrey", fg = "Crimson", fallback = true }')
+    expect(nil, {})
+  end)
+
+  -- A group that 'winhighlight' no longer maps is computed again, without the mapping's link
+  -- (#1014).
+  it("drop a removed 'winhighlight' mapping that _on_hl_def computes again #1014", function()
+    api.nvim_set_hl(0, 'Bar', { fg = 'Blue' })
+    command('set winhighlight=NonText:Bar')
+    exec_lua(function(ns)
+      vim.api.nvim_set_decoration_provider(ns, {
+        _on_hl_def = function(_, _, name)
+          return name == 'NonText' and _G.nontext or nil
+        end,
+      })
+    end, api.nvim_get_hl_ns({ winid = 0 }))
+    --- Expects "~" drawn in `attr`.
+    local function expect(attr)
+      local tilde = ('{%d:~                        }|*8\n'):format(attr)
+      screen:expect {
+        grid = '^                         |\n' .. tilde .. '                         |\n',
+      }
+    end
+    expect(9)
+
+    -- An empty answer uses the global NonText.
+    command('set winhighlight=Search:IncSearch')
+    expect(1)
+    -- An answer with colors uses them.
+    exec_lua('_G.nontext = { bg = "DarkGrey", fg = "Crimson", fallback = false }')
+    command('set winhighlight=NonText:Bar')
+    expect(9)
+    command('set winhighlight=Search:Visual')
+    expect(11)
+  end)
+
   it('redraws correctly when ns=0', function()
     screen:expect {
       grid = [[

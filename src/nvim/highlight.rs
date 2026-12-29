@@ -537,6 +537,10 @@ pub fn ns_get_hl(ns_hl: &mut NS, hl_id: i32, link: bool, nodefault: bool) -> i32
         let ret = nlua_call_ref(hl_def, Some(c"hl_def"), args, K_RET_OBJECT);
         hl_st(|st| st.ns_get_hl_recursive.set(st.ns_get_hl_recursive.get() - 1));
 
+        // The answer alone defines the group. Neovim keeps the link of the previous item, an
+        // earlier answer or a mapping that 'winhighlight' no longer has, which then wins over the
+        // answer's colors, or over an empty answer (#1014).
+        it.link_id = -1;
         let mut fallback = true;
         let mut tmp = false;
         let mut attrs = HLATTRS_INIT;
