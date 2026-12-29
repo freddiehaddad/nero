@@ -351,6 +351,128 @@ describe('autocmd', function()
     )
   end)
 
+  describe('`aucmd_win` shown and drawn by a callback', function()
+    local borrowed
+
+    before_each(function()
+      borrowed = api.nvim_create_buf(true, false)
+      -- <F2> shows the window, draws it and waits for a key; <F3> also hides it
+      -- again before returning.
+      exec_lua(function(buf)
+        for key, hide in pairs({ ['<F2>'] = false, ['<F3>'] = true }) do
+          vim.keymap.set('n', key, function()
+            vim.api.nvim_buf_call(buf, function()
+              vim.api.nvim_win_set_config(0, { hide = false })
+              vim.cmd('redraw')
+              vim.fn.getchar()
+              if hide then
+                vim.api.nvim_win_set_config(0, { hide = true })
+              end
+            end)
+          end)
+        end
+      end, borrowed)
+    end)
+
+    it('leaves the screen when released #1016', function()
+      local screen = Screen.new(40, 8)
+      api.nvim_buf_set_lines(0, 0, -1, true, { 'main 1', 'main 2' })
+      screen:expect([[
+        ^main 1                                  |
+        main 2                                  |
+        {1:~                                       }|*5
+                                                |
+      ]])
+      api.nvim_buf_set_lines(borrowed, 0, -1, true, { 'borrowed 1' })
+      feed('<F2>')
+      screen:expect([[
+        {4:^borrowed 1                              }|
+        {11:~                                       }|*4
+        {1:~                                       }|*2
+                                                |
+      ]])
+      feed('<CR>')
+      screen:expect([[
+        ^main 1                                  |
+        main 2                                  |
+        {1:~                                       }|*5
+                                                |
+      ]])
+
+      -- The pooled window is reused, drawn again and hidden before it is released.
+      api.nvim_buf_set_lines(0, 0, -1, true, { 'main 3' })
+      api.nvim_buf_set_lines(borrowed, 0, -1, true, { 'borrowed 2' })
+      screen:expect([[
+        ^main 3                                  |
+        {1:~                                       }|*6
+                                                |
+      ]])
+      feed('<F3>')
+      screen:expect([[
+        {4:^borrowed 2                              }|
+        {11:~                                       }|*4
+        {1:~                                       }|*2
+                                                |
+      ]])
+      feed('<CR>')
+      screen:expect([[
+        ^main 3                                  |
+        {1:~                                       }|*6
+                                                |
+      ]])
+    end)
+
+    it('is hidden from a multigrid UI when released #1016', function()
+      local screen = Screen.new(40, 8, { ext_multigrid = true })
+      api.nvim_buf_set_lines(0, 0, -1, true, { 'main 1', 'main 2' })
+      api.nvim_buf_set_lines(borrowed, 0, -1, true, { 'borrowed 1' })
+      screen:expect([[
+        ## grid 1
+          [2:----------------------------------------]|*7
+          [3:----------------------------------------]|
+        ## grid 2
+          ^main 1                                  |
+          main 2                                  |
+          {1:~                                       }|*5
+        ## grid 3
+                                                  |
+      ]])
+      feed('<F2>')
+      screen:expect({
+        grid = [[
+        ## grid 1
+          [2:----------------------------------------]|*7
+          [3:----------------------------------------]|
+        ## grid 2
+          ^main 1                                  |
+          main 2                                  |
+          {1:~                                       }|*5
+        ## grid 3
+                                                  |
+        ## grid 4
+          {4:borrowed 1                              }|
+          {11:~                                       }|*4
+        ]],
+        float_pos = { [4] = { 1001, 'NW', 1, 0, 0, false, 50, 1, 0, 0 } },
+      })
+      feed('<CR>')
+      screen:expect([[
+        ## grid 1
+          [2:----------------------------------------]|*7
+          [3:----------------------------------------]|
+        ## grid 2
+          ^main 1                                  |
+          main 2                                  |
+          {1:~                                       }|*5
+        ## grid 3
+                                                  |
+        ## grid 4 (hidden)
+          {4:borrowed 1                              }|
+          {11:~                                       }|*4
+      ]])
+    end)
+  end)
+
   it('`aucmd_win` cannot be changed into a normal window #13699', function()
     local screen = Screen.new(50, 10)
 
