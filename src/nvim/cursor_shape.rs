@@ -3,9 +3,10 @@
 
 use crate::api::private::helpers::cstr_as_string;
 use crate::api::private::validate::{Array, Dict, KeyValuePair, NvimString, Object};
+use crate::drawscreen::screen_state;
 use crate::ex_getln::{cmdline_at_end, cmdline_overstrike};
 use crate::globals::*;
-use crate::highlight_group::{syn_check_group, syn_id2attr};
+use crate::highlight_group::{syn_check_group, syn_ns_id_reaches, syn_ns_id2attr};
 #[cfg(test)]
 use crate::log::{LOGLVL_WRN, logmsg};
 use crate::option_vars::*;
@@ -103,6 +104,27 @@ std::thread_local! {
     };
 }
 
+std::thread_local! {
+    /// The groups of the shape table's entries, each once, followed by zeros, for the checks that
+    /// run on every highlight change (#1008).
+    static CURSOR_GROUPS: std::cell::Cell<[i32; 2 * SHAPE_IDX_COUNT]> =
+        const { std::cell::Cell::new([0; 2 * SHAPE_IDX_COUNT]) };
+}
+
+/// Stores the shape table and its groups.
+fn set_shape_table(tbl: [Cursorentry; SHAPE_IDX_COUNT]) {
+    let mut groups = [0; 2 * SHAPE_IDX_COUNT];
+    let mut n = 0;
+    for id in tbl.iter().flat_map(|entry| [entry.id, entry.id_lm]) {
+        if id != 0 && !groups[..n].contains(&id) {
+            groups[n] = id;
+            n += 1;
+        }
+    }
+    SHAPE_TABLE.with(|t| t.set(tbl));
+    CURSOR_GROUPS.with(|g| g.set(groups));
+}
+
 #[inline]
 pub fn shape_table_entry(idx: usize) -> Cursorentry {
     SHAPE_TABLE.with(|t| t.get()[idx])
@@ -110,12 +132,10 @@ pub fn shape_table_entry(idx: usize) -> Cursorentry {
 
 #[inline]
 pub fn shape_table_with_mut<R>(f: impl FnOnce(&mut [Cursorentry; SHAPE_IDX_COUNT]) -> R) -> R {
-    SHAPE_TABLE.with(|t| {
-        let mut tbl = t.get();
-        let res = f(&mut tbl);
-        t.set(tbl);
-        res
-    })
+    let mut tbl = SHAPE_TABLE.with(std::cell::Cell::get);
+    let res = f(&mut tbl);
+    set_shape_table(tbl);
+    res
 }
 
 #[inline]
@@ -190,20 +210,12 @@ pub fn mode_style_array() -> Array {
             dict_put_c(
                 &mut dic,
                 c"attr_id",
-                Object::Integer(if cur.id != 0 {
-                    syn_id2attr(cur.id) as i64
-                } else {
-                    0
-                }),
+                Object::Integer(cursor_hl_attr(cur.id) as i64),
             );
             dict_put_c(
                 &mut dic,
                 c"attr_id_lm",
-                Object::Integer(if cur.id_lm != 0 {
-                    syn_id2attr(cur.id_lm) as i64
-                } else {
-                    0
-                }),
+                Object::Integer(cursor_hl_attr(cur.id_lm) as i64),
             );
         }
         assert!(all.size < all.capacity);
@@ -225,7 +237,7 @@ pub fn parse_shape_opt(what: i32) -> Option<&'static CStr> {
         if round == 2 || guicursor.is_empty() {
             clear_shape_table(&mut tbl);
             if guicursor.is_empty() {
-                SHAPE_TABLE.with(|t| t.set(tbl));
+                set_shape_table(tbl);
                 ui_mode_info_set();
                 return None;
             }
@@ -394,7 +406,7 @@ pub fn parse_shape_opt(what: i32) -> Option<&'static CStr> {
         tbl[SHAPE_IDX_VE].id = v_entry.id;
         tbl[SHAPE_IDX_VE].id_lm = v_entry.id_lm;
     }
-    SHAPE_TABLE.with(|t| t.set(tbl));
+    set_shape_table(tbl);
     ui_mode_info_set();
     None
 }
@@ -421,18 +433,42 @@ pub fn cursor_mode_str2int(mode: &std::ffi::CStr) -> Option<usize> {
     None
 }
 
-/// Check if a syntax id is used as a cursor style (`cursor_mode_uses_syn_id`).
+/// Check if a syntax id is used as a cursor style (`cursor_mode_uses_syn_id`): whether the
+/// cursor's colors can depend on group `syn_id`, which is the group of an entry or one that looking
+/// that group up in the namespace that `nvim_set_hl_ns()` selects leads to. Neovim checks only the
+/// entries' own groups (#804, #1008).
 pub fn cursor_mode_uses_syn_id(syn_id: i32) -> bool {
     if opt_vars().p_guicursor.is_empty() {
         return false;
     }
-    let tbl = SHAPE_TABLE.with(std::cell::Cell::get);
-    for entry in tbl.iter() {
-        if entry.id == syn_id || entry.id_lm == syn_id {
-            return true;
-        }
+    let ns = screen_state().ns_hl_global.get();
+    CURSOR_GROUPS
+        .with(std::cell::Cell::get)
+        .into_iter()
+        .take_while(|&id| id != 0)
+        .any(|id| syn_ns_id_reaches(ns, id, syn_id))
+}
+
+/// Whether an entry has a group, whose colors can change with the highlight namespace or `Normal`.
+pub fn cursor_mode_uses_hl_groups() -> bool {
+    !opt_vars().p_guicursor.is_empty() && CURSOR_GROUPS.with(|g| g.get()[0] != 0)
+}
+
+/// The attribute of the cursor in group `id`, or 0 without a group: the group as the namespace
+/// that `nvim_set_hl_ns()` selects defines it, or the global group. Neovim looks it up in the
+/// namespace that is active when it computes it (#1008).
+pub fn cursor_hl_attr(id: i32) -> i32 {
+    if id == 0 {
+        return 0;
     }
-    false
+    syn_ns_id2attr(screen_state().ns_hl_global.get(), id, &mut false)
+}
+
+/// Sends the cursor's colors to the UIs and the terminals again, after a change of a group or
+/// highlight namespace that they can depend on.
+pub fn cursor_colors_changed() {
+    crate::terminal::terminal_update_colors_all();
+    ui_mode_info_set();
 }
 
 /// Return the index into `(*shape_table_mut())[]` for the current mode (`cursor_get_mode_idx`).

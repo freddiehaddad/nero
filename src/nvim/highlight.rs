@@ -9,6 +9,7 @@ use crate::api::private::validate::{
     Array, Dict, Error, ErrorType, NvimString, Object, api_err_exp, api_err_invalid,
 };
 use crate::api::ui::{HLATTRS_DICT_SIZE, remote_ui_hl_attr_define, remote_ui_hl_group_set};
+use crate::cursor_shape::{cursor_colors_changed, cursor_mode_uses_syn_id};
 use crate::decoration::{HLGroupID, NS};
 use crate::decoration_provider::with_decor_provider_mut;
 use crate::drawscreen::screen_invalidate_highlights;
@@ -444,6 +445,10 @@ pub fn ns_hl_def(
         link_global: (attrs.rgb_ae_attr & HL_GLOBAL) != 0,
     };
     hl_st(|st| st.ns_hls.borrow_mut().insert(key, it));
+    // Neovim doesn't update the cursor for a group of the selected namespace (#1008).
+    if ns_id == screen_state().ns_hl_global.get() && cursor_mode_uses_syn_id(hl_id) {
+        cursor_colors_changed();
+    }
 }
 
 pub fn ns_get_hl(ns_hl: &mut NS, hl_id: i32, link: bool, nodefault: bool) -> i32 {

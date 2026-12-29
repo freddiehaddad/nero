@@ -33,7 +33,7 @@ use crate::context::{
 };
 use crate::cursor::{Colnr, CursorPos, Linenr, check_cursor_col, coladvance};
 use crate::cursor_shape::{
-    CursorShape, SHAPE_CURSOR, SHAPE_IDX_TERM, parse_shape_opt, shape_table_entry,
+    CursorShape, SHAPE_CURSOR, SHAPE_IDX_TERM, cursor_hl_attr, parse_shape_opt, shape_table_entry,
     shape_table_with_mut,
 };
 use crate::drawscreen::{
@@ -67,7 +67,7 @@ use crate::highlight::{
     HL_BG_INDEXED, HL_FG_INDEXED, RgbValue, hl_add_url, hl_combine_attr, hl_get_term_attr,
     syn_attr2entry,
 };
-use crate::highlight_group::{name_to_color, syn_id2attr};
+use crate::highlight_group::name_to_color;
 use crate::input::{
     K_PASTE_START, keypad_main_key, map_execute_lua, merge_modifiers, paste_repeat, requeue_key,
 };
@@ -4175,7 +4175,7 @@ thread_local! {
 /// computes them: the foreground and background are `Normal`'s with 'termguicolors', otherwise
 /// white on black, or black on white when 'background' is "light"; the cursor color is the
 /// background of the group of the 'guicursor' `t:` entry, unless it is reversed, fully blended or
-/// has none (#770).
+/// has none (#770), in the namespace that `nvim_set_hl_ns()` selects, as the UIs draw it (#1008).
 fn terminal_default_colors() -> DefaultColors {
     let rgb = |color: RgbValue| [(color >> 16) as u8, (color >> 8) as u8, color as u8];
     let dark = opt_vars().p_bg.first_byte() == b'd';
@@ -4194,7 +4194,7 @@ fn terminal_default_colors() -> DefaultColors {
     };
     let id = shape_table_entry(SHAPE_IDX_TERM).id;
     let cursor = (!opt_vars().p_guicursor.is_empty() && id != 0)
-        .then(|| syn_attr2entry(syn_id2attr(id)))
+        .then(|| syn_attr2entry(cursor_hl_attr(id)))
         .filter(|attrs| {
             attrs.hl_blend != 100
                 && (attrs.rgb_ae_attr & HL_INVERSE) == 0
@@ -4207,7 +4207,7 @@ fn terminal_default_colors() -> DefaultColors {
 /// Gives every terminal the default colors that OSC 10, 11 and 12 report, if they changed, when a
 /// terminal opens or 'background', 'guicursor', 'termguicolors', `Normal` or the group of the
 /// 'guicursor' `t:` entry changes, as in Neovim (#770), and when a group or link that the `t:`
-/// entry's group leads to changes, which Neovim doesn't (#804).
+/// entry's group leads to changes, or the highlight namespace, which Neovim doesn't (#804, #1008).
 pub fn terminal_update_colors_all() {
     if !for_all_buffers_ptr().any(|buf| buf.terminal.get().opt().is_some()) {
         return;

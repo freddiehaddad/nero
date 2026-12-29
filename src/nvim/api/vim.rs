@@ -37,6 +37,7 @@ use crate::context::{
     K_CTX_SFUNCS, ctx_free, ctx_from_dict, ctx_load, ctx_save, ctx_to_dict,
 };
 use crate::cursor::{Linenr, get_cursor_rel_lnum};
+use crate::cursor_shape::{cursor_colors_changed, cursor_mode_uses_hl_groups};
 use crate::decoration::{NS, decor_redraw_signs};
 use crate::drawline::use_cursor_line_highlight;
 use crate::drawscreen::{
@@ -459,8 +460,12 @@ pub fn nvim_get_hl_ns(opts: &mut KeyDictGetNs) -> Result<Integer, Error> {
 // DLLEXPORT void nvim_set_hl_ns(Integer ns_id, Error *err) FUNC_API_SINCE(10);
 pub fn nvim_set_hl_ns(ns_id: Integer) -> Result<(), Error> {
     validate_int(ns_id >= 0, c"namespace", ns_id)?;
-    screen_state().ns_hl_global.set(ns_id as NS);
+    let changed = screen_state().ns_hl_global.replace(ns_id as NS) != ns_id as NS;
     hl_check_ns();
+    // Neovim doesn't update the cursor (#1008).
+    if changed && cursor_mode_uses_hl_groups() {
+        cursor_colors_changed();
+    }
     redraw_all_later(UPD_NOT_VALID);
     Ok(())
 }

@@ -4,6 +4,7 @@ local Screen = require('test.functional.ui.screen')
 
 local describe, it, before_each = t.describe, t.it, t.before_each
 local clear, api = n.clear, n.api
+local exec_lua = n.exec_lua
 local eq = t.eq
 local eq_partial = t.eq_partial
 local command = n.command
@@ -275,6 +276,77 @@ describe('ui/cursor', function()
       eq_partial({ cursor_shape = 'block', blinkon = 0, blinkoff = 0 }, screen._mode_info[1])
       eq(true, screen._cursor_style_enabled)
     end)
+  end)
+
+  -- The cursor's colors are those of its groups in the highlight namespace that nvim_set_hl_ns()
+  -- selects, and change when it selects another one, when a group in it changes, and when a group
+  -- that a cursor group leads to through links changes. A window's namespace doesn't change them:
+  -- UIs get one cursor style for all windows. Neovim master keeps the colors of the last change to
+  -- a cursor group itself, looked up in the namespace that was active then (#1008).
+  it('has the colors of the selected highlight namespace #1008', function()
+    command('set guicursor=n:block-Cursor/lCursor')
+    command('highlight Cursor guibg=#303030')
+    command('highlight lCursor guibg=#313131')
+    local ns = api.nvim_create_namespace('cursor')
+    api.nvim_set_hl(ns, 'Cursor', { bg = '#a3a3a3' })
+    --- Expects the background colors of the Normal-mode cursor's two groups.
+    local function expect(bg, bg_lm, unchanged)
+      screen:expect({
+        condition = function()
+          local m = screen._mode_info[1]
+          eq('normal', m.name)
+          eq({ bg, bg_lm }, { m.attr.background, m.attr_lm.background })
+        end,
+        unchanged = unchanged,
+      })
+    end
+    expect(0x303030, 0x313131)
+    api.nvim_set_hl_ns(ns)
+    expect(0xa3a3a3, 0x313131)
+    command('highlight Cursor guibg=#404040')
+    expect(0xa3a3a3, 0x313131, true)
+    api.nvim_set_hl(ns, 'Cursor', { bg = '#c3c3c3' })
+    expect(0xc3c3c3, 0x313131)
+    api.nvim_set_hl(ns, 'lCursor', { bg = '#c4c4c4' })
+    expect(0xc3c3c3, 0xc4c4c4)
+    api.nvim_set_hl_ns(0)
+    expect(0x404040, 0x313131)
+
+    -- A link of a cursor group, and a change to the linked group.
+    command('highlight Foo guibg=#111111')
+    command('highlight! link Cursor Foo')
+    expect(0x111111, 0x313131)
+    command('highlight Foo guibg=#222222')
+    expect(0x222222, 0x313131)
+
+    -- The namespace's links, to its own groups and to global ones, whose colors can be Normal's.
+    api.nvim_set_hl(ns, 'Cursor', { link = 'Baz' })
+    api.nvim_set_hl(ns, 'Baz', { bg = '#888888' })
+    api.nvim_set_hl(ns, 'lCursor', { link = 'Bar' })
+    command('highlight Bar guibg=#555555')
+    api.nvim_set_hl_ns(ns)
+    expect(0x888888, 0x555555)
+    api.nvim_set_hl(ns, 'Baz', { bg = '#999999' })
+    expect(0x999999, 0x555555)
+    command('highlight Bar guibg=#666666')
+    expect(0x999999, 0x666666)
+    command('highlight Bar guibg=fg')
+    command('highlight Normal guifg=#777777')
+    expect(0x999999, 0x777777)
+
+    -- A decoration provider for the namespace drops the highlights it had (#1010), which the cursor
+    -- follows like the text.
+    exec_lua(function()
+      vim.api.nvim_set_decoration_provider(ns, {})
+    end)
+    expect(0x222222, 0x313131)
+
+    -- A window's namespace doesn't change them.
+    local ns2 = api.nvim_create_namespace('window')
+    api.nvim_set_hl(ns2, 'Cursor', { bg = '#a4a4a4' })
+    api.nvim_win_set_hl_ns(0, ns2)
+    command('highlight Foo guibg=#121212')
+    expect(0x121212, 0x313131)
   end)
 
   it(':sleep does not hide cursor when sleeping', function()

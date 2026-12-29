@@ -12,6 +12,7 @@ use crate::api::private::validate::{
 use crate::api::tabpage::{Buffer, Window};
 use crate::buffer::FileBuf;
 use crate::charset::transstr;
+use crate::cursor_shape::{cursor_colors_changed, cursor_mode_uses_hl_groups};
 use crate::decoration::{
     DECOR_ID_INVALID, DECOR_SIGN_HIGHLIGHT_INIT, DecorInline, DecorPriority, DecorVirtText,
     DecorVirtTextData, HLGroupID, K_HL_MODE_UNKNOWN, K_SHCONCEAL, K_SHCONCEAL_CONT,
@@ -1411,6 +1412,11 @@ pub fn nvim_set_decoration_provider(
         p.hl_valid += 1;
         p.hl_cached = false;
     });
+    // A new `hl_valid` drops the namespace's highlights that the provider doesn't define again;
+    // Neovim doesn't update the cursor for them (#1008).
+    if ns_id as NS == screen_state().ns_hl_global.get() && cursor_mode_uses_hl_groups() {
+        cursor_colors_changed();
+    }
     redraw_all_later(UPD_NOT_VALID);
     Ok(())
 }

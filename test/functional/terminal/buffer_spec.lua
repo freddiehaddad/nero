@@ -4862,8 +4862,7 @@ describe('terminal input', function()
       command('highlight Foo gui=NONE guibg=#fedcba')
       command('autocmd TermOpen * ++once highlight! link TermCursor Foo')
       eq(colors('000000', 'ffffff', 'fedcba'), replies(query, open_term()))
-      -- Also a highlight namespace that TermOpen makes active, which no highlight change reports
-      -- (#806).
+      -- Also a highlight namespace that TermOpen selects (#806, #1008).
       exec_lua(function()
         local ns = vim.api.nvim_create_namespace('termopen')
         vim.api.nvim_set_hl(ns, 'TermCursor', { bg = '#123456' })
@@ -4897,6 +4896,66 @@ describe('terminal input', function()
       eq(colors('000000', 'ffffff', '445566'), replies(query))
       api.nvim_set_hl(0, 'Normal', { fg = '#556677' })
       eq(colors('000000', 'ffffff', '556677'), replies(query))
+    end)
+
+    -- The cursor color is its group's in the highlight namespace that nvim_set_hl_ns() selects,
+    -- the color that UIs draw the cursor in. Neovim master keeps the color of the last change to
+    -- the cursor's group itself, looked up in the namespace that was active then (#1008).
+    it('report the cursor color of the selected highlight namespace #1008', function()
+      local screen = Screen.new(50, 7)
+      command('highlight TermCursor gui=NONE guibg=#303030')
+      local ns = api.nvim_create_namespace('cursor')
+      api.nvim_set_hl(ns, 'TermCursor', { bg = '#a3a3a3' })
+      --- Expects OSC 12 to report `cursor`, and UIs to draw the Terminal-mode cursor in it.
+      local function expect(cursor, unchanged)
+        eq(colors('000000', 'ffffff', cursor), replies(query))
+        screen:expect({
+          condition = function()
+            local drawn
+            for _, m in ipairs(screen._mode_info) do
+              if m.name == 'terminal' then
+                drawn = m.attr.background
+              end
+            end
+            eq(tonumber(cursor, 16), drawn)
+          end,
+          unchanged = unchanged,
+        })
+      end
+      expect('303030')
+      api.nvim_set_hl_ns(ns)
+      expect('a3a3a3')
+      command('highlight TermCursor guibg=#404040')
+      expect('a3a3a3', true)
+      api.nvim_set_hl(ns, 'TermCursor', { bg = '#c3c3c3' })
+      expect('c3c3c3')
+      api.nvim_set_hl_ns(0)
+      expect('404040')
+      -- A link of the cursor's group, and a change to the linked group (#804).
+      command('highlight Foo gui=NONE guibg=#111111')
+      command('highlight! link TermCursor Foo')
+      expect('111111')
+      command('highlight Foo guibg=#222222')
+      expect('222222')
+      -- A window's namespace doesn't change it.
+      api.nvim_win_set_hl_ns(0, ns)
+      command('highlight Foo guibg=#606060')
+      expect('606060')
+      -- Nor a change made while the window is drawn in its namespace, here by a decoration
+      -- provider.
+      exec_lua(function()
+        local done = false
+        vim.api.nvim_set_decoration_provider(vim.api.nvim_create_namespace('provider'), {
+          on_line = function()
+            if not done then
+              done = true
+              vim.api.nvim_set_hl(0, 'Foo', { bg = '#707070' })
+            end
+          end,
+        })
+      end)
+      command('redraw!')
+      expect('707070')
     end)
   end)
 
