@@ -445,9 +445,13 @@ pub fn ns_hl_def(
         link_global: (attrs.rgb_ae_attr & HL_GLOBAL) != 0,
     };
     hl_st(|st| st.ns_hls.borrow_mut().insert(key, it));
-    // Neovim doesn't update the cursor for a group of the selected namespace (#1008).
-    if ns_id == screen_state().ns_hl_global.get() && cursor_mode_uses_syn_id(hl_id) {
-        cursor_colors_changed();
+    if ns_id == screen_state().ns_hl_global.get() {
+        // Neovim doesn't rebuild the selected namespace's built-in groups (#1009) or update the
+        // cursor (#1008).
+        screen_state().need_highlight_changed.set(true);
+        if cursor_mode_uses_syn_id(hl_id) {
+            cursor_colors_changed();
+        }
     }
 }
 
@@ -830,6 +834,17 @@ pub fn hl_get_term_attr(aep: &mut HlAttrs) -> i32 {
 
 pub fn clear_hl_tables(reinit: bool) {
     if reinit {
+        // Neovim keeps the namespaces' old attribute numbers (#1009). Renumber them before
+        // anything reads them, starting with the cursor in `highlight_attr_set_all()`.
+        let ns_attrs: Vec<(ColorKey, HlAttrs)> = hl_st(|st| {
+            let entries = st.attr_entries.borrow();
+            st.ns_hls
+                .borrow()
+                .iter()
+                .filter(|(_, it)| it.attr_id > 0)
+                .map(|(key, it)| (*key, entries[it.attr_id as usize].attr))
+                .collect()
+        });
         hl_st(|st| {
             st.attr_entries.borrow_mut().clear();
             st.attr_entry_ids.borrow_mut().clear();
@@ -839,6 +854,14 @@ pub fn clear_hl_tables(reinit: bool) {
             st.urls.borrow_mut().clear();
         });
         highlight_init();
+        for (key, attrs) in ns_attrs {
+            let attr_id = hl_get_syn_attr(key.ns_id, key.syn_id, attrs);
+            hl_st(|st| {
+                if let Some(it) = st.ns_hls.borrow_mut().get_mut(&key) {
+                    it.attr_id = attr_id;
+                }
+            });
+        }
         for slot in &screen_state().highlight_attr_last {
             slot.set(-1);
         }

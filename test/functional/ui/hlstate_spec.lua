@@ -583,3 +583,39 @@ describe('ext_hlstate detailed highlights', function()
     }
   end)
 end)
+
+describe('ext_hlstate', function()
+  it('keeps the colors of highlight namespaces defined before it attaches #1009', function()
+    clear()
+    local ns = api.nvim_create_namespace('test')
+    api.nvim_set_hl(ns, 'NonText', { fg = '#ff0000' })
+    api.nvim_set_hl(ns, 'Special', { fg = '#00ff00' })
+    api.nvim_set_hl_ns(ns)
+    api.nvim_buf_set_lines(0, 0, -1, true, { 'text' })
+    api.nvim_buf_set_extmark(0, api.nvim_create_namespace('marks'), 0, 0, {
+      end_col = 4,
+      hl_group = 'Special',
+    })
+
+    -- The first UI with ext_hlstate clears and renumbers the attributes.
+    local screen = Screen.new(40, 4, { ext_hlstate = true })
+    screen:expect {
+      grid = [[
+      {1:^text}                                    |
+      {2:~                                       }|*2
+      {3:                                        }|
+    ]],
+      attr_ids = {
+        [1] = {
+          { foreground = tonumber('0x00ff00') },
+          { { kind = 'syntax', hi_name = 'Special' } },
+        },
+        [2] = {
+          { foreground = tonumber('0xff0000') },
+          { { kind = 'ui', ui_name = 'EndOfBuffer', hi_name = 'EndOfBuffer' } },
+        },
+        [3] = { {}, { { kind = 'ui', ui_name = 'MsgArea', hi_name = 'MsgArea' } } },
+      },
+    }
+  end)
+end)

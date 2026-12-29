@@ -2781,6 +2781,62 @@ describe('highlight namespaces', function()
     }
   end)
 
+  it('draws a changed group of the selected namespace #1009', function()
+    api.nvim_set_hl_ns(ns1)
+    screen:expect {
+      grid = [[
+      {2:^                         }|
+      {3:~                        }|*8
+                               |
+    ]],
+    }
+
+    -- Built-in groups come from a table of the namespace, which must be rebuilt.
+    api.nvim_set_hl(ns1, 'Normal', { bg = 'DarkMagenta' })
+    api.nvim_set_hl(ns1, 'NonText', { fg = 'Crimson' })
+    command('redraw!')
+    screen:expect {
+      grid = [[
+      {4:^                         }|
+      {5:~                        }|*8
+                               |
+    ]],
+    }
+  end)
+
+  it('keep their colors when the attributes are renumbered #1009', function()
+    command('split')
+    api.nvim_win_set_hl_ns(0, ns2)
+    api.nvim_set_hl_ns(ns1)
+    local grid = [[
+      {4:^                         }|
+      {5:~                        }|*3
+      {6:[No Name]                }|
+      {2:                         }|
+      {3:~                        }|*2
+      {7:[No Name]                }|
+                               |
+    ]]
+    screen:expect { grid = grid }
+
+    -- Fill the attribute table, which is then cleared.
+    screen:detach()
+    exec_lua(function()
+      local ns = vim.api.nvim_create_namespace('filler')
+      for i = 1, 70000 do
+        vim.api.nvim_set_hl(ns, 'Filler', { fg = i })
+      end
+    end)
+    screen:attach()
+    command('redraw!')
+    screen:expect { grid = grid }
+
+    -- The first nvim__inspect_cell() clears the attribute table to keep its highlight state.
+    api.nvim__inspect_cell(1, 0, 0)
+    command('redraw!')
+    screen:expect { grid = grid, unchanged = true }
+  end)
+
   it('redraws correctly when ns=0', function()
     screen:expect {
       grid = [[

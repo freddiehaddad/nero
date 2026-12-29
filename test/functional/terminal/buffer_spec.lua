@@ -4957,6 +4957,17 @@ describe('terminal input', function()
       command('redraw!')
       expect('707070')
     end)
+
+    -- The cursor color of the selected highlight namespace survives the renumbering of the
+    -- attributes, here when the first UI with ext_hlstate attaches (#1009).
+    it('report the cursor color of the selected namespace after a renumbering #1009', function()
+      local ns = api.nvim_create_namespace('cursor')
+      api.nvim_set_hl(ns, 'TermCursor', { bg = '#a3a3a3' })
+      api.nvim_set_hl_ns(ns)
+      eq(colors('000000', 'ffffff', 'a3a3a3'), replies(query))
+      Screen.new(50, 7, { ext_hlstate = true })
+      eq(colors('000000', 'ffffff', 'a3a3a3'), replies(query))
+    end)
   end)
 
   -- kitty's color protocol, OSC 21, as kitty's specification defines it (#808). Neovim master
