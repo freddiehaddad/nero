@@ -90,6 +90,21 @@ impl VTermScreenCellAttrs {
     pub const fn overline(&self) -> u32 {
         (self.flags >> 16) & 0x01
     }
+    /// DECDWL of the cell's row.
+    #[cfg(test)]
+    pub const fn dwl(&self) -> u32 {
+        ((self.flags >> LINE_SIZE_SHIFT) & 0x03 != 0) as u32
+    }
+    /// DECDHL of the cell's row.
+    #[cfg(test)]
+    pub const fn dhl(&self) -> u32 {
+        ((self.flags >> LINE_SIZE_SHIFT) & 0x03).saturating_sub(1)
+    }
+    /// Whether characters of the cell's cluster were dropped because they didn't fit (#829).
+    #[inline]
+    pub const fn cut(&self) -> bool {
+        self.flags & CUT_BIT != 0
+    }
 }
 
 const UL_KIND_NONE: u32 = 0;
@@ -98,6 +113,21 @@ const UL_KIND_INDEXED: u32 = 2;
 /// The first of the two bits of `ScreenPen::flags` and `VTermScreenCellAttrs` that keep the kind
 /// (`UL_KIND_*`) of the underline color.
 const UL_KIND_SHIFT: u32 = 22;
+
+/// The first of the four bits of `ScreenPen::flags` and `VTermScreenCellAttrs` that a glyph's
+/// `VTermGlyphInfo::flags` give its cell, in the same order: protection, the two bits of the row's
+/// size and `CUT_BIT`. A write copies them at once.
+const GLYPH_FLAGS_SHIFT: u32 = 17;
+/// The first of the two bits of `ScreenPen::flags` and `VTermScreenCellAttrs` that keep the size
+/// of the cell's row, as `VTermLineInfo::line_size()` gives it.
+const LINE_SIZE_SHIFT: u32 = GLYPH_FLAGS_SHIFT + 1;
+/// The bit of `ScreenPen::flags` and `VTermScreenCellAttrs` that says that characters of the
+/// cell's cluster were dropped because they didn't fit in its text. A cell that the program
+/// returns to then takes no more characters, so it keeps the start of its cluster; one that wasn't
+/// cut takes a character that fits (#829). Only a cell with at least 28 bytes of text can be cut.
+/// History keeps the bit in the cell's layout byte, apart from the runs of attributes, so that a
+/// cut cell doesn't start a run.
+pub(super) const CUT_BIT: u32 = 1 << (GLYPH_FLAGS_SHIFT + 3);
 
 /// The underline color whose kind is in `flags` and whose value is `ul`: red, green and blue, or
 /// the index first.
@@ -315,17 +345,26 @@ impl ScreenPen {
     pub const fn protected_cell(&self) -> u32 {
         (self.flags >> 17) & 0x01
     }
+    /// Sets the size of the cell's row, as `VTermLineInfo::line_size()` gives it.
     #[inline]
-    pub const fn set_protected_cell(&mut self, val: u32) {
-        self.flags = (self.flags & !(0x01 << 17)) | ((val & 0x01) << 17);
+    pub const fn set_line_size(&mut self, size: u32) {
+        self.flags = (self.flags & !(0x03 << LINE_SIZE_SHIFT)) | ((size & 0x03) << LINE_SIZE_SHIFT);
+    }
+    /// Sets the cell's protection, the size of its row and whether its cluster was cut, from the
+    /// `VTermGlyphInfo::flags` of the glyph written to it.
+    #[inline]
+    pub const fn set_glyph_flags(&mut self, flags: u32) {
+        self.flags =
+            (self.flags & !(0x0f << GLYPH_FLAGS_SHIFT)) | ((flags & 0x0f) << GLYPH_FLAGS_SHIFT);
+    }
+    /// Whether characters of the cell's cluster were dropped because they didn't fit in its text.
+    #[inline]
+    pub const fn cut(&self) -> bool {
+        self.flags & CUT_BIT != 0
     }
     #[inline]
-    pub const fn set_dwl(&mut self, val: u32) {
-        self.flags = (self.flags & !(0x01 << 18)) | ((val & 0x01) << 18);
-    }
-    #[inline]
-    pub const fn set_dhl(&mut self, val: u32) {
-        self.flags = (self.flags & !(0x03 << 19)) | ((val & 0x03) << 19);
+    pub const fn set_cut(&mut self, cut: bool) {
+        self.flags = (self.flags & !CUT_BIT) | if cut { CUT_BIT } else { 0 };
     }
 }
 
@@ -433,21 +472,24 @@ impl ScreenBuffer {
 pub struct VTermGlyphInfo {
     pub schar: Schar,
     pub width: i32,
+    /// Bit 0 protection, bits 1 and 2 the size of the row (`VTermLineInfo::line_size()`), and
+    /// bit 3 whether characters of the glyph's cluster were dropped because they didn't fit
+    /// (#829): the order of the cell's bits from `GLYPH_FLAGS_SHIFT`.
     pub flags: u32,
 }
 
 impl VTermGlyphInfo {
-    #[inline]
+    #[cfg(test)]
     pub const fn protected_cell(&self) -> u32 {
         self.flags & 0x01
     }
-    #[inline]
+    #[cfg(test)]
     pub const fn dwl(&self) -> u32 {
-        (self.flags >> 1) & 0x01
+        ((self.flags >> 1) & 0x03 != 0) as u32
     }
-    #[inline]
+    #[cfg(test)]
     pub const fn dhl(&self) -> u32 {
-        (self.flags >> 2) & 0x03
+        ((self.flags >> 1) & 0x03).saturating_sub(1)
     }
 }
 
@@ -472,6 +514,17 @@ impl VTermLineInfo {
     #[inline]
     pub const fn set_doubleheight(&mut self, val: u32) {
         self.flags = (self.flags & !(0x03 << 1)) | ((val & 0x03) << 1);
+    }
+    /// The row's size in two bits, as a cell keeps it: single width, double width, or the top or
+    /// bottom half of double height. A double-height row is always double width, as every
+    /// `set_lineinfo()` call sets it, so libvterm's three bits take only these four values, and a
+    /// cell's third bit is left for `CUT_BIT` (#829).
+    #[inline]
+    pub const fn line_size(&self) -> u32 {
+        debug_assert!(
+            self.doubleheight() <= 2 && (self.doubleheight() == 0 || self.doublewidth() != 0)
+        );
+        self.doublewidth() + self.doubleheight()
     }
     #[inline]
     pub const fn continuation(&self) -> bool {
@@ -951,9 +1004,11 @@ fn split_wide_for_scroll(screen: &mut VTermScreen, rect: VTermRect, rightward: i
 /// Replaces the wide character that starts at column `col` of `row` with two blanks in its style.
 #[cold]
 fn blank_wide(screen: &mut VTermScreen, row: i32, col: i32) {
-    let Some(pen) = screen.cell_ref(row, col).map(|cell| cell.pen) else {
+    let Some(mut pen) = screen.cell_ref(row, col).map(|cell| cell.pen) else {
         return;
     };
+    // A blank has no cluster to have cut.
+    pen.set_cut(false);
     for col in col..col + 2 {
         if let Some(cell) = screen.cell_mut(row, col) {
             cell.schar = 0;
@@ -1063,9 +1118,7 @@ fn write_glyph(info: &VTermGlyphInfo, pos: VTermPos, screen: &mut VTermScreen, i
 
     cell.schar = info.schar;
     cell.pen = pen;
-    cell.pen.set_protected_cell(info.protected_cell());
-    cell.pen.set_dwl(info.dwl());
-    cell.pen.set_dhl(info.dhl());
+    cell.pen.set_glyph_flags(info.flags);
 
     for col in 1..info.width {
         if pos.col + col >= cols {
@@ -1131,9 +1184,7 @@ fn put_ascii(
     let checked =
         start + usize::from(pos.col == 0)..(end + 1).min(row_start + screen.cols as usize);
     let mut pen = screen.pen;
-    pen.set_protected_cell(info.protected_cell());
-    pen.set_dwl(info.dwl());
-    pen.set_dhl(info.dhl());
+    pen.set_glyph_flags(info.flags);
     let cells = &mut screen.buffers[screen.bufidx].cells;
     if cells.get(checked).is_none_or(|cells| {
         // A short run, as between color changes, is checked one cell at a time; a longer one
@@ -1253,6 +1304,7 @@ fn screen_cell_from_sb(cell: &VTermScreenCell, global_reverse: u32) -> ScreenCel
     pen.set_baseline(cell.attrs.baseline());
     pen.set_dim(cell.attrs.dim());
     pen.set_overline(cell.attrs.overline());
+    pen.set_cut(cell.attrs.cut());
     pen.fg = cell.fg;
     pen.bg = cell.bg;
     pen.set_ul_color(cell.ul_color());
@@ -1386,8 +1438,7 @@ fn erase_internal(rect: VTermRect, selective: i32, screen: Option<&mut VTermScre
             ul_rest: [0; 2],
             flags: 0,
         };
-        pen.set_dwl(info.doublewidth());
-        pen.set_dhl(info.doubleheight());
+        pen.set_line_size(info.line_size());
         pen
     };
     if selective == 0 {
@@ -3383,8 +3434,7 @@ fn setlineinfo(
 
         for col in 0..screen.cols {
             if let Some(cell) = screen.cell_mut(row, col) {
-                cell.pen.set_dwl(newinfo.doublewidth());
-                cell.pen.set_dhl(newinfo.doubleheight());
+                cell.pen.set_line_size(newinfo.line_size());
             }
         }
 

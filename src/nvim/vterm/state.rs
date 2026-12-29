@@ -503,9 +503,11 @@ fn end_wrap_at_last_column(state: &VTermStateFull, row: i32) {
     end_wrap_into(state, row + 1);
 }
 
+/// Writes `schar`, `width` columns wide, at `pos`. `cut` says that characters of its cluster were
+/// dropped because they didn't fit in the cell's text, which the cell keeps (#829).
 // Inlined into the print loops, as it was before #592 made it larger.
 #[inline(always)]
-fn putglyph(state: &mut VTermStateFull, schar: Schar, width: i32, pos: VTermPos) {
+fn putglyph(state: &mut VTermStateFull, schar: Schar, width: i32, pos: VTermPos, cut: bool) {
     let li = state.lineinfo_at(pos.row as usize);
     let row_width = if li.doublewidth() != 0 {
         state.cols / 2
@@ -515,9 +517,7 @@ fn putglyph(state: &mut VTermStateFull, schar: Schar, width: i32, pos: VTermPos)
     if pos.col + width >= row_width {
         end_wrap_at_last_column(state, pos.row);
     }
-    let flags = (state.protected_cell & 0x01)
-        | ((li.doublewidth() & 0x01) << 1)
-        | ((li.doubleheight() & 0x03) << 2);
+    let flags = (state.protected_cell & 0x01) | (li.line_size() << 1) | (u32::from(cut) << 3);
     let mut info = VTermGlyphInfo {
         schar,
         width,
@@ -1387,11 +1387,10 @@ impl PrintedCluster {
 /// last cluster printed, which the program may have erased or moved away from since (#583).
 /// When the cell doesn't hold the last cluster printed, that cluster is saved in `printed` first:
 /// REP repeats the last character printed, as libghostty-vt's `printRepeat` does, whichever
-/// cell a combining mark joins. Only the last cluster printed is known to have been cut short.
-/// The screen doesn't keep whether another cell's cluster was, so it counts as cut once its text
-/// is 28 bytes or more, where the longest valid character, 4 bytes, may not have fitted: the cell
-/// then keeps the start of its cluster, at the cost of a character that would fit in a cluster
-/// never cut.
+/// cell a combining mark joins. Whether the cell's cluster was cut is the cell's own, so it holds
+/// for any cell, wherever scrolls, edits, resizes and history have moved it: a cluster that was
+/// cut takes no more characters, so the cell keeps its start, and one that wasn't takes a
+/// character that fits (#829).
 ///
 /// A cluster that wasn't written, because it didn't fit with autowrap off, is the exception: a
 /// character that continues it joins it while the cursor stays there, and isn't written either
@@ -1458,19 +1457,16 @@ fn cluster_to_extend(
     if !utf_iscomposing(last, c as i32, &mut gstate) {
         return None;
     }
+    // Only a cell that the character joins needs more than its text, so the flag is read here.
+    let cut = screen.cell_ref(pos.row, col)?.pen.cut();
     let is_printed = pos.row == state.combine_pos.row
         && col == state.combine_pos.col
         && state.grapheme_buf[..state.grapheme_len] == text[..len];
-    let truncated = if is_printed {
-        state.grapheme_truncated
-    } else {
-        len >= MAX_SCHAR_SIZE - 4
-    };
     if !is_printed {
         *printed = Some(PrintedCluster::save(state));
     }
     state.grapheme_buf[..len].copy_from_slice(&text[..len]);
-    Some((col, len, gstate, truncated))
+    Some((col, len, gstate, cut))
 }
 
 /// `cluster_to_extend` for a state without a screen, as in the state's own tests: the last
@@ -1640,7 +1636,13 @@ fn decode_and_print(
                 continue;
             }
             if make_room(state, 1, false, &mut right_limit) {
-                putglyph(state, schar_from_ascii(codepoints[i] as u8), 1, state.pos);
+                putglyph(
+                    state,
+                    schar_from_ascii(codepoints[i] as u8),
+                    1,
+                    state.pos,
+                    false,
+                );
             }
             i += 1;
             advance_cursor(state, 1, right_limit);
@@ -1691,7 +1693,7 @@ fn decode_and_print(
             } else {
                 0
             };
-            putglyph(state, sc, cells, state.pos);
+            putglyph(state, sc, cells, state.pos, truncated && sc != 0);
         }
 
         if i == codepoints.len()
@@ -1752,9 +1754,7 @@ fn put_ascii_run(
     let info = VTermGlyphInfo {
         schar: 0,
         width: 1,
-        flags: (state.protected_cell & 0x01)
-            | ((li.doublewidth() & 0x01) << 1)
-            | ((li.doubleheight() & 0x03) << 2),
+        flags: (state.protected_cell & 0x01) | (li.line_size() << 1),
     };
     if !put_ascii(&codepoints[i..i + n], &info, pos, state.screen_opt()) {
         return 0;
@@ -1876,7 +1876,7 @@ fn make_room_slow(
                 // A wide cluster that doesn't fit in the last column it can use skips that column.
                 // The column is written empty in the current pen, so it doesn't keep an earlier
                 // character, as libghostty-vt's `print` does (#570).
-                putglyph(state, 0, 1, state.pos);
+                putglyph(state, 0, 1, state.pos, false);
             }
             // At the screen's edge the skipped column is not part of the line, so a resize that
             // joins the rows drops it, as libghostty-vt drops its spacer head. A line feed that
@@ -2246,7 +2246,7 @@ fn decaln(state: &mut VTermStateFull) {
     let e = schar_from_ascii(b'E');
     for row in 0..state.rows {
         for col in 0..state.cols {
-            putglyph(state, e, 1, VTermPos { row, col });
+            putglyph(state, e, 1, VTermPos { row, col }, false);
         }
     }
     state.protected_cell = protected;
@@ -3452,7 +3452,14 @@ fn on_csi(
                 for _ in 0..count {
                     let (cells, written) = make_room_for(state, width, false, &mut right_limit);
                     if written {
-                        putglyph(state, if cells == width { sc } else { 0 }, cells, state.pos);
+                        let sc = if cells == width { sc } else { 0 };
+                        putglyph(
+                            state,
+                            sc,
+                            cells,
+                            state.pos,
+                            state.grapheme_truncated && sc != 0,
+                        );
                     }
                     state.combine_pos = state.pos;
                     state.combine_unwritten = !written;

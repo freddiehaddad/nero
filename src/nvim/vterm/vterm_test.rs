@@ -1619,13 +1619,17 @@ mod tests {
                 actual.push(if cell.attrs.baseline() == 1 { '^' } else { '_' });
             }
             actual.push_str("} ");
-            let dwl = (cell.attrs.flags >> 18) & 0x01;
-            let dhl = (cell.attrs.flags >> 19) & 0x03;
+            let dwl = cell.attrs.dwl();
+            let dhl = cell.attrs.dhl();
             if dwl != 0 {
                 actual.push_str("dwl ");
             }
             if dhl != 0 {
                 let _ = write!(actual, "dhl-{} ", if dhl == 2 { "bottom" } else { "top" });
+            }
+            // Whether the cluster was cut, which decides whether it takes another character (#829).
+            if cell.attrs.cut() {
+                actual.push_str("cut ");
             }
             actual.push_str("fg=");
             TEST_VT.with_borrow(|vt| {
@@ -8682,7 +8686,8 @@ mod tests {
         reset(None, Some(screen));
         push(b"e\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81", vt);
         push(b"\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81\xcc\x81", vt);
-        screen_cell(0, 0, b"{65,301,301,301,301,301,301,301,301,301,301,301,301,301,301,301} width=1 attrs={} fg=rgb(240,240,240) bg=rgb(0,0,0)", screen);
+        // The cell keeps whether characters were dropped, which a mark sent to it later needs (#829).
+        screen_cell(0, 0, b"{65,301,301,301,301,301,301,301,301,301,301,301,301,301,301,301} width=1 attrs={} cut fg=rgb(240,240,240) bg=rgb(0,0,0)", screen);
         reset(None, Some(screen));
         push(b"\x1b[80G\xef\xbc\x90", vt);
         screen_cell(
@@ -8959,6 +8964,39 @@ mod tests {
             b"{} width=1 attrs={} dwl fg=rgb(240,240,240) bg=rgb(0,0,0)",
             screen,
         );
+        vterm_free(vt);
+    }
+
+    #[test]
+    fn spec_61screen_cut_cluster_blanks() {
+        // A blank holds no cluster, so it isn't cut, also where a cut cluster was: a wide one split
+        // by a scroll between margins, or too wide for a column and repeated by REP (#829).
+        // U+FF10 is 2 columns wide; 14 × U+0333 fill the cell's 31 bytes, so a 15th is cut.
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let screen = wantscreen(vt, ScreenOpts::default());
+        let wide = [&b"\xef\xbc\x90"[..], &b"\xcc\xb3".repeat(15)].concat();
+        let blank = b"{} width=1 attrs={} fg=rgb(240,240,240) bg=rgb(0,0,0)";
+        reset(None, Some(screen));
+        push(&wide, vt);
+        let cut = format!(
+            "{{ff10{}}} width=2 attrs={{}} cut fg=rgb(240,240,240) bg=rgb(0,0,0)",
+            ",333".repeat(14)
+        );
+        screen_cell(0, 0, cut.as_bytes(), screen);
+        reset(None, Some(screen));
+        push(b"aaaaaaaaa", vt);
+        push(&wide, vt);
+        push(b"b\x1b[?69h\x1b[1;10s\x1b[H\x1b[L", vt);
+        screen_cell(0, 10, blank, screen);
+        screen_cell(1, 9, blank, screen);
+        reset(None, Some(screen));
+        resize(5, 1, vt);
+        push(&wide, vt);
+        push(b"\x1b[1b", vt);
+        screen_cell(0, 0, blank, screen);
+        screen_cell(1, 0, blank, screen);
         vterm_free(vt);
     }
 

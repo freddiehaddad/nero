@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 
 use super::screen::{
-    SbLineRow, ScreenCell, VTermLineInfo, VTermScreenCell, VTermScreenCellAttrs, fill_cell,
+    CUT_BIT, SbLineRow, ScreenCell, VTermLineInfo, VTermScreenCell, VTermScreenCellAttrs, fill_cell,
 };
 use crate::api::ui::MAX_SCHAR_SIZE;
 use crate::grid::{Schar, schar_from_bytes, schar_get_adv, schar_high};
@@ -17,6 +17,10 @@ const ERASED: u8 = 0x7f;
 const NO_TEXT: u8 = 0x7e;
 /// A layout byte's bit for a cell two columns wide.
 const WIDE: u8 = 0x80;
+/// A layout byte's bit, beside the length of the cell's character, for a cell whose cluster was
+/// cut (`CUT_BIT`, #829). A character's text, at most `MAX_SCHAR_SIZE - 1` bytes, is shorter.
+const CUT: u8 = 0x20;
+const _: () = assert!(MAX_SCHAR_SIZE <= CUT as usize);
 /// `HistoryRow::layout_len` for a row whose cells are kept as they are.
 const RAW: u32 = u32::MAX;
 /// The bytes of a run: its first column, then the attributes of `Attrs`.
@@ -68,7 +72,7 @@ impl<'a> SbRow<'a> {
     }
 }
 
-/// The attributes of a cell that its runs keep.
+/// The attributes of a cell that its runs keep: all but `CUT_BIT`, which the layout keeps.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Attrs {
     flags: u32,
@@ -82,7 +86,7 @@ impl Attrs {
     #[inline]
     fn of(cell: &VTermScreenCell) -> Self {
         Self {
-            flags: cell.attrs.flags,
+            flags: cell.attrs.flags & !CUT_BIT,
             fg: cell.fg.bytes,
             bg: cell.bg.bytes,
             ul: cell.ul,
@@ -133,6 +137,11 @@ trait Cells {
         let cell = self.cell(col);
         (cell.schar, cell.width)
     }
+    /// Whether characters of the cluster of cell `col` were dropped (`CUT_BIT`).
+    #[inline]
+    fn cut(&self, col: usize) -> bool {
+        self.cell(col).attrs.cut()
+    }
     /// Whether cell `col` certainly has the attributes of the cell before it.
     #[inline]
     fn same_attrs_as_prev(&self, _col: usize) -> bool {
@@ -158,6 +167,10 @@ impl Cells for SbRow<'_> {
         let schar = self.cells[col].schar;
         let schar = if schar == u32::MAX { 0 } else { schar };
         (schar, if self.wide(col) { 2 } else { 1 })
+    }
+    #[inline]
+    fn cut(&self, col: usize) -> bool {
+        self.cells[col].pen.cut()
     }
     #[inline]
     fn same_attrs_as_prev(&self, col: usize) -> bool {
@@ -213,10 +226,12 @@ std::thread_local! {
 ///
 /// `data` is the layout, one byte for each cell up to the last that isn't an erased cell one
 /// column wide, then the text, then the runs. A layout byte's low bits are the length of the
-/// cell's character in the text, `ERASED`, or `NO_TEXT`; its `WIDE` bit says the cell is two
-/// columns wide. A row whose cells up to its last character each hold a one-byte character and are
-/// one column wide, as most rows' are, has no layout: its text is a byte for each of those cells.
-/// A row that this can't describe keeps its cells as they are, in place of the layout.
+/// cell's character in the text, with `CUT` if its cluster was cut, `ERASED`, or `NO_TEXT`; its
+/// `WIDE` bit says the cell is two columns wide. A row whose cells up to its last character each
+/// hold a one-byte character and are one column wide, as most rows' are, has no layout: its text is
+/// a byte for each of those cells. A row that this can't describe keeps its cells as they are, in
+/// place of the layout. A layout keeps no `CUT` for a cell without a character: only the second
+/// half of a wide character can have the flag, left from an earlier cell, and nothing reads it.
 #[derive(Default)]
 pub struct HistoryRow {
     data: Vec<u8>,
@@ -348,7 +363,11 @@ fn encode_text<C: Cells + ?Sized>(src: &C, out: &mut Vec<u8>) -> Option<(u32, u3
     if simple {
         for col in 0..text_end {
             match single_byte(src.glyph(col).0) {
-                Some(byte) => out.push(byte),
+                Some(byte) => {
+                    // A cut cluster has at least 28 bytes, so a row without a layout has none.
+                    debug_assert!(!src.cut(col));
+                    out.push(byte);
+                }
                 None => {
                     simple = false;
                     break;
@@ -377,7 +396,7 @@ fn encode_text<C: Cells + ?Sized>(src: &C, out: &mut Vec<u8>) -> Option<(u32, u3
             ERASED
         } else {
             let len = schar_get_adv(&mut glyph, schar);
-            if len == 0 || len >= usize::from(NO_TEXT) {
+            if len == 0 || len >= usize::from(CUT) {
                 return None;
             }
             // The layout gives back the character from its text, so the text must name it.
@@ -386,7 +405,10 @@ fn encode_text<C: Cells + ?Sized>(src: &C, out: &mut Vec<u8>) -> Option<(u32, u3
             }
             out.extend_from_slice(&glyph[..len]);
             line_end = out.len();
-            len as u8
+            // A cluster is cut only once more than 25 bytes of it fit, so a cell whose text fits in
+            // its number, as most cells' does, skips the flag.
+            debug_assert!(len > 4 || !src.cut(col));
+            len as u8 | if len > 4 && src.cut(col) { CUT } else { 0 }
         };
         if width == 2 {
             layout |= WIDE;
@@ -552,10 +574,13 @@ impl Iterator for HistoryCells<'_> {
                     }
                 }
                 NO_TEXT => {}
-                len => {
-                    let end = self.text_pos + usize::from(len);
+                bits => {
+                    let end = self.text_pos + usize::from(bits & !CUT);
                     cell.schar = schar_from_bytes(&text[self.text_pos..end]);
                     self.text_pos = end;
+                    if bits & CUT != 0 {
+                        cell.attrs.flags |= CUT_BIT;
+                    }
                 }
             }
             if layout & WIDE != 0 {
@@ -768,7 +793,7 @@ mod tests {
                         bytes: (rng.next() as u32).to_ne_bytes(),
                     },
                 );
-                pen.flags = rng.next() as u32 & 0x00ff_ffff;
+                pen.flags = rng.next() as u32 & 0x00ff_ffff & !CUT_BIT;
                 pen.uri = rng.below(3) as u16;
                 if rng.below(2) == 0 {
                     pen.set_ul_color(Some(VTermColor {
@@ -781,13 +806,14 @@ mod tests {
     }
 
     /// A row of `cols` screen cells: characters from `glyphs`, erased cells, wide characters and
-    /// their second halves, some of them orphaned, with pens from a small palette.
+    /// their second halves, some of them orphaned, with pens from a small palette. Some cells with
+    /// a character of more than four bytes are cut, as only a cell with a long one can be.
     fn random_row(rng: &mut Rng, cols: usize, glyphs: &[&str], ascii: bool) -> Vec<ScreenCell> {
         let palette = palette(rng);
         let fill = rng.below(cols as u64 + 1) as usize;
         let mut cells = Vec::with_capacity(cols);
         while cells.len() < cols {
-            let pen = random_pen(rng, &palette);
+            let mut pen = random_pen(rng, &palette);
             if cells.len() >= fill {
                 cells.push(ScreenCell { schar: 0, pen });
                 continue;
@@ -795,7 +821,11 @@ mod tests {
             let kind = rng.below(if ascii { 1 } else { 10 });
             let schar = match kind {
                 0..=6 => {
-                    schar_from_bytes(glyphs[rng.below(glyphs.len() as u64) as usize].as_bytes())
+                    let glyph = glyphs[rng.below(glyphs.len() as u64) as usize];
+                    if glyph.len() > 4 && rng.below(3) == 0 {
+                        pen.set_cut(true);
+                    }
+                    schar_from_bytes(glyph.as_bytes())
                 }
                 7 => 0,
                 _ => u32::MAX,
@@ -873,6 +903,34 @@ mod tests {
         assert_eq!(row.text(), b"ls -l");
         assert_eq!((row.layout_len, row.runs), (0, 1));
         assert_eq!(row.data.len(), 5 + RUN_SIZE);
+    }
+
+    #[test]
+    fn cut_cells_share_their_neighbors_run() {
+        // The layout keeps a cut cluster's flag, so the cut cell doesn't start a run (#829).
+        let pen = ScreenPen::default();
+        let mut cut = pen;
+        cut.set_cut(true);
+        let long = schar_from_bytes(format!("a{}", "\u{333}".repeat(14)).as_bytes());
+        let cells = [
+            ScreenCell {
+                schar: schar_from_bytes(b"x"),
+                pen,
+            },
+            ScreenCell {
+                schar: long,
+                pen: cut,
+            },
+            ScreenCell { schar: long, pen },
+            ScreenCell {
+                schar: schar_from_bytes(b"y"),
+                pen,
+            },
+        ];
+        let row = check_row(&cells, 0);
+        assert_eq!(row.runs, 1);
+        let cuts: Vec<bool> = row.cells().map(|cell| cell.attrs.cut()).collect();
+        assert_eq!(cuts, [false, true, false, false]);
     }
 
     #[test]

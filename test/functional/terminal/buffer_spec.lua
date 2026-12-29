@@ -2706,8 +2706,8 @@ describe(':terminal buffer', function()
 
   -- A cluster keeps every character that fits in a cell's 31 bytes, whatever its length, and
   -- stops at the first one that doesn't, also when the rest arrives in a later write (#819).
-  -- A cell that the program returns to after printing elsewhere may have been cut once it holds
-  -- 28 bytes, so it then takes no more characters: the cell keeps the start of its cluster.
+  -- A cell that the program returns to after printing elsewhere takes another character if its
+  -- cluster wasn't cut and the character fits (#829).
   it('keeps the start of a cluster that a cell cannot hold #819', function()
     local chan = api.nvim_open_term(0, {})
     local m2, m3, m4 = '\204\179', '\226\131\144', '\240\157\133\167' -- U+0333, U+20D0, U+1D167
@@ -2727,10 +2727,121 @@ describe(':terminal buffer', function()
         'a' .. m3:rep(9),
         'a' .. m2:rep(15),
         'a' .. m3:rep(9) .. 'Z',
-        'a' .. m2:rep(14) .. 'Z',
+        'a' .. m2:rep(15) .. 'Z',
         'a' .. m2:rep(13) .. m4 .. 'Z',
       }, api.nvim_buf_get_lines(0, 0, 7, false))
     end)
+  end)
+
+  -- A cell keeps whether its cluster was cut wherever edits, scrolls, resizes and history move
+  -- it, so a mark sent to it after printing elsewhere joins a cluster that wasn't cut if it fits,
+  -- and is dropped from one that was, which keeps the start of its cluster (#829).
+  it('keeps whether a cluster was cut wherever its cell goes #829', function()
+    local m2, m4 = '\204\179', '\240\157\133\167' -- U+0333 (2 bytes) and U+1D167 (4 bytes)
+    -- 29 bytes, which another U+0333 fits. U+1D167 doesn't, so `cut` leaves the same text, cut.
+    local whole, cut = 'a' .. m2:rep(14), 'a' .. m2:rep(14) .. m4
+    local more, x = whole .. m2, ('x'):rep(70)
+    local wide = '\239\188\144' .. m2:rep(13) -- U+FF10, 2 columns wide, also 29 bytes
+    local function lines()
+      local got = api.nvim_buf_get_lines(0, 0, -1, false)
+      for i, line in ipairs(got) do
+        got[i] = line:gsub('%s+$', '')
+      end
+      while got[#got] == '' do
+        table.remove(got)
+      end
+      return got
+    end
+    for _, case in ipairs({
+      -- The cursor moves back.
+      {
+        send = whole .. 'Z\r\n' .. cut .. 'Z',
+        moved = { whole .. 'Z', whole .. 'Z' },
+        marks = '\027[1;2H' .. m2 .. '\027[2;2H' .. m2,
+        want = { more .. 'Z', whole .. 'Z' },
+      },
+      -- A mark after a wide character joins the cluster in its first column.
+      {
+        send = wide .. 'Z\r\n' .. wide .. m4 .. 'Z',
+        moved = { wide .. 'Z', wide .. 'Z' },
+        marks = '\027[1;3H' .. m2 .. '\027[2;3H' .. m2,
+        want = { wide .. m2 .. 'Z', wide .. 'Z' },
+      },
+      -- ICH moves the cells right.
+      {
+        send = whole .. 'Z\r\n' .. cut .. 'Z\027[1;1H\027[2@\027[2;1H\027[2@',
+        moved = { '  ' .. whole .. 'Z', '  ' .. whole .. 'Z' },
+        marks = '\027[1;4H' .. m2 .. '\027[2;4H' .. m2,
+        want = { '  ' .. more .. 'Z', '  ' .. whole .. 'Z' },
+      },
+      -- A scroll between left and right margins copies the cells to the row above.
+      {
+        send = 'w\r\n' .. whole .. 'Z\r\n' .. cut .. 'Z\027[?69h\027[1;10s\027[1;3r\027[S',
+        moved = { whole .. 'Z', whole .. 'Z' },
+        marks = '\027[r\027[?69l\027[1;2H' .. m2 .. '\027[2;2H' .. m2,
+        want = { more .. 'Z', whole .. 'Z' },
+      },
+      -- A scroll down moves the last cluster printed, which was cut, from where it was printed and
+      -- brings one that wasn't cut there.
+      {
+        send = whole .. '\r\n' .. cut .. '\027[T',
+        moved = { '', whole, whole },
+        marks = '\027[2;2H' .. m2 .. '\027[3;2H' .. m2,
+        want = { '', more, whole },
+      },
+      -- REP repeats the cluster as it is, cut or not.
+      {
+        send = whole .. '\027[2bZ\r\n' .. cut .. '\027[2bZ',
+        moved = { whole:rep(3) .. 'Z', whole:rep(3) .. 'Z' },
+        marks = '\027[1;3H' .. m2 .. '\027[2;3H' .. m2,
+        want = { whole .. more .. whole .. 'Z', whole:rep(3) .. 'Z' },
+      },
+      -- A narrower window re-wraps the lines, which moves the cells to the next row.
+      {
+        send = x .. whole .. 'Z\r\n' .. x .. cut .. 'Z',
+        cmd = 'set columns=60',
+        moved = { x .. whole .. 'Z', x .. whole .. 'Z' },
+        marks = '\027[2;12H' .. m2 .. '\027[4;12H' .. m2,
+        want = { x .. more .. 'Z', x .. whole .. 'Z' },
+      },
+      -- A taller window takes the rows back from history.
+      {
+        before = 'resize 2',
+        send = whole .. 'Z\r\n' .. cut .. 'Z\r\ny\r\nw',
+        cmd = 'resize 6',
+        moved = { whole .. 'Z', whole .. 'Z', 'y', 'w' },
+        marks = '\027[1;2H' .. m2 .. '\027[2;2H' .. m2,
+        want = { more .. 'Z', whole .. 'Z', 'y', 'w' },
+      },
+      -- A cluster written over a cut one wasn't cut.
+      {
+        send = cut .. 'Z\r' .. whole .. 'Z',
+        moved = { whole .. 'Z' },
+        marks = '\027[1;2H' .. m2,
+        want = { more .. 'Z' },
+      },
+    }) do
+      clear()
+      if case.before then
+        command(case.before)
+      end
+      local chan = open_term_with_input()
+      api.nvim_chan_send(chan, case.send)
+      retry(nil, nil, function()
+        eq(case.moved, lines(), case.send)
+      end)
+      if case.cmd then
+        command(case.cmd)
+        wait_term_size(chan, api.nvim_win_get_height(0), api.nvim_win_get_width(0))
+        retry(nil, nil, function()
+          eq(case.moved, lines(), case.cmd)
+        end)
+      end
+      api.nvim_chan_send(chan, case.marks)
+      retry(nil, nil, function()
+        eq(case.want, lines(), case.send)
+      end)
+    end
   end)
 
   -- A 5- or 6-byte form after a cluster that ends in a Prepend character joined the cluster and
