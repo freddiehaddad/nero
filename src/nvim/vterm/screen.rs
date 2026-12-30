@@ -1029,7 +1029,7 @@ fn blank_wide(screen: &mut VTermScreen, row: i32, col: i32) {
 /// Whether a selective erase (DECSED, DECSEL) keeps the cell at column `col` of `row`. The second
 /// cell of a wide character follows the first, which holds the character's protection (#580).
 #[inline]
-fn is_protected(screen: &VTermScreen, row: i32, col: i32) -> bool {
+pub(crate) fn is_protected(screen: &VTermScreen, row: i32, col: i32) -> bool {
     let Some(mut cell) = screen.cell_ref(row, col) else {
         return false;
     };

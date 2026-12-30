@@ -45,7 +45,7 @@ use crate::vterm::pen::{
 };
 use crate::vterm::screen::{
     PromptMark, PromptRedraw, ScreenPen, VTERM_PROP_ALTSCREEN, VTERM_PROP_REVERSE, VTermGlyphInfo,
-    VTermLineInfo, VTermSavedPos, VTermStateFields, vterm_screen_clear_altscreen,
+    VTermLineInfo, VTermSavedPos, VTermStateFields, is_protected, vterm_screen_clear_altscreen,
 };
 use crate::vterm::vterm::{
     vterm_push_output_bytes_slice, vterm_push_output_ctrl_bytes, vterm_push_output_str_bytes,
@@ -548,19 +548,41 @@ fn updatecursor(state: &mut VTermStateFull, oldpos: &VTermPos, cancel_phantom: i
     }
 }
 
+/// Whether a selective erase (`selective` nonzero) keeps the cell at `col` of `row`: a protected
+/// one, or the column that a protected wide character skipped when it wrapped, which it writes in
+/// its pen.
+fn keeps_cell(state: &VTermStateFull, selective: i32, row: i32, col: i32) -> bool {
+    selective != 0
+        && state
+            .screen
+            .as_deref()
+            .is_some_and(|screen| is_protected(screen, row, col))
+}
+
 fn erase(state: &mut VTermStateFull, rect: VTermRect, selective: i32) {
     if rect.end_col == state.cols {
         // Each row erased to its end no longer wraps into the next row, and the column that a
-        // wrapped wide character skipped there is erased (#592). A row erased whole no longer
-        // holds a row of a line that a resize cleared for a shell that redraws its prompt, so it
-        // counts as a line of its own again (#981).
+        // wrapped wide character skipped there is erased (#592). A selective erase that keeps the
+        // row's last cell keeps the wrap, so protected text that goes on into the next row stays
+        // one line, while with nothing protected it ends the wraps that the plain erase ends
+        // (#891). A row erased whole no longer holds a row of a line that a resize cleared for a
+        // shell that redraws its prompt, so it counts as a line of its own again (#981).
         let rows = state.rows;
+        let cols = state.cols;
         state.with_lineinfo_mut(|lineinfo| {
             for row in rect.start_row.max(0)..rect.end_row.min(rows) {
-                lineinfo[row as usize].set_spacer_head(false);
                 if rect.start_col <= 0 {
                     lineinfo[row as usize].set_broken_wrap(false);
                 }
+                let width = if lineinfo[row as usize].doublewidth() != 0 {
+                    cols / 2
+                } else {
+                    cols
+                };
+                if keeps_cell(state, selective, row, width - 1) {
+                    continue;
+                }
+                lineinfo[row as usize].set_spacer_head(false);
                 if row + 1 < rows {
                     lineinfo[(row + 1) as usize].set_continuation(false);
                     lineinfo[(row + 1) as usize].set_broken_wrap(false);
@@ -3225,11 +3247,11 @@ fn on_csi(
                     }
                     if selective == 0 {
                         clear_prompt_marks(state, 0, state.pos.row);
-                        // The top row, when it is erased, no longer continues the line in history,
-                        // as in ED 2 (#890).
-                        if state.pos.row > 0 {
-                            end_wrap_into(state, 0);
-                        }
+                    }
+                    // The top row, when it is erased, no longer continues the line in history,
+                    // as in ED 2 (#890), unless DECSED keeps its first cell (#891).
+                    if state.pos.row > 0 && !keeps_cell(state, selective, 0, 0) {
+                        end_wrap_into(state, 0);
                     }
 
                     rect.start_row = state.pos.row;
@@ -3258,12 +3280,15 @@ fn on_csi(
                     erase(state, rect, selective);
                     if selective == 0 {
                         clear_prompt_marks(state, 0, state.rows);
-                        // `erase` ends the wrap into each row below a row it erases, and the top
-                        // row no longer continues the line in history either, as libghostty-vt's
-                        // `clearRows` resets each row's wrap. Its reflow still joins the top row
-                        // to the line, by the wrap flag that the row of history keeps; Nero keeps
-                        // them apart. DECSED keeps the wrap, as libghostty-vt's protected clear
-                        // keeps row metadata (#890, #891).
+                    }
+                    // `erase` ends the wrap into each row below a row it erases, and the top row
+                    // no longer continues the line in history either, as libghostty-vt's
+                    // `clearRows` resets each row's wrap. Its reflow still joins the top row to the
+                    // line, by the wrap flag that the row of history keeps; Nero keeps them apart
+                    // (#890). DECSED does the same unless it keeps the top row's first cell, as
+                    // `erase` keeps the wrap of a row whose last cell it keeps. libghostty-vt's
+                    // protected clear keeps the metadata of every row, wraps included (#891).
+                    if !keeps_cell(state, selective, 0, 0) {
                         end_wrap_into(state, 0);
                     }
                     state.at_phantom = 0;

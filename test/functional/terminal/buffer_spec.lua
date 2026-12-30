@@ -7269,6 +7269,53 @@ describe('terminal saved cursor', function()
     end
   end)
 
+  -- A selective erase (DECSED, DECSEL) ends the wraps that ED and EL end, except that a row whose
+  -- last cell it keeps, a protected one, still wraps into the next row, so protected text that
+  -- goes on into the next row stays one line, and the top row still continues the line in history
+  -- while its first cell is protected. With nothing protected it acts as ED. Neovim master keeps
+  -- every wrap on DECSED 1 and 2, so after a selective clear it joins text printed on separate
+  -- rows, and ends the cursor row's on DECSED 0 and DECSEL, so there it splits protected text
+  -- (#891).
+  it('keeps protected text one line after a selective erase #891', function()
+    local P1, P0 = '\027[1"q', '\027[0"q'
+    local x80, x200, x300 = ('x'):rep(80), ('x'):rep(200), ('x'):rep(300)
+    local across = '\027[H' .. ('x'):rep(75) .. P1 .. 'PPPPPQQQQQ' .. P0 .. ('y'):rep(50)
+    local word = (' '):rep(75) .. 'PPPPPQQQQQ'
+    for _, case in ipairs({
+      { x200 .. '\027[2J\027[1;1Ha\027[2;1Hb', { 'a', 'b' } },
+      { x200 .. '\027[?2J\027[1;1Ha\027[2;1Hb', { 'a', 'b' } },
+      { across .. '\027[?2J', { word } },
+      { across .. '\027[?1J', { word } },
+      { across .. '\027[1;1H\027[?J', { word } },
+      { across .. '\027[1;1H\027[?K', { word .. ('y'):rep(50) } },
+      -- The row erased to its end no longer wraps into the protected text after it.
+      { '\027[H' .. x80 .. P1 .. 'QQQ' .. P0 .. 'yyy\027[?2J', { '', 'QQQ' } },
+      -- The top row continues the line whose first row went into history.
+      { x300 .. '\027[?2J\027[1;1Ha', { x80, 'a' } },
+      { x300 .. '\027[3;1H\027[?1J\027[1;1Ha', { x80, 'a', '', ' ' .. ('x'):rep(59) } },
+      { x80 .. P1 .. 'QQQ' .. P0 .. ('y'):rep(197) .. '\027[?2J', { x80 .. 'QQQ' } },
+    }) do
+      clear()
+      command('resize 3')
+      local chan = open_term_with_input()
+      wait_term_size(chan, 3, 80)
+      api.nvim_chan_send(chan, case[1])
+      for _, cols in ipairs({ 80, 100 }) do
+        if cols ~= 80 then
+          command('set columns=' .. cols)
+          wait_term_size(chan, 3, cols)
+        end
+        retry(nil, nil, function()
+          local got = api.nvim_buf_get_lines(0, 0, #case[2], false)
+          for i, l in ipairs(got) do
+            got[i] = l:gsub('%s+$', '')
+          end
+          eq(case[2], got, ('%s, %d columns'):format(vim.inspect(case[1]), cols))
+        end)
+      end
+    end
+  end)
+
   -- A line that went into history at another width comes back onto the screen whole, re-wrapped
   -- at the terminal's width, so it stays one buffer line. Neovim master re-wraps all of history at
   -- every width change instead (#980).

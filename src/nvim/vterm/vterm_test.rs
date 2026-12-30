@@ -3755,8 +3755,8 @@ mod tests {
     fn spec_13state_erase_ends_top_wrap() {
         // ED 2, ED 1 from a row below the top and RIS end the top row's wrap into the line in
         // history, as libghostty-vt's `clearRows` and `fullReset` reset the rows they clear. ED 0
-        // and ED 1 treat the cursor's row as EL does, which keeps it, and so does DECSED, as
-        // libghostty-vt's protected clear keeps row metadata (#890, #891).
+        // and ED 1 treat the cursor's row as EL does, which keeps it (#890). DECSED does what ED
+        // does here, where no cell is protected (#891).
         let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_test_output();
         let vt = init();
@@ -3769,7 +3769,13 @@ mod tests {
             push("A".repeat(55).as_bytes(), vt);
             lineinfo(0, false, false, true, state);
         };
-        for erase in [&b"\x1b[2J"[..], b"\x1b[3;1H\x1b[1J", b"\x1bc"] {
+        for erase in [
+            &b"\x1b[2J"[..],
+            b"\x1b[3;1H\x1b[1J",
+            b"\x1bc",
+            b"\x1b[?2J",
+            b"\x1b[3;1H\x1b[?1J",
+        ] {
             wrapped();
             push(erase, vt);
             lineinfo(0, false, false, false, state);
@@ -3778,12 +3784,120 @@ mod tests {
             &b"\x1b[1;5H\x1b[1J"[..],
             b"\x1b[H\x1b[J",
             b"\x1b[H\x1b[2K",
-            b"\x1b[?2J",
-            b"\x1b[3;1H\x1b[?1J",
+            b"\x1b[1;5H\x1b[?1J",
+            b"\x1b[H\x1b[?J",
+            b"\x1b[H\x1b[?2K",
         ] {
             wrapped();
             push(keep, vt);
             lineinfo(0, false, false, true, state);
+        }
+        vterm_free(vt);
+    }
+
+    #[test]
+    fn spec_61screen_selective_erase_keeps_protected_wraps() {
+        // DECSED and DECSEL end the wraps that ED and EL end, except that a row whose last cell
+        // they keep, a protected one, still wraps into the next row, and the top row still
+        // continues the line in history while they keep its first cell (#891).
+        let _guard = VTERM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_test_output();
+        let vt = init();
+        let screen = wantscreen(vt, ScreenOpts::default());
+        resize(5, 10, vt);
+        let wraps = || {
+            TEST_VT.with_borrow(|vt| {
+                let state = vt.as_ref().unwrap().state_ref();
+                (0..5)
+                    .map(|row| vterm_state_get_lineinfo(state, row).continuation())
+                    .collect::<Vec<_>>()
+            })
+        };
+        let after = |text: &[u8], erase: &[u8]| {
+            reset(None, Some(screen));
+            push(text, vt);
+            push(erase, vt);
+            wraps()
+        };
+        let pairs: [(&[u8], &[u8]); 7] = [
+            (b"\x1b[2J", b"\x1b[?2J"),
+            (b"\x1b[H\x1b[J", b"\x1b[H\x1b[?J"),
+            (b"\x1b[2;5H\x1b[J", b"\x1b[2;5H\x1b[?J"),
+            (b"\x1b[4;1H\x1b[1J", b"\x1b[4;1H\x1b[?1J"),
+            (b"\x1b[2;1H\x1b[K", b"\x1b[2;1H\x1b[?K"),
+            (b"\x1b[2;1H\x1b[2K", b"\x1b[2;1H\x1b[?2K"),
+            (b"\x1b[2;3H\x1b[1K", b"\x1b[2;3H\x1b[?1K"),
+        ];
+        // With nothing protected, each ends the same wraps as the plain erase. The top row
+        // continues the line whose first row went into history.
+        let unprotected = "A".repeat(55);
+        for (plain, selective) in pairs {
+            let want = after(unprotected.as_bytes(), plain);
+            assert_eq!(
+                after(unprotected.as_bytes(), selective),
+                want,
+                "{}",
+                String::from_utf8_lossy(selective)
+            );
+        }
+        // Protected text that goes on from the second row into the third keeps that wrap.
+        let across = format!("{}\x1b[1\"qPPQQ\x1b[0\"q{}", "x".repeat(18), "y".repeat(10));
+        assert_eq!(
+            after(across.as_bytes(), b"\x1b[2J"),
+            [false, false, false, false, false]
+        );
+        for (_, selective) in pairs {
+            // A line erase keeps the wraps of the other rows, and one that doesn't reach the
+            // row's end keeps them all.
+            let want = if selective.ends_with(b"K") {
+                [false, true, true, true, false]
+            } else if selective.starts_with(b"\x1b[2;5H") {
+                [false, true, true, false, false]
+            } else {
+                [false, false, true, false, false]
+            };
+            assert_eq!(
+                after(across.as_bytes(), selective),
+                want,
+                "{}",
+                String::from_utf8_lossy(selective)
+            );
+        }
+        // So does a protected wide character that wraps, with the column it skipped.
+        let wide = format!("{}\x1b[1\"q\u{ff10}\x1b[0\"qy", "x".repeat(9));
+        assert_eq!(
+            after(wide.as_bytes(), b"\x1b[2J"),
+            [false, false, false, false, false]
+        );
+        assert_eq!(
+            after(wide.as_bytes(), b"\x1b[?2J"),
+            [false, true, false, false, false]
+        );
+        // A double-width row's last cell is the one in the middle of the screen.
+        let double = "\x1b[2;1H\x1b#6xxxx\x1b[1\"qPQ\x1b[0\"q";
+        assert_eq!(
+            after(double.as_bytes(), b""),
+            [false, false, true, false, false]
+        );
+        assert_eq!(
+            after(double.as_bytes(), b"\x1b[2;1H\x1b[J"),
+            [false, false, false, false, false]
+        );
+        assert_eq!(
+            after(double.as_bytes(), b"\x1b[2;1H\x1b[?J"),
+            [false, false, true, false, false]
+        );
+        // A protected first cell keeps the top row's wrap into the line in history; another
+        // protected cell of the top row doesn't.
+        let first = format!("{}\x1b[1\"qP\x1b[0\"q{}", "A".repeat(10), "A".repeat(44));
+        let second = format!("{}\x1b[1\"qP\x1b[0\"q{}", "A".repeat(11), "A".repeat(43));
+        for (plain, selective) in [
+            (&b"\x1b[2J"[..], &b"\x1b[?2J"[..]),
+            (b"\x1b[3;1H\x1b[1J", b"\x1b[3;1H\x1b[?1J"),
+        ] {
+            assert!(after(first.as_bytes(), selective)[0]);
+            assert!(!after(second.as_bytes(), selective)[0]);
+            assert!(!after(first.as_bytes(), plain)[0]);
         }
         vterm_free(vt);
     }
