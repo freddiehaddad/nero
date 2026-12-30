@@ -97,6 +97,8 @@ use crate::r#move::{
 use crate::msgpack_rpc::packer::ObjHandle;
 use crate::option::get_showbreak_value;
 use crate::option_vars::*;
+use crate::os::env::os_getenv_cstr;
+use crate::os::time::os_hrtime;
 use crate::plines::{disp_vcol2vcol, getvcol, getvvcol, linetabsize_disp_eol, vcol2disp_vcol};
 
 use crate::state::{
@@ -140,7 +142,7 @@ use crate::vterm::state::{
     vterm_state_key_encode_options, vterm_state_mouse_modes, vterm_state_newline_mode,
     vterm_state_report_size, vterm_state_set_default_cursor,
     vterm_state_set_default_dynamic_colors, vterm_state_set_selection_callbacks,
-    vterm_state_set_visible, vterm_state_win32_input_mode,
+    vterm_state_set_termprop, vterm_state_set_visible, vterm_state_win32_input_mode,
 };
 use crate::vterm::vterm::{
     vterm_get_requested_size, vterm_get_size, vterm_new, vterm_output_set_callback, vterm_set_size,
@@ -164,6 +166,14 @@ use crate::extmark::{K_EXTMARK_NOOP, K_EXTMARK_UNDO, extmark_clear, extmark_spli
 use crate::search::FORWARD;
 
 const REFRESH_DELAY: u64 = 10;
+/// A synchronized update (mode 2026) ends by itself this many milliseconds after the program last
+/// started it, as in Ghostty and foot. A program that stops in the middle of a frame would otherwise
+/// leave the terminal showing its last frame, and hold the requests and input that wait for the end
+/// of the update, until the window is resized (#1034).
+const SYNC_LIMIT_MS: u64 = 1000;
+/// Under `NVIM_TEST`, an update has no time limit unless this variable gives one in milliseconds, so
+/// that tests of the last frame don't depend on the machine's speed (#1034).
+const SYNC_LIMIT_TEST_ENV: &CStr = c"__NVIM_TEST_TERM_SYNC_LIMIT";
 const TEXTBUF_SIZE: usize = 0x1fff;
 /// A row's text stops before a cell once this much is written, so the cell's text and the NUL
 /// after it always fit in `textbuf`, as in Neovim's `fetch_row_cells()` (#904).
@@ -410,6 +420,11 @@ pub struct Terminal {
     theme_changed: bool,
     synchronized_output: bool,
     sync_flush_pending: bool,
+    /// The program started a synchronized update in the output being written, so
+    /// `write_output()` gives the update its time limit (#1034).
+    sync_started: bool,
+    /// When the synchronized update ends by itself, in milliseconds of `os_hrtime()` (#1034).
+    sync_deadline: u64,
     color_set: [bool; 16],
     selection: Vec<u8>,
     termrequest_buffer: Vec<u8>,
@@ -445,6 +460,11 @@ impl Drop for Terminal {
 thread_local! {
     static REFRESH_TIMER: TimeWatcher = TimeWatcher::new();
     static REFRESH_PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Ends the synchronized updates that reach their time limit (#1034).
+    static SYNC_LIMIT_TIMER: TimeWatcher = TimeWatcher::new();
+    static SYNC_LIMIT_PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// How long a synchronized update can last, in milliseconds, or `None` for no limit.
+    static SYNC_LIMIT: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
     /// `terminal_visibility_event()` is queued (#645).
     static VISIBILITY_EVENT_PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static INVALIDATED_TERMINALS: std::cell::RefCell<Vec<TermId>> = const {
@@ -881,9 +901,28 @@ pub fn terminal_init() {
         );
         timer.set_events(events);
     });
+    SYNC_LIMIT_TIMER.with(|timer| {
+        time_watcher_init(
+            crate::event::r#loop::main_loop(),
+            timer,
+            TimeWatcherData::TerminalSyncLimit,
+        );
+        timer.set_events(events);
+    });
+    SYNC_LIMIT.set(if exc_state().nvim_testing.get() {
+        os_getenv_cstr(SYNC_LIMIT_TEST_ENV).and_then(|ms| ms.to_str().ok()?.parse::<u64>().ok())
+    } else {
+        Some(SYNC_LIMIT_MS)
+    });
 }
 
 pub fn terminal_teardown() {
+    SYNC_LIMIT_TIMER.with(|timer| {
+        time_watcher_stop(timer);
+        timer.set_events(MultiQueue::NULL);
+        time_watcher_close(timer);
+    });
+    SYNC_LIMIT_PENDING.set(false);
     REFRESH_TIMER.with(|timer| {
         time_watcher_stop(timer);
         if let Some(events) = timer.events().opt() {
@@ -999,6 +1038,8 @@ pub fn terminal_alloc(buf: &FileBuf, mut opts: TerminalOptions) -> TermId {
         theme_changed: false,
         synchronized_output: false,
         sync_flush_pending: false,
+        sync_started: false,
+        sync_deadline: 0,
         color_set: [false; 16],
         selection: Vec::new(),
         termrequest_buffer: Vec::new(),
@@ -2278,10 +2319,23 @@ fn write_output(term_id: TermId, chan_id: u64, data: &[u8]) {
     with_vterm_mut(term_id, |vt| {
         vterm_input_write(vt, data);
         vterm_screen_flush_damage(vt.screen_mut());
+        // Reading the clock once per write rather than at each start keeps small frames cheap, and
+        // a deadline read later is never earlier.
+        with_term_mut(term_id, |term| {
+            if std::mem::take(&mut term.sync_started) && term.synchronized_output {
+                start_sync_limit(term);
+            }
+        });
     });
 
     // The `b:term_title` watchers that ran after the write can free this terminal, and a new one can
     // take its ID.
+    queue_sync_flush(term_id, chan_id);
+}
+
+/// Queues the refresh of terminal `term_id` of channel `chan_id` that a synchronized update that
+/// ended asks for, unless the terminal is gone or its update didn't end.
+fn queue_sync_flush(term_id: TermId, chan_id: u64) {
     let sync_flush_pending = with_term_opt(term_id, |t| {
         t.opts.chan_id == chan_id && t.sync_flush_pending
     });
@@ -2774,7 +2828,9 @@ fn term_settermprop(prop: VTermProp, val: &mut VTermValue, term_id: Option<&mut 
         }
         VTERM_PROP_SYNCOUTPUT => {
             term.synchronized_output = val.boolean();
-            if !val.boolean() {
+            if val.boolean() {
+                term.sync_started = true;
+            } else {
                 term.sync_flush_pending = true;
             }
             1
@@ -4027,7 +4083,8 @@ fn invalidate_terminal(term_id: TermId, term: &mut Terminal, start_row: i32, end
     }
 
     // During a synchronized update (mode 2026), keep the damage but refresh only when the update
-    // ends. A resize of the window ends it, at the refresh (#758, #850).
+    // ends. A resize of the window ends it, at the refresh (#758, #850), and so does its time limit
+    // (`sync_limit_timer_cb()`, #1034).
     if term.synchronized_output && term.pending.size.is_none() {
         return;
     }
@@ -4517,6 +4574,61 @@ pub(crate) fn refresh_timer_cb() {
     }
 
     unblock_autocmds();
+}
+
+#[inline]
+fn now_ms() -> u64 {
+    os_hrtime() / 1_000_000
+}
+
+/// Gives the synchronized update of `term`, which the program started in the output just written,
+/// its full time limit, as each start does in Ghostty (#1034).
+fn start_sync_limit(term: &mut Terminal) {
+    let Some(limit) = SYNC_LIMIT.get() else {
+        return;
+    };
+    term.sync_deadline = now_ms() + limit;
+    // A started timer is due no later than this deadline, the latest of all, and starts again for
+    // the next deadline when it fires.
+    if !SYNC_LIMIT_PENDING.replace(true) {
+        SYNC_LIMIT_TIMER.with(|timer| time_watcher_start(timer, limit, 0));
+    }
+}
+
+/// Ends each synchronized update that has reached its time limit as if the program had ended it,
+/// then starts the timer again for the next deadline (#1034).
+pub(crate) fn sync_limit_timer_cb() {
+    SYNC_LIMIT_PENDING.set(false);
+    if exc_state().exiting.get() {
+        return;
+    }
+    let now = now_ms();
+    let mut due = Vec::new();
+    let mut next: Option<u64> = None;
+    TERMINALS.with(|cell| {
+        for (idx, term) in cell.borrow().iter().enumerate() {
+            let Some(term) = term.as_ref().filter(|t| t.synchronized_output) else {
+                continue;
+            };
+            if term.sync_deadline <= now {
+                due.push((TermId((idx + 1) as u32), term.opts.chan_id));
+            } else {
+                next = Some(next.map_or(term.sync_deadline, |d| d.min(term.sync_deadline)));
+            }
+        }
+    });
+    for (term_id, chan_id) in due {
+        // Ending an update runs no editor code.
+        with_vterm_mut(term_id, |vt| {
+            let mut val = VTermValue::Boolean(0);
+            vterm_state_set_termprop(vterm_obtain_state(vt), VTERM_PROP_SYNCOUTPUT, &mut val);
+        });
+        queue_sync_flush(term_id, chan_id);
+    }
+    if let Some(deadline) = next {
+        SYNC_LIMIT_PENDING.set(true);
+        SYNC_LIMIT_TIMER.with(|timer| time_watcher_start(timer, deadline - now, 0));
+    }
 }
 
 /// Resizes the emulator to the size that the windows gave the terminal since the last refresh,

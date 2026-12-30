@@ -18,6 +18,12 @@ a prompt cleared for the shell to draw again leaves a blank line for each of
 its rows ('scrollback'). The alternate screen of a full-screen program has a
 line for each row.
 
+A program can draw its screen in one piece with a synchronized update (mode
+2026): the buffer keeps the screen that it last showed until the program ends
+the update. An update ends by itself a second after the program last started
+it, so that a program that stops in the middle of one, for example because it
+crashed, doesn't leave the terminal showing an old screen.
+
 Terminal buffers behave like normal buffers, except:
 - With 'modifiable', lines can be edited but not deleted.
 - 'scrollback' controls how many lines are kept.

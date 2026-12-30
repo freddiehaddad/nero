@@ -204,6 +204,10 @@ These existing features changed their behavior.
 • Resizing a |:terminal| no longer deletes lines of the scrollback: while the
   terminal is smaller than it has been, the scrollback also keeps the lines
   that the larger terminal showed. |'scrollback'|
+• A |:terminal| synchronized update (mode 2026) ends by itself a second after
+  the program last started it, so a program that stops in the middle of one
+  no longer leaves the terminal showing an old screen until it is resized.
+  |terminal|
 • The |TUI| reads the key codes `ESC [ 1 ~` and `ESC [ 4 ~` as <Home> and
   <End>, unless |terminfo| names them <Find> and <Select>, so Home and End
   work in PuTTY with its default $TERM, "xterm".

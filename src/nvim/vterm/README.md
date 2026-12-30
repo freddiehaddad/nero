@@ -43,7 +43,9 @@ The editor's side of the terminal, which writes the emulator's rows into the buf
    `term_sb_clear()` for ED 3, `term_full_reset()` for RIS, and `term_sb_marks()` and
    `term_sb_blank()` when a resize clears a prompt.
 4. `invalidate_terminal()` starts the refresh timer (`REFRESH_DELAY`, 10 ms), or waits while a
-   synchronized update (mode 2026) is pending.
+   synchronized update (mode 2026) is pending. An update ends by itself `SYNC_LIMIT_MS` (1 s)
+   after the program last started it, counted from the end of the write that started it
+   (`write_output()`, `sync_limit_timer_cb()`, #1034).
 5. `refresh_terminal()` gives the emulator the size that the windows gave the terminal
    (`refresh_size()`), then writes the lines (`refresh_lines()`): `trim_scrollback()`, then
    `terminal/lines.rs` plans which buffer lines change, and `write_region()` writes them.
