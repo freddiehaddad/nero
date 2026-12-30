@@ -8748,6 +8748,52 @@ describe('terminal resize', function()
     end
   end)
 
+  --- Runs each case: in a window `case[1]` rows high, a terminal gets the output `case[2]`, then
+  --- each step of `case[3]` runs a command (`cmd`) or sends output (`send`) and checks the cursor's
+  --- reply to `CSI 6 n` (`dsr`) and the buffer's lines without trailing blanks (`want`).
+  local function resize_cases(cases)
+    for _, case in ipairs(cases) do
+      clear()
+      command('set laststatus=0')
+      command('resize ' .. case[1])
+      local chan = exec_lua(function()
+        _G.input = {}
+        return vim.api.nvim_open_term(0, {
+          on_input = function(_, _, _, data)
+            table.insert(_G.input, data)
+          end,
+        })
+      end)
+      api.nvim_chan_send(chan, case[2])
+      poke_eventloop()
+      for _, step in ipairs(case[3]) do
+        if step.cmd then
+          command(step.cmd)
+        else
+          api.nvim_chan_send(chan, step.send)
+        end
+        if step.dsr then
+          -- Ask again until the reply comes after the resize.
+          retry(nil, nil, function()
+            exec_lua('_G.input = {}')
+            api.nvim_chan_send(chan, '\027[6n')
+            poke_eventloop()
+            eq(step.dsr, table.concat(exec_lua('return _G.input')), step.cmd or step.send)
+          end)
+        end
+        if step.want then
+          retry(nil, nil, function()
+            local got = api.nvim_buf_get_lines(0, 0, -1, false)
+            for i, line in ipairs(got) do
+              got[i] = line:gsub('%s+$', '')
+            end
+            eq(step.want, got, step.cmd or step.send)
+          end)
+        end
+      end
+    end
+  end
+
   -- When the width changes, the cursor keeps as many rows below it as it had, less the rows that
   -- the re-wrap added above it, as in libghostty-vt's `resizeCols`: when the lines need fewer rows,
   -- blank rows go at the bottom, and lines from history don't come back above the cursor (#753).
@@ -8758,7 +8804,7 @@ describe('terminal resize', function()
     -- A command line after Ctrl-L, with the cursor after its prompt, as Home leaves it.
     local home = hist .. '\027[H\027[2J' .. prompt .. '\027[1;3H'
     local wide = { 'h1', 'h2', prompt, '', '', '' }
-    for _, case in ipairs({
+    resize_cases({
       {
         4,
         home,
@@ -8828,46 +8874,34 @@ describe('terminal resize', function()
           },
         },
       },
-    }) do
-      clear()
-      command('set laststatus=0')
-      command('resize ' .. case[1])
-      local chan = exec_lua(function()
-        _G.input = {}
-        return vim.api.nvim_open_term(0, {
-          on_input = function(_, _, _, data)
-            table.insert(_G.input, data)
-          end,
-        })
-      end)
-      api.nvim_chan_send(chan, case[2])
-      poke_eventloop()
-      for _, step in ipairs(case[3]) do
-        if step.cmd then
-          command(step.cmd)
-        else
-          api.nvim_chan_send(chan, step.send)
-        end
-        if step.dsr then
-          -- Ask again until the reply comes after the resize.
-          retry(nil, nil, function()
-            exec_lua('_G.input = {}')
-            api.nvim_chan_send(chan, '\027[6n')
-            poke_eventloop()
-            eq(step.dsr, table.concat(exec_lua('return _G.input')), step.cmd or step.send)
-          end)
-        end
-        if step.want then
-          retry(nil, nil, function()
-            local got = api.nvim_buf_get_lines(0, 0, -1, false)
-            for i, line in ipairs(got) do
-              got[i] = line:gsub('%s+$', '')
-            end
-            eq(step.want, got, step.cmd or step.send)
-          end)
-        end
-      end
-    end
+    })
+  end)
+
+  -- When the last line in history wraps, widening keeps all of it in history: the wraps counted
+  -- are the screen's own, so the prompt keeps its row after Ctrl-L. libghostty-vt's `resizeCols`
+  -- also counts the rows of that line that its re-wrap brings onto the screen, so it moves the
+  -- prompt down under the end of the line (#845).
+  it('keeps a wrapped history line in history when lines re-wrap #845', function()
+    local x150, prompt = ('X'):rep(150), '$ ' .. ('x'):rep(100)
+    local home = '\027[H\027[2J' .. prompt .. '\027[1;3H'
+    resize_cases({
+      {
+        4,
+        'h0\r\n' .. x150 .. '\r\ny\r\nz\r\nw\r\nv' .. home,
+        {
+          {
+            cmd = 'set columns=120',
+            dsr = '\027[1;3R',
+            want = { 'h0', x150, prompt, '', '', '' },
+          },
+        },
+      },
+      {
+        4,
+        x150 .. '\r\ny\r\nz\r\nw\r\nv' .. home,
+        { { cmd = 'set columns=120', dsr = '\027[1;3R', want = { x150, prompt, '', '', '' } } },
+      },
+    })
   end)
 
   -- A taller window gives a cursor above the bottom row blank rows below it and takes nothing back
