@@ -852,6 +852,55 @@ describe(':terminal buffer', function()
     end)
   end)
 
+  -- A character takes as many cells as the window draws it in, with 'ambiwidth' and
+  -- setcellwidths(), so the window shows the terminal's grid: a program that counts the same
+  -- widths, such as the editor itself run in the terminal, gets its text, colors and mouse clicks
+  -- where the window shows them. Neovim master's terminal gives such characters its own widths
+  -- instead (#835).
+  it("gives a character the cells of 'ambiwidth' and setcellwidths() #835", function()
+    local screen = Screen.new(12, 5)
+    screen:add_extra_attr_ids({
+      [100] = { foreground = tonumber('0xcc6666'), fg_indexed = true },
+    })
+    command('set mouse=a')
+    fn.setcellwidths({ { 0x2713, 0x2713, 2 } })
+    command('set ambiwidth=double')
+    local chan = open_term_with_input()
+    -- U+2713, which setcellwidths() makes two cells wide, and U+2500, which 'ambiwidth' does, each
+    -- followed by a move to cell 3, X and a red R.
+    api.nvim_chan_send(
+      chan,
+      '\027[?1000h\027[?1006h\226\156\147\027[3GX\027[31mR\027[m'
+        .. '\r\n\226\148\128\027[3GX\027[31mR\027[m\027[6n'
+    )
+    retry(nil, nil, function()
+      eq('\027[2;5R', exec_lua('return _G.input_data'))
+      eq({ '\226\156\147XR', '\226\148\128XR' }, api.nvim_buf_get_lines(0, 0, 2, true))
+    end)
+    screen:expect([[
+      ^✓X{100:R}        |
+      ─X{100:R}        |
+                  |*3
+    ]])
+    -- A click on X or R gives the cell that the terminal gave it.
+    feed('i')
+    for _, click in ipairs({ { 0, 2, 3, 1 }, { 1, 3, 4, 2 } }) do
+      exec_lua('_G.input_data = ""')
+      api.nvim_input_mouse('left', 'press', '', 0, click[1], click[2])
+      api.nvim_input_mouse('left', 'release', '', 0, click[1], click[2])
+      local cell = click[3] .. ';' .. click[4]
+      retry(nil, nil, function()
+        eq('\027[<0;' .. cell .. 'M\027[<0;' .. cell .. 'm', exec_lua('return _G.input_data'))
+      end)
+    end
+    -- A program that counts U+2500 as one cell, as glibc's wcwidth() does, writes over the text
+    -- after it, as in a terminal set to wide ambiguous characters (xterm's -cjk_width).
+    api.nvim_chan_send(chan, '\r\n\226\148\128X\027[3GY')
+    retry(nil, nil, function()
+      eq({ '\226\148\128Y' }, api.nvim_buf_get_lines(0, 2, 3, true))
+    end)
+  end)
+
   -- With 'wrap', a cursor past the end of a line stays on the rows of the line, no further than
   -- the right edge of its last row, as with 'virtualedit' in any buffer (#944).
   it('keeps a cursor past a line on its rows with wrap #944', function()

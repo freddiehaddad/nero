@@ -1677,6 +1677,9 @@ fn decode_and_print(
 
         let mut scratch = grapheme_len as i32;
         let ci = utf_ptr2_str_char_info_len(&state.grapheme_buf, scratch);
+        // The cells are the editor's, with 'ambiwidth' and setcellwidths(), so that the window
+        // shows the terminal's grid (#835).
+        //
         // A character that the editor can't print is drawn as its code, like `<ffff>`, wider than
         // any character's cells. It takes one cell, as in libghostty-vt, in libvterm's own width
         // table for U+FFFF and in glibc's `wcwidth()` for U+FFF9 and U+070F, so that the program
