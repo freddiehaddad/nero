@@ -467,6 +467,11 @@ thread_local! {
     static SYNC_LIMIT: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
     /// `terminal_visibility_event()` is queued (#645).
     static VISIBILITY_EVENT_PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The terminal requests handled while autocommands were blocked, oldest first, which run
+    /// their handlers once autocommands are unblocked (#967).
+    static BLOCKED_TERMREQUESTS: std::cell::RefCell<VecDeque<Box<TermRequestEvent>>> = const {
+        std::cell::RefCell::new(VecDeque::new())
+    };
     static INVALIDATED_TERMINALS: std::cell::RefCell<Vec<TermId>> = const {
         std::cell::RefCell::new(Vec::new())
     };
@@ -633,6 +638,37 @@ pub struct TermRequestEvent {
 }
 
 pub fn emit_termrequest(req: Box<TermRequestEvent>) {
+    // A callback that runs while autocommands are blocked, such as a buffer-update callback of a
+    // terminal's refresh, can handle a request (`vim.wait()`). Its handlers run once autocommands
+    // are unblocked, as `TermResponse`'s do, and the requests handled after it wait behind it, so
+    // that every request runs its handlers, in order. Neovim runs none for it (#967).
+    if is_autocmd_blocked() || BLOCKED_TERMREQUESTS.with(|q| !q.borrow().is_empty()) {
+        BLOCKED_TERMREQUESTS.with(|q| q.borrow_mut().push_back(req));
+        return;
+    }
+    run_termrequest(req);
+}
+
+/// Queues `resume_termrequests()` when autocommands are unblocked and requests wait: the requests
+/// wait only while autocommands are blocked or a resume is queued or running.
+pub fn termrequests_unblocked() {
+    if !is_autocmd_blocked() && BLOCKED_TERMREQUESTS.with(|q| !q.borrow().is_empty()) {
+        multiqueue_put_event(main_loop_events(), Event::TermRequestsResume);
+    }
+}
+
+/// Runs the requests that waited while autocommands were blocked, oldest first, until none is
+/// left or autocommands are blocked again (#967).
+pub fn resume_termrequests() {
+    while !is_autocmd_blocked() {
+        let Some(req) = BLOCKED_TERMREQUESTS.with(|q| q.borrow_mut().pop_front()) else {
+            return;
+        };
+        run_termrequest(req);
+    }
+}
+
+fn run_termrequest(req: Box<TermRequestEvent>) {
     let buf_handle = req.buf_handle;
 
     let Some(buf) = handle_get_buffer_opt(buf_handle) else {
@@ -932,6 +968,7 @@ pub fn terminal_teardown() {
         time_watcher_close(timer);
     });
     INVALIDATED_TERMINALS.with(|cell| cell.borrow_mut().clear());
+    BLOCKED_TERMREQUESTS.with(|q| q.borrow_mut().clear());
 }
 
 fn term_output_callback(s: &[u8], term_id: Option<&mut TermId>) {

@@ -2609,6 +2609,113 @@ describe(':terminal buffer', function()
       end
     end)
 
+    -- A callback that runs while autocommands are blocked, as in the refreshes that close a
+    -- terminal or run from the refresh timer, can handle a request (vim.wait()). Its handlers run
+    -- once autocommands are unblocked, as TermResponse's do, on the buffer that the refresh wrote,
+    -- and the requests handled after it wait behind it. Neovim runs no handlers for it (#967).
+    describe('handled while autocommands are blocked #967', function()
+      before_each(function()
+        command('autocmd! nvim.terminal TermRequest')
+        exec_lua(function()
+          _G.seen = {}
+          function _G.open()
+            local term = { input = {} }
+            term.buf = vim.api.nvim_create_buf(false, true)
+            term.chan = vim.api.nvim_open_term(term.buf, {
+              on_input = function(_, _, _, data)
+                table.insert(term.input, data)
+              end,
+            })
+            return term
+          end
+          vim.api.nvim_create_autocmd('TermRequest', {
+            callback = function(ev)
+              local row = ev.data.cursor[1]
+              local line = vim.api.nvim_buf_get_lines(ev.buf, row - 1, row, true)[1]
+              table.insert(_G.seen, { ev.data.cursor, line })
+            end,
+          })
+          -- Runs `f` in the first buffer-update callback of `term`'s refreshes.
+          function _G.on_first_lines(term, f)
+            local called = false
+            vim.api.nvim_buf_attach(term.buf, false, {
+              on_lines = function()
+                if not called then
+                  called = true
+                  f()
+                end
+              end,
+            })
+          end
+        end)
+      end)
+
+      it('runs its handlers when the refresh ends', function()
+        local seen = exec_lua(function()
+          local term = _G.open()
+          _G.on_first_lines(term, function()
+            vim.wait(0)
+          end)
+          vim.api.nvim_chan_send(term.chan, 'a\027]133;A\007b')
+          vim.fn.chanclose(term.chan)
+          vim.wait(10000, function()
+            return #_G.seen > 0
+          end)
+          return _G.seen
+        end)
+        eq({ { { 2, 0 }, 'b' } }, seen)
+      end)
+
+      it('runs the requests in order', function()
+        local res = exec_lua(function()
+          local t1, t2 = _G.open(), _G.open()
+          _G.on_first_lines(t2, function()
+            vim.api.nvim_chan_send(t1.chan, 'R1\027]133;A\007\027[6n')
+            vim.wait(0)
+            -- Handled after the refresh, before the request that waits runs.
+            vim.api.nvim_chan_send(t1.chan, '\r\nR2\027]133;A\007\027[6n')
+          end)
+          -- The refresh timer refreshes t2.
+          vim.api.nvim_chan_send(t2.chan, 'x')
+          vim.wait(10000, function()
+            return #_G.seen == 2
+          end)
+          return { seen = _G.seen, input = table.concat(t1.input) }
+        end)
+        eq({ { { 2, 0 }, '' }, { { 4, 0 }, '' } }, res.seen)
+        -- What the terminal sends after each request waits for its handlers.
+        eq('\027[2;1R\027[4;1R', res.input)
+      end)
+
+      it('keeps them while autocommands are blocked again', function()
+        local seen = exec_lua(function()
+          local t1, t2, t3 = _G.open(), _G.open(), _G.open()
+          -- Refreshes t3, which waits for the refresh timer once it opens, so that the timer's
+          -- refresh of t2 below doesn't refresh it too, before the requests that wait are resumed.
+          vim.api.nvim_chan_send(t3.chan, 'z')
+          assert(vim.wait(10000, function()
+            return vim.api.nvim_buf_get_lines(t3.buf, 0, 1, true)[1] == 'z'
+          end))
+          _G.on_first_lines(t2, function()
+            vim.api.nvim_chan_send(t1.chan, 'R1\027]133;A\007')
+            vim.wait(0)
+            -- Queues t3's refresh, for the end of its synchronized update, before the requests
+            -- that wait are resumed, so that its callback handles their resumption.
+            vim.api.nvim_chan_send(t3.chan, '\027[?2026hy\027[?2026l')
+          end)
+          _G.on_first_lines(t3, function()
+            vim.wait(0)
+          end)
+          vim.api.nvim_chan_send(t2.chan, 'x')
+          vim.wait(10000, function()
+            return #_G.seen > 0
+          end)
+          return _G.seen
+        end)
+        eq({ { { 2, 0 }, '' } }, seen)
+      end)
+    end)
+
     -- A resize of the windows that waits for the refresh refreshes the terminal before the
     -- handlers run, even in a synchronized update, which the resize ends. The cursor's line is
     -- the one after the refresh, which can drop rows of history.

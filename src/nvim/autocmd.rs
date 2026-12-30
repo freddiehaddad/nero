@@ -3430,6 +3430,9 @@ pub extern "C" fn block_autocmds() {
 pub extern "C" fn unblock_autocmds() {
     AU_STATE.with(|s| s.autocmd_blocked.set(s.autocmd_blocked.get() - (1)));
 
+    // The terminal requests handled while autocommands were blocked run once they aren't, as
+    // `TermResponse` does below (#967).
+    crate::terminal::termrequests_unblocked();
     if !is_autocmd_blocked()
         && AU_STATE.with(|s| s.termresponse_changed.get())
         && has_event(EVENT_TERMRESPONSE)
