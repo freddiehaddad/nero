@@ -8001,6 +8001,35 @@ describe('terminal saved cursor', function()
       eq({ 'a' .. acute .. 'Z' }, api.nvim_buf_get_lines(0, 0, 1, false))
     end)
   end)
+
+  -- U+FE0E and U+FE0F ask for the text or the emoji style of the character before them. After a
+  -- character that has no such style, such as `a` or U+1F600, they change nothing on the screen,
+  -- and the line keeps them as the program printed them, as Neovim did before libghostty-vt, which
+  -- drops them. A search then finds the text as in a file that holds it: `ab` doesn't match `a`,
+  -- U+FE0F and `b`, but `a\Zb` does (#875).
+  it('keeps a variation selector that changes nothing #875', function()
+    local vs15, vs16 = '\239\184\142', '\239\184\143'
+    local grin = '\240\159\152\128' -- U+1F600
+    expect_lines({
+      { 'a' .. vs16 .. 'Z', { 'a' .. vs16 .. 'Z' } },
+      { 'a' .. vs15 .. 'Z', { 'a' .. vs15 .. 'Z' } },
+      { grin .. vs15 .. 'Z', { grin .. vs15 .. 'Z' } },
+      -- It takes no column.
+      { 'a' .. vs16 .. 'b\027[3GX', { 'a' .. vs16 .. 'bX' } },
+    })
+    -- The window draws the `X` where the program put it.
+    api.nvim_win_set_cursor(0, { 1, #('a' .. vs16 .. 'b') })
+    eq(3, fn.wincol())
+    eq({ 0, 0 }, fn.searchpos('ab', 'cnw'))
+    eq({ 1, 1 }, fn.searchpos([[a\Zb]], 'cnw'))
+    -- The same when it arrives in a later read.
+    open_term()
+    send('a')
+    send(vs16 .. 'Z')
+    retry(nil, nil, function()
+      eq({ 'a' .. vs16 .. 'Z' }, api.nvim_buf_get_lines(0, 0, 1, false))
+    end)
+  end)
 end)
 
 describe('terminal resize', function()
