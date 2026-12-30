@@ -10970,6 +10970,227 @@ describe('terminal reset', function()
   end)
 end)
 
+-- Reverse video (DECSCNM) is a setting of the whole display, which Nero draws (#554): every line
+-- of the buffer, in history too, is drawn in the current setting, as the screen is, also the rows
+-- that a resize brings back from history or re-wraps. History keeps each cell's own attributes.
+-- Neovim doesn't draw reverse video.
+describe('terminal reverse video in history #933', function()
+  local chan --- @type integer
+  local screen --- @type test.functional.ui.screen
+
+  local function open_term(width, height)
+    clear()
+    screen = Screen.new(width, height)
+    chan = api.nvim_open_term(0, {})
+  end
+
+  local function send(data)
+    api.nvim_chan_send(chan, data)
+  end
+
+  -- Twelve lines, five of which a terminal 7 rows high moves into history.
+  local lines = {}
+  for i = 1, 12 do
+    lines[i] = 'l' .. i
+  end
+  local text = table.concat(lines, '\r\n')
+
+  local function wait_lines(n)
+    retry(nil, nil, function()
+      eq(n, api.nvim_buf_line_count(0))
+    end)
+  end
+
+  local function click(row)
+    api.nvim_input_mouse('left', 'press', '', 0, row, 0)
+    api.nvim_input_mouse('left', 'release', '', 0, row, 0)
+  end
+
+  it('draws history normal once the setting is turned off', function()
+    open_term(20, 8)
+    send('\027[?5h' .. text)
+    screen:expect([[
+      {2:^l1                  }|
+      {2:l2                  }|
+      {2:l3                  }|
+      {2:l4                  }|
+      {2:l5                  }|
+      {2:l6                  }|
+      {2:l7                  }|
+                          |
+    ]])
+    send('\027[?5l')
+    local top = [[
+      ^l1                  |
+      l2                  |
+      l3                  |
+      l4                  |
+      l5                  |
+      l6                  |
+      l7                  |
+                          |
+    ]]
+    screen:expect(top)
+    feed('G')
+    screen:expect([[
+      l6                  |
+      l7                  |
+      l8                  |
+      l9                  |
+      l10                 |
+      l11                 |
+      ^l12                 |
+                          |
+    ]])
+    feed('gg')
+    screen:expect(top)
+    click(2)
+    screen:expect([[
+      l1                  |
+      l2                  |
+      ^l3                  |
+      l4                  |
+      l5                  |
+      l6                  |
+      l7                  |
+                          |
+    ]])
+  end)
+
+  it('draws history reversed once the setting is turned on', function()
+    open_term(20, 8)
+    send(text)
+    screen:expect([[
+      ^l1                  |
+      l2                  |
+      l3                  |
+      l4                  |
+      l5                  |
+      l6                  |
+      l7                  |
+                          |
+    ]])
+    send('\027[?5h')
+    local top = [[
+      {2:^l1                  }|
+      {2:l2                  }|
+      {2:l3                  }|
+      {2:l4                  }|
+      {2:l5                  }|
+      {2:l6                  }|
+      {2:l7                  }|
+                          |
+    ]]
+    screen:expect(top)
+    feed('G')
+    screen:expect([[
+      {2:l6                  }|
+      {2:l7                  }|
+      {2:l8                  }|
+      {2:l9                  }|
+      {2:l10                 }|
+      {2:l11                 }|
+      {2:^l12                 }|
+                          |
+    ]])
+    feed('gg')
+    screen:expect(top)
+    click(2)
+    screen:expect([[
+      {2:l1                  }|
+      {2:l2                  }|
+      {2:^l3                  }|
+      {2:l4                  }|
+      {2:l5                  }|
+      {2:l6                  }|
+      {2:l7                  }|
+                          |
+    ]])
+  end)
+
+  it('draws the rows that a resize brings back from history in the current setting', function()
+    open_term(20, 8)
+    send('\027[?5h' .. text .. '\027[?5l')
+    wait_lines(12)
+    screen:try_resize(20, 14)
+    screen:expect([[
+      ^l1                  |
+      l2                  |
+      l3                  |
+      l4                  |
+      l5                  |
+      l6                  |
+      l7                  |
+      l8                  |
+      l9                  |
+      l10                 |
+      l11                 |
+      l12                 |
+                          |*2
+    ]])
+
+    open_term(20, 8)
+    send(text .. '\027[?5h')
+    wait_lines(12)
+    screen:try_resize(20, 14)
+    screen:expect([[
+      {2:^l1                  }|
+      {2:l2                  }|
+      {2:l3                  }|
+      {2:l4                  }|
+      {2:l5                  }|
+      {2:l6                  }|
+      {2:l7                  }|
+      {2:l8                  }|
+      {2:l9                  }|
+      {2:l10                 }|
+      {2:l11                 }|
+      {2:l12                 }|
+      {2:                    }|
+                          |
+    ]])
+  end)
+
+  it('draws a line that a resize re-wraps in the current setting', function()
+    -- The first row of the a's goes into history; widening the terminal joins it to the rest.
+    open_term(20, 5)
+    send('\027[?5h' .. ('a'):rep(30) .. '\r\nb1\r\nb2\r\nb3\027[?5l')
+    wait_lines(4)
+    screen:try_resize(40, 5)
+    screen:expect([[
+      ^aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa          |
+      b1                                      |
+      b2                                      |
+      b3                                      |
+                                              |
+    ]])
+  end)
+
+  it('draws the rows of history that a resize clears in the current setting', function()
+    -- A resize clears the rows of a prompt that the shell redraws (#691), here its first row,
+    -- which is in history.
+    open_term(30, 7)
+    local prompt = '\027]133;A;redraw=1\027\\p1\r\np2\r\np3\r\np4\r\np5\r\np6\r\np7$ '
+    send('\027[?5hout1\r\nout2\r\n' .. prompt .. '\027]133;B\027\\')
+    screen:expect([[
+      {2:^out1                          }|
+      {2:out2                          }|
+      {2:p1                            }|
+      {2:p2                            }|
+      {2:p3                            }|
+      {2:p4                            }|
+                                    |
+    ]])
+    screen:try_resize(20, 7)
+    screen:expect([[
+      {2:^out1                }|
+      {2:out2                }|
+      {2:                    }|*4
+                          |
+    ]])
+  end)
+end)
+
 -- While mode 40 allows it, `CSI ? 3 h` makes the terminal 132 columns wide whatever the width of
 -- its windows, which follow the cursor sideways, and `CSI ? 3 l` returns it to that width. Both
 -- erase the screen and move the cursor home, as in xterm. Neovim makes its grid 132 columns wide

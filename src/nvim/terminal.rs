@@ -303,9 +303,9 @@ struct TermPending {
     /// refresh resizes the emulator once, after every window has its new size (#758).
     size: Option<(u16, u16)>,
     cursor: bool,
-    /// A palette color, or the foreground or background that the program set, changed, so every
-    /// line that the terminal's windows show is drawn again.
-    palette: bool,
+    /// A palette color, the foreground or background that the program set, or reverse video
+    /// (DECSCNM) changed, so every line that the terminal's windows show is drawn again.
+    recolor: bool,
     send: Option<std::rc::Rc<std::cell::RefCell<Vec<u8>>>>,
     events: MultiQueue,
 }
@@ -316,7 +316,7 @@ impl TermPending {
             resize: false,
             size: None,
             cursor: false,
-            palette: false,
+            recolor: false,
             send: None,
             events: MultiQueue::NULL,
         }
@@ -2431,8 +2431,12 @@ pub fn terminal_get_line_attributes(buf: &FileBuf, linenr: i32, term_attrs: &mut
     // as in xterm; otherwise the window's colors do (#809).
     let tgc = opt_vars().p_tgc.get();
     let mut drawn = [None; 2];
+    // History keeps no reverse video (DECSCNM), so its rows are drawn in the current setting, as
+    // the screen's are (#933).
+    let mut reverse = 0;
     with_vterm_mut(term_id, |vt| {
         vterm_get_size(vt, &mut height, &mut width);
+        reverse = vt.screen_ref().global_reverse();
         let state = vterm_obtain_state(vt);
         if tgc {
             drawn = state.dynamic_colors.drawn();
@@ -2468,12 +2472,24 @@ pub fn terminal_get_line_attributes(buf: &FileBuf, linenr: i32, term_attrs: &mut
             .rows()
             .zip(joined.iter().map(|&end| Some(end)).chain([None]))
         {
+            let flip = if row < 0 { reverse } else { 0 };
             // Most terminals have no colors from the program, so they keep the loop without them.
             if default_fg == -1 && default_bg == -1 {
-                put_line_attributes::<false>(term_id, term, row, end, width, [-1, -1], term_attrs);
+                put_line_attributes::<false>(
+                    term_id,
+                    term,
+                    row,
+                    end,
+                    width,
+                    [-1, -1],
+                    flip,
+                    term_attrs,
+                );
             } else {
                 let program = [default_fg, default_bg];
-                put_program_line_attributes(term_id, term, row, end, width, program, term_attrs);
+                put_program_line_attributes(
+                    term_id, term, row, end, width, program, flip, term_attrs,
+                );
             }
         }
     });
@@ -2481,6 +2497,7 @@ pub fn terminal_get_line_attributes(buf: &FileBuf, linenr: i32, term_attrs: &mut
 
 /// `put_line_attributes` with the colors that the program set, kept out of the loop without them.
 #[inline(never)]
+#[expect(clippy::too_many_arguments)]
 fn put_program_line_attributes(
     term_id: TermId,
     term: &Terminal,
@@ -2488,9 +2505,10 @@ fn put_program_line_attributes(
     joined: Option<i32>,
     width: i32,
     program: [i32; 2],
+    flip: u32,
     term_attrs: &mut Vec<i32>,
 ) {
-    put_line_attributes::<true>(term_id, term, row, joined, width, program, term_attrs);
+    put_line_attributes::<true>(term_id, term, row, joined, width, program, flip, term_attrs);
 }
 
 /// Puts the attributes of the cells of `row` in `term_attrs`, as `terminal_get_line_attributes()`
@@ -2499,8 +2517,10 @@ fn put_program_line_attributes(
 /// gives its first `width` columns. A row that the line continues after, with `joined` its columns
 /// that the line has, gives them as `line_text()` does, up to `TEXTBUF_LIMIT` bytes (#971). With
 /// `PROGRAM`, the cells in the default colors are drawn in `program`, the foreground and background
-/// that the program set, or -1 for one that it didn't set (#809).
+/// that the program set, or -1 for one that it didn't set (#809). `flip` (1 or 0) reverses every
+/// cell: reverse video for a row of history, which doesn't keep it (#933).
 #[inline(always)]
+#[expect(clippy::too_many_arguments)]
 fn put_line_attributes<const PROGRAM: bool>(
     term_id: TermId,
     term: &Terminal,
@@ -2508,6 +2528,7 @@ fn put_line_attributes<const PROGRAM: bool>(
     joined: Option<i32>,
     width: i32,
     program: [i32; 2],
+    flip: u32,
     term_attrs: &mut Vec<i32>,
 ) {
     let [default_fg, default_bg] = if PROGRAM { program } else { [-1, -1] };
@@ -2635,7 +2656,7 @@ fn put_line_attributes<const PROGRAM: bool>(
             } else {
                 0
             })
-            | (if cell.attrs.reverse() != 0 {
+            | (if (cell.attrs.reverse() ^ flip) != 0 {
                 HL_INVERSE
             } else {
                 0
@@ -2876,13 +2897,18 @@ fn term_settermprop(prop: VTermProp, val: &mut VTermValue, term_id: Option<&mut 
         // the lines again recolors them, in history too, as xterm does (#561). The same holds
         // for the foreground and background that the program set (#809).
         VTERM_PROP_PALETTE => {
-            term.pending.palette = true;
+            term.pending.recolor = true;
             invalidate_terminal(term_id, term, -1, -1);
             1
         }
-        // The screen layer draws reverse video and damages the screen; accepting the property
-        // lets the state record the mode, so DECRQM reports it (#554).
-        VTERM_PROP_REVERSE => 1,
+        // The screen layer draws reverse video on the screen and damages it, which schedules the
+        // refresh, and accepting the property lets the state record the mode, so DECRQM reports it
+        // (#554). History doesn't keep the setting: drawing its lines again applies it to them too
+        // (#933).
+        VTERM_PROP_REVERSE => {
+            term.pending.recolor = true;
+            1
+        }
         _ => 0,
     })
 }
@@ -4200,7 +4226,7 @@ fn refresh_terminal(term_id: TermId) {
     let (mut height, mut width) = (0, 0);
     with_vterm(term_id, |vt| vterm_get_size(vt, &mut height, &mut width));
     if with_term_mut(term_id, |t| {
-        std::mem::take(&mut t.pending.palette)
+        std::mem::take(&mut t.pending.recolor)
             | (std::mem::replace(&mut t.drawn_width, width) != width)
     }) {
         redraw_buf_range_later(&buf, 1, buf.b_ml.ml_line_count.get());

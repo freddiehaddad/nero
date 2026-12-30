@@ -29,20 +29,17 @@ const RUN_SIZE: usize = 23;
 const RAW_CELL_SIZE: usize = 24;
 
 /// A row of the screen that goes into history: its cells as the screen keeps them, which history
-/// reads as `vterm_screen_get_cell` gives them.
+/// reads as `vterm_screen_get_cell` gives them without reverse video (DECSCNM). That is a setting
+/// of the display, which applies to history when it is drawn (#933).
 #[derive(Clone, Copy)]
 pub struct SbRow<'a> {
     cells: &'a [ScreenCell],
-    global_reverse: u32,
 }
 
 impl<'a> SbRow<'a> {
     #[inline]
-    pub fn new(cells: &'a [ScreenCell], global_reverse: u32) -> Self {
-        Self {
-            cells,
-            global_reverse,
-        }
+    pub fn new(cells: &'a [ScreenCell]) -> Self {
+        Self { cells }
     }
 
     #[cfg(test)]
@@ -51,16 +48,11 @@ impl<'a> SbRow<'a> {
         self.cells.len()
     }
 
-    /// Cell `col`, as `vterm_screen_get_cell` gives it.
+    /// Cell `col`, as `vterm_screen_get_cell` gives it without reverse video.
     #[inline]
     pub fn cell(&self, col: usize) -> VTermScreenCell {
         let mut cell = VTermScreenCell::default();
-        fill_cell(
-            &mut cell,
-            &self.cells[col],
-            self.wide(col),
-            self.global_reverse,
-        );
+        fill_cell(&mut cell, &self.cells[col], self.wide(col), 0);
         cell
     }
 
@@ -841,8 +833,8 @@ mod tests {
         cells
     }
 
-    fn check_row(cells: &[ScreenCell], global_reverse: u32) -> HistoryRow {
-        let row = SbRow::new(cells, global_reverse);
+    fn check_row(cells: &[ScreenCell]) -> HistoryRow {
+        let row = SbRow::new(cells);
         let view: Vec<VTermScreenCell> = (0..row.cols()).map(|col| row.cell(col)).collect();
         let mut info = VTermLineInfo::default();
         info.set_continuation(true);
@@ -875,8 +867,8 @@ mod tests {
                 if ascii { &GLYPHS[..3] } else { GLYPHS },
                 ascii,
             );
-            let row = check_row(&cells, (i % 2) as u32);
-            reused.encode_row(SbRow::new(&cells, (i % 2) as u32), row.info());
+            let row = check_row(&cells);
+            reused.encode_row(SbRow::new(&cells), row.info());
             assert_eq!(reused.data, row.data);
             assert_eq!((reused.cols(), reused.text()), (row.cols(), row.text()));
             kinds[match row.layout_len {
@@ -899,7 +891,7 @@ mod tests {
             })
             .collect();
         cells.resize(80, ScreenCell { schar: 0, pen });
-        let row = check_row(&cells, 0);
+        let row = check_row(&cells);
         assert_eq!(row.text(), b"ls -l");
         assert_eq!((row.layout_len, row.runs), (0, 1));
         assert_eq!(row.data.len(), 5 + RUN_SIZE);
@@ -927,7 +919,7 @@ mod tests {
                 pen,
             },
         ];
-        let row = check_row(&cells, 0);
+        let row = check_row(&cells);
         assert_eq!(row.runs, 1);
         let cuts: Vec<bool> = row.cells().map(|cell| cell.attrs.cut()).collect();
         assert_eq!(cuts, [false, true, false, false]);
@@ -944,8 +936,8 @@ mod tests {
                 })
                 .collect()
         };
-        let erased = check_row(&at(b"a_b"), 0);
-        let space = check_row(&at(b"a b"), 0);
+        let erased = check_row(&at(b"a_b"));
+        let space = check_row(&at(b"a b"));
         assert_eq!(erased.text(), space.text());
         assert_eq!(erased.cells().nth(1).unwrap().schar, 0);
         assert_eq!(space.cells().nth(1).unwrap().schar, schar_from_bytes(b" "));
@@ -965,7 +957,7 @@ mod tests {
             },
             ScreenCell { schar: 0, pen },
         ];
-        let mut row = check_row(&cells, 0);
+        let mut row = check_row(&cells);
         let mut blank = VTermScreenCell {
             width: 1,
             ..VTermScreenCell::default()
@@ -1014,7 +1006,7 @@ mod tests {
                 });
             }
         }
-        let row = SbRow::new(&screen, 0);
+        let row = SbRow::new(&screen);
         (0..screen.len()).map(|col| row.cell(col)).collect()
     }
 

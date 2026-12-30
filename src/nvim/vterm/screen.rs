@@ -1234,7 +1234,7 @@ fn sb_pushline_from_row(
         &[]
     };
     let line = &line[..line.len().min(screen.cols.max(0) as usize)];
-    let sb_row = SbRow::new(line, screen.global_reverse());
+    let sb_row = SbRow::new(line);
     cb(sb_row, sb_lineinfo(info), screen.term_opt().as_mut()) != 0
 }
 
@@ -1248,7 +1248,7 @@ fn sb_pushline_from_cells(
     if let Some(callbacks) = screen.callbacks
         && let Some(cb) = callbacks.sb_pushline
     {
-        let sb_row = SbRow::new(row, screen.global_reverse());
+        let sb_row = SbRow::new(row);
         cb(sb_row, sb_lineinfo(info), screen.term_opt().as_mut()) != 0
     } else {
         false
@@ -1271,7 +1271,7 @@ fn sb_pushline_blank(
         // A cleared cell has no character, so no cell is the second half of a wide one.
         debug_assert_ne!(blank.schar, u32::MAX);
         let cells = vec![*blank; screen.cols.max(0) as usize];
-        let sb_row = SbRow::new(&cells, screen.global_reverse());
+        let sb_row = SbRow::new(&cells);
         cb(sb_row, sb_lineinfo(info), screen.term_opt().as_mut()) != 0
     } else {
         false
@@ -1289,14 +1289,14 @@ fn scrolled_lineinfo(screen: &VTermScreen, row: i32) -> VTermLineInfo {
         .unwrap_or_default()
 }
 
-/// The screen cell for `cell`, a cell of a line in history.
-fn screen_cell_from_sb(cell: &VTermScreenCell, global_reverse: u32) -> ScreenCell {
+/// The screen cell for `cell`, a cell of a line in history, which has no reverse video (`SbRow`).
+fn screen_cell_from_sb(cell: &VTermScreenCell) -> ScreenCell {
     let mut pen = ScreenPen::default();
     pen.set_bold(cell.attrs.bold());
     pen.set_underline(cell.attrs.underline());
     pen.set_italic(cell.attrs.italic());
     pen.set_blink(cell.attrs.blink());
-    pen.set_reverse(cell.attrs.reverse() ^ global_reverse);
+    pen.set_reverse(cell.attrs.reverse());
     pen.set_conceal(cell.attrs.conceal());
     pen.set_strike(cell.attrs.strike());
     pen.set_font(cell.attrs.font());
@@ -2160,7 +2160,6 @@ fn take_back_line(
     blank: ScreenCell,
 ) -> Option<TakenBack> {
     let sb_popline = screen.callbacks.and_then(|cbs| cbs.sb_popline)?;
-    let global_reverse = screen.global_reverse();
     let mut popped = Vec::new();
     let mut rows = Vec::new();
     loop {
@@ -2222,11 +2221,11 @@ fn take_back_line(
                     if col + 2 > cols_n {
                         break;
                     }
-                    out[col] = screen_cell_from_sb(&cells[i], global_reverse);
+                    out[col] = screen_cell_from_sb(&cells[i]);
                     let second = cells.get(i + 1).unwrap_or(&cells[i]);
                     out[col + 1] = ScreenCell {
                         schar: u32::MAX,
-                        ..screen_cell_from_sb(second, global_reverse)
+                        ..screen_cell_from_sb(second)
                     };
                     col += 2;
                     i += 2;
@@ -2236,7 +2235,7 @@ fn take_back_line(
                     col += 1;
                     i += 2;
                 } else {
-                    out[col] = screen_cell_from_sb(&cells[i], global_reverse);
+                    out[col] = screen_cell_from_sb(&cells[i]);
                     col += 1;
                     i += 1;
                 }
@@ -3095,7 +3094,6 @@ fn resize_buffer(
         && let Some(callbacks) = screen.callbacks
         && let Some(sb_popline) = callbacks.sb_popline
     {
-        let global_reverse = screen.global_reverse();
         // Without reflow, a line comes back as one row, cut at the new width.
         let row_starts = |cells: &[VTermScreenCell]| {
             if do_reflow {
@@ -3206,13 +3204,13 @@ fn resize_buffer(
                     if wide && new_cols == 1 {
                         cells[col] = blank;
                     } else {
-                        cells[col] = screen_cell_from_sb(&line[i], global_reverse);
+                        cells[col] = screen_cell_from_sb(&line[i]);
                         if wide {
                             col += 1;
                             let second = line.get(i + 1).unwrap_or(&line[i]);
                             cells[col] = ScreenCell {
                                 schar: u32::MAX,
-                                ..screen_cell_from_sb(second, global_reverse)
+                                ..screen_cell_from_sb(second)
                             };
                         }
                     }
@@ -3227,10 +3225,8 @@ fn resize_buffer(
                     // The cells after the text keep their place after it, up to the new right
                     // edge, and a row erased to the edge in one color gives that color to the
                     // columns it gains (#722).
-                    let tail: Vec<ScreenCell> = line[text_end..]
-                        .iter()
-                        .map(|cell| screen_cell_from_sb(cell, global_reverse))
-                        .collect();
+                    let tail: Vec<ScreenCell> =
+                        line[text_end..].iter().map(screen_cell_from_sb).collect();
                     let n = tail.len().min(cells.len() - col);
                     cells[col..col + n].copy_from_slice(&tail[..n]);
                     col += n;
@@ -3353,12 +3349,7 @@ fn resize(
         && let Some(cb) = screen.callbacks.and_then(|cbs| cbs.sb_blank)
     {
         let mut blank = VTermScreenCell::default();
-        fill_cell(
-            &mut blank,
-            &resize_blank(fields),
-            false,
-            screen.global_reverse(),
-        );
+        fill_cell(&mut blank, &resize_blank(fields), false, 0);
         cb(clear.history, &blank, reflowing, screen.term_opt().as_mut());
     }
 
