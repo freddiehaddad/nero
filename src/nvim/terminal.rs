@@ -1303,25 +1303,33 @@ pub fn terminal_check_size(term_id: TermId) {
 
     // Compare with the size that the next refresh gives the terminal, or else with the size the
     // windows gave it last time, which in 132-column mode differs from the grid's width (#644).
-    let (curheight, curwidth) = match with_term(term_id, |t| t.pending.size) {
+    let requested_size = || {
+        let (mut rows, mut cols) = (0, 0);
+        with_vterm(term_id, |vt| {
+            vterm_get_requested_size(vt, &mut rows, &mut cols)
+        });
+        (rows, cols)
+    };
+    let pending = with_term(term_id, |t| t.pending.size);
+    let (curheight, curwidth) = match pending {
         Some((rows, cols)) => (i32::from(rows), i32::from(cols)),
-        None => {
-            let (mut rows, mut cols) = (0, 0);
-            with_vterm(term_id, |vt| {
-                vterm_get_requested_size(vt, &mut rows, &mut cols)
-            });
-            (rows, cols)
-        }
+        None => requested_size(),
     };
     if (curheight == i32::from(height) && curwidth == i32::from(width)) || height == 0 || width == 0
     {
         return;
     }
 
+    // Changes that end at the size the terminal has don't resize it, so no size stays pending, and
+    // a synchronized update goes on without a refresh. Neovim keeps such a size pending, which
+    // refreshes the terminal during the update and shows the program's unfinished frame (#852).
+    if pending.is_some() && requested_size() == (i32::from(height), i32::from(width)) {
+        with_term_mut(term_id, |term| term.pending.size = None);
+        return;
+    }
+
     // The emulator is resized when the buffer is refreshed, after every window has its new size,
-    // as in Neovim. Changes that end where they started then don't resize it at all. As in
-    // Neovim, such a size stays pending, so it still refreshes a terminal in a synchronized
-    // update (#758, #852).
+    // as in Neovim (#758).
     with_term_mut(term_id, |term| {
         term.pending.size = Some((height, width));
         invalidate_terminal(term_id, term, -1, -1);
@@ -4526,11 +4534,11 @@ fn refresh_size(term_id: TermId) -> bool {
         with_vterm(term_id, |vt| {
             vterm_get_requested_size(vt, &mut currows, &mut curcols);
         });
-        // The windows may have given the terminal back its size before the refresh. A buffer line
-        // is a line that the program printed, so a resize changes no line number and the windows
-        // keep their views as for any buffer. Neovim moves each window to the lines that show
-        // the text of its top line and cursor, which its re-wrap renumbers (`anchor_window_views()`,
-        // #759, #971).
+        // `terminal_check_size()` keeps a size pending only while it differs from the terminal's
+        // (#852). A buffer line is a line that the program printed, so a resize changes no line
+        // number and the windows keep their views as for any buffer. Neovim moves each window to
+        // the lines that show the text of its top line and cursor, which its re-wrap renumbers
+        // (`anchor_window_views()`, #759, #971).
         if (currows, curcols) != (i32::from(rows), i32::from(cols)) {
             let lines_before = with_term_mut(term_id, |t| {
                 debug_assert!(!t.resizing);

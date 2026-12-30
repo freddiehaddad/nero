@@ -167,6 +167,7 @@ describe(':terminal synchronized output (mode 2026)', function()
   it('ends a synchronized update when the window is resized #850', function()
     for _, case in ipairs({
       { 'resize 5', 2, { 'one', 'twoZ', '', '', '' } },
+      { 'resize 1 | resize 5', 2, { 'one', 'twoZ', '', '', '' } },
       { 'vnew', 2, { 'one', 'twoZ', '', '', '', '' } },
       { 'echo', 1, { '', '', '', '', '', '' } },
     }) do
@@ -207,6 +208,58 @@ describe(':terminal synchronized output (mode 2026)', function()
         end
         eq(case[3], got, case[1])
       end)
+    end
+  end)
+
+  -- A window change that ends at the terminal's size doesn't resize it, so the update goes on and
+  -- the buffer keeps the last frame. Neovim keeps the size pending, which refreshes the terminal
+  -- and shows the unfinished frame (#852).
+  it('keeps a synchronized update when the window ends at its size #852', function()
+    for _, cmd in ipairs({ 'resize 1 | resize 6', 'resize 5 | resize 6', 'split | close' }) do
+      clear()
+      command('set laststatus=0')
+      command('resize 6')
+      local term = exec_lua(function()
+        _G.input = {}
+        local other_buf = vim.api.nvim_create_buf(false, true)
+        return {
+          other = vim.api.nvim_open_term(other_buf, {}),
+          other_buf = other_buf,
+          chan = vim.api.nvim_open_term(0, {
+            on_input = function(_, _, _, data)
+              table.insert(_G.input, data)
+            end,
+          }),
+          buf = vim.api.nvim_get_current_buf(),
+        }
+      end)
+      local function lines()
+        local got = api.nvim_buf_get_lines(term.buf, 0, -1, false)
+        for i, line in ipairs(got) do
+          got[i] = line:gsub('%s+$', '')
+        end
+        return got
+      end
+      api.nvim_chan_send(term.chan, 'one\r\n')
+      retry(nil, nil, function()
+        eq({ 'one', '', '', '', '', '' }, lines())
+      end)
+      api.nvim_chan_send(term.chan, CSI .. '?2026htwo')
+      poke_eventloop()
+      command(cmd)
+      eq(6, api.nvim_win_get_height(0), cmd)
+      -- One timer refreshes every terminal, so once another terminal's output shows, a refresh of
+      -- this one would have happened too.
+      api.nvim_chan_send(term.other, 'mark')
+      retry(nil, nil, function()
+        eq('mark', (api.nvim_buf_get_lines(term.other_buf, 0, 1, false)[1]:gsub('%s+$', '')))
+      end)
+      exec_lua('_G.input = {}')
+      api.nvim_chan_send(term.chan, CSI .. '?2026$p')
+      retry(nil, nil, function()
+        eq(CSI .. '?2026;1$y', table.concat(exec_lua('return _G.input')), cmd)
+      end)
+      eq({ 'one', '', '', '', '', '' }, lines(), cmd)
     end
   end)
 end)
