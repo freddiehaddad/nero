@@ -1309,17 +1309,32 @@ describe(':terminal window', function()
       ]])
     end)
 
-    it('wont show any folds', function()
+    -- Not in Neovim, which never folds a terminal buffer: the window shows the fold, and Terminal
+    -- mode shows the lines unfolded (#934).
+    it('shows folds, but not in Terminal mode', function()
+      screen:add_extra_attr_ids({
+        [100] = { background = 248, foreground = 4 },
+        [101] = { foreground = 12 },
+      })
       feed([[<C-\><C-N>ggvGzf]])
-      poke_eventloop()
+      local folded = [[
+        {100:^+--  6 lines: tty ready···························}|
+        {101:~                                                 }|*5
+                                                          |
+      ]]
+      screen:expect(folded)
+      feed('i')
       screen:expect([[
-        ^tty ready                                         |
+        tty ready                                         |
         line1                                             |
         line2                                             |
         line3                                             |
         line4                                             |
-                                                          |*2
+        ^                                                  |
+        {5:-- TERMINAL --}                                    |
       ]])
+      feed([[<C-\><C-N>]])
+      screen:expect(folded)
     end)
   end)
 

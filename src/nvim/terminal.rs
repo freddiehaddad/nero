@@ -60,6 +60,7 @@ use crate::event::time::{
     time_watcher_stop,
 };
 use crate::ex_docmd::do_cmdline;
+use crate::fold::may_have_folds;
 use crate::globals::*;
 use crate::grid::{schar_get_bytes, schar_len};
 use crate::highlight::HlAttrs;
@@ -467,6 +468,8 @@ thread_local! {
     static SYNC_LIMIT: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
     /// `terminal_visibility_event()` is queued (#645).
     static VISIBILITY_EVENT_PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The window of Terminal mode, or 0.
+    static TERMINAL_MODE_WIN: std::cell::Cell<ObjHandle> = const { std::cell::Cell::new(0) };
     /// The terminal requests handled while autocommands were blocked, oldest first, which run
     /// their handlers once autocommands are unblocked (#967).
     static BLOCKED_TERMREQUESTS: std::cell::RefCell<VecDeque<Box<TermRequestEvent>>> = const {
@@ -1508,6 +1511,7 @@ fn set_terminal_winopts(s: &mut TerminalState) {
     debug_assert!(s.save_curwin_handle == 0);
 
     s.save_curwin_handle = curwin().handle;
+    TERMINAL_MODE_WIN.with(|win| win.set(s.save_curwin_handle));
     s.save_w_p_cul = curwin().w_onebuf_opt.wo_cul.get();
     s.save_w_p_culopt = None;
     s.save_w_p_culopt_flags = curwin().w_p_culopt_flags.get();
@@ -1544,7 +1548,8 @@ fn set_terminal_winopts(s: &mut TerminalState) {
                 .replace(OptString::from_cstr(c"NONE")),
         );
     }
-    if s.save_w_p_lbr || s.save_w_p_bri || s.save_w_p_sbr.is_some() {
+    // It also shows the window's lines unfolded (#934).
+    if s.save_w_p_lbr || s.save_w_p_bri || s.save_w_p_sbr.is_some() || may_have_folds(&wp) {
         changed_window_setting(&wp);
     } else {
         // The top line loses its 'smoothscroll' marker, and where a wide character didn't fit at
@@ -1565,11 +1570,13 @@ fn set_terminal_winopts(s: &mut TerminalState) {
 fn unset_terminal_winopts(s: &mut TerminalState) {
     debug_assert!(s.save_curwin_handle != 0);
 
+    TERMINAL_MODE_WIN.with(|win| win.set(0));
     let term_buf_handle = with_term(s.term, |t| t.buf_handle);
     if let Some(wp) = handle_get_window_opt(s.save_curwin_handle) {
         let text_moves = s.save_w_p_lbr != wp.w_onebuf_opt.wo_lbr.get()
             || s.save_w_p_bri != wp.w_onebuf_opt.wo_bri.get()
-            || s.save_w_p_sbr.is_some();
+            || s.save_w_p_sbr.is_some()
+            || may_have_folds(&wp);
         let mut restore_winopts = |winopts: &Winopt| {
             if let Some(saved) = s.save_w_p_culopt.take() {
                 winopts.wo_culopt.set_option_cstr(saved.as_c_str());
@@ -5551,11 +5558,13 @@ fn is_focused(term_id: TermId) -> bool {
     (edit_state().state_global.get() & MODE_TERMINAL) != 0 && curbuf().terminal.get() == term_id
 }
 
-/// Whether `wp` is the window of Terminal mode. It shows the program's screen as it is, without
-/// the `<<<` marker that 'smoothscroll' draws over the start of a partly shown top line (#943).
+/// Whether `wp` is the window of Terminal mode, also while `nvim_win_call()`, `nvim_buf_call()` or
+/// `win_execute()` runs code in another window. It shows the program's screen as it is: unfolded
+/// (#934) and without the `<<<` marker that 'smoothscroll' draws over the start of a partly shown
+/// top line (#943).
 pub fn terminal_mode_window(wp: &WinInfoInfo) -> bool {
     (edit_state().state_global.get() & MODE_TERMINAL) != 0
-        && std::ptr::from_ref(wp).cast_mut() == curwin()
+        && wp.handle == TERMINAL_MODE_WIN.with(std::cell::Cell::get)
         && !wp.buf().terminal.get().is_null()
 }
 

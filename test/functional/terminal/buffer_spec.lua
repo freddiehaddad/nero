@@ -11191,6 +11191,323 @@ describe('terminal reverse video in history #933', function()
   end)
 end)
 
+-- Not in Neovim, which never folds a terminal buffer: folds work as in any buffer, also on the
+-- lines that the program can still rewrite, and only the window of Terminal mode shows its lines
+-- unfolded.
+describe('terminal folds #934', function()
+  local chan --- @type integer
+  local screen --- @type test.functional.ui.screen
+
+  local function open_term(width, height, settings)
+    clear()
+    if settings then
+      command(settings)
+    end
+    screen = Screen.new(width, height)
+    chan = open_term_with_input()
+  end
+
+  local function send(data)
+    api.nvim_chan_send(chan, data)
+  end
+
+  local function numbered(first, last, name)
+    local lines = {}
+    for i = first, last do
+      lines[#lines + 1] = (name or 'line') .. i
+    end
+    return table.concat(lines, '\r\n')
+  end
+
+  local function wait_line(lnum, text)
+    retry(nil, nil, function()
+      eq(text, api.nvim_buf_get_lines(0, lnum - 1, lnum, false)[1])
+    end)
+  end
+
+  it('keep their history lines through output, resizes and the history limit', function()
+    open_term(30, 11)
+    send(numbered(1, 30))
+    wait_line(30, 'line30')
+    command('3,8fold')
+    local top = [[
+      ^line1                         |
+      line2                         |
+      {13:+--  6 lines: line3···········}|
+      line9                         |
+      line10                        |
+      line11                        |
+      line12                        |
+      line13                        |
+      line14                        |
+      line15                        |
+                                    |
+    ]]
+    screen:expect(top)
+    send('\r\n' .. numbered(31, 40))
+    wait_line(40, 'line40')
+    screen:expect({ grid = top, unchanged = true })
+    -- Fewer rows move lines from the screen into history, and more rows move them back.
+    screen:try_resize(30, 6)
+    screen:expect([[
+      ^line1                         |
+      line2                         |
+      {13:+--  6 lines: line3···········}|
+      line9                         |
+      line10                        |
+                                    |
+    ]])
+    screen:try_resize(30, 11)
+    screen:expect(top)
+    -- 'scrollback' drops the oldest lines, and with them the folded lines.
+    command('set scrollback=25')
+    send('\r\nline41')
+    wait_line(35, 'line41')
+    screen:expect([[
+      {13:^+--  2 lines: line7···········}|
+      line9                         |
+      line10                        |
+      line11                        |
+      line12                        |
+      line13                        |
+      line14                        |
+      line15                        |
+      line16                        |
+      line17                        |
+                                    |
+    ]])
+    command('set scrollback=10')
+    send('\r\nline42')
+    wait_line(20, 'line42')
+    screen:expect([[
+      ^line23                        |
+      line24                        |
+      line25                        |
+      line26                        |
+      line27                        |
+      line28                        |
+      line29                        |
+      line30                        |
+      line31                        |
+      line32                        |
+                                    |
+    ]])
+    eq(0, fn.foldlevel(1))
+  end)
+
+  it('stay on the screen lines that the program rewrites', function()
+    open_term(30, 11)
+    send(numbered(1, 30))
+    wait_line(30, 'line30')
+    command('25,28fold')
+    command('normal! G')
+    screen:expect([[
+      line18                        |
+      line19                        |
+      line20                        |
+      line21                        |
+      line22                        |
+      line23                        |
+      line24                        |
+      {13:+--  4 lines: line25··········}|
+      line29                        |
+      ^line30                        |
+                                    |
+    ]])
+    -- A progress bar rewrites the first folded line.
+    send('\027[5;1H\027[2K50%')
+    screen:expect([[
+      line18                        |
+      line19                        |
+      line20                        |
+      line21                        |
+      line22                        |
+      line23                        |
+      line24                        |
+      {13:+--  4 lines: 50%·············}|
+      line29                        |
+      ^line30                        |
+                                    |
+    ]])
+    -- A full-screen program shows its own lines there, and leaving it brings the old ones back.
+    send('\027[?1049h\027[H\027[2J' .. numbered(1, 9, 'full'))
+    screen:expect([[
+      line18                        |
+      line19                        |
+      line20                        |
+      full1                         |
+      full2                         |
+      full3                         |
+      full4                         |
+      {13:+--  4 lines: full5···········}|
+      full9                         |
+      ^                              |
+                                    |
+    ]])
+    send('\027[?1049l')
+    screen:expect([[
+      line18                        |
+      line19                        |
+      line20                        |
+      line21                        |
+      line22                        |
+      line23                        |
+      line24                        |
+      {13:+--  4 lines: 50%·············}|
+      line29                        |
+      ^line30                        |
+                                    |
+    ]])
+    -- Fewer rows move some of the folded lines into history.
+    screen:try_resize(30, 6)
+    screen:expect([[
+      line23                        |
+      line24                        |
+      {13:+--  4 lines: 50%·············}|
+      line29                        |
+      ^line30                        |
+                                    |
+    ]])
+  end)
+
+  it('of an expression fold each command with its output as it streams', function()
+    open_term(30, 8, [[set foldmethod=expr foldexpr=getline(v:lnum)=~'^\\$\ '?'>1':'=']])
+    send('$ make\r\nout1\r\nout2\r\nout3\r\n$ test\r\nok1\r\nok2\r\n$ ')
+    wait_line(8, '$ ')
+    screen:expect([[
+      {13:^+--  4 lines: $ make··········}|
+      {13:+--  3 lines: $ test··········}|
+      $                             |
+      {1:~                             }|*4
+                                    |
+    ]])
+    send('ls\r\nf1\r\n$ ')
+    wait_line(10, '$ ')
+    screen:expect([[
+      {13:^+--  4 lines: $ make··········}|
+      {13:+--  3 lines: $ test··········}|
+      {13:+--  2 lines: $ ls············}|
+      $                             |
+      {1:~                             }|*3
+                                    |
+    ]])
+  end)
+
+  it('of an indent follow the indents of the output', function()
+    open_term(30, 8, 'set foldmethod=indent shiftwidth=2')
+    send('build:\r\n  step1\r\n  step2')
+    wait_line(3, '  step2')
+    command('normal! G')
+    screen:expect([[
+      build:                        |
+      {13:+--  2 lines: step1···········}|
+                                    |*3
+      ^                              |
+      {1:~                             }|
+                                    |
+    ]])
+    -- A closed fold grows with indented output, and the program's unindented rewrite of its first
+    -- line takes that line out.
+    send('\r\n  step3\r\ndone')
+    wait_line(5, 'done')
+    screen:expect([[
+      build:                        |
+      {13:+--  3 lines: step1···········}|
+      done                          |
+                                    |
+      ^                              |
+      {1:~                             }|*2
+                                    |
+    ]])
+    send('\027[2;1H\027[2Kstep1!')
+    screen:expect([[
+      build:                        |
+      step1!                        |
+      {13:+--  2 lines: step2···········}|
+      done                          |
+                                    |
+      ^                              |
+      {1:~                             }|
+                                    |
+    ]])
+  end)
+
+  it('show the lines of the window of Terminal mode unfolded', function()
+    open_term(30, 13)
+    screen:add_extra_attr_ids({
+      [100] = { foreground = Screen.colors.Gray100, background = Screen.colors.DarkGreen },
+      [101] = {
+        foreground = Screen.colors.Gray100,
+        bold = true,
+        background = Screen.colors.DarkGreen,
+      },
+    })
+    command('split')
+    send('\027[?1000h\027[?1006h' .. numbered(1, 4))
+    wait_line(4, 'line4')
+    -- Both windows fold the lines around the program's cursor.
+    command('normal! 4G')
+    command('2,4fold')
+    command('wincmd j | normal! 4G')
+    command('2,4fold')
+    command(
+      [[let g:rows = [] | au TermEnter,TermLeave * call add(g:rows, [winline(), foldclosed(3)])]]
+    )
+    local folded = [[
+      line1                         |
+      {13:+--  3 lines: line2···········}|
+                                    |
+      {1:~                             }|*2
+      {100:[Scratch] [-]                 }|
+      line1                         |
+      {13:^+--  3 lines: line2···········}|
+                                    |
+      {1:~                             }|*2
+      {101:[Scratch] [-]                 }|
+                                    |
+    ]]
+    screen:expect(folded)
+    feed('i')
+    screen:expect([[
+      line1                         |
+      {13:+--  3 lines: line2···········}|
+                                    |
+      {1:~                             }|*2
+      {100:[Scratch] [-]                 }|
+      line1                         |
+      line2                         |
+      line3                         |
+      line4^                         |
+                                    |
+      {101:[Scratch] [-]                 }|
+      {5:-- TERMINAL --}                |
+    ]])
+    -- Code that runs in the other window sees its folds.
+    local upper = fn.win_getid(1)
+    eq(
+      { 2, -1 },
+      exec_lua(function(win)
+        return {
+          vim.api.nvim_win_call(win, function()
+            return vim.fn.foldclosed(3)
+          end),
+          vim.fn.foldclosed(3),
+        }
+      end, upper)
+    )
+    -- A click reaches the program on the row that it shows.
+    exec_lua('_G.input_data = ""')
+    api.nvim_input_mouse('left', 'press', '', 0, 8, 2)
+    api.nvim_input_mouse('left', 'release', '', 0, 8, 2)
+    retry(nil, nil, function()
+      eq('\027[<0;3;3M\027[<0;3;3m', exec_lua('return _G.input_data'))
+    end)
+    feed([[<C-\><C-N>]])
+    screen:expect(folded)
+    eq({ { 4, -1 }, { 2, 2 } }, api.nvim_get_var('rows'))
+  end)
+end)
+
 -- While mode 40 allows it, `CSI ? 3 h` makes the terminal 132 columns wide whatever the width of
 -- its windows, which follow the cursor sideways, and `CSI ? 3 l` returns it to that width. Both
 -- erase the screen and move the cursor home, as in xterm. Neovim makes its grid 132 columns wide

@@ -154,12 +154,18 @@ pub fn copy_folding_state(wp_from: &WinInfoInfo, wp_to: &WinInfoInfo) {
     wp_from.with_folds(|src| wp_to.set_folds_from_vec(src));
 }
 
-/// True if there may be folded lines in window `win`.
+/// True if there may be folded lines in window `win`. Not in Neovim, which never folds a terminal
+/// buffer: only the window of Terminal mode shows its lines unfolded, as Vim's Terminal-Job mode
+/// shows the job's screen (#934).
 pub fn has_any_folding(win: &WinInfoInfo) -> bool {
+    may_have_folds(win) && !crate::terminal::terminal_mode_window(win)
+}
+
+/// True if there may be folded lines in window `win` outside Terminal mode.
+pub fn may_have_folds(win: &WinInfoInfo) -> bool {
     win.w_onebuf_opt.wo_fen.get()
         && (!foldmethod_is_manual(win) || !win.folds_is_empty())
         && !mc_replaying()
-        && win.with_buf(|buf| buf.terminal.get().is_null())
 }
 
 /// Return true if line "lnum" in window "win" is part of a closed fold.

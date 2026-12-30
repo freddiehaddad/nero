@@ -155,6 +155,8 @@ TERMINAL
 • |:terminal| answers XTGETTCAP queries ("DCS + q"): a program, such as Nvim
   running in the terminal, can ask which terminfo capabilities the terminal
   has and what they send, when the terminfo database doesn't describe it.
+• |:terminal| buffers can be folded as other buffers can. |Terminal-mode|
+  shows its window unfolded. |terminal|
 
 TREESITTER
 

@@ -32,6 +32,10 @@ Terminal buffers behave like normal buffers, except:
   closing the terminal buffer.
 - 'bufhidden' defaults to "hide".
 
+Lines can be folded as in other buffers |folding|. A fold stays on its lines
+when the program rewrites them, as marks do, and 'scrollback' deletes it with
+its lines. |Terminal-mode| shows its window unfolded.
+
                                       Type |gO| to see the table of contents.
 
 ==============================================================================
@@ -126,6 +130,10 @@ at its bottom. Where the lines wrap, the top line can start above the window
 ('smoothscroll'); Terminal-mode draws the rows of the program's screen as
 they are: without the "<<<" marker, and with a blank instead of ">" where a
 wide character didn't fit at the end of a row.
+
+Terminal-mode also shows the window's lines unfolded, so that the program's
+screen is always visible. The folds return when Terminal-mode ends, and other
+windows that show the terminal keep their folds.
 
 Terminal-mode has its own |:tnoremap| namespace for mappings, this can be used
 to automate any terminal interaction.
