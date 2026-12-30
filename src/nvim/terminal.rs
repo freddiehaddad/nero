@@ -645,8 +645,8 @@ pub fn emit_termrequest(req: Box<TermRequestEvent>) {
 
     // The handlers see the buffer with the output written so far, as Neovim refreshes it first.
     // A terminal that isn't refreshed now keeps the rule from before: during a synchronized update
-    // (mode 2026), which shows the last frame until it ends, or while it writes its buffer (#950),
-    // a request waits for the refresh while it would change the line of a row (#964, #971).
+    // (mode 2026), which shows the last frame until it ends (#965), or while it writes its buffer
+    // (#950), a request waits for the refresh while it would change the line of a row (#964, #971).
     let (refresh, pending, chan_id) = with_term(term_id, |t| {
         (
             !t.writing_buffer && (!t.synchronized_output || t.pending.size.is_some()),
