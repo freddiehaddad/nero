@@ -8904,6 +8904,68 @@ describe('terminal resize', function()
     })
   end)
 
+  -- A window's cursor shows where the user reads, which the program can't see, so a resize gives
+  -- the program the same screen wherever it is. Neovim tracks the cursor of a window that
+  -- doesn't follow the output as a libghostty-vt pin, which keeps a blank row under it: after
+  -- `resize 5` with the cursor on row 9 the prompt goes into history and the program's cursor to
+  -- `1;1`, and after `set columns=40` three rows go into history (#853).
+  it('gives the program the same screen wherever a window cursor is #853', function()
+    local x70 = ('x'):rep(70)
+    for _, case in ipairs({
+      { 'resize 5', 'p1\r\np2\r\n$ ', 3, '\027[3;3R', { 'p1', 'p2', '$', '', '' } },
+      {
+        'set columns=40',
+        (x70 .. '\r\n'):rep(4) .. '$ ',
+        5,
+        '\027[9;3R',
+        { x70, x70, x70, x70, '$', '' },
+      },
+    }) do
+      -- The first row, a blank row below the prompt and the last row, which follows the output.
+      for _, row in ipairs({ 1, 9, 10 }) do
+        local desc = ('%s, window cursor on row %d'):format(case[1], row)
+        clear()
+        command('set laststatus=0')
+        command('resize 10')
+        local chan = exec_lua(function()
+          _G.input = {}
+          return vim.api.nvim_open_term(0, {
+            on_input = function(_, _, _, data)
+              table.insert(_G.input, data)
+            end,
+          })
+        end)
+        api.nvim_chan_send(chan, case[2])
+        retry(nil, nil, function()
+          eq(10, api.nvim_buf_line_count(0))
+          eq('$ ', api.nvim_buf_get_lines(0, case[3] - 1, case[3], true)[1]:sub(1, 2))
+        end)
+        api.nvim_win_set_cursor(0, { row, 0 })
+        command(case[1])
+        local rows, cols = api.nvim_win_get_height(0), api.nvim_win_get_width(0)
+        local function report(seq)
+          exec_lua('_G.input = {}')
+          api.nvim_chan_send(chan, seq)
+          poke_eventloop()
+          return table.concat(exec_lua('return _G.input'))
+        end
+        -- Wait until the terminal has the window's size: the cursor stops at its bottom-right
+        -- corner.
+        retry(nil, nil, function()
+          eq(('\027[%d;%dR'):format(rows, cols), report('\0277\027[99;999H\027[6n\0278'), desc)
+        end)
+        retry(nil, nil, function()
+          eq(case[4], report('\027[6n'), desc)
+          local got = api.nvim_buf_get_lines(0, 0, -1, false)
+          for i, line in ipairs(got) do
+            got[i] = line:gsub('%s+$', '')
+          end
+          eq(case[5], got, desc)
+        end)
+      end
+    end
+  end)
+
   -- A taller window gives a cursor above the bottom row blank rows below it and takes nothing back
   -- from history, as libghostty-vt's `resizeWithoutReflow` adds rows with `grow()` unless the
   -- cursor is on the bottom row. It decides by the cursor's row before the resize, also when the
