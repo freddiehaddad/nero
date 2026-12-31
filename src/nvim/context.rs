@@ -707,18 +707,20 @@ fn ctx_win_rest(cs: &mut CtxSwitch) -> crate::globals::WinPtr {
         }
     }
 
-    curbuf().b_nwindows.set(curbuf().b_nwindows.get() - (1));
+    // win_goto() does nothing while an error aborts script processing, so remove `cwp`, which may
+    // not be curwin.
+    let cwbuf = cwp.w_buffer.get();
+    cwbuf.b_nwindows.set(cwbuf.b_nwindows.get() - 1);
     // Code that showed the window and drew it leaves its grid on the screen. Take it off, as
     // Neovim did before 6b799ee40a: the compositor finds a window's grid by its handle, which is
     // released below (#1016).
-    let cw = curwin();
-    if !cw.w_grid_alloc.chars.borrow().is_empty() {
-        ui_comp_remove_grid(&cw.w_grid_alloc);
-        ui_call_win_hide(Integer::from(cw.w_grid_alloc.handle.get()));
-        grid_free(&cw.w_grid_alloc);
+    if !cwp.w_grid_alloc.chars.borrow().is_empty() {
+        ui_comp_remove_grid(&cwp.w_grid_alloc);
+        ui_call_win_hide(Integer::from(cwp.w_grid_alloc.handle.get()));
+        grid_free(&cwp.w_grid_alloc);
     }
-    win_remove(&curwin(), None);
-    workspace_state().unregister_window(curwin().handle);
+    win_remove(&cwp, None);
+    workspace_state().unregister_window(cwp.handle);
 
     workspace_state().deactivate_ctx_win(cs.ctxwin_idx as usize);
 
