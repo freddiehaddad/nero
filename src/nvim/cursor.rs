@@ -216,7 +216,7 @@ pub fn coladvance(wp: &WinInfoInfo, wcol: Colnr) -> bool {
             s.get(wp.w_cursor.get().col as usize) != Some(&TAB)
         })
     }) {
-        set_valid_virtcol(&curwin(), wcol);
+        set_valid_virtcol(wp, wcol);
     }
     rc
 }
@@ -527,52 +527,52 @@ pub fn adjust_cursor_col() {
     }
 }
 
-/// Set `curwin->w_leftcol` to `leftcol` (`set_leftcol`).
-pub fn set_leftcol(leftcol: Colnr) -> bool {
-    if curwin().w_leftcol.get() == leftcol {
+/// Set the window's leftmost visible column and adjust the cursor if needed
+/// (`set_leftcol`).
+///
+/// Returns true if the cursor was moved.
+pub fn set_leftcol(wp: &WinInfoInfo, leftcol: Colnr) -> bool {
+    if wp.w_leftcol.get() == leftcol {
         return false;
     }
-    curwin().w_leftcol.set(leftcol);
+    wp.w_leftcol.set(leftcol);
 
-    changed_cline_bef_curs(&curwin());
-    let lastcol = i64::from(curwin().w_leftcol.get()) + i64::from(curwin().w_view_width.get())
-        - i64::from(win_col_off(&curwin()))
+    changed_cline_bef_curs(wp);
+    let lastcol = i64::from(wp.w_leftcol.get()) + i64::from(wp.w_view_width.get())
+        - i64::from(win_col_off(wp))
         - 1;
-    validate_virtcol(&curwin());
+    validate_virtcol(wp);
 
     let mut retval = false;
-    let siso = get_sidescrolloff_value(&curwin());
-    if curwin().w_virtcol.get() > (lastcol - siso) as Colnr {
+    let siso = get_sidescrolloff_value(wp);
+    if wp.w_virtcol.get() > (lastcol - siso) as Colnr {
         retval = true;
-        coladvance(&curwin(), (lastcol - siso) as Colnr);
-    } else if curwin().w_virtcol.get() < (i64::from(curwin().w_leftcol.get()) + siso) as Colnr {
+        coladvance(wp, (lastcol - siso) as Colnr);
+    } else if wp.w_virtcol.get() < (i64::from(wp.w_leftcol.get()) + siso) as Colnr {
         retval = true;
-        coladvance(
-            &curwin(),
-            (i64::from(curwin().w_leftcol.get()) + siso) as Colnr,
-        );
+        coladvance(wp, (i64::from(wp.w_leftcol.get()) + siso) as Colnr);
     }
 
     let mut s: Colnr = 0;
     let mut e: Colnr = 0;
-    let mut cursor = curwin().w_cursor.get();
-    getvvcol(&curwin(), &mut cursor, Some(&mut s), None, Some(&mut e), 0);
-    curwin().w_cursor.set(cursor);
+    let mut cursor = wp.w_cursor.get();
+    getvvcol(wp, &mut cursor, Some(&mut s), None, Some(&mut e), 0);
+    wp.w_cursor.set(cursor);
     if e > lastcol as Colnr {
         retval = true;
-        coladvance(&curwin(), s - 1);
-    } else if s < curwin().w_leftcol.get() {
+        coladvance(wp, s - 1);
+    } else if s < wp.w_leftcol.get() {
         retval = true;
-        if !coladvance(&curwin(), e + 1) {
-            curwin().w_leftcol.set(s);
-            changed_cline_bef_curs(&curwin());
+        if !coladvance(wp, e + 1) {
+            wp.w_leftcol.set(s);
+            changed_cline_bef_curs(wp);
         }
     }
 
     if retval {
-        curwin().w_set_curswant.set(true);
+        wp.w_set_curswant.set(true);
     }
-    redraw_later(Some(&crate::globals::curwin()), UPD_NOT_VALID);
+    redraw_later(Some(wp), UPD_NOT_VALID);
     retval
 }
 

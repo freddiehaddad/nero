@@ -96,7 +96,6 @@ pub struct WorkspaceState {
     pub skip_update_topline: std::cell::Cell<bool>,
     pub disable_fold_update: std::cell::Cell<i32>,
     pub diff_context: std::cell::Cell<i32>,
-    pub diff_need_scrollbind: std::cell::Cell<bool>,
     pub need_diff_redraw: std::cell::Cell<bool>,
     pub did_syncbind: std::cell::Cell<bool>,
     /// Global directory: CWD of a window without a scope-local directory (see update_cwd()), set by
@@ -144,7 +143,6 @@ impl WorkspaceState {
             skip_update_topline: std::cell::Cell::new(false),
             disable_fold_update: std::cell::Cell::new(0),
             diff_context: std::cell::Cell::new(6),
-            diff_need_scrollbind: std::cell::Cell::new(false),
             need_diff_redraw: std::cell::Cell::new(false),
             did_syncbind: std::cell::Cell::new(false),
             globaldir: CloneCell::new(None),

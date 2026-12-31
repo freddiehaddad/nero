@@ -1828,7 +1828,7 @@ fn do_mousescroll_horiz(leftcol: Colnr) -> bool {
         curwin().w_cursor.set_col(0);
     }
 
-    set_leftcol(leftcol)
+    set_leftcol(&curwin(), leftcol)
 }
 
 /// Normal and Visual modes implementation for scrolling in direction

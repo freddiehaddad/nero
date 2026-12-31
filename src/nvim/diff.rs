@@ -12,7 +12,7 @@ use crate::change::{change_warning, changed_lines};
 use crate::charset::{ascii_isdigit, ascii_iswhite, getdigits_int, getdigits_int32};
 use crate::cmdexpand::Cmdidx;
 use crate::context::{CtxSwitch, ctx_restore, ctx_switch};
-use crate::cursor::{Colnr, Linenr, check_cursor};
+use crate::cursor::{Colnr, Linenr, check_cursor, set_leftcol};
 use crate::decoration::decor_conceal_line;
 use crate::drawscreen::{UPD_NOT_VALID, UPD_SOME_VALID, UPD_VALID, redraw_later};
 use crate::errors::*;
@@ -39,7 +39,7 @@ use crate::memline::{ml_append, ml_delete, ml_get_buf, ml_get_buf_len};
 use crate::message::{emsg, semsg};
 use crate::r#move::{
     changed_line_abv_curs, changed_line_abv_curs_win, changed_window_setting, check_topfill,
-    invalidate_botline_win, set_topline_valid, update_topline, validate_cursor,
+    cursor_correct, invalidate_botline_win, set_topline_valid, update_topline, validate_cursor,
 };
 use crate::normal::check_scrollbind;
 use crate::option::{OptTarget, set_option_direct_for, set_option_value_give_err};
@@ -358,7 +358,7 @@ pub fn diff_invalidate(buf: &FileBuf) {
         let i = diff_buf_idx(buf, &tp);
         if i != DB_COUNT as i32 {
             tp.tp_diff_invalid.set(1);
-            if workspace_state().curtab.get() == tp {
+            if workspace_state().curtab.get() == tp && !tp.tp_diff_reloading.get() {
                 diff_redraw(true);
             }
         }
@@ -573,7 +573,7 @@ fn diff_mark_adjust_tp(
     }
     if workspace_state().curtab.get() == tp {
         workspace_state().need_diff_redraw.set(true);
-        workspace_state().diff_need_scrollbind.set(true);
+        tp.tp_diff_need_scrollbind.set(true);
     }
 }
 fn diff_alloc_new(tp: &TabPageInfo, idx: usize) -> usize {
@@ -848,7 +848,7 @@ fn diff_write(buf: &FileBuf, din: &mut Diffin, start: Linenr, mut end: Linenr) -
         .set((buf.b_ml.ml_flags.get() & !ML_EMPTY) | (save_ml_flags & ML_EMPTY));
     r
 }
-fn diff_try_update(dio: &mut Diffio, idx_orig: usize, eap: Option<&Exarg>) {
+fn diff_try_update(dio: &mut Diffio, idx_orig: usize) {
     let take_tempname = || vim_tempname();
     'theend: {
         if dio.dio_internal {
@@ -865,15 +865,6 @@ fn diff_try_update(dio: &mut Diffio, idx_orig: usize, eap: Option<&Exarg>) {
             }
             if !check_external_diff(dio) {
                 break 'theend;
-            }
-        }
-        if eap.is_some_and(|eap| eap.forceit) {
-            for idx_new in idx_orig..DB_COUNT {
-                if let Some(buf) = curtab().diffbuf_opt(idx_new)
-                    && buf_valid(Some(&buf))
-                {
-                    let _ = buf_check_timestamp(&buf);
-                }
             }
         }
         let mut num_anchors: usize = usize::MAX;
@@ -979,6 +970,52 @@ pub fn diff_internal() -> bool {
     (diff_flags() & DIFF_INTERNAL) != 0
         && crate::eval::typval::Callback::raw_cb_type(&opt_vars().p_dex) == K_CALLBACK_NONE_CONST
 }
+/// Apply a pending alignment of scrollbound diff windows with the current window.
+///
+/// `sync_horizontal` also aligns columns when 'scrollopt' includes "hor".
+pub fn diff_sync_scrollbind(sync_horizontal: bool) {
+    if curtab().tp_diff_invalid.get() != 0 || curtab().tp_diff_reloading.get() {
+        return;
+    }
+
+    curtab().tp_diff_need_scrollbind.set(false);
+    if !curwin().w_onebuf_opt.wo_diff.get() || !curwin().w_onebuf_opt.wo_scb.get() {
+        return;
+    }
+
+    let source = curwin();
+    update_topline(&source);
+
+    let sync_horizontal =
+        sync_horizontal && crate::strings::vim_haschr(&opt_vars().p_sbo.as_cstr(), b'h' as i32);
+    let visual_active = edit_state().visual_global.active.get();
+    let visual_select = edit_state().visual_global.select.get();
+    edit_state().visual_global.active.set(false);
+    edit_state().visual_global.select.set(false);
+
+    for wp in for_all_windows_ptr() {
+        if wp == source || !wp.w_onebuf_opt.wo_diff.get() || !wp.w_onebuf_opt.wo_scb.get() {
+            continue;
+        }
+
+        let topline = wp.w_topline.get();
+        let topfill = wp.w_topfill.get();
+        diff_set_topline(&source, &wp);
+        // Keep a bound cursor in place when the view is already aligned.
+        if wp.w_topline.get() != topline || wp.w_topfill.get() != topfill {
+            cursor_correct(&wp);
+            redraw_later(Some(&wp), UPD_VALID);
+            wp.w_redr_status.set(true);
+        }
+
+        if sync_horizontal {
+            set_leftcol(&wp, source.w_leftcol.get());
+        }
+    }
+
+    edit_state().visual_global.active.set(visual_active);
+    edit_state().visual_global.select.set(visual_select);
+}
 pub fn ex_diffupdate(eap: &mut Exarg) {
     diff_update(Some(eap));
 }
@@ -986,6 +1023,11 @@ pub fn ex_diffupdate(eap: &mut Exarg) {
 ///
 /// `eap` is `None` for the automatic updates that pass NULL in Neovim.
 pub fn diff_update(eap: Option<&Exarg>) {
+    let check_files = eap.is_some_and(|eap| eap.forceit);
+    if curtab().tp_diff_reloading.get() && !check_files {
+        return;
+    }
+
     if diff_st(|st| st.diff_busy.get()) {
         diff_st(|st| st.diff_need_update.set(true));
         return;
@@ -996,7 +1038,40 @@ pub fn diff_update(eap: Option<&Exarg>) {
         curtab().tp_diff_invalid.set(1);
         return;
     }
-    let had_diffs = !curtab().diffs_is_empty();
+    let mut redraw = !curtab().diffs_is_empty();
+
+    // Reload all changed files before computing the diff. Queries during the
+    // reload can request a diff while a different window is temporarily current.
+    if check_files {
+        let mut tp = curtab();
+        let tab = tp.handle;
+        let reloading = tp.tp_diff_reloading.get();
+        tp.tp_diff_reloading.set(true);
+        for i in 0..DB_COUNT {
+            if let Some(buf) = tp.diffbuf_opt(i)
+                && buf_valid(Some(&buf))
+            {
+                let _ = buf_check_timestamp(&buf);
+                // A reload autocommand can close the tab or switch to another one.
+                let Some(next) = workspace_state().find_tabpage(tab) else {
+                    return;
+                };
+                tp = next;
+            }
+        }
+        if reloading {
+            return; // The outer command will compute the diff after the reloads.
+        }
+        tp.tp_diff_reloading.set(false);
+        if tp != curtab() {
+            tp.tp_diff_invalid.set(1);
+            tp.tp_diff_need_scrollbind.set(true);
+            return;
+        }
+        // The diff below includes changes made by these reloads.
+        tp.tp_diff_update.set(0);
+    }
+
     diff_clear(&curtab());
     curtab().tp_diff_invalid.set(0);
     'theend: {
@@ -1035,19 +1110,23 @@ pub fn diff_update(eap: Option<&Exarg>) {
             },
             dio_internal: diff_internal(),
         };
-        diff_try_update(&mut diffio, idx_orig, eap);
+        diff_try_update(&mut diffio, idx_orig);
         changed_line_abv_curs();
     }
-    if had_diffs || !curtab().diffs_is_empty() {
+    redraw = redraw || !curtab().diffs_is_empty();
+    if redraw {
         diff_redraw(true);
-        if eap.is_some()
-            && curwin().w_onebuf_opt.wo_diff.get()
-            && curwin().w_onebuf_opt.wo_scb.get()
-        {
-            // Replacing a buffer can reset the other window without scrolling this one.
-            update_topline(&curwin());
-            check_scrollbind(0, 0, true);
-        }
+    }
+
+    // A replacement can reset the other view even if the diff has no hunks.
+    // Automatic updates may run with a temporary current window. In that case,
+    // wait for the normal-mode loop to use the actual current window.
+    curtab().tp_diff_need_scrollbind.set(true);
+    if eap.is_some() {
+        diff_sync_scrollbind(true);
+    }
+
+    if redraw {
         window_layout_lock();
         apply_autocmds(
             EVENT_DIFFUPDATED,
@@ -2456,7 +2535,7 @@ pub fn diffopt_changed() -> bool {
             .diff_context
             .set(if context == 0 { 1 } else { context });
         diff_redraw(true);
-        check_scrollbind(0, 0, false);
+        check_scrollbind(0, 0);
     }
     ret
 }

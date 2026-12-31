@@ -778,7 +778,7 @@ fn nvim_main_inner(mut argv: Vec<std::ffi::CString>) -> i32 {
 
     if curwin().w_onebuf_opt.wo_diff.get() && curwin().w_onebuf_opt.wo_scb.get() {
         update_topline(&curwin());
-        check_scrollbind(0, 0, false);
+        check_scrollbind(0, 0);
         time_msg_if_enabled(c"diff scrollbinding");
     }
 

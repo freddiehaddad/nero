@@ -27,7 +27,9 @@ use crate::cursor::{
     inc_cursor, lt, set_leftcol,
 };
 use crate::decoration::{decor_conceal_line, win_lines_concealed};
-use crate::diff::{diff_move_to, diff_set_topline, diff_update, nv_diffgetput};
+use crate::diff::{
+    diff_move_to, diff_set_topline, diff_sync_scrollbind, diff_update, nv_diffgetput,
+};
 use crate::digraph::get_digraph;
 use crate::drawline::{SMT_ALL, VALID_CROW, VALID_WCOL};
 use crate::drawscreen::{
@@ -2774,9 +2776,8 @@ fn normal_check(s: &mut NormalState) -> i32 {
             curtab().tp_diff_update.set(0);
         }
 
-        if workspace_state().diff_need_scrollbind.get() {
-            check_scrollbind(0, 0, false);
-            workspace_state().diff_need_scrollbind.set(false);
+        if curtab().tp_diff_need_scrollbind.get() {
+            diff_sync_scrollbind(false);
         }
 
         normal_check_folds(s);
@@ -3466,11 +3467,10 @@ pub fn do_check_scrollbind(check: bool) {
                 check_scrollbind(
                     vtopline - old_vtopline,
                     curwin().w_leftcol.get() - old_leftcol,
-                    false,
                 );
             }
         } else if crate::strings::vim_haschr(&opt_vars().p_sbo.as_cstr(), b'j' as i32) {
-            check_scrollbind(vtopline - curwin().w_scbind_pos.get(), 0, false);
+            check_scrollbind(vtopline - curwin().w_scbind_pos.get(), 0);
         }
         curwin().w_scbind_pos.set(vtopline);
     }
@@ -3486,8 +3486,7 @@ pub fn do_check_scrollbind(check: bool) {
     });
 }
 
-/// `diff_only` restricts synchronization to diff windows.
-pub fn check_scrollbind(vtopline_diff: Linenr, leftcol_diff: i32, diff_only: bool) {
+pub fn check_scrollbind(vtopline_diff: Linenr, leftcol_diff: i32) {
     let old_curwin = curwin();
     let old_curbuf = workspace_state().curbuf.get();
     let old_visual_select = edit_state().visual_global.select.get();
@@ -3505,10 +3504,7 @@ pub fn check_scrollbind(vtopline_diff: Linenr, leftcol_diff: i32, diff_only: boo
     for wp in for_all_windows_ptr() {
         set_curwin(wp);
         workspace_state().curbuf.set(curwin().w_buffer.get());
-        if curwin() != old_curwin
-            && curwin().w_onebuf_opt.wo_scb.get()
-            && (!diff_only || curwin().w_onebuf_opt.wo_diff.get())
-        {
+        if curwin() != old_curwin && curwin().w_onebuf_opt.wo_scb.get() {
             if want_ver {
                 if old_curwin.w_onebuf_opt.wo_diff.get() && curwin().w_onebuf_opt.wo_diff.get() {
                     diff_set_topline(&old_curwin, &curwin());
@@ -3539,7 +3535,7 @@ pub fn check_scrollbind(vtopline_diff: Linenr, leftcol_diff: i32, diff_only: boo
             }
 
             if want_hor {
-                set_leftcol(tgt_leftcol);
+                set_leftcol(&curwin(), tgt_leftcol);
             }
         }
     }
@@ -4143,11 +4139,14 @@ fn nv_zet(cap: &mut Cmdarg) {
                 cap.count1 *= curwin().w_view_width.get() / 2;
             }
             if !curwin().w_onebuf_opt.wo_wrap.get() {
-                set_leftcol(if cap.count1 > curwin().w_leftcol.get() {
-                    0
-                } else {
-                    curwin().w_leftcol.get() - cap.count1
-                });
+                set_leftcol(
+                    &curwin(),
+                    if cap.count1 > curwin().w_leftcol.get() {
+                        0
+                    } else {
+                        curwin().w_leftcol.get() - cap.count1
+                    },
+                );
             }
         }
         c if c == b'L' as i32 || c == b'l' as i32 || c == K_RIGHT => {
@@ -4155,7 +4154,7 @@ fn nv_zet(cap: &mut Cmdarg) {
                 cap.count1 *= curwin().w_view_width.get() / 2;
             }
             if !curwin().w_onebuf_opt.wo_wrap.get() {
-                set_leftcol(curwin().w_leftcol.get() + cap.count1);
+                set_leftcol(&curwin(), curwin().w_leftcol.get() + cap.count1);
             }
         }
         c if c == b's' as i32 => {

@@ -3169,6 +3169,8 @@ fn enter_buffer(buf_in: &FileBuf) {
     fold_update_all(&curwin());
 
     if curwin().w_onebuf_opt.wo_diff.get() {
+        // The new buffer can reset the view even if it is already in the diff.
+        curtab().tp_diff_need_scrollbind.set(true);
         diff_buf_add(&curbuf());
     }
 
