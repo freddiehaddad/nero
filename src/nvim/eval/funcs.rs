@@ -4191,6 +4191,12 @@ pub fn create_environment(
             let name_cstr = name_owned.as_deref().unwrap_or(item_name);
             #[cfg(not(windows))]
             let name_cstr = item_name;
+            if crate::eval::typval::tv_dict_find_opt(Some(&env), name_cstr, -1).is_some() {
+                // Since we're traversing from the end of the env block to the front, any
+                // duplicate names encountered should be ignored.  This preserves the
+                // semantics of env vars defined later in the env block taking precedence.
+                return;
+            }
             tv_dict_add_str(&env, name_cstr, item_val);
         });
 

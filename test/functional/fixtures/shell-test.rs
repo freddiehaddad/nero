@@ -33,8 +33,9 @@ fn help() {
     println!("    Prints \"ready $ prog args...\\n\" to stderr.");
     println!("  shell-test -t {{prompt text}} EXE \"prog args...\"");
     println!("    Prints \"{{prompt text}} $ progs args...\" to stderr.");
-    println!("  shell-test EXECVP \"prog\" \"arg0\" args...");
-    println!("    Executes prog arg0 args... using execvp().");
+    println!("  shell-test EXECVE [key=value] ... -- \"prog\" \"arg0\" args...");
+    println!("    Executes prog with command line arg0 args... using execve().");
+    println!("    Each key=value pair passed is added to environ[] without deduplicating.");
     println!("  shell-test REP N {{text}}");
     println!("    Prints \"{{lnr}}: {{text}}\\n\" to stdout N times, pausing every 100 lines.");
     println!("    Example:");
@@ -95,6 +96,72 @@ fn orphan_fixture(address: &str) -> io::Result<()> {
     io::stdin().read_exact(&mut [0])?;
     drop(child);
     Ok(())
+}
+
+/// Runs `prog` with the current environment plus the given `key=value` entries,
+/// keeping duplicate names, which `process::Command` would merge.
+#[cfg(unix)]
+fn execve_fixture(args: &[String]) -> i32 {
+    use std::ffi::{CString, c_char, c_int};
+    unsafe extern "C" {
+        static environ: *const *const c_char;
+        fn execve(
+            path: *const c_char,
+            argv: *const *const c_char,
+            envp: *const *const c_char,
+        ) -> c_int;
+    }
+
+    let mut exec_index = 2;
+    while exec_index < args.len() && args[exec_index] != "--" {
+        if !args[exec_index].contains('=') {
+            eprintln!(
+                "EXECVE environment entry must contain '=': {}",
+                args[exec_index]
+            );
+            return 6;
+        }
+        exec_index += 1;
+    }
+    if exec_index == args.len() {
+        eprintln!("EXECVE missing -- separator");
+        return 6;
+    }
+    if exec_index + 2 >= args.len() {
+        eprintln!("EXECVE expects \"prog\" and \"arg0\"");
+        return 6;
+    }
+
+    let to_cstrings = |items: &[String]| -> Vec<CString> {
+        items
+            .iter()
+            .map(|item| CString::new(item.as_str()).unwrap())
+            .collect()
+    };
+    let added_env = to_cstrings(&args[2..exec_index]);
+    let prog = CString::new(args[exec_index + 1].as_str()).unwrap();
+    let argv_owned = to_cstrings(&args[exec_index + 2..]);
+
+    let mut envp: Vec<*const c_char> = Vec::new();
+    // SAFETY: `environ` is a NULL-terminated array that nothing changes while
+    // this single-threaded fixture reads it.
+    unsafe {
+        let mut env = environ;
+        while !(*env).is_null() {
+            envp.push(*env);
+            env = env.add(1);
+        }
+    }
+    envp.extend(added_env.iter().map(|entry| entry.as_ptr()));
+    envp.push(std::ptr::null());
+    let mut argv: Vec<*const c_char> = argv_owned.iter().map(|arg| arg.as_ptr()).collect();
+    argv.push(std::ptr::null());
+
+    // SAFETY: every pointer refers to a NUL-terminated string owned above or
+    // by `environ`, and both arrays end with NULL.
+    unsafe { execve(prog.as_ptr(), argv.as_ptr(), envp.as_ptr()) };
+    eprintln!("execve: {}", io::Error::last_os_error());
+    6
 }
 
 fn sscanf_int(s: &str) -> Option<i32> {
@@ -187,17 +254,7 @@ fn run(args: &[String]) -> i32 {
                 }
             }
             #[cfg(unix)]
-            "EXECVP" => {
-                use std::os::unix::process::CommandExt;
-                if args.len() < 4 {
-                    eprintln!("Not enough arguments for EXECVP");
-                    return 6;
-                }
-                let _ = process::Command::new(&args[2])
-                    .arg0(&args[3])
-                    .args(&args[4..])
-                    .exec();
-            }
+            "EXECVE" => return execve_fixture(args),
             "REP" | "REPFAST" => {
                 let fast = args[1] == "REPFAST";
                 if args.len() != 4 {

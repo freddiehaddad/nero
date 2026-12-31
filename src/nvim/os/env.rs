@@ -667,12 +667,13 @@ pub fn expand_env_esc(
     dst_idx
 }
 
-/// Iterate over current process environment items via `uv_os_environ`.
+/// Iterate over current process environment items via `uv_os_environ`,
+/// from the end of the environment block to the front.
 pub fn os_get_environ(mut cb: impl FnMut(&CStr, Option<&CStr>)) {
     let mut envitems: *mut uv_env_item_t = std::ptr::null_mut();
     let mut envcount: i32 = 0;
     if unsafe { uv_os_environ(&raw mut envitems, &mut envcount) } == 0 {
-        for i in 0..(envcount as usize) {
+        for i in (0..(envcount as usize)).rev() {
             let item = unsafe { &*envitems.wrapping_add(i) };
             let item_name = if item.name.is_null() {
                 c""
