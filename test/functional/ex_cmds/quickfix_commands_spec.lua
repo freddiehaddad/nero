@@ -358,3 +358,27 @@ it("does not fill the quickfix window again when 'quickfixtextfunc' replaces the
   ]])
   eq({ 'Xz|1| new', 'Xy|2| new2' }, api.nvim_buf_get_lines(0, 0, -1, true))
 end)
+
+it('does not use the entries when a failed jump closes its window and the list changes', function()
+  clear()
+  write_file('Xwfbjump', 'a\nb\n')
+  finally(function()
+    os.remove('Xwfbjump')
+  end)
+  source([[
+    cgetexpr ['Xwfbjump:1:one', 'Xwfbjump:2:two']
+    setlocal winfixbuf
+    au WinNew * ++once setlocal winfixbuf
+    au WinClosed * ++once call setqflist(
+          \ [{'filename': 'Xother', 'lnum': 1, 'text': 'new'}], 'r')
+  ]])
+  eq("Vim(clast):E1513: Cannot switch buffer. 'winfixbuf' is enabled", pcall_err(command, 'clast'))
+  local l = fn.getqflist({ items = 0, idx = 0 })
+  eq(
+    { 'new' },
+    vim.tbl_map(function(item)
+      return item.text
+    end, l.items)
+  )
+  eq(1, l.idx)
+end)

@@ -3375,7 +3375,17 @@ fn qf_jump_newwin(qi_opt: Option<&QfInfo>, dir: i32, errornr: i32, forceit: bool
             }
             if retval != QfStatus::Ok {
                 if opened_window {
+                    let list_state = |q: &QfInfo| {
+                        let qfl = qf_get_curlist(q);
+                        let qfl = qfl.borrow();
+                        (qfl.qf_id, qfl.qf_changedtick)
+                    };
+                    let save = qi.map(list_state);
                     win_close(&curwin(), true, false);
+                    // Autocommands may have changed the list, then don't use the entries.
+                    if qi.map(list_state) != save {
+                        qi = None;
+                    }
                 }
                 if qi.is_some() && qfl_rc.borrow().qf_items[(qf_index - 1) as usize].qf_fnum != 0 {
                     qf_index = old_qf_index;
