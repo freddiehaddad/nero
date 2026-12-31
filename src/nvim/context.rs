@@ -67,6 +67,8 @@ pub struct CtxSwitch {
     pub curwin: ObjHandle,
     pub curwin_xtab: bool,
     pub prevwin: ObjHandle,
+    /// Saved `ctx_saved_curwin`.
+    pub saved_curwin: ObjHandle,
     pub curtab: crate::globals::TabpagePtr,
     pub same_win: bool,
     pub visual_active: bool,
@@ -103,6 +105,7 @@ impl CtxSwitch {
             curwin: 0,
             curwin_xtab: false,
             prevwin: 0,
+            saved_curwin: 0,
             curtab: crate::globals::TabpagePtr::NULL,
             same_win: false,
             visual_active: false,
@@ -231,7 +234,6 @@ pub const CONTEXT_INIT: Context = Context {
 };
 
 struct ContextModuleState {
-    ctx_switch_depth: std::cell::Cell<i32>,
     ctx_saved_curwin: std::cell::Cell<ObjHandle>,
     ctx_marks_ns_id: std::cell::Cell<u32>,
 }
@@ -239,7 +241,6 @@ struct ContextModuleState {
 impl ContextModuleState {
     const fn new() -> Self {
         Self {
-            ctx_switch_depth: std::cell::Cell::new(0),
             ctx_saved_curwin: std::cell::Cell::new(0),
             ctx_marks_ns_id: std::cell::Cell::new(0),
         }
@@ -780,6 +781,7 @@ pub fn ctx_switch(
         K_CTX_SWITCH_DIRS
     };
     cs.ctxwin_idx = -1;
+    cs.saved_curwin = CTX_STATE.with(|st| st.ctx_saved_curwin.get());
     if cs.mode == K_CTX_SWITCH_DIRS {
         wp = curwin();
     }
@@ -857,11 +859,9 @@ pub fn ctx_switch(
 
     if cs.mode == K_CTX_SWITCH_BUF && cs.new_curwin != cs.curwin {
         CTX_STATE.with(|st| {
-            let depth = st.ctx_switch_depth.get();
-            if depth == 0 {
+            if st.ctx_saved_curwin.get() == 0 {
                 st.ctx_saved_curwin.set(cs.curwin);
             }
-            st.ctx_switch_depth.set(depth + 1);
         });
     }
     if (flags & K_CTX_VALIDATE) != 0 {
@@ -965,16 +965,7 @@ pub fn ctx_restore(cs: &mut CtxSwitch) {
             edit_state().visual_global.start.set(vstart);
         }
     }
-    if cs.mode == K_CTX_SWITCH_BUF && cs.new_curwin != cs.curwin {
-        CTX_STATE.with(|st| {
-            let depth = st.ctx_switch_depth.get();
-            assert!(depth > 0);
-            st.ctx_switch_depth.set(depth - 1);
-            if depth - 1 == 0 {
-                st.ctx_saved_curwin.set(0);
-            }
-        });
-    }
+    CTX_STATE.with(|st| st.ctx_saved_curwin.set(cs.saved_curwin));
 }
 
 #[cfg(test)]
