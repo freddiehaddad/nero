@@ -2748,6 +2748,117 @@ describe('ui/mouse/input', function()
         eq(split, api.nvim_get_current_win())
       end)
 
+      it('keys typed during a wait come after the hover that it kept #1073', function()
+        local rbuf = api.nvim_win_get_buf(right)
+        -- Types `before`, moves the mouse onto the right window, and types `after`. g:hovered is set
+        -- after the wait got the hover.
+        n.exec_lua(function()
+          function _G.type_and_move(before, after)
+            local timer = assert(vim.uv.new_timer())
+            timer:start(0, 0, function()
+              timer:close()
+              vim.api.nvim_input(before)
+              vim.api.nvim_input_mouse('move', '', '', 0, 2, 30)
+              vim.api.nvim_input(after)
+              vim.schedule(function()
+                vim.g.hovered = 1
+              end)
+            end)
+          end
+        end)
+        local waits = {
+          "<Cmd>lua type_and_move('%s', '%s') vim.wait(5000, function() return vim.g.hovered == 1 end)<CR>",
+          "<Cmd>call v:lua.type_and_move('%s', '%s') <Bar> while !g:hovered <Bar> sleep 1m <Bar> endwhile<CR>",
+        }
+        --- Starts `keys` in the left window, from mode `mode` (Normal mode if nil).
+        local function start(map, keys, mode)
+          api.nvim_set_current_win(left)
+          hover(5, left)
+          api.nvim_set_var('hovered', 0)
+          if api.nvim_get_option_value('buftype', {}) ~= 'terminal' then
+            api.nvim_buf_set_lines(0, 0, -1, true, { 'left text' })
+            api.nvim_win_set_cursor(left, { 1, 0 })
+          end
+          api.nvim_buf_set_lines(rbuf, 0, -1, true, { 'right text' })
+          api.nvim_win_set_cursor(right, { 1, 0 })
+          command(('%s <F3> %s'):format(map, keys))
+          feed((mode or '') .. '<F3>')
+        end
+        --- Checks the lines of the left and right window, and the window and mode after the keys.
+        local function expect(l, r, win, mode, msg)
+          local function state()
+            return {
+              api.nvim_buf_get_lines(api.nvim_win_get_buf(left), 0, -1, true)[1],
+              api.nvim_buf_get_lines(rbuf, 0, -1, true)[1],
+              win == api.nvim_get_current_win() and 'expected window' or 'other window',
+              api.nvim_get_mode().mode,
+            }
+          end
+          local expected = { l, r, 'expected window', mode }
+          t.retry(nil, 5000, function()
+            eq(expected, state(), msg)
+          end)
+          poke_eventloop()
+          eq(expected, state(), msg)
+        end
+
+        command('set mousefocus')
+        for _, wait in ipairs(waits) do
+          -- Typed before and after the hover. The rest of the mapping runs in the left window.
+          start('nnoremap', wait:format('x', 'x') .. '<Cmd>normal! x<CR>')
+          expect('eft text', 'ght text', right, 'n', wait)
+          -- Also when something moved the typed keys into the typeahead buffer.
+          start('nnoremap', wait:format('x', 'x') .. '<Cmd>call getchar(1)<CR>')
+          expect('left text', 'ght text', right, 'n', wait)
+          -- Keys fed as typed come after the hover, other fed keys belong to the command.
+          start('nnoremap', wait:format('', '') .. [[<Cmd>call feedkeys('x', 'nt')<CR>]])
+          expect('left text', 'ight text', right, 'n', wait)
+          start('nnoremap', wait:format('', '') .. [[<Cmd>call feedkeys('x', 'n')<CR>]])
+          expect('eft text', 'right text', right, 'n', wait)
+          -- A key typed at a prompt after the command, which it then executes.
+          start('nnoremap', wait:format('', 'x') .. [[<Cmd>echo "a\nb"<CR>]])
+          expect('left text', 'ight text', right, 'n', wait)
+          -- ":" typed at the hit-enter or more-prompt starts a command line in the window under the
+          -- mouse, with the messages still visible.
+          command('set more')
+          for _, case in ipairs({
+            { [[echo "hit1\nhit2"]], 'hit2' },
+            { [[echo join(map(range(1, 30), '"line" .. v:val'), "\n")]], 'line4' },
+          }) do
+            start('nnoremap', wait:format('', ':') .. ('<Cmd>%s<CR>'):format(case[1]))
+            screen:expect({ any = case[2], mode = 'cmdline_normal' })
+            eq(right, api.nvim_get_current_win(), wait)
+            feed('<Esc>')
+          end
+          command('set nomore')
+          -- A typed key that the rest of the command read and put back comes after the hover.
+          start('nnoremap', wait:format('x', '') .. [[r<C-\>]])
+          expect('\028eft text', 'ight text', right, 'n', wait)
+          -- Insert mode drops the hover.
+          start('inoremap', wait:format('x', 'x'), 'i')
+          expect('xxleft text', 'right text', left, 'i', wait)
+          feed('<Esc>')
+          expect('xxleft text', 'right text', left, 'n', wait)
+        end
+
+        -- Terminal mode ends when the hover switches windows.
+        local term = api.nvim_create_buf(false, true)
+        api.nvim_open_term(term, {})
+        api.nvim_win_set_buf(left, term)
+        for _, wait in ipairs(waits) do
+          start('tnoremap', wait:format('x', 'x'), 'i')
+          expect('', 'ght text', right, 'n', wait)
+        end
+
+        -- Without 'mousefocus' the keys go to the window that the command ran in.
+        command('set nomousefocus')
+        api.nvim_win_set_buf(left, api.nvim_create_buf(true, false))
+        for _, wait in ipairs(waits) do
+          start('nnoremap', wait:format('x', 'x'))
+          expect('ft text', 'right text', left, 'n', wait)
+        end
+      end)
+
       it('popup-menu', function()
         command('set mousefocus mousemodel=popup')
         command('autocmd! nvim.popupmenu')

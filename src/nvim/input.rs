@@ -303,6 +303,8 @@ pub struct UngotKey {
     pub mouse_row: i32,
     pub mouse_col: i32,
     pub stuffed: bool,
+    /// Typed, see `only_typed_keys_pending()`.
+    pub typed: bool,
 }
 
 /// Struct to hold the saved typeahead for `save_typeahead()`.
@@ -325,6 +327,7 @@ impl Tasave {
                 mouse_row: 0,
                 mouse_col: 0,
                 stuffed: false,
+                typed: false,
             },
             save_readbuf1: StuffBuf::new(),
             save_readbuf2: StuffBuf::new(),
@@ -389,6 +392,7 @@ impl InputModuleState {
                 mouse_row: 0,
                 mouse_col: 0,
                 stuffed: false,
+                typed: false,
             }),
             on_key_ignore_len: std::cell::Cell::new(0),
             on_key_blocked: std::cell::Cell::new(0),
@@ -1530,6 +1534,18 @@ fn save_typebuf() {
 fn can_get_ungot() -> bool {
     let ungot = INP_STATE.with(|s| s.ungot.get());
     ungot.c != -1 && (ungot.stuffed || stuff_empty())
+}
+
+/// Whether the next keys can only be typed ones: no keys from a mapping or `feedkeys()` (they count
+/// in `tb_maplen`) left in the typeahead buffer, nothing stuffed, and no key that a command read
+/// and put back with `vungetc()` unless it was typed. Keys that `feedkeys()` adds with "t" count as
+/// typed, and so does the ":" that `typeahead_noflush()` keeps after the more-prompt.
+pub fn only_typed_keys_pending() -> bool {
+    INP_STATE.with(|s| {
+        let ungot = s.ungot.get();
+        ungot.c == -1 || ungot.typed
+    }) && stuff_empty()
+        && input_state().typebuf.tb_maplen.get() == 0
 }
 
 /// Save all three kinds of typeahead, so that the user must type at a prompt.
@@ -2745,6 +2761,7 @@ pub fn vungetc(c: i32) {
             mouse_row: input_state().mouse_row.get(),
             mouse_col: input_state().mouse_col.get(),
             stuffed: input_state().key_stuffed.get() != 0,
+            typed: input_state().key_typed.get(),
         })
     });
 }

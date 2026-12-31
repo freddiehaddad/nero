@@ -339,8 +339,9 @@ use crate::spellfile::{SPELL_ADD_BAD, SPELL_ADD_GOOD, spell_add_word};
 use crate::spellsuggest::spell_suggest;
 use crate::state::{
     EditorState, MODE_INSERT, MODE_LANGMAP, MODE_LREPLACE, MODE_NORMAL, MODE_NORMAL_BUSY,
-    MODE_REPLACE, MODE_SELECT, MODE_TERMINAL, get_real_state, may_trigger_modechanged,
-    may_trigger_safestate, state_enter, state_handle_k_event, state_no_longer_safe, virtual_active,
+    MODE_REPLACE, MODE_SELECT, MODE_TERMINAL, deferred_hover_ready, get_real_state,
+    may_trigger_modechanged, may_trigger_safestate, state_enter, state_handle_k_event,
+    state_no_longer_safe, virtual_active,
 };
 use crate::statusline::{draw_tabline, win_redr_status};
 use crate::strings::{format_to_buf, tr, vim_strchr, vim_strsave_shellescape};
@@ -2759,7 +2760,11 @@ fn normal_check(s: &mut NormalState) -> i32 {
     state_no_longer_safe(None);
 
     if screen_state().skip_redraw.get() {
-        screen_state().skip_redraw.set(false);
+        // ":" at a prompt skips the redraw once, so that the messages stay visible. A kept hover
+        // goes before that ":", so skip the redraw after it.
+        if !deferred_hover_ready(false) {
+            screen_state().skip_redraw.set(false);
+        }
         setcursor();
     } else if screen_state().do_redraw.get() || stuff_empty() {
         terminal_check_refresh();

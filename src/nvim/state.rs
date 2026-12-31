@@ -15,8 +15,8 @@ use crate::event::multiqueue::{
 use crate::ex_getln::{K_EVENT, cmdline_overstrike, get_cmdline_info};
 use crate::globals::*;
 use crate::input::{
-    char_avail, check_end_reg_executing, may_sync_undo, safe_vgetc, stuff_empty, using_script,
-    vpeekc,
+    char_avail, check_end_reg_executing, may_sync_undo, only_typed_keys_pending, safe_vgetc,
+    stuff_empty, using_script, vpeekc,
 };
 use crate::insexpand::{ctrl_x_mode_not_defined_yet, ins_compl_active};
 use crate::keycodes::get_special_key_name;
@@ -126,11 +126,15 @@ pub fn state_enter<S: EditorState>(s: &mut S) {
                 let deferred = key != K_EVENT
                     && input_state().ex_normal_busy.get() == 0
                     && !multiqueue_empty(deferred_events());
-                if !deferred && (vpeekc() != 0 || input_state().typebuf.tb_len.get() > 0) {
-                    break safe_vgetc();
-                } else if !multiqueue_empty(main_loop_events())
-                    || (waiting && mouse_focus_deferred())
+                // A hover kept during a wait goes after the rest of the command, but before the
+                // keys typed during the wait, as Neovim's switch inside the wait puts them.
+                let hover_first = deferred_hover_ready(s.is_prompt());
+                if !deferred
+                    && !hover_first
+                    && (vpeekc() != 0 || input_state().typebuf.tb_len.get() > 0)
                 {
+                    break safe_vgetc();
+                } else if !multiqueue_empty(main_loop_events()) || hover_first {
                     if input_state().typebuf.tb_len.get() == 0
                         && stuff_empty()
                         && input_available() == 0
@@ -198,7 +202,7 @@ pub fn state_handle_k_event(prompt: bool) {
     // Initial "batch" of deferred events. Don't loop forever if e.g. a handler queues new events.
     let mut deferred = multiqueue_size(deferred_events());
     // A hover kept during the previous command, see `mouse_focus_defer()`.
-    let deferred_hover = || mouse_focus_deferred() && !prompt && is_safe_now();
+    let deferred_hover = || deferred_hover_ready(prompt);
 
     loop {
         if deferred == 0 && deferred_hover() {
@@ -447,6 +451,23 @@ pub fn may_trigger_modechanged() {
 fn is_safe_now() -> bool {
     stuff_empty()
         && input_state().typebuf.tb_len.get() == 0
+        && !using_script()
+        && cmdline_state().global_busy.get() == 0
+        && input_state().ex_normal_busy.get() == 0
+        && !exc_state().debug_mode.get()
+}
+
+/// Whether the hover kept by `mouse_focus_defer()` is to be handled now, before the next key. Like
+/// `is_safe_now()`, but typed keys may be pending: they come after the hover, also when something
+/// already took them in (see `only_typed_keys_pending()`). Keys of the command that waited (from a
+/// mapping, `feedkeys()` without "t" or the stuff buffer) still come before it.
+///
+/// `state_enter()` and `state_handle_k_event()` must agree on this: the first returns K_EVENT for
+/// the hover, which the second must then handle.
+pub fn deferred_hover_ready(prompt: bool) -> bool {
+    !prompt
+        && mouse_focus_deferred()
+        && only_typed_keys_pending()
         && !using_script()
         && cmdline_state().global_busy.get() == 0
         && input_state().ex_normal_busy.get() == 0
