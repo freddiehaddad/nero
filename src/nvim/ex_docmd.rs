@@ -12121,8 +12121,10 @@ fn prepare_preview_window() {
 fn back_to_current_window(curwin_save: Option<&WinInfoInfo>) {
     let curwin_save = crate::globals::WinPtr::from(curwin_save);
     if curwin() != curwin_save && win_valid(curwin_save.opt()) {
+        // Return cursor to where we were without letting 'splitkeep' move it.
         validate_cursor(&curwin());
         redraw_later(Some(&crate::globals::curwin()), UPD_VALID);
+        curwin_save.w_do_win_fix_cursor.set(false);
         win_enter(curwin_save.borrow(), true);
     }
     search_state().g_do_tagpreview.set(0);

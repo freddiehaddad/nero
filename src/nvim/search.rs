@@ -3995,8 +3995,10 @@ pub fn find_pattern_in_path(
                                     && curwin() != curwin_save
                                     && win_valid(curwin_save.opt())
                                 {
+                                    // Return cursor to where we were without letting 'splitkeep' move it.
                                     validate_cursor(&curwin());
                                     redraw_later(Some(&crate::globals::curwin()), UPD_VALID);
+                                    curwin_save.w_do_win_fix_cursor.set(false);
                                     win_enter(curwin_save.borrow(), true);
                                 }
                                 stop_fpip_loop = true;
