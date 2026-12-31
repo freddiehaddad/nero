@@ -487,9 +487,8 @@ pub fn nvim_open_win(
         }
 
         // Like :split, a window that keeps showing the buffer it was split from becomes the newest
-        // window showing it (win_set_buf() records a buffer it enters). Other windows never copy
-        // the options of a minimal window.
-        if fconfig.style != K_WIN_STYLE_MINIMAL && b == first_buf && wp.w_buffer.get() == b {
+        // window showing it (win_set_buf() records a buffer it enters).
+        if b == first_buf && wp.w_buffer.get() == b {
             buflist_add_split_win(&b, &wp);
         }
 

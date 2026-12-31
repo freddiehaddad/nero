@@ -4,7 +4,6 @@
 
 use crate::api::private::helpers::{cstr_as_obj, cstr_as_string};
 use crate::api::private::validate::NvimString;
-use crate::api::win_config::K_WIN_STYLE_MINIMAL;
 use crate::arglist::{
     CCGD_AW, CCGD_EXCMD, CCGD_FORCEIT, CCGD_MULTWIN, ML_EMPTY, check_arg_idx, do_argfile,
 };
@@ -3114,7 +3113,7 @@ pub fn do_ecmd(
 
         check_lnums(false);
 
-        if did_get_winopts && curwin().config_style() != K_WIN_STYLE_MINIMAL {
+        if did_get_winopts {
             // As in enter_buffer(): get_winopts() in another window copies the options of the
             // window that most recently started showing the buffer.
             let cursor = curwin().w_cursor.get();

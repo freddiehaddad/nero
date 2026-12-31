@@ -4155,14 +4155,23 @@ fn with_found_wininfo<R>(
                 wininfo.iter().position(|wip| {
                     !wininfo_other_tab_diff(wip)
                         && (!need_options
-                            || wip.wi_optset
-                            || wip.win_opt().is_some_and(|w| w.w_buffer.get() == buf_ptr))
+                            || ((wip.wi_optset
+                                || wip.win_opt().is_some_and(|w| w.w_buffer.get() == buf_ptr))
+                                && !wininfo_other_minimal_win(wip)))
                 })
             } else {
                 (!wininfo.is_empty()).then_some(0)
             }
         });
     f(pos.map(|idx| &wininfo[idx]))
+}
+
+/// Whether `wip` is for a minimal window other than the current one: get_winopts() copies neither
+/// its options nor the ones saved for it, so the search goes on to the next window instead of
+/// falling back to the defaults.
+fn wininfo_other_minimal_win(wip: &WinInfo) -> bool {
+    wip.win_opt()
+        .is_some_and(|w| w != curwin() && w.config_style() == K_WIN_STYLE_MINIMAL)
 }
 
 /// Reset the local window options to the values last used in this window.

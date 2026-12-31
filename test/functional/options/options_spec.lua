@@ -83,6 +83,56 @@ describe('options :set', function()
     eq(1, eval('&list'))
   end)
 
+  it('a minimal window does not make a window opening its buffer use defaults #1076', function()
+    local float = "#{relative: 'editor', row: 1, col: 1, width: 10, height: 2, style: 'minimal'}"
+    for _, show in ipairs({ 'buffer', 'edit' }) do
+      -- A minimal float that entered the buffer, and one that showed it and is still open.
+      for _, case in ipairs({ 'entered', 'left' }) do
+        clear()
+        command('edit Xbar | setlocal list | new')
+        command(("let g:float = nvim_open_win(bufnr('Xbar'), v:false, %s)"):format(float))
+        if case == 'left' then
+          command('call nvim_win_set_buf(g:float, nvim_create_buf(v:true, v:false))')
+        end
+        command(show .. ' Xbar')
+        eq({ show, case, 1 }, { show, case, eval('&list') })
+      end
+    end
+
+    -- A minimal float that shows the buffer counts for the line that a window opening the buffer
+    -- starts on, but not for its options, also when it is opened on the current buffer.
+    clear()
+    command('edit Xbar | call setline(1, range(1, 300)) | setlocal list | 100')
+    command(('call nvim_open_win(0, v:false, %s)'):format(float))
+    command('new | buffer Xbar')
+    eq({ 1, 100 }, { eval('&list'), eval("line('.')") })
+
+    -- Likewise when it edits the buffer: the float leaves it on line 200 and the first window on
+    -- line 50, then the float edits it again and starts on line 200.
+    clear()
+    command('edit Xbar | call setline(1, range(1, 300)) | setlocal list')
+    command(('call nvim_open_win(nvim_create_buf(v:true, v:false), v:true, %s)'):format(float))
+    command('edit Xbar | 200 | edit Xfloat | wincmd p')
+    command('50 | edit Xother | edit Xbar | wincmd p')
+    command('edit Xbar | wincmd p')
+    command('new | buffer Xbar')
+    eq({ 1, 200 }, { eval('&list'), eval("line('.')") })
+
+    -- The window also starts at the place in the change list of the window it copies the options
+    -- of, not at the place a minimal float left the buffer at: `g;` goes to the change on line 30
+    -- instead of failing with "At start of changelist".
+    clear()
+    command('edit Xbar | call setline(1, range(1, 50)) | 30 | s/$/x/ | setlocal list')
+    command('edit Xother | edit Xbar | new')
+    command(("let g:float = nvim_open_win(bufnr('Xbar'), v:true, %s)"):format(float))
+    command('normal! g;')
+    command('call nvim_win_set_buf(g:float, nvim_create_buf(v:true, v:false)) | wincmd p')
+    command('buffer Xbar | 1')
+    eq({ 1, 1 }, { eval('&list'), eval('getchangelist()[1]') })
+    command('normal! g;')
+    eq(30, eval("line('.')"))
+  end)
+
   it("should keep two comma when 'path' is changed", function()
     source([[
       set path=foo,,bar
