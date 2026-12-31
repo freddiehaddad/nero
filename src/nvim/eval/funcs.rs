@@ -2623,18 +2623,19 @@ pub fn f_get(argvars: &mut [TypVal], rettv: &mut TypVal, _fptr: EvalFuncData) {
 
     if argvars[0].var_type() == VarType::VarBlob {
         let mut error = false;
-        let mut idx = tv_get_number_chk(&argvars[1], Some(&mut error)) as i32;
+        let mut idx = tv_get_number_chk(&argvars[1], Some(&mut error));
         if !error {
             let blob = argvars[0].value.blob();
             rettv.value = crate::eval::typval::TvValue::Number(0);
             if idx < 0 {
-                idx += tv_blob_len(blob.opt());
+                idx += Varnumber::from(tv_blob_len(blob.opt()));
             }
-            if idx < 0 || idx >= tv_blob_len(blob.opt()) {
+            if idx < 0 || idx >= Varnumber::from(tv_blob_len(blob.opt())) {
                 rettv.value = crate::eval::typval::TvValue::Number(-1);
             } else {
-                rettv.value =
-                    crate::eval::typval::TvValue::Number(Varnumber::from(tv_blob_get(&blob, idx)));
+                rettv.value = crate::eval::typval::TvValue::Number(Varnumber::from(tv_blob_get(
+                    &blob, idx as i32,
+                )));
 
                 found = true;
             }
@@ -3728,47 +3729,47 @@ pub fn f_hlexists(argvars: &mut [TypVal], rettv: &mut TypVal, _fptr: EvalFuncDat
     )));
 }
 
-/// "index()" function
-pub fn f_index(argvars: &mut [TypVal], rettv: &mut TypVal, _fptr: EvalFuncData) {
+/// index() function for a blob
+fn index_func_blob(argvars: &[TypVal], rettv: &mut TypVal) {
+    let mut start: Varnumber = 0;
+    let ic = false;
+
+    let Some(b) = argvars[0].value.blob_opt() else {
+        return;
+    };
+
+    if argvars[2].var_type() != VarType::VarUnknown {
+        let mut error = false;
+        start = tv_get_number_chk(&argvars[2], Some(&mut error));
+        if error {
+            return;
+        }
+    }
+
+    let len = Varnumber::from(tv_blob_len(Some(b)));
+    if start < 0 {
+        start += len;
+        if start < 0 {
+            start = 0;
+        }
+    }
+
+    for idx in start..len {
+        let tv = TypVal {
+            v_lock: VAR_UNLOCKED,
+            value: TvValue::Number(Varnumber::from(tv_blob_get(b, idx as i32))),
+        };
+        if tv_equal(&tv, &argvars[1], ic) {
+            rettv.value = crate::eval::typval::TvValue::Number(idx);
+            return;
+        }
+    }
+}
+
+/// index() function for a list
+fn index_func_list(argvars: &[TypVal], rettv: &mut TypVal) {
     let mut idx: i32 = 0;
     let mut ic = false;
-
-    rettv.value = crate::eval::typval::TvValue::Number(-1);
-    if argvars[0].var_type() == VarType::VarBlob {
-        let mut error = false;
-        let mut start: i32 = 0;
-        if argvars[2].var_type() != VarType::VarUnknown {
-            start = tv_get_number_chk(&argvars[2], Some(&mut error)) as i32;
-            if error {
-                return;
-            }
-        }
-        let Some(b) = argvars[0].value.blob_opt() else {
-            return;
-        };
-        if start < 0 {
-            start += tv_blob_len(Some(b));
-            if start < 0 {
-                start = 0;
-            }
-        }
-        idx = start;
-        while idx < tv_blob_len(Some(b)) {
-            let tv = TypVal {
-                v_lock: VAR_UNLOCKED,
-                value: TvValue::Number(Varnumber::from(tv_blob_get(b, idx))),
-            };
-            if tv_equal(&tv, &argvars[1], ic) {
-                rettv.value = crate::eval::typval::TvValue::Number(Varnumber::from(idx));
-                return;
-            }
-            idx += 1;
-        }
-        return;
-    } else if argvars[0].var_type() != VarType::VarList {
-        emsg(gettext(E_LISTBLOBREQ));
-        return;
-    }
 
     let Some(l) = argvars[0].value.list_opt() else {
         return;
@@ -3799,6 +3800,19 @@ pub fn f_index(argvars: &mut [TypVal], rettv: &mut TypVal, _fptr: EvalFuncData) 
             break;
         }
         idx += 1;
+    }
+}
+
+/// "index()" function
+pub fn f_index(argvars: &mut [TypVal], rettv: &mut TypVal, _fptr: EvalFuncData) {
+    rettv.value = crate::eval::typval::TvValue::Number(-1);
+
+    if argvars[0].var_type() == VarType::VarBlob {
+        index_func_blob(argvars, rettv);
+    } else if argvars[0].var_type() == VarType::VarList {
+        index_func_list(argvars, rettv);
+    } else {
+        emsg(gettext(E_LISTBLOBREQ));
     }
 }
 
