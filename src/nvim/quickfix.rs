@@ -4388,6 +4388,11 @@ fn qf_fill_buffer(qfl: Option<QfListRc>, buf: &FileBuf, old_count: usize, qf_win
     if let Some(qfl_rc) = qfl
         && !qfl_rc.borrow().qf_items.is_empty()
     {
+        let (save_qfid, save_changedtick) = {
+            let qfl = qfl_rc.borrow();
+            (qfl.qf_id, qfl.qf_changedtick)
+        };
+
         let mut dirname = [0u8; MAXPATHL];
         let mut lnum: Linenr = if old_count == 0 {
             0
@@ -4403,7 +4408,11 @@ fn qf_fill_buffer(qfl: Option<QfListRc>, buf: &FileBuf, old_count: usize, qf_win
         let mut invalid_val = false;
 
         let qfl = qfl_rc.borrow();
-        while (lnum as usize) < qfl.qf_items.len() {
+        // The 'quickfixtextfunc' function may have changed the list, then the
+        // buffer was already updated.
+        let list_changed = qfl.qf_id != save_qfid || qfl.qf_changedtick != save_changedtick;
+
+        while !list_changed && (lnum as usize) < qfl.qf_items.len() {
             let mut qftf_str: Option<&CStr> = None;
             let qftf_cow;
 
@@ -4435,7 +4444,8 @@ fn qf_fill_buffer(qfl: Option<QfListRc>, buf: &FileBuf, old_count: usize, qf_win
             lnum += 1;
         }
         drop(qfl);
-        if old_count == 0 {
+        if old_count == 0 && !list_changed {
+            // Delete the empty line which is now at the end
             ml_delete(lnum + 1);
         }
 

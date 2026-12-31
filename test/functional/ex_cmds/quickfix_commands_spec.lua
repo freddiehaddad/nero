@@ -343,3 +343,18 @@ it(':vimgrep can specify Unicode pattern without delimiters', function()
     :vimgrep →^                              |
   ]])
 end)
+
+it("does not fill the quickfix window again when 'quickfixtextfunc' replaces the list", function()
+  clear()
+  source([[
+    func Xqftf_replace(info)
+      call setqflist([{'filename': 'Xz', 'lnum': 1, 'text': 'new'},
+            \ {'filename': 'Xy', 'lnum': 2, 'text': 'new2'}], 'r')
+      return []
+    endfunc
+    cgetexpr ['Xa:1:one', 'Xb:2:two', 'Xc:3:three']
+    set quickfixtextfunc=Xqftf_replace
+    copen
+  ]])
+  eq({ 'Xz|1| new', 'Xy|2| new2' }, api.nvim_buf_get_lines(0, 0, -1, true))
+end)
