@@ -21,8 +21,8 @@ use crate::autocmd::{
 use crate::buffer::{
     BLN_LISTED, Bufref, DOBUF_FIRST, DOBUF_GOTO, DOBUF_UNLOAD, FileBuf, GETF_ALT, K_UIMESSAGES,
     MAXLNUM, VALID_TOPLINE, VAR_SCOPE, bt_help, bt_prompt, bt_quickfix, buf_hide, buf_valid,
-    buflist_findname_exp, buflist_findnr, buflist_getfile, buflist_new, bufref_valid, close_buffer,
-    do_autochdir, do_buffer, is_autochdir, maketitle, set_bufref,
+    buflist_add_split_win, buflist_findname_exp, buflist_findnr, buflist_getfile, buflist_new,
+    bufref_valid, close_buffer, do_autochdir, do_buffer, is_autochdir, maketitle, set_bufref,
 };
 use crate::charset::getdigits_int;
 use crate::cmdexpand::{CTRL_N, CTRL_P, Cmdidx};
@@ -2418,7 +2418,14 @@ pub fn win_split(size: i32, mut flags: i32) -> bool {
         clear_snapshot(&curtab(), SNAP_QUICKFIX_IDX as i32);
     }
 
-    win_split_ins(size, flags, None, 0, None).is_some()
+    let buf = curwin().w_buffer.get();
+    let Some(wp) = win_split_ins(size, flags, None, 0, None) else {
+        return false;
+    };
+    if win_valid(wp.opt()) && !buf.is_null() && wp.w_buffer.get() == buf {
+        buflist_add_split_win(&buf, &wp);
+    }
+    true
 }
 
 pub fn win_split_ins(
@@ -5479,6 +5486,7 @@ fn win_alloc_firstwin(oldwin: Option<&WinInfoInfo>) -> bool {
     if let Some(oldwin) = oldwin {
         win_init(&curwin(), oldwin, 0);
         reset_binding(&curwin());
+        buflist_add_split_win(&curwin().buf(), &curwin());
     } else {
         workspace_state()
             .curbuf

@@ -4,6 +4,7 @@
 
 use crate::api::private::helpers::{cstr_as_obj, cstr_as_string};
 use crate::api::private::validate::NvimString;
+use crate::api::win_config::K_WIN_STYLE_MINIMAL;
 use crate::arglist::{
     CCGD_AW, CCGD_EXCMD, CCGD_FORCEIT, CCGD_MULTWIN, ML_EMPTY, check_arg_idx, do_argfile,
 };
@@ -18,9 +19,10 @@ use crate::buffer::{
     K_CD_CAUSE_BUFFER, K_SHM_FILEINFO, K_UIMESSAGES, KEYMAP_INIT, MAXLNUM, SEA_DIALOG, SEA_QUIT,
     bt_dontwrite, bt_nofilename, buf_clear_file, buf_ensure_loaded, buf_freeall, buf_hide,
     buf_name_changed, buflist_altfpos, buflist_findfmark, buflist_findname, buflist_findnr,
-    buflist_new, bufref_valid, close_buffer, do_autochdir, do_modelines, fileinfo, fname_expand,
-    get_winopts, handle_swap_exists, maketitle, modifiable, no_write_message, no_write_message_buf,
-    open_buffer, otherfile, set_buflisted, set_bufref, setaltfname, setfname,
+    buflist_forget_split_win, buflist_new, buflist_setfpos, bufref_valid, close_buffer,
+    do_autochdir, do_modelines, fileinfo, fname_expand, get_winopts, handle_swap_exists, maketitle,
+    modifiable, no_write_message, no_write_message_buf, open_buffer, otherfile, set_buflisted,
+    set_bufref, setaltfname, setfname,
 };
 use crate::buffer_updates::buf_updates_send_changes;
 use crate::bufwrite::buf_write;
@@ -2746,6 +2748,8 @@ pub fn do_ecmd(
                 }
                 if let Some(ow) = oldwin.opt() {
                     buflist_altfpos(ow);
+                } else {
+                    buflist_forget_split_win(&curbuf(), &curwin());
                 }
             }
 
@@ -3109,6 +3113,13 @@ pub fn do_ecmd(
         }
 
         check_lnums(false);
+
+        if did_get_winopts && curwin().config_style() != K_WIN_STYLE_MINIMAL {
+            // As in enter_buffer(): get_winopts() in another window copies the options of the
+            // window that most recently started showing the buffer.
+            let cursor = curwin().w_cursor.get();
+            buflist_setfpos(&curbuf(), curwin().opt(), cursor.lnum, cursor.col, false);
+        }
 
         if oldbuf && !auto_buf {
             let msg_scroll_save = msg_state().msg_scroll.get();

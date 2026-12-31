@@ -212,6 +212,9 @@ pub struct WinInfo {
     pub wi_fold_manual: bool,
     pub wi_folds: Vec<FoldEntry>,
     pub wi_changelistidx: i32,
+    /// Set by buflist_add_split_win(): the window was recorded when it was split from a window
+    /// showing this buffer, and nothing recorded it since.
+    pub wi_split: bool,
 }
 
 impl WinInfo {
@@ -224,6 +227,7 @@ impl WinInfo {
             wi_fold_manual: false,
             wi_folds: Vec::new(),
             wi_changelistidx: 0,
+            wi_split: false,
         }
     }
 

@@ -4061,6 +4061,7 @@ pub fn buflist_setfpos(
     let existing_pos = buf.b_wininfo.borrow().iter().position(|w| w.wi_win == win);
     let mut wip = if let Some(i) = existing_pos {
         let mut wip = buf.b_wininfo.borrow_mut().remove(i);
+        wip.wi_split = false;
         if copy_options && wip.wi_optset {
             clear_winopt(&wip.wi_opt);
             wip.wi_folds.clear();
@@ -4093,6 +4094,32 @@ pub fn buflist_setfpos(
     }
 
     buf.b_wininfo.borrow_mut().insert(0, wip);
+}
+
+/// Record `win`, just split from a window showing `buf`, as the newest window showing `buf`, as
+/// enter_buffer() does for a window that enters a buffer. get_winopts() in another window then
+/// copies the options of `win`.
+pub fn buflist_add_split_win(buf: &FileBuf, win: &WinInfoInfo) {
+    let cursor = win.w_cursor.get();
+    buflist_setfpos(buf, Some(win), cursor.lnum, cursor.col, false);
+    if let Some(wip) = buf.b_wininfo.borrow_mut().first_mut() {
+        wip.wi_split = true;
+    }
+}
+
+/// Undo buflist_add_split_win() for `win` unless something recorded the window in `buf` since.
+/// A window split only to edit another buffer (do_ecmd() without `oldwin`) never showed `buf`, so,
+/// as in Neovim, it must not decide the options or cursor position another window gets for `buf`.
+pub fn buflist_forget_split_win(buf: &FileBuf, win: &WinInfoInfo) {
+    let win = crate::globals::WinPtr::from(Some(win));
+    let removed = {
+        let mut wininfo = buf.b_wininfo.borrow_mut();
+        let pos = wininfo
+            .iter()
+            .position(|wip| wip.wi_win == win && wip.wi_split);
+        pos.map(|i| wininfo.remove(i))
+    };
+    drop(removed);
 }
 
 fn wininfo_other_tab_diff(wip: &WinInfo) -> bool {

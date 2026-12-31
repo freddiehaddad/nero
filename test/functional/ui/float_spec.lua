@@ -12470,6 +12470,9 @@ describe('float window', function()
       end
 
       -- Works when doing the same between two non-current tabpages.
+      -- Nero: float2 copies the window options of `float`, the newest window showing the buffer,
+      -- so it is not 'rightleft'. Neovim copies those of tab1_win, as it doesn't count a window
+      -- opened with nvim_open_win(0) (MAINTAIN.md, #1072).
       local float2 = api.nvim_open_win(0, false, { split = 'below', win = tab3_win })
       api.nvim_win_set_config(float2, { relative = 'win', win = tab2_win, row = 2, col = 7, width = 4, height = 4, border = 'single' })
       if multigrid then
@@ -12577,9 +12580,9 @@ describe('float window', function()
             {2:~              }|*3
           ## grid 8
             {33:┌────┐}|
-            {33:│}{1:lleh}{33:│}|
-            {33:│}{1:   o}{33:│}|
-            {33:│}{2:   ~}{33:│}|*2
+            {33:│}{1:hell}{33:│}|
+            {33:│}{1:o   }{33:│}|
+            {33:│}{2:~   }{33:│}|*2
             {33:└────┘}|
           ]],
           float_pos = {
@@ -12590,9 +12593,9 @@ describe('float window', function()
       else
         screen:expect([[
           {9: }{10:2}{9:+ No }{33:┌────┐}{9: [No Name] }{3: }{34:3}{3:+ No Name] }{5:  }{9:X}|
-          {1:^hello  }{33:│}{1:lleh}{33:│}                           |
-          {2:~      }{33:│}{1:   o}{33:│}{0:                           }|
-          {2:~      }{33:│}{2:   ~}{33:│}{0:                           }|*2
+          {1:^hello  }{33:│}{1:hell}{33:│}                           |
+          {2:~      }{33:│}{1:o   }{33:│}{0:                           }|
+          {2:~      }{33:│}{2:~   }{33:│}{0:                           }|*2
           {2:~      }{33:└────┘}{0:                           }|
                                                   |
         ]])
@@ -12629,9 +12632,9 @@ describe('float window', function()
             {2:~              }|*3
           ## grid 8
             {33:┌────┐}|
-            {33:│}{1:lleh}{33:│}|
-            {33:│}{1:   o}{33:│}|
-            {33:│}{2:   ~}{33:│}|*2
+            {33:│}{1:hell}{33:│}|
+            {33:│}{1:o   }{33:│}|
+            {33:│}{2:~   }{33:│}|*2
             {33:└────┘}|
           ## grid 9
             ^hello               |
@@ -12645,9 +12648,9 @@ describe('float window', function()
       else
         screen:expect([[
           {9: }{10:2}{9:+ No Name]  [No Name] }{3: }{34:4}{3:+ }{33:┌────┐}{3:e] }{5:  }{9:X}|
-          ^hello               {5:│}{1:hello  }{33:│}{1:lleh}{33:│}      |
-          {0:~                   }{5:│}{2:~      }{33:│}{1:   o}{33:│}{0:      }|
-          {0:~                   }{5:│}{2:~      }{33:│}{2:   ~}{33:│}{0:      }|*2
+          ^hello               {5:│}{1:hello  }{33:│}{1:hell}{33:│}      |
+          {0:~                   }{5:│}{2:~      }{33:│}{1:o   }{33:│}{0:      }|
+          {0:~                   }{5:│}{2:~      }{33:│}{2:~   }{33:│}{0:      }|*2
           {4:[No Name] [+]        }{2:~      }{33:└────┘}{5:      }|
                                                   |
         ]])

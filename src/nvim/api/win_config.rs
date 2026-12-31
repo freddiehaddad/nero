@@ -13,7 +13,7 @@ use crate::api::private::validate::{
 };
 use crate::api::tabpage::{Buffer, Window};
 use crate::autocmd::{EVENT_WINNEW, apply_autocmds_win, block_autocmds, unblock_autocmds};
-use crate::buffer::{Bufref, bufref_valid, set_bufref};
+use crate::buffer::{Bufref, buflist_add_split_win, bufref_valid, set_bufref};
 use crate::charset::transstr;
 use crate::context::{CtxSwitch, ctx_restore, ctx_switch, is_ctx_win};
 use crate::cursor::Lpos;
@@ -437,6 +437,7 @@ pub fn nvim_open_win(
                 c"Failed to create window",
             ));
         }
+        let first_buf = wp.w_buffer.get();
 
         if fconfig._cmdline_offset < i32::MAX {
             cmdline_state().cmdline_win.set(wp.clone());
@@ -483,6 +484,13 @@ pub fn nvim_open_win(
                 ErrorType::ErrorTypeException,
                 c"Window was closed immediately",
             ));
+        }
+
+        // Like :split, a window that keeps showing the buffer it was split from becomes the newest
+        // window showing it (win_set_buf() records a buffer it enters). Other windows never copy
+        // the options of a minimal window.
+        if fconfig.style != K_WIN_STYLE_MINIMAL && b == first_buf && wp.w_buffer.get() == b {
+            buflist_add_split_win(&b, &wp);
         }
 
         if fconfig.style == K_WIN_STYLE_MINIMAL {

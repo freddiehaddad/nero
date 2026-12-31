@@ -30,6 +30,59 @@ describe('options :set', function()
     eq({ 2, 0 }, eval('[winnr("$"), &number]'))
   end)
 
+  it('window-local options are copied from the newest window showing the buffer #1072', function()
+    -- However window 2 started showing Xbar, a window that never showed Xbar copies its options,
+    -- not those of window 1, and starts on the line where window 2 started.
+    local float = "#{relative: 'editor', row: 1, col: 1, width: 10, height: 2}"
+    local openers = {
+      'new | buffer Xbar',
+      'new | edit Xbar',
+      'sbuffer Xbar',
+      'new | call nvim_win_set_buf(0, bufnr("Xbar"))',
+      'split',
+      'new | split Xbar',
+      'tab split',
+      [[call nvim_set_current_win(nvim_open_win(bufnr('Xbar'), v:true, #{split: 'below'}))]],
+      ([[call nvim_set_current_win(nvim_open_win(bufnr('Xbar'), v:true, %s))]]):format(float),
+    }
+    for _, open in ipairs(openers) do
+      for _, show in ipairs({ 'buffer', 'edit' }) do
+        clear()
+        command('new | let g:other = win_getid() | wincmd j')
+        command('edit Xbar | call setline(1, range(1, 300)) | setlocal list | 100')
+        command(open)
+        command('let g:start = line(".") | setlocal nolist number | 200')
+        command('call win_gotoid(g:other) | ' .. show .. ' Xbar')
+        eq(
+          { open, show, 1, 0, eval('g:start') },
+          { open, show, eval('&number'), eval('&list'), eval('line(".")') }
+        )
+      end
+    end
+  end)
+
+  it('a window split only to edit another buffer is not recorded #1072', function()
+    for _, open in ipairs({ 'new', 'split Xother', 'tabnew', 'copen' }) do
+      clear()
+      command('edit Xbar | setlocal list')
+      command(open)
+      command('buffer Xbar')
+      eq({ open, 1 }, { open, eval('&list') })
+    end
+  end)
+
+  it('a minimal window does not hide the window-local options of its buffer #1072', function()
+    local float = "#{relative: 'editor', row: 1, col: 1, width: 10, height: 2, style: 'minimal'}"
+    command('new | let g:other = win_getid() | wincmd j')
+    command('edit Xbar | setlocal list')
+    command(('call nvim_open_win(0, v:false, %s)'):format(float))
+    command('wincmd k')
+    command(('call nvim_open_win(nvim_create_buf(v:true, v:false), v:true, %s)'):format(float))
+    command('edit Xbar')
+    command('call win_gotoid(g:other) | buffer Xbar')
+    eq(1, eval('&list'))
+  end)
+
   it("should keep two comma when 'path' is changed", function()
     source([[
       set path=foo,,bar
