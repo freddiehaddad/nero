@@ -3473,7 +3473,7 @@ pub fn cursor_pos_info(dict: Option<&TvDict>) {
 }
 
 fn op_colon(oap: &mut Oparg) {
-    if oap.is_visual {
+    if oap.is_visual && !edit_state().finish_op.get() {
         stuff_readbuff(c"'<,'>");
     } else {
         if oap.start.lnum == curwin().w_cursor.get().lnum {

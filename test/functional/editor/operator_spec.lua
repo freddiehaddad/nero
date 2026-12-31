@@ -14,6 +14,16 @@ local eq = t.eq
 describe('operator', function()
   before_each(clear)
 
+  it("gq with 'formatprg' uses the range selected by an operator-pending mapping", function()
+    api.nvim_set_option_value('formatprg', n.testprg('shell-test') .. ' REP 2 X', {})
+    command('onoremap ix <Cmd>normal! Vj<CR>')
+    fn.setline(1, { 'a', 'b', 'c', 'd' })
+    feed('ggV<Esc>jgqix')
+    eq({ 'a', '0: X', '1: X', 'd' }, fn.getline(1, '$'))
+    feed('gvy')
+    eq('a\n', fn.getreg('"'))
+  end)
+
   it('counts the original bytes when case conversion changes a character width', function()
     local long_s, accent = fn.nr2char(0x17f), fn.nr2char(0x301)
     local original = { long_s .. accent .. 'ab', 'next' }
