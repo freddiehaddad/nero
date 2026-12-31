@@ -2130,7 +2130,8 @@ fn main() -> ExitCode {
             deps_build::ensure_deps(&root, &deps_prefix, prefer_lua, false);
             let cargo = env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
             let mut cmd = Command::new(cargo);
-            cmd.current_dir(&root).args(["test", "--lib"]);
+            // The library's tests and those of each binary that doesn't set `test = false`.
+            cmd.current_dir(&root).arg("test");
             if release {
                 cmd.arg("--release");
             }

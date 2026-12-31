@@ -16,7 +16,7 @@ Always use `cargo` and `cargo xtask` (never `cmake`, `make`, or `ninja`):
 
 ```bash
 # Compile and run Rust unit tests
-cargo test --lib
+cargo test
 cargo test -p event-lifetimes-tests
 
 # Check production ownership primitives without linking libuv or Lua

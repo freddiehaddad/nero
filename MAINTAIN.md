@@ -104,7 +104,7 @@ After porting Neovim commits:
 
 1. Check the ported commits against [Intentional differences from Neovim](#4-intentional-differences-from-neovim). Keep Nero's behavior and its regression test unless a commit fixes the same bug; then take Neovim's fix and delete the row.
 2. Run `cargo xtask lintrust` (`cargo clippy --workspace --all-targets -- -D warnings`).
-3. Run `cargo xtask unittest` to verify the Rust library unit tests pass.
+3. Run `cargo xtask unittest` to verify the Rust unit tests of the library and the binaries pass.
 4. Run the affected functional and legacy tests:
    ```bash
    cargo xtask functionaltest --release <path/to/spec.lua>

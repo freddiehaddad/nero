@@ -33,7 +33,7 @@ cargo xtask install
 | `cargo xtask doc` | Regenerate `:help` documentation and Lua `_meta` type definitions |
 | `cargo xtask lint` | Run all linters (`lintrust`, `lintlua`, `linterrcodes`, `lintdoc`) |
 | `cargo xtask format` | Format Rust (`cargo fmt`) and Lua (`stylua`) source files |
-| `cargo xtask unittest [--release]` | Run Rust library unit tests (`cargo test --lib`) |
+| `cargo xtask unittest [--release]` | Run the Rust unit tests of the library and the binaries (`cargo test`) |
 | `cargo xtask functionaltest [args...]` | Run the Lua functional test suite (or a single `_spec.lua` file) |
 | `cargo xtask oldtest [args...]` | Run the legacy Vim test suite (or a single `test_<name>.vim`) |
 | `cargo xtask benchmark [--release]` | Run the performance benchmark suite in `test/benchmark/` |

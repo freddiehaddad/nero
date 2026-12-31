@@ -169,8 +169,10 @@ jobs:
       - name: lintrust
         run: cargo xtask lintrust
 
+      # Only the library's tests here: the binaries' tests also need the library
+      # built without its tests, which the functional-test jobs build first.
       - name: cargo test
-        run: cargo xtask unittest
+        run: cargo xtask unittest --lib
 
       - name: xtask tests
         run: cargo test -p xtask
