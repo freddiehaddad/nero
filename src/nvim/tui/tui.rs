@@ -150,6 +150,7 @@ pub struct TUIData {
     pub bce: bool,
     pub mouse_enabled: bool,
     pub mouse_move_enabled: bool,
+    pub mouse_focus_enabled: bool,
     #[cfg_attr(not(unix), expect(dead_code))]
     pub mouse_enabled_save: bool,
     pub title_enabled: bool,
@@ -220,6 +221,7 @@ impl TUIData {
             bce: false,
             mouse_enabled: false,
             mouse_move_enabled: false,
+            mouse_focus_enabled: false,
             mouse_enabled_save: false,
             title_enabled: false,
             sync_output: false,
@@ -1701,7 +1703,7 @@ pub fn tui_mouse_on(tui: &mut TUIData) {
     if !tui.mouse_enabled {
         tui_set_term_mode(tui, K_TERM_MODE_MOUSE_BUTTON_EVENT, true);
         tui_set_term_mode(tui, K_TERM_MODE_MOUSE_SGREXT, true);
-        if tui.mouse_move_enabled {
+        if tui.mouse_move_enabled || tui.mouse_focus_enabled {
             tui_set_term_mode(tui, K_TERM_MODE_MOUSE_ANY_EVENT, true);
         }
         tui.mouse_enabled = true;
@@ -1710,7 +1712,7 @@ pub fn tui_mouse_on(tui: &mut TUIData) {
 
 pub fn tui_mouse_off(tui: &mut TUIData) {
     if tui.mouse_enabled {
-        if tui.mouse_move_enabled {
+        if tui.mouse_move_enabled || tui.mouse_focus_enabled {
             tui_set_term_mode(tui, K_TERM_MODE_MOUSE_ANY_EVENT, false);
         }
         tui_set_term_mode(tui, K_TERM_MODE_MOUSE_BUTTON_EVENT, false);
@@ -2157,15 +2159,26 @@ pub fn tui_screenshot(tui: &mut TUIData) -> Vec<u8> {
 }
 
 pub fn tui_option_set(tui: &mut TUIData, name: NvimString, value: Object) {
-    if name.opt_bytes() == Some(b"mousemoveevent") {
+    if name.opt_bytes() == Some(b"mousemoveevent") || name.opt_bytes() == Some(b"mousefocus") {
         let enabled = coerce_ui_boolean(&value);
-        if tui.mouse_move_enabled != enabled {
-            if tui.mouse_enabled {
+        let is_move = name.opt_bytes() == Some(b"mousemoveevent");
+        let current = if is_move {
+            tui.mouse_move_enabled
+        } else {
+            tui.mouse_focus_enabled
+        };
+        if current != enabled {
+            let mouse_enabled = tui.mouse_enabled;
+            if mouse_enabled {
                 tui_mouse_off(tui);
+            }
+            if is_move {
                 tui.mouse_move_enabled = enabled;
-                tui_mouse_on(tui);
             } else {
-                tui.mouse_move_enabled = enabled;
+                tui.mouse_focus_enabled = enabled;
+            }
+            if mouse_enabled {
+                tui_mouse_on(tui);
             }
         }
     } else if name.opt_bytes() == Some(b"termguicolors") {

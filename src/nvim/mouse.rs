@@ -556,7 +556,8 @@ pub fn do_mouse(
     }
 
     if c == K_MOUSEMOVE {
-        return false;
+        // Mouse moved without a button pressed.
+        return mouse_focus_win(oap.as_deref());
     }
 
     if is_click {
@@ -1422,6 +1423,58 @@ fn mouse_model_popup() -> bool {
 /// Reset the window being dragged. To be called when switching tab page.
 pub fn reset_dragwin() {
     mouse_st(|st| st.dragwin.set(crate::globals::WinPtr::NULL));
+}
+
+/// Return the window that 'mousefocus' should activate at the current mouse position,
+/// or `None` if focus should not change.
+pub fn mouse_focus_target() -> Option<crate::globals::WinPtr> {
+    if !opt_vars().p_mousef.get()
+        || mouse_st(|st| st.got_click.get() || !st.dragwin.get().is_null())
+    {
+        return None;
+    }
+
+    let mut grid = input_state().mouse_grid.get();
+    let mut row = input_state().mouse_row.get();
+    let mut col = input_state().mouse_col.get();
+
+    // Don't switch focus when moving across the tabline.
+    if grid <= 1 && row == 0 && firstwin().w_winrow.get() > 0 {
+        return None;
+    }
+
+    let wp = mouse_find_win_inner(&mut grid, &mut row, &mut col)?;
+    if wp == curwin() || (wp.w_floating.get() && !wp.config_focusable()) {
+        return None;
+    }
+
+    // Only focus when hovering inside the window itself, not statusline/separator borders.
+    if grid == DEFAULT_GRID_HANDLE
+        && (row + wp.w_winbar_height.get() < 0
+            || row + wp.w_winbar_height.get() >= wp.w_height.get()
+            || col < 0
+            || col >= wp.w_width.get())
+    {
+        return None;
+    }
+
+    Some(wp)
+}
+
+/// Focus the window under the mouse pointer when 'mousefocus' is enabled.
+///
+/// @return true if the current window changed.
+fn mouse_focus_win(oap: Option<&Oparg>) -> bool {
+    if edit_state().visual_global.active.get() || oap.is_some_and(|oap| oap.op_type != OP_NOP) {
+        return false;
+    }
+
+    let Some(wp) = mouse_focus_target() else {
+        return false;
+    };
+
+    win_enter(&wp, true);
+    true
 }
 
 #[inline]

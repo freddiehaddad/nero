@@ -92,7 +92,7 @@ use crate::memline::{
 };
 use crate::mouse::{
     MSCR_DOWN, MSCR_LEFT, MSCR_RIGHT, MSCR_UP, do_mousescroll, mouse_comp_pos,
-    mouse_find_win_inner, vcol2col,
+    mouse_find_win_inner, mouse_focus_target, vcol2col,
 };
 use crate::r#move::{
     changed_window_setting, curs_columns, scroll_end_to_bot, show_cursor_under_sms_marker,
@@ -3420,6 +3420,16 @@ fn mouse_action(
 }
 
 fn send_mouse_event(term_id: TermId, c: i32) -> bool {
+    if c == K_MOUSEMOVE && mouse_focus_target().is_some() {
+        requeue_key(
+            input_state().vgetc_char.get(),
+            input_state().vgetc_mod_mask.get(),
+            0,
+            true,
+        );
+        return true;
+    }
+
     let mut row = input_state().mouse_row.get();
     let mut col = input_state().mouse_col.get();
     let mut grid = input_state().mouse_grid.get();
