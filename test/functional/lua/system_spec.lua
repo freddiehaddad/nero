@@ -183,10 +183,11 @@ describe('vim.system', function()
   it('SystemObj:close() stops the process (SIGTERM, SIGKILL), also via Task:close()', function()
     eq(
       { 15, true, 15 },
-      exec_lua(function(nvim_prog)
-        local cmd = { nvim_prog, '--clean', '--headless' }
+      exec_lua(function()
+        -- "nvim" handles SIGTERM once started, which is unwanted here, so use "cat" instead.
+        local cmd = { 'cat', '-' }
         local closed = false
-        local obj = vim.system(cmd)
+        local obj = vim.system(cmd, { stdin = true })
         obj:close(function()
           closed = true
         end)
@@ -202,7 +203,7 @@ describe('vim.system', function()
         local task_obj --- @type vim.SystemObj?
         local task = vim.async.run(function()
           return vim.async.await(1, function(on_exit)
-            task_obj = vim.system(cmd, {}, on_exit)
+            task_obj = vim.system(cmd, { stdin = true }, on_exit)
             return task_obj
           end)
         end)
@@ -211,7 +212,7 @@ describe('vim.system', function()
           return task:completed()
         end))
         return { obj:wait(0).signal, closed_again, assert(task_obj):wait(0).signal }
-      end, n.nvim_prog)
+      end)
     )
 
     if t.is_os('win') then
