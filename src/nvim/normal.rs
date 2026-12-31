@@ -2348,6 +2348,7 @@ fn normal_get_command_count(s: &mut NormalState) -> bool {
 }
 
 fn normal_finish_command(s: &mut NormalState) {
+    let prev_finish_op = edit_state().finish_op.get();
     let mut did_visual_op = false;
 
     if !s.command_finished {
@@ -2386,7 +2387,6 @@ fn normal_finish_command(s: &mut NormalState) {
         set_reg_var(get_default_register_name());
     }
 
-    let prev_finish_op = edit_state().finish_op.get();
     if s.ca.oap.op_type == OP_NOP {
         edit_state().finish_op.set(false);
         may_trigger_modechanged();
