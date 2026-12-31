@@ -14,8 +14,7 @@ use crate::buffer_updates::{buf_free_callbacks, buf_updates_unload};
 use crate::change::{changed, deleted_lines_mark, file_ff_differs, save_file_ff, unchanged};
 use crate::channel::channel_job_running;
 use crate::charset::{
-    ascii_isdigit, ascii_isspace, buf_init_isk_chartab, getdigits_int, trans_characters,
-    try_getdigits,
+    ascii_isdigit, ascii_isspace, buf_init_isk_chartab, getdigits_int, try_getdigits,
 };
 use crate::cmdexpand::{
     BUF_DIFF_FILTER, Cmdidx, WILD_BUFLASTUSED, WILD_HOME_REPLACE, cmdline_fuzzy_complete,
@@ -70,7 +69,7 @@ use crate::mark::{
     Fmark, WinInfo, clrallmarks, fmarks_check_names, mark_adjust_buf, mark_forget_file,
     mark_jumplist_forget_file, mark_view_make, mark_view_restore, set_last_cursor, setpcmark,
 };
-use crate::mbyte::{mb_string2cells, utf_cp_bounds};
+use crate::mbyte::mb_string2cells;
 use crate::mcursor::{mc_buf_clear, mc_buf_free};
 use crate::memline::{
     ml_close, ml_delete, ml_get_buf_slice, ml_open, ml_recover, ml_setname, ml_timestamp,
@@ -99,7 +98,7 @@ use crate::os::input::{line_breakcheck, os_breakcheck};
 use crate::os::time::os_time;
 use crate::path::{
     FullName_save, PathCmp, after_pathsep, concat_fnames_cstr, fix_fname, get_past_head,
-    path_equal, path_fix_case, path_tail, path_tail_with_sep, to_slash,
+    path_equal, path_fix_case, path_tail_with_sep, to_slash,
 };
 use crate::plines::win_get_fill;
 use crate::quickfix::qf_stack_get_bufnr;
@@ -4781,24 +4780,19 @@ pub fn maketitle() {
                 );
             }
         } else {
-            let cb = curbuf();
-            let sp = buf_spname(&cb);
-            let ffname = cb.ffname_cstr();
-            let name_bytes = if let Some(ref sp) = sp {
-                sp.to_bytes()
-            } else {
-                path_tail(ffname.to_bytes())
-            };
-            let mut off = 0usize;
-            if name_bytes.len() > 100 {
-                off = name_bytes.len() - 100;
-                off = (off as isize + isize::from(utf_cp_bounds(name_bytes, off).end_off)) as usize;
-            }
-            let tail = &name_bytes[off..];
-            let copy_len = tail.len().min(buf.len() - 1);
-            buf[..copy_len].copy_from_slice(&tail[..copy_len]);
-            buf[copy_len] = 0;
-            trans_characters(&mut buf);
+            build_stl_str_hl_slice(
+                curwin(),
+                &mut buf,
+                Some(c"%t"),
+                K_OPT_ICONSTRING,
+                0,
+                0,
+                100,
+                false,
+                None,
+                false,
+                None,
+            );
             icon_cstr = Some(crate::memory::bytes_as_cstr(&buf).to_owned());
         }
     }

@@ -48,7 +48,7 @@ use crate::optionstr::{
     OptIndex, STL_ALL, STL_HIGHLIGHT, STL_SEPARATE, STL_TRUNCMARK, STL_USER_HL,
 };
 use crate::os::env::home_replace;
-use crate::path::{path_tail, shorten_dir};
+use crate::path::{path_tail, path_tail_with_sep, shorten_dir};
 use crate::sign::describe_sign_text;
 use crate::strings::{format_to_buf, format_to_buf_safelen, tr};
 use crate::ui::{ui_call_msg_ruler, ui_call_tabline_update, ui_has};
@@ -2004,6 +2004,14 @@ pub fn build_stl_str_hl_slice(
                     home_replace(wp.w_buffer.get().opt(), t.as_deref(), &mut name_buff, true);
                 }
                 trans_characters(&mut name_buff);
+                if opt == STL_FILENAME {
+                    let name = crate::memory::bytes_until_nul(&name_buff);
+                    if path_tail(name).is_empty() {
+                        // Directory name: drop the trailing slash.
+                        let cut = name.len() - path_tail_with_sep(name).len();
+                        name_buff[cut] = 0;
+                    }
+                }
                 owned_str = Some(crate::memory::cstring_until_nul(&name_buff));
                 let nb_cstr = owned_str.as_deref().unwrap();
                 if opt != STL_FILENAME {
