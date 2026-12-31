@@ -397,7 +397,7 @@ def_err!(
 ))]
 def_err!(
     E_INVALID_VALUE_FOR_BLOB_NR,
-    b"E1239: Invalid value for blob: 0xlX\0"
+    b"E1239: Invalid value for blob: 0x%lX\0"
 );
 #[cfg(not(all(
     target_pointer_width = "64",
@@ -406,7 +406,7 @@ def_err!(
 )))]
 def_err!(
     E_INVALID_VALUE_FOR_BLOB_NR,
-    b"E1239: Invalid value for blob: 0xllX\0"
+    b"E1239: Invalid value for blob: 0x%llX\0"
 );
 def_err!(
     E_STRAY_CLOSING_CURLY_STR,

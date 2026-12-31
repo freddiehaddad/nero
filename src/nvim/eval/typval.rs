@@ -4659,7 +4659,7 @@ pub fn f_list2blob(argvars: &mut [TypVal], rettv: &mut TypVal, _fptr: EvalFuncDa
         let n = tv_get_number_chk(&li.tv(), Some(&mut error));
         if error || !(0..=255).contains(&n) {
             if !error {
-                semsg!(tr(E_INVALID_VALUE_FOR_BLOB_NR), n as i32);
+                semsg!(tr(E_INVALID_VALUE_FOR_BLOB_NR), n);
             }
             blob.bv_ga.borrow_mut().clear();
             return;
