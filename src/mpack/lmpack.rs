@@ -885,6 +885,8 @@ extern "C-unwind" fn lmpack_session_receive(l: *mut lua_State) -> i32 {
             MPACK_RPC_RESPONSE => {
                 lua_pushstring(l, c"response");
                 lmpack_geti(l, session.reg, session.unpacked.msg.data.i() as i32);
+                lmpack_unref(l, session.reg, session.unpacked.msg.data.i() as i32);
+                session.unpacked.msg.data = MpackData::Int(MpackSintmax::from(LUA_NOREF));
             }
             MPACK_RPC_NOTIFICATION => {
                 lua_pushstring(l, c"notification");
