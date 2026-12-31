@@ -481,6 +481,8 @@ const E_CANNOT_HAVE_NEGATIVE_OR_ZERO_NUMBER_OF_QUICKFIX: &CStr =
     c"E1542: Cannot have a negative or zero number of quickfix/location lists";
 const E_CANNOT_HAVE_MORE_THAN_HUNDRED_QUICKFIX: &CStr =
     c"E1543: Cannot have more than a hundred quickfix/location lists";
+const E_FAILED_RESIZING_QUICKFIX_STACK: &CStr =
+    c"E1544: Failed resizing the quickfix/location list stack";
 const W_ARABIC: &CStr = c"W17: Arabic requires UTF-8, do ':set encoding=utf-8'";
 
 struct OptionModuleState {
@@ -3320,11 +3322,21 @@ pub fn did_set_wrap<'a>(args: &mut Optset<'a>) -> Option<&'a CStr> {
 pub fn did_set_xhistory<'a>(args: &mut Optset<'a>) -> Option<&'a CStr> {
     let is_p_chi = args.os_varp.ptr_eq(&opt_vars().p_chi);
 
-    if is_p_chi {
-        qf_resize_stack(opt_vars().p_chi.get() as i32);
+    let ok = if is_p_chi {
+        qf_resize_stack(opt_vars().p_chi.get() as i32)
     } else {
         let val = args.os_varp.int_val() as i32;
-        ll_resize_stack(&args.win(), val);
+        ll_resize_stack(&args.win(), val)
+    };
+
+    if !ok {
+        let old_value = args.os_oldval.as_integer().expect("integer Object");
+        if is_p_chi {
+            opt_vars().p_chi.set(old_value);
+        } else {
+            args.os_varp.set_int(old_value);
+        }
+        return Some(E_FAILED_RESIZING_QUICKFIX_STACK);
     }
 
     None

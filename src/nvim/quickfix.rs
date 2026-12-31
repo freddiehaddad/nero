@@ -2247,11 +2247,28 @@ fn qf_add_entry(
     QfStatus::Ok
 }
 
-pub fn qf_resize_stack(n: i32) {
+/// Resize quickfix stack to be able to hold n amount of lists.
+/// Returns false if the stack cannot be resized now.
+pub fn qf_resize_stack(n: i32) -> bool {
+    // Resizing moves the lists, which may be in use by the quickfix code
+    // that triggered an autocommand.
+    if QF_STATE.with(|s| s.quickfix_busy.get()) > 0 {
+        return false;
+    }
+
     qf_resize_stack_base(&ql_info(), n);
+    true
 }
 
-pub fn ll_resize_stack(wp: &WinInfoInfo, n: i32) {
+/// Resize location list stack for window 'wp' to be able to hold n amount of lists.
+/// Returns false if the stack cannot be resized now.
+pub fn ll_resize_stack(wp: &WinInfoInfo, n: i32) -> bool {
+    // Resizing moves the lists, which may be in use by the quickfix code
+    // that triggered an autocommand.
+    if QF_STATE.with(|s| s.quickfix_busy.get()) > 0 {
+        return false;
+    }
+
     if is_ll_window(wp) {
         qf_sync_llw_to_win(wp);
     } else {
@@ -2260,6 +2277,7 @@ pub fn ll_resize_stack(wp: &WinInfoInfo, n: i32) {
 
     let qi = ll_get_or_alloc_list(wp);
     qf_resize_stack_base(&qi, n);
+    true
 }
 
 fn qf_resize_stack_base(qi: &QfInfo, n: i32) {
