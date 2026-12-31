@@ -2209,7 +2209,7 @@ pub fn utf_printable(c: i32) -> bool {
             last: 0x200f,
         },
         Interval {
-            first: 0x202a,
+            first: 0x2028,
             last: 0x202e,
         },
         Interval {
