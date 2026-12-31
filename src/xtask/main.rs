@@ -2145,6 +2145,35 @@ fn main() -> ExitCode {
         }
         "functionaltest" | "benchmark" => {
             if subcmd == "benchmark" && (compare || update_readme || from_logs.is_some()) {
+                // The comparison builds both editors itself, so build and
+                // binary flags would be silently ignored.
+                const BUILD_FLAGS: [&str; 7] = [
+                    "--debug",
+                    "--force",
+                    "--prefer-lua",
+                    "--build-dir",
+                    "--prefix",
+                    "--out-dir",
+                    "--nvim-bin",
+                ];
+                let unused: Vec<&str> = args[1..]
+                    .iter()
+                    .map(String::as_str)
+                    .filter(|a| BUILD_FLAGS.contains(a))
+                    .chain(
+                        extra_args
+                            .iter()
+                            .map(String::as_str)
+                            .filter(|a| !BUILD_FLAGS.contains(a)),
+                    )
+                    .collect();
+                if !unused.is_empty() {
+                    eprintln!(
+                        "benchmark --compare does not take these arguments: {}",
+                        unused.join(" ")
+                    );
+                    return ExitCode::FAILURE;
+                }
                 bench::run_compare_benchmarks(
                     &root,
                     &target_dir,
