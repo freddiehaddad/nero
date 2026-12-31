@@ -1246,6 +1246,11 @@ mod tests {
 
     #[test]
     fn os_get_hostname_matches_hostname_command() {
+        // `hostname` is found through `PATH`, which other tests change while they hold the lock
+        // (#1054).
+        let _guard = crate::globals::TEST_GLOBAL_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let output = std::process::Command::new("hostname")
             .output()
             .expect("failed to run hostname");
