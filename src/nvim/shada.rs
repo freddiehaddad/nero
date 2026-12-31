@@ -2317,7 +2317,8 @@ fn ignore_buf(buf: Option<&FileBuf>, removable_bufs: &std::collections::HashSet<
         return true;
     };
     buf.b_ffname.get().is_none()
-        || (!buf.b_p_bl.get() && buf.b_p_initialized.get())
+        // ":bdelete" clears `b_wininfo`, ":set nobuflisted" does not.
+        || (!buf.b_p_bl.get() && buf.with_wininfo(|wi| !wi.is_empty()))
         || bt_quickfix(Some(buf))
         || bt_terminal(Some(buf))
         || removable_bufs.contains(&(ptr::from_ref(buf) as usize))
