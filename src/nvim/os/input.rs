@@ -21,8 +21,10 @@ use crate::keycodes::{
 };
 use crate::log::{LOGLVL_WRN, logmsg};
 use crate::main_init::{getout, input_unanswerable};
+use crate::mouse::mouse_focus;
 use crate::option_vars::*;
 use crate::os::time::{os_hrtime, os_realtime};
+use crate::popupmenu::pum_menu_visible;
 use crate::profile::{prof_input_end, prof_input_start};
 use crate::state::{MODE_INSERT, MODE_MAX_LENGTH, get_mode, get_real_state};
 
@@ -88,7 +90,7 @@ impl OsInputState {
             orig_mouse_code: std::cell::Cell::new(0),
             orig_mouse_grid: std::cell::Cell::new(0),
             orig_mouse_col: std::cell::Cell::new(0),
-            orig_mouse_row: std::cell::Cell::new(0),
+            orig_mouse_row: std::cell::Cell::new(-1), // -1: unknown.
             orig_mouse_time: std::cell::Cell::new(0),
             push_event_key_idx: std::cell::Cell::new(0),
         }
@@ -470,6 +472,12 @@ fn check_multiclick(code: i32, grid: i32, row: i32, col: i32, skip_event: &mut b
         osi_st(|st| st.orig_mouse_code.set(code));
     }
 
+    if code == KE_MOUSEMOVE && opt_vars().p_mousef.get() && !pum_menu_visible() {
+        let (prev_grid, prev_row, prev_col) = input_mouse_pos();
+        mouse_focus(prev_grid, prev_row, prev_col, grid, row, col);
+        *skip_event = !opt_vars().p_mousemev.get();
+    }
+
     let num_clicks = osi_st(|st| {
         st.orig_mouse_grid.set(grid);
         st.orig_mouse_col.set(col);
@@ -563,6 +571,10 @@ fn handle_mouse_event(
 }
 
 pub fn input_enqueue_mouse(code: i32, mut modifier: u8, grid: i32, row: i32, col: i32) {
+    input_state().mouse_grid.set(grid);
+    input_state().mouse_row.set(row);
+    input_state().mouse_col.set(col);
+
     let mut skip_event = false;
     modifier |= check_multiclick(code, grid, row, col, &mut skip_event);
     if skip_event {
@@ -580,11 +592,18 @@ pub fn input_enqueue_mouse(code: i32, mut modifier: u8, grid: i32, row: i32, col
     buf[idx + 1] = KS_EXTRA;
     buf[idx + 2] = code as u8;
 
-    input_state().mouse_grid.set(grid);
-    input_state().mouse_row.set(row);
-    input_state().mouse_col.set(col);
-
     input_enqueue_raw(&buf[..idx + 3]);
+}
+
+/// Gets the position (grid, row, col) of the last mouse event. The row is -1 if there was none.
+pub fn input_mouse_pos() -> (i32, i32, i32) {
+    osi_st(|st| {
+        (
+            st.orig_mouse_grid.get(),
+            st.orig_mouse_row.get(),
+            st.orig_mouse_col.get(),
+        )
+    })
 }
 
 /// @return true if the main loop is blocked and waiting for input.

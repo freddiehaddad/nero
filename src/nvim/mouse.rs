@@ -15,7 +15,10 @@ use crate::eval::typval::{
 };
 use crate::eval::vars::{VV_LNUM, VV_VIRTNUM, get_vim_var_nr, set_vim_var_nr};
 use crate::eval::{call_vim_function, eval_has_provider};
+use crate::event::r#loop::main_loop_events;
+use crate::event::multiqueue::{Event, multiqueue_put_event};
 use crate::ex_docmd::{do_cmdline_cmd, tabpage_close, tabpage_close_other, tabpage_new};
+use crate::ex_getln::text_locked;
 use crate::fold::{close_fold, has_folding, open_fold};
 use crate::globals::*;
 use crate::grid::get_win_by_grid_handle;
@@ -39,12 +42,15 @@ use crate::memline::{gchar_pos, inc};
 use crate::menu::show_popupmenu;
 use crate::message::siemsg;
 use crate::r#move::{check_topfill, pagescroll, scroll_redraw, win_col_off, win_col_off2};
+use crate::msgpack_rpc::packer::ObjHandle;
 use crate::normal::{
     clearop, clearopbeep, end_visual_mode, exec_stuffed, may_start_select, nv_scroll_line,
+    op_pending,
 };
 use crate::ops::OP_NOP;
 use crate::option::get_scrolloff_value;
 use crate::option_vars::*;
+use crate::os::input::{input_blocking, input_mouse_pos};
 use crate::plines::{
     CSType, CharsizeArg, disp_vcol2vcol, getvcol, getvcols, init_charsize_arg, plines_win,
     plines_win_nofill, win_charsize, win_chartabsize, win_get_fill,
@@ -52,8 +58,9 @@ use crate::plines::{
 use crate::popupmenu::pum_visible;
 use crate::register::{PUT_CURSEND, PUT_FIXINDENT, do_put, insert_reg, yank_register_mline};
 use crate::search::{BACKWARD, FORWARD, findmatch};
-use crate::state::{MODE_INSERT, MODE_NORMAL, REPLACE_FLAG, virtual_active};
+use crate::state::{MODE_INSERT, MODE_NORMAL, MODE_TERMINAL, REPLACE_FLAG, virtual_active};
 use crate::statusline::stl_connected;
+use crate::terminal::terminal_running;
 use crate::textformat::Oparg;
 use crate::ui::{ui_check_mouse, ui_cursor_shape, ui_flush, ui_mouse_has};
 use crate::ui_compositor::ui_comp_mouse_focus;
@@ -557,7 +564,7 @@ pub fn do_mouse(
 
     if c == K_MOUSEMOVE {
         // Mouse moved without a button pressed.
-        return mouse_focus_win(oap.as_deref());
+        return false;
     }
 
     if is_click {
@@ -1425,30 +1432,21 @@ pub fn reset_dragwin() {
     mouse_st(|st| st.dragwin.set(crate::globals::WinPtr::NULL));
 }
 
-/// Return the window that 'mousefocus' should activate at the current mouse position,
-/// or `None` if focus should not change.
-pub fn mouse_focus_target() -> Option<crate::globals::WinPtr> {
-    if !opt_vars().p_mousef.get()
-        || mouse_st(|st| st.got_click.get() || !st.dragwin.get().is_null())
-    {
-        return None;
-    }
-
-    let mut grid = input_state().mouse_grid.get();
-    let mut row = input_state().mouse_row.get();
-    let mut col = input_state().mouse_col.get();
-
-    // Don't switch focus when moving across the tabline.
-    if grid <= 1 && row == 0 && firstwin().w_winrow.get() > 0 {
+/// Gets the window that 'mousefocus' may activate at the given mouse position.
+///
+/// @return  `None` if there is none, e.g. on a statusline, separator, or non-focusable float.
+fn mouse_focus_target(mut grid: i32, mut row: i32, mut col: i32) -> Option<crate::globals::WinPtr> {
+    // Unknown, or in tabline.
+    if row < 0 || (grid <= 1 && row == 0 && firstwin().w_winrow.get() > 0) {
         return None;
     }
 
     let wp = mouse_find_win_inner(&mut grid, &mut row, &mut col)?;
-    if wp == curwin() || (wp.w_floating.get() && !wp.config_focusable()) {
+    if wp.w_floating.get() && !wp.config_focusable() {
         return None;
     }
 
-    // Only focus when hovering inside the window itself, not statusline/separator borders.
+    // On statusline/separator?
     if grid == DEFAULT_GRID_HANDLE
         && (row + wp.w_winbar_height.get() < 0
             || row + wp.w_winbar_height.get() >= wp.w_height.get()
@@ -1461,20 +1459,60 @@ pub fn mouse_focus_target() -> Option<crate::globals::WinPtr> {
     Some(wp)
 }
 
-/// Focus the window under the mouse pointer when 'mousefocus' is enabled.
-///
-/// @return true if the current window changed.
-fn mouse_focus_win(oap: Option<&Oparg>) -> bool {
-    if edit_state().visual_global.active.get() || oap.is_some_and(|oap| oap.op_type != OP_NOP) {
-        return false;
+/// Handles 'mousefocus': schedules a window-switch if the mouse moved into a different window.
+pub fn mouse_focus(prev_grid: i32, prev_row: i32, prev_col: i32, grid: i32, row: i32, col: i32) {
+    // Unfinished command or mapping. The event would run after it.
+    if input_blocking() {
+        return;
     }
 
-    let Some(wp) = mouse_focus_target() else {
-        return false;
+    if let Some(wp) = mouse_focus_target(grid, row, col)
+        && Some(wp) != mouse_focus_target(prev_grid, prev_row, prev_col)
+    {
+        multiqueue_put_event(main_loop_events(), Event::MouseFocus(curwin().handle));
+    }
+}
+
+/// Switches to the window under the mouse, scheduled by `mouse_focus()` while `win` was the
+/// current window.
+pub fn mouse_focus_event(win: ObjHandle) {
+    // Switched since the hover, e.g. by a key.
+    if curwin().handle != win {
+        return;
+    }
+
+    let (grid, row, col) = input_mouse_pos();
+    let Some(wp) = mouse_focus_target(grid, row, col) else {
+        return;
     };
+    if wp == curwin() {
+        return;
+    }
+
+    // Don't interrupt an insert, or an unfinished command, selection, prompt, or autocommand.
+    let state = edit_state().state_global.get();
+    if (state != MODE_NORMAL && state != MODE_TERMINAL)
+        || (state == MODE_NORMAL && (op_pending() || edit_state().restart_edit.get() != 0))
+        || input_state().no_mapping.get() != 0 // getchar()
+        || edit_state().visual_global.active.get()
+        || autocmd_state().autocmd_busy.get()
+        || cmdline_state().cmdwin_type.get() != 0
+        || text_locked()
+    {
+        return;
+    }
 
     win_enter(&wp, true);
-    true
+    autocmd_state().did_cursorhold.set(false);
+
+    let term = curbuf().terminal.get();
+    if edit_state().state_global.get() == MODE_TERMINAL
+        && !term.is_null()
+        && !terminal_running(term)
+    {
+        // Else the next key would close the finished terminal.
+        edit_state().ins_global.stop_insert_mode.set(true);
+    }
 }
 
 #[inline]

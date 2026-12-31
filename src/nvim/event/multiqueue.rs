@@ -55,6 +55,7 @@ pub enum Event {
     MsgSemsg(CString),
     MsgSemsgMultiline(CString),
     CursorHold,
+    MouseFocus(crate::msgpack_rpc::packer::ObjHandle),
     #[cfg(windows)]
     PtyProcFinish(crate::event::proc::Proc),
     ShellOutData {
@@ -181,6 +182,7 @@ impl Event {
             Self::MsgSemsg(s) => crate::message::msg_semsg_event(s),
             Self::MsgSemsgMultiline(s) => crate::message::msg_semsg_multiline_event(s),
             Self::CursorHold => crate::os::input::cursorhold_event(),
+            Self::MouseFocus(win) => crate::mouse::mouse_focus_event(win),
             #[cfg(windows)]
             Self::PtyProcFinish(proc_) => {
                 crate::os::pty_proc_win::pty_proc_finish(&proc_);

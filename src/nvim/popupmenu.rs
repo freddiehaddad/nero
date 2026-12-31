@@ -12,7 +12,7 @@ use crate::buffer::{bt_nofile, buf_clear, first_win_in_tab};
 use crate::charset::transstr;
 use crate::cmdexpand::{
     K_UICMDLINE, K_UIPOPUPMENU_CONST, K_UIWILDMENU_CONST, cmdline_compl_is_fuzzy,
-    cmdline_compl_pattern,
+    cmdline_compl_pattern, cmdline_pum_active,
 };
 use crate::cursor::Linenr;
 use crate::drawscreen::{
@@ -1651,6 +1651,11 @@ pub fn pum_clear() {
 /// Return true if the popup menu is displayed (`pum_visible`).
 pub fn pum_visible() -> bool {
     PUM.with(|s| s.is_visible.get())
+}
+
+/// @return true if a |popup-menu| (not completion) is displayed.
+pub fn pum_menu_visible() -> bool {
+    pum_visible() && !ins_compl_active() && !cmdline_pum_active()
 }
 
 /// Return true if the popup menu is displayed and drawn on the grid (`pum_drawn`).
