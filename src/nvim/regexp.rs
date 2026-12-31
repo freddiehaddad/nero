@@ -1961,6 +1961,12 @@ struct CachedRegprog {
     cpo_lit: bool,
     chartab: [u64; 4],
     had_eol: bool,
+    /// Whether compiling switched to the backtracking engine, which 'verbose'
+    /// reports for each compile.
+    switched: bool,
+    /// The engine of `prog` when it was kept. A match changes it when the NFA
+    /// engine gives up, which 'verbose' reports for each compiled program.
+    re_engine: u32,
     prog: Regprog,
 }
 
@@ -1974,20 +1980,35 @@ impl CachedRegprog {
     }
 }
 
+/// A kept program, whether it had an end of line, and whether compiling it
+/// switched to the backtracking engine.
+struct RegprogHit {
+    prog: Regprog,
+    had_eol: bool,
+    switched: bool,
+}
+
 /// How many compiled programs are kept. A function such as an 'indentexpr'
 /// can compile several patterns in turn each time it is called.
 const RECENT_REGPROGS_LEN: usize = 16;
 
-/// The program kept for `key` and whether it had an end of line, when no match
-/// is using it. It becomes the most recently used.
-fn cached_regprog(key: &RegprogKey<'_>) -> Option<(Regprog, bool)> {
+/// The program kept for `key`, when no match is using it. It becomes the most
+/// recently used. With 'verbose' set, a program a match switched to the
+/// backtracking engine is compiled again, so that the switch is reported again.
+fn cached_regprog(key: &RegprogKey<'_>) -> Option<RegprogHit> {
     RECENT_REGPROGS.with(|cell| {
         let mut recent = cell.borrow_mut();
-        let idx = recent
-            .iter()
-            .position(|c| c.is_for(key) && std::rc::Rc::strong_count(&c.prog.0) == 1)?;
+        let idx = recent.iter().position(|c| {
+            c.is_for(key)
+                && std::rc::Rc::strong_count(&c.prog.0) == 1
+                && (c.prog.re_engine() == c.re_engine || opt_vars().p_verbose.get() == 0)
+        })?;
         let entry = recent.remove(idx)?;
-        let hit = (entry.prog.clone(), entry.had_eol);
+        let hit = RegprogHit {
+            prog: entry.prog.clone(),
+            had_eol: entry.had_eol,
+            switched: entry.switched,
+        };
         recent.push_front(entry);
         Some(hit)
     })
@@ -1995,7 +2016,7 @@ fn cached_regprog(key: &RegprogKey<'_>) -> Option<(Regprog, bool)> {
 
 /// Keeps `prog`, compiled for `key`, in place of a program kept for the same
 /// key or else, when full, of the least recently used one.
-fn cache_regprog(key: &RegprogKey<'_>, had_eol: bool, prog: &Regprog) {
+fn cache_regprog(key: &RegprogKey<'_>, had_eol: bool, switched: bool, prog: &Regprog) {
     let replaced = RECENT_REGPROGS.with(|cell| {
         let mut recent = cell.borrow_mut();
         let replaced = match recent.iter().position(|c| c.is_for(key)) {
@@ -2010,6 +2031,8 @@ fn cache_regprog(key: &RegprogKey<'_>, had_eol: bool, prog: &Regprog) {
             cpo_lit: key.cpo_lit,
             chartab: key.chartab,
             had_eol,
+            switched,
+            re_engine: prog.re_engine(),
             prog: prog.clone(),
         });
         replaced
@@ -3936,7 +3959,7 @@ pub fn vim_regcomp_had_eol() -> bool {
 
 #[inline]
 pub fn vim_regcomp_cached(expr_arg: &[u8], re_flags: i32) -> Option<Box<Regprog>> {
-    if RE_STATE.with(|s| s.reg_do_extmatch.get()) != 0 || opt_vars().p_verbose.get() != 0 {
+    if RE_STATE.with(|s| s.reg_do_extmatch.get()) != 0 {
         return None;
     }
     let mut expr_bytes = crate::memory::bytes_until_nul(expr_arg);
@@ -3956,12 +3979,16 @@ pub fn vim_regcomp_cached(expr_arg: &[u8], re_flags: i32) -> Option<Box<Regprog>
     if expr_bytes.contains(&b'~') || expr_bytes.windows(2).any(|w| w == b"[:") {
         return None;
     }
-    let (prog, had_eol) = cached_regprog(&RegprogKey::current(expr_bytes, re_flags, engine))?;
+    let hit = cached_regprog(&RegprogKey::current(expr_bytes, re_flags, engine))?;
+    // The caller may hold editor state: leave reporting the switch to vim_regcomp().
+    if hit.switched && opt_vars().p_verbose.get() > 0 {
+        return None;
+    }
     RE_STATE.with(|re_s| {
         re_s.regexp_engine.set(engine);
-        re_s.had_eol.set(had_eol);
+        re_s.had_eol.set(hit.had_eol);
     });
-    Some(Box::new(prog))
+    Some(Box::new(hit.prog))
 }
 
 /// Compile a regular expression into internal code.
@@ -3989,16 +4016,20 @@ pub fn vim_regcomp(expr_arg: &[u8], re_flags: i32) -> Option<Box<Regprog>> {
 
     let engine = re_s.regexp_engine.get();
     let can_cache = re_s.reg_do_extmatch.get() == 0
-        && opt_vars().p_verbose.get() == 0
         && !expr_bytes.contains(&b'~')
         && !expr_bytes.windows(2).any(|w| w == b"[:");
     let key = can_cache.then(|| RegprogKey::current(expr_bytes, re_flags, engine));
-    if let Some((prog, had_eol)) = key.as_ref().and_then(cached_regprog) {
-        re_s.had_eol.set(had_eol);
-        return Some(Box::new(prog));
+    if let Some(hit) = key.as_ref().and_then(cached_regprog) {
+        if hit.switched {
+            re_s.regexp_engine.set(BACKTRACKING_ENGINE);
+            report_re_switch(expr_bytes);
+        }
+        re_s.had_eol.set(hit.had_eol);
+        return Some(Box::new(hit.prog));
     }
 
     let called_emsg_before = msg_state().called_emsg.get();
+    let mut switched = false;
     let mut prog_opt = if engine != BACKTRACKING_ENGINE {
         nfa_regcomp(
             expr_bytes,
@@ -4034,6 +4065,7 @@ pub fn vim_regcomp(expr_arg: &[u8], re_flags: i32) -> Option<Box<Regprog>> {
         && msg_state().called_emsg.get() == called_emsg_before
     {
         re_s.regexp_engine.set(BACKTRACKING_ENGINE);
+        switched = true;
         report_re_switch(expr_bytes);
         prog_opt = bt_regcomp(expr_bytes, re_flags).map(|bt| {
             Regprog::new(
@@ -4049,7 +4081,7 @@ pub fn vim_regcomp(expr_arg: &[u8], re_flags: i32) -> Option<Box<Regprog>> {
         && let Some(ref key) = key
         && msg_state().called_emsg.get() == called_emsg_before
     {
-        cache_regprog(key, re_s.had_eol.get(), prog);
+        cache_regprog(key, re_s.had_eol.get(), switched, prog);
     }
 
     prog_opt.map(Box::new)

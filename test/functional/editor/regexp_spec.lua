@@ -1392,6 +1392,26 @@ describe('regexp engine', function()
     end
   end)
 
+  it("reports each compile that switches engines with 'verbose'", function()
+    eq(
+      { match = 2, searchcount = 4 },
+      n.exec_lua(function()
+        local function switches(cmd)
+          local _, count = vim.fn.execute(cmd):gsub('Switching to backtracking RE engine', '')
+          return count
+        end
+        vim.o.verbose = 1
+        vim.api.nvim_buf_set_lines(0, 0, -1, true, { 'x', 'y', 'x', 'x' })
+        vim.fn.setreg('/', [[x\{1,300}]])
+        return {
+          match = switches([[call match('x', 'x\{1,300}') | call match('x', 'x\{1,300}')]]),
+          -- A compile for each of the 3 matches and for the search that ends the count.
+          searchcount = switches('call searchcount()'),
+        }
+      end)
+    )
+  end)
+
   it('preserves automatic fallback and compiled-program reuse with alternative starters', function()
     for _, pattern in ipairs({ [[\({\)\|\(}\)]], [[{\|}]] }) do
       eq(
