@@ -12,7 +12,7 @@ use crate::change::{change_warning, changed_lines};
 use crate::charset::{ascii_isdigit, ascii_iswhite, getdigits_int, getdigits_int32};
 use crate::cmdexpand::Cmdidx;
 use crate::context::{CtxSwitch, ctx_restore, ctx_switch};
-use crate::cursor::{Colnr, Linenr, check_cursor, set_leftcol};
+use crate::cursor::{Colnr, Linenr, check_cursor};
 use crate::decoration::decor_conceal_line;
 use crate::drawscreen::{UPD_NOT_VALID, UPD_SOME_VALID, UPD_VALID, redraw_later};
 use crate::errors::*;
@@ -39,7 +39,7 @@ use crate::memline::{ml_append, ml_delete, ml_get_buf, ml_get_buf_len};
 use crate::message::{emsg, semsg};
 use crate::r#move::{
     changed_line_abv_curs, changed_line_abv_curs_win, changed_window_setting, check_topfill,
-    cursor_correct, invalidate_botline_win, set_topline_valid, update_topline, validate_cursor,
+    invalidate_botline_win, set_topline_valid, update_topline, validate_cursor,
 };
 use crate::normal::check_scrollbind;
 use crate::option::{OptTarget, set_option_direct_for, set_option_value_give_err};
@@ -358,7 +358,7 @@ pub fn diff_invalidate(buf: &FileBuf) {
         let i = diff_buf_idx(buf, &tp);
         if i != DB_COUNT as i32 {
             tp.tp_diff_invalid.set(1);
-            if workspace_state().curtab.get() == tp && !tp.tp_diff_reloading.get() {
+            if workspace_state().curtab.get() == tp {
                 diff_redraw(true);
             }
         }
@@ -974,47 +974,16 @@ pub fn diff_internal() -> bool {
 ///
 /// `sync_horizontal` also aligns columns when 'scrollopt' includes "hor".
 pub fn diff_sync_scrollbind(sync_horizontal: bool) {
-    if curtab().tp_diff_invalid.get() != 0 || curtab().tp_diff_reloading.get() {
+    if curtab().tp_diff_invalid.get() != 0 {
         return;
     }
 
     curtab().tp_diff_need_scrollbind.set(false);
-    if !curwin().w_onebuf_opt.wo_diff.get() || !curwin().w_onebuf_opt.wo_scb.get() {
-        return;
+    if curwin().w_onebuf_opt.wo_diff.get() && curwin().w_onebuf_opt.wo_scb.get() {
+        update_topline(&curwin());
+        // Nonzero `leftcol_diff` aligns columns.
+        check_scrollbind(0, i32::from(sync_horizontal));
     }
-
-    let source = curwin();
-    update_topline(&source);
-
-    let sync_horizontal =
-        sync_horizontal && crate::strings::vim_haschr(&opt_vars().p_sbo.as_cstr(), b'h' as i32);
-    let visual_active = edit_state().visual_global.active.get();
-    let visual_select = edit_state().visual_global.select.get();
-    edit_state().visual_global.active.set(false);
-    edit_state().visual_global.select.set(false);
-
-    for wp in for_all_windows_ptr() {
-        if wp == source || !wp.w_onebuf_opt.wo_diff.get() || !wp.w_onebuf_opt.wo_scb.get() {
-            continue;
-        }
-
-        let topline = wp.w_topline.get();
-        let topfill = wp.w_topfill.get();
-        diff_set_topline(&source, &wp);
-        // Keep a bound cursor in place when the view is already aligned.
-        if wp.w_topline.get() != topline || wp.w_topfill.get() != topfill {
-            cursor_correct(&wp);
-            redraw_later(Some(&wp), UPD_VALID);
-            wp.w_redr_status.set(true);
-        }
-
-        if sync_horizontal {
-            set_leftcol(&wp, source.w_leftcol.get());
-        }
-    }
-
-    edit_state().visual_global.active.set(visual_active);
-    edit_state().visual_global.select.set(visual_select);
 }
 pub fn ex_diffupdate(eap: &mut Exarg) {
     diff_update(Some(eap));
@@ -1023,11 +992,6 @@ pub fn ex_diffupdate(eap: &mut Exarg) {
 ///
 /// `eap` is `None` for the automatic updates that pass NULL in Neovim.
 pub fn diff_update(eap: Option<&Exarg>) {
-    let check_files = eap.is_some_and(|eap| eap.forceit);
-    if curtab().tp_diff_reloading.get() && !check_files {
-        return;
-    }
-
     if diff_st(|st| st.diff_busy.get()) {
         diff_st(|st| st.diff_need_update.set(true));
         return;
@@ -1040,36 +1004,22 @@ pub fn diff_update(eap: Option<&Exarg>) {
     }
     let mut redraw = !curtab().diffs_is_empty();
 
-    // Reload all changed files before computing the diff. Queries during the
-    // reload can request a diff while a different window is temporarily current.
-    if check_files {
-        let mut tp = curtab();
-        let tab = tp.handle;
-        let reloading = tp.tp_diff_reloading.get();
-        tp.tp_diff_reloading.set(true);
+    // Reload all changed files before computing the diff. A reload can request a diff while a
+    // different window is temporarily current: defer it to the diff below.
+    if eap.is_some_and(|eap| eap.forceit) {
+        diff_st(|st| st.diff_busy.set(true));
         for i in 0..DB_COUNT {
-            if let Some(buf) = tp.diffbuf_opt(i)
+            if let Some(buf) = curtab().diffbuf_opt(i)
                 && buf_valid(Some(&buf))
             {
                 let _ = buf_check_timestamp(&buf);
-                // A reload autocommand can close the tab or switch to another one.
-                let Some(next) = workspace_state().find_tabpage(tab) else {
-                    return;
-                };
-                tp = next;
             }
         }
-        if reloading {
-            return; // The outer command will compute the diff after the reloads.
-        }
-        tp.tp_diff_reloading.set(false);
-        if tp != curtab() {
-            tp.tp_diff_invalid.set(1);
-            tp.tp_diff_need_scrollbind.set(true);
-            return;
-        }
-        // The diff below includes changes made by these reloads.
-        tp.tp_diff_update.set(0);
+        diff_st(|st| {
+            st.diff_busy.set(false);
+            st.diff_need_update.set(false);
+        });
+        curtab().tp_diff_update.set(0);
     }
 
     diff_clear(&curtab());
@@ -1119,9 +1069,6 @@ pub fn diff_update(eap: Option<&Exarg>) {
     }
 
     // A replacement can reset the other view even if the diff has no hunks.
-    // Automatic updates may run with a temporary current window. In that case,
-    // wait for the normal-mode loop to use the actual current window.
-    curtab().tp_diff_need_scrollbind.set(true);
     if eap.is_some() {
         diff_sync_scrollbind(true);
     }

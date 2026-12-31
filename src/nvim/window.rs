@@ -1193,8 +1193,6 @@ pub struct TabPageInfo {
     pub tp_diffbuf: [crate::globals::CloneCell<crate::globals::BufPtr>; 8],
     pub tp_diff_invalid: std::cell::Cell<i32>,
     pub tp_diff_update: std::cell::Cell<i32>,
-    /// Checking timestamps for `:diffupdate!`.
-    pub tp_diff_reloading: std::cell::Cell<bool>,
     /// Realign scrollbound diff windows.
     pub tp_diff_need_scrollbind: std::cell::Cell<bool>,
     tp_snapshot: [std::cell::RefCell<Option<Box<SnapshotFrame>>>; 3],
@@ -1311,7 +1309,6 @@ impl TabPageInfo {
             tp_diffbuf: [const { crate::globals::CloneCell::new(crate::globals::BufPtr::NULL) }; 8],
             tp_diff_invalid: std::cell::Cell::new(1),
             tp_diff_update: std::cell::Cell::new(0),
-            tp_diff_reloading: std::cell::Cell::new(false),
             tp_diff_need_scrollbind: std::cell::Cell::new(false),
             tp_snapshot: [
                 std::cell::RefCell::new(None),
