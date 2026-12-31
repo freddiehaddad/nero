@@ -3751,7 +3751,18 @@ pub fn buflist_findpat(pat_slice: &[u8], unlisted: bool, diffmode: bool, curtab_
         let Some(pat_cstr) = file_pat_to_reg_pat(pat_slice, None, 0) else {
             return -1;
         };
+        // Try six ways of matching a listed buffer:
+        // attempt == 0: without '^' or '$' (at any position)
+        // attempt == 1: with '^' at start (only at position 0)
+        // attempt == 2: with '$' at end (only match at end)
+        // attempt == 3: with '^' at start and '$' at end (only full match)
+        // attempt == 4: with "/$" at end (directory buffer)
+        // attempt == 5: with '^' at start and "/$" at end (directory buffer)
+        // Skip 4 and 5 if 2 or 3 found more than one match.
+        // Repeat this for finding an unlisted buffer if there was no matching
+        // listed buffer.
         let mut pat_vec: Vec<u8> = pat_cstr.into_bytes_with_nul();
+        pat_vec.push(0); // Room for "/".
         let pat_end_idx = crate::memory::bytes_as_cstr(&pat_vec)
             .to_bytes()
             .len()
@@ -3760,9 +3771,19 @@ pub fn buflist_findpat(pat_slice: &[u8], unlisted: bool, diffmode: bool, curtab_
 
         let mut find_listed = 1;
         loop {
-            for attempt in 0..=3 {
+            let mut ambiguous = false; // More than one match for "$" at end.
+            for attempt in 0..=5 {
+                if attempt == 4 && ambiguous {
+                    break;
+                }
+                // may add '^' and '$' or "/$"
                 if toggledollar {
-                    pat_vec[pat_end_idx] = if attempt < 2 { 0 } else { b'$' };
+                    let end: &[u8] = match attempt {
+                        0 | 1 => b"\0",
+                        2 | 3 => b"$\0",
+                        _ => b"/$\0",
+                    };
+                    pat_vec[pat_end_idx..pat_end_idx + end.len()].copy_from_slice(end);
                 }
                 let pat_start = usize::from(pat_vec[0] == b'^' && (attempt & 1) == 0);
                 let p = crate::memory::bytes_until_nul(&pat_vec[pat_start..]);
@@ -3799,6 +3820,7 @@ pub fn buflist_findpat(pat_slice: &[u8], unlisted: bool, diffmode: bool, curtab_
                         }
                         if match_fnum >= 0 {
                             match_fnum = -2;
+                            ambiguous = attempt >= 2;
                             break;
                         }
                         match_fnum = buf.b_fnum.get();
