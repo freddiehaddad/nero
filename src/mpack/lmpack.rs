@@ -1012,6 +1012,9 @@ extern "C-unwind" fn lmpack_unpack(l: *mut lua_State) -> i32 {
     let result = mpack_parse(&mut unpacker.parser, &mut unpacker.ctx, &mut buf);
 
     luaL_unref_safe(l, LUA_REGISTRYINDEX, unpacker.ctx.reg);
+    // Release the buffer of an incomplete string here, so that its release
+    // doesn't depend on how luaL_error() unwinds this frame.
+    drop(unpacker);
 
     if result == MPACK_NOMEM {
         return luaL_error_cstr(l, c"object was too deep to unpack");
