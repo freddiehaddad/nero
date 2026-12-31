@@ -17,7 +17,7 @@ Syncing with Neovim (`neovim/neovim`)
 
 This repository tracks Neovim ([`neovim/neovim`](https://github.com/neovim/neovim)) to stay 100% feature-, runtime-, and bugfix-compatible. Compatibility means Neovim's intended behavior: the Neovim bugs Nero fixes are listed in [Intentional differences from Neovim](#4-intentional-differences-from-neovim).
 
-* **Last synced Neovim commit**: `eb2e20ec92` (`master`)
+* **Last synced Neovim commit**: `1a0066bb3f` (`master`)
 * **Deferred Neovim commits**: these belong to Neovim's libvterm to libghostty-vt `:terminal` migration, which Nero doesn't adopt: it keeps its own emulator, `src/nvim/vterm/` ([#519](https://github.com/freddiehaddad/nero/issues/519), decision 1). Port the parts that apply to Nero's emulator and its model of printed lines (rule 10 in [AGENTS.md](./AGENTS.md)), and record each difference in [§4](#4-intentional-differences-from-neovim); `git log` from the marker does not list them. The `8a7d6a827f..37e2ee4b26` sync deferred the first five; the `f6ee388dae..27b9b65f1c` sync deferred the next two ([#709](https://github.com/freddiehaddad/nero/issues/709)). Record later deferrals here and in #519:
   * neovim/neovim#43184 (`c6486bec6d`): `ca06828e94`, `bfaf60e5a9`, `35fe5de41d`, `275016ee7a`, `0828fb2061`, `2c4b5ae31e`, `e2a8b98b26`, `0fd7924fbd`
   * neovim/neovim#43212 (`dfaf02f128`): `d1773d627b`, `46f29475d9`, `393c765080`, `dc8d80626b`, `a91807ef09`
@@ -55,7 +55,7 @@ Ensure the `neovim` remote points to `https://github.com/neovim/neovim.git`:
 ```bash
 git remote add neovim https://github.com/neovim/neovim.git 2>/dev/null || true
 git fetch neovim master
-git log --oneline eb2e20ec92..neovim/master
+git log --oneline 1a0066bb3f..neovim/master
 ```
 
 ### 2. Mapping Neovim files to this repository
