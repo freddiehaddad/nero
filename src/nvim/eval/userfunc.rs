@@ -3129,8 +3129,8 @@ fn get_function_body(
                 if checkforcmd(arg_cstr.to_bytes(), b"let", 2)
                     .inspect(|&n| arg_cstr = &arg_cstr[n..])
                     .is_some()
-                    || checkforcmd(p_cstr.to_bytes(), b"const", 5)
-                        .inspect(|&n| p_cstr = &p_cstr[n..])
+                    || checkforcmd(arg_cstr.to_bytes(), b"const", 5)
+                        .inspect(|&n| arg_cstr = &arg_cstr[n..])
                         .is_some()
                 {
                     let mut var_count = 0;
