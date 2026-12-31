@@ -1140,7 +1140,7 @@ impl MpackParseHandler for TypvalParser<'_> {
                 let bytes = parser.items[node_idx].data[1].take_owned_bytes();
                 let list = tv_list_alloc(2);
                 tv_list_ref(Some(&list));
-                tv_list_append_number(&list, i64::from(ext_type));
+                tv_list_append_number(&list, i64::from(ext_type as i8));
                 let ext_val_list = tv_list_alloc(K_LIST_LEN_MAY_KNOW);
                 tv_list_append_list(&list, Some(&ext_val_list));
                 let mut tv = TypVal::new();
