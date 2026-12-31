@@ -2044,13 +2044,13 @@ pub fn win_set_buf(win: &WinInfoInfo, buf: &FileBuf) -> Result<(), Error> {
     );
     if win_ok {
         let save_acd = opt_vars().p_acd.get();
-        if !switchwin.cs_same_win {
+        if !switchwin.same_win {
             opt_vars().p_acd.set(false);
         }
 
         do_buffer(DOBUF_GOTO, DOBUF_FIRST, FORWARD, buf.b_fnum.get(), 0);
 
-        if !switchwin.cs_same_win {
+        if !switchwin.same_win {
             opt_vars().p_acd.set(save_acd);
         }
     }
