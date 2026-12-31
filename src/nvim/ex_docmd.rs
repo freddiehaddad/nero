@@ -6148,12 +6148,22 @@ pub fn parse_cmdline(
             };
         }
 
+        // ":w !cmd", ":r !cmd", and ":r!cmd" pass the rest of the line to the shell.
+        // Don't set `eap.usefilter` since nvim_cmd() also executes "eap".
+        // `usefilter` must be calculated here, before the following block may
+        // alter `eap.forceit`.
+        let arg_is_bang = eap.arg.first_byte() == b'!';
+        let mut usefilter = eap.cmdidx == Cmdidx::CmdWrite && arg_is_bang;
+        usefilter |= eap.cmdidx == Cmdidx::CmdRead && (eap.forceit || arg_is_bang);
+
         if eap.cmdidx == Cmdidx::CmdRead && eap.forceit {
             eap.forceit = false;
         }
 
-        if !skipmods && (eap.argt & EX_TRLBAR) != 0 {
+        if !skipmods && !usefilter && (eap.argt & EX_TRLBAR) != 0 {
             separate_nextcmd(&mut *eap);
+        } else if !skipmods && usefilter {
+            separate_nextcmd_at_newline(eap);
         } else if !skipmods && !eap.cmdidx.is_user() && cmd_has_expr_args(eap.cmdidx) {
             let mut arg = eap.arg.clone();
             while !arg.is_empty() && arg.first_byte() != b'|' && arg.first_byte() != b'\n' {
@@ -6202,7 +6212,7 @@ pub fn parse_cmdline(
         }
 
         eap.magic.file = (eap.argt & EX_XFILE) != 0;
-        eap.magic.bar = (eap.argt & EX_TRLBAR) != 0;
+        eap.magic.bar = (eap.argt & EX_TRLBAR) != 0 && !usefilter;
 
         retval = true;
     }
@@ -6813,25 +6823,7 @@ fn do_one_cmd(
             || ea.cmdidx == Cmdidx::CmdVglobal
             || ea.usefilter
         {
-            let mut arg_len = ea.arg.len();
-            let mut nextcmd_off = None;
-            ea.with_arg_cstr_buf_mut(|arg_slice| {
-                let mut idx = 0;
-                while idx < arg_len {
-                    if arg_slice[idx] == b'\\' && idx + 1 < arg_len && arg_slice[idx + 1] == b'\n' {
-                        arg_slice.copy_within(idx + 1..=arg_len, idx);
-                        arg_len -= 1;
-                    } else if arg_slice[idx] == b'\n' {
-                        arg_slice[idx] = 0;
-                        nextcmd_off = Some(idx + 1);
-                        break;
-                    }
-                    idx += 1;
-                }
-            });
-            if let Some(off) = nextcmd_off {
-                ea.nextcmd = ea.arg.wrapping_add(off);
-            }
+            separate_nextcmd_at_newline(&mut ea);
         }
 
         if (ea.argt & EX_DFLALL) != 0 && ea.addr_count == 0 {
@@ -8672,6 +8664,30 @@ fn repl_cmdline(eap: &mut Exarg, arg_off: usize, srclen: usize, repl: &[u8]) -> 
     }
 
     arg_off + len
+}
+
+/// Ends a shell command at a newline, and sets "nextcmd" to what follows it.
+/// A backslash before the newline keeps it in the command, and is removed.
+fn separate_nextcmd_at_newline(eap: &mut Exarg) {
+    let mut arg_len = eap.arg.len();
+    let mut nextcmd_off = None;
+    eap.with_arg_cstr_buf_mut(|arg_slice| {
+        let mut idx = 0;
+        while idx < arg_len {
+            if arg_slice[idx] == b'\\' && idx + 1 < arg_len && arg_slice[idx + 1] == b'\n' {
+                arg_slice.copy_within(idx + 1..=arg_len, idx);
+                arg_len -= 1;
+            } else if arg_slice[idx] == b'\n' {
+                arg_slice[idx] = 0;
+                nextcmd_off = Some(idx + 1);
+                break;
+            }
+            idx += 1;
+        }
+    });
+    if let Some(off) = nextcmd_off {
+        eap.nextcmd = eap.arg.wrapping_add(off);
+    }
 }
 
 pub fn separate_nextcmd(eap: &mut Exarg) {
