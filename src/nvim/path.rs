@@ -1868,7 +1868,7 @@ pub fn path_fold_char(ic: bool, p: &[u8]) -> Option<(i32, usize)> {
     let (c, len) = if ic && !vim_ispathsep_nocolon(i32::from(b0)) {
         (
             utf_fold(crate::mbyte::utf_slice2char(p)),
-            crate::mbyte::utfc_slice2len(p),
+            crate::mbyte::utf_slice2len(p),
         )
     } else {
         (i32::from(fold_sep(b0)), 1)
@@ -2385,6 +2385,22 @@ mod tests {
                 Ordering::Equal
             );
         }
+    }
+
+    #[test]
+    fn path_cmp_compares_composing_characters_with_ignorecase() {
+        assert_eq!(
+            path_cmp(true, "Xe\u{301}".as_bytes(), "xe\u{301}".as_bytes(), 10),
+            Ordering::Equal
+        );
+        assert_ne!(
+            path_cmp(true, b"Xe", "Xe\u{301}".as_bytes(), 10),
+            Ordering::Equal
+        );
+        assert_ne!(
+            path_cmp(true, "की".as_bytes(), "के".as_bytes(), 10),
+            Ordering::Equal
+        );
     }
 
     #[test]
