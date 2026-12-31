@@ -26,7 +26,7 @@ It is a drop-in replacement for Neovim, not a from-scratch rewrite with missing 
 
 ## Performance
 
-Measured head-to-head against release builds of [`neovim/neovim@eb2e20ec92`](https://github.com/neovim/neovim/commit/eb2e20ec92) on the same hardware across **Linux** (GCC vs. `rustc`) and **Windows** (MSVC vs. `rustc`), reporting the median of 3 interleaved runs:
+Measured head-to-head against release builds of [`neovim/neovim@1a0066bb3f`](https://github.com/neovim/neovim/commit/1a0066bb3f) on the same hardware across **Linux** (GCC vs. `rustc`) and **Windows** (MSVC vs. `rustc`), reporting the median of 3 interleaved runs:
 
 <p align="center">
   <img src="contrib/benchmarks.svg" width="100%" alt="Performance comparison between Nero and Neovim on Linux and Windows">
