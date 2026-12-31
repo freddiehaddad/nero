@@ -2,8 +2,8 @@
 #![forbid(unsafe_code)]
 
 use crate::autocmd::{
-    EVENT_MODECHANGED, EVENT_SAFESTATE, apply_autocmds, apply_autocmds_on_dispatch, deferred_events,
-    has_event, is_autocmd_blocked,
+    EVENT_MODECHANGED, EVENT_SAFESTATE, apply_autocmds, apply_autocmds_on_dispatch,
+    deferred_events, has_event, is_autocmd_blocked,
 };
 use crate::drawscreen::{K_OPT_VE_FLAG_BLOCK, setcursor, update_screen};
 use crate::eval::typval::{tv_dict_add_str, tv_dict_set_keys_readonly};
@@ -119,15 +119,19 @@ pub fn state_enter<S: EditorState>(s: &mut S) {
         'getkey: loop {
             input_state().state_waiting.set(waiting);
             key = loop {
-                if key != K_EVENT
+                // Execute deferred events before a pending key ("x." typeahead).
+                let deferred = key != K_EVENT
                     && input_state().ex_normal_busy.get() == 0
-                    && !multiqueue_empty(deferred_events())
-                {
-                    break K_EVENT; // Execute deferred events before a pending key ("x." typeahead).
-                } else if vpeekc() != 0 || input_state().typebuf.tb_len.get() > 0 {
+                    && !multiqueue_empty(deferred_events());
+                if !deferred && (vpeekc() != 0 || input_state().typebuf.tb_len.get() > 0) {
                     break safe_vgetc();
                 } else if !multiqueue_empty(main_loop_events()) {
-                    ui_flush();
+                    if input_state().typebuf.tb_len.get() == 0
+                        && stuff_empty()
+                        && input_available() == 0
+                    {
+                        ui_flush(); // No input pending and processing events may take time, flush now.
+                    }
                     break K_EVENT;
                 } else {
                     if screen_state().must_redraw.get() != 0

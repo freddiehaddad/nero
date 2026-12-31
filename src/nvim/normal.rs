@@ -1937,6 +1937,7 @@ pub fn normal_enter() {
 }
 
 fn normal_prepare(s: &mut NormalState) {
+    let after_event = s.ca.cmdchar == K_EVENT;
     let oa = s.ca.oap;
     s.ca = Cmdarg::new();
     s.ca.oap = oa;
@@ -1953,7 +1954,7 @@ fn normal_prepare(s: &mut NormalState) {
     s.set_prevcount = false;
     if !edit_state().finish_op.get() && s.ca.oap.regname == 0 {
         s.ca.opcount = 0;
-        s.set_prevcount = true;
+        s.set_prevcount = !after_event; // K_EVENT is not a cmd, it keeps v:prevcount.
     }
 
     if s.ca.oap.prev_opcount > 0 || s.ca.oap.prev_count0 > 0 {
