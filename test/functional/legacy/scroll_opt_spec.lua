@@ -5,6 +5,7 @@ local Screen = require('test.functional.ui.screen')
 local describe, it, before_each = t.describe, t.it, t.before_each
 local clear = n.clear
 local exec = n.exec
+local exec_lua = n.exec_lua
 local feed = n.feed
 local assert_alive = n.assert_alive
 local api = n.api
@@ -1491,27 +1492,124 @@ describe('smoothscroll', function()
     eq({ 3, 20, 3, 23 }, view())
   end)
 
-  -- Without 'smoothscroll', a line longer than the window draws the marker too, and the cursor can
-  -- stay on it after a jump or a sideways motion, as in Neovim. This is kept until #1043 is decided.
-  it('keeps the view of a line longer than the window without smoothscroll #1043', function()
-    screen:try_resize(50, 7)
+  -- Without 'smoothscroll', a line longer than the window draws the marker too. When the cursor
+  -- lands on the cells under it, the window scrolls back a row so that the character under the
+  -- cursor shows, as with 'smoothscroll'. Vim and Neovim leave the cursor hidden there (#1043).
+  it('shows the character under the cursor on a line longer than the window #1043', function()
+    screen:try_resize(20, 7)
     exec([[
       set laststatus=0 noruler nosmoothscroll
       call setline(1, [repeat('abcdefghijklmnopqrst', 15)])
-      vsplit | vertical resize 20
       call cursor(1, 150)
     ]])
     local function view()
       command('redraw')
       local v = fn.winsaveview()
-      return { v.topline, v.skipcol, v.lnum, v.col }
+      return { v.skipcol, v.col }
     end
-    eq({ 1, 40, 1, 149 }, view())
+    local function restore(skipcol, col)
+      fn.winrestview({ topline = 1, skipcol = skipcol, lnum = 1, col = col })
+    end
+    eq({ 40, 149 }, view())
+    -- A jump onto the marker.
     fn.cursor(1, 42)
-    eq({ 1, 40, 1, 41 }, view())
-    fn.cursor(1, 45)
-    feed('3h')
-    eq({ 1, 40, 1, 41 }, view())
+    screen:expect([[
+      {1:<<<}defghijklmnopqrst|
+      a^bcdefghijklmnopqrst|
+      abcdefghijklmnopqrst|*4
+                          |
+    ]])
+    eq({ 20, 41 }, view())
+    -- The first cell after the marker keeps the view; a sideways motion onto the marker does not.
+    restore(40, 43)
+    screen:expect([[
+      {1:<<<}^defghijklmnopqrst|
+      abcdefghijklmnopqrst|*5
+                          |
+    ]])
+    eq({ 40, 43 }, view())
+    feed('h')
+    screen:expect([[
+      {1:<<<}defghijklmnopqrst|
+      ab^cdefghijklmnopqrst|
+      abcdefghijklmnopqrst|*4
+                          |
+    ]])
+    eq({ 20, 42 }, view())
+    -- A mouse click on the marker.
+    restore(40, 43)
+    api.nvim_input_mouse('left', 'press', '', 0, 0, 1)
+    api.nvim_input_mouse('left', 'release', '', 0, 0, 1)
+    eq({ 20, 41 }, view())
+    -- When the line ends inside the window, the lines after it move down a row, and the last line
+    -- in the window changes at once.
+    command('call append(1, ["second", "third", "fourth"])')
+    restore(240, 243)
+    screen:expect([[
+      {1:<<<}^defghijklmnopqrst|
+      abcdefghijklmnopqrst|*2
+      second              |
+      third               |
+      fourth              |
+                          |
+    ]])
+    eq(
+      { 2, 3 },
+      exec_lua(function()
+        vim.fn.winrestview({ topline = 1, skipcol = 240, lnum = 1, col = 241 })
+        return { vim.fn.winline(), vim.fn.line('w$') }
+      end)
+    )
+    screen:expect([[
+      {1:<<<}defghijklmnopqrst|
+      a^bcdefghijklmnopqrst|
+      abcdefghijklmnopqrst|*2
+      second              |
+      third               |
+                          |
+    ]])
+    eq({ 220, 241 }, view())
+    -- The 'listchars' "precedes" character covers one cell.
+    command('setlocal list listchars=precedes:<')
+    restore(40, 40)
+    eq({ 20, 40 }, view())
+    restore(40, 41)
+    eq({ 40, 41 }, view())
+    -- With 'number', the marker covers the number column, not the text.
+    command('setlocal nolist number')
+    restore(32, 32)
+    eq({ 32, 32 }, view())
+    -- A window of one row has no row to scroll back to.
+    command('setlocal nonumber')
+    screen:try_resize(20, 2)
+    restore(40, 41)
+    eq({ 40, 41 }, view())
+  end)
+
+  -- Diff filler lines above the top line take the row that the marker covers, so the first cells
+  -- of the line show and the view stays (#1043).
+  it('keeps the view when diff filler lines take the row of the marker #1043', function()
+    screen:try_resize(41, 8)
+    exec([[
+      set laststatus=0 noruler nosmoothscroll
+      call setline(1, [repeat('abcdefghijklmnopqrst', 15), 'x'])
+      vnew
+      call setline(1, ['extra1', 'extra2', repeat('abcdefghijklmnopqrst', 15), 'x'])
+      windo diffthis
+      windo setlocal wrap foldcolumn=0 nofoldenable
+      wincmd l
+      call cursor(1, 150)
+    ]])
+    local function view()
+      command('redraw')
+      local v = fn.winsaveview()
+      return { v.topfill, v.skipcol, v.col }
+    end
+    eq({ 2, 60, 149 }, view())
+    fn.cursor(1, 62)
+    eq({ 2, 60, 61 }, view())
+    feed('h')
+    eq({ 2, 60, 60 }, view())
   end)
 end)
 

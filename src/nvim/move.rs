@@ -1144,7 +1144,31 @@ pub fn curs_columns(wp: &WinInfoInfo, may_scroll: bool) {
             wp.w_wrow.set(wp.w_wrow.get() - (extra));
         }
 
-        extra = (prev_skipcol - wp.w_skipcol.get()) / width2;
+        // The marker drawn over the first cells of the top row (`<<<`, or the 'listchars'
+        // "precedes" character) would hide the character under the cursor: show the row before it,
+        // as `adjust_skipcol()` does with 'smoothscroll'. Vim and Neovim leave the cursor under it
+        // without 'smoothscroll' (#1043). A window of one row has no room for that.
+        let marker_skipcol = wp.w_skipcol.get();
+        let mut rows_back = 0;
+        if marker_skipcol > 0
+            && wp.w_wrow.get() == 0
+            && wp.w_view_height.get() > 1
+            && disp_virtcol >= marker_skipcol
+            && disp_virtcol < marker_skipcol + sms_marker_overlap(wp, -1)
+        {
+            let step = if marker_skipcol >= width1 + width2 {
+                width2
+            } else {
+                width1
+            };
+            wp.w_skipcol.set((marker_skipcol - step).max(0));
+            wp.w_wrow.set(1);
+            wp.w_valid
+                .set(wp.w_valid.get() & !(VALID_BOTLINE | VALID_BOTLINE_AP));
+            rows_back = 1;
+        }
+
+        extra = (prev_skipcol - marker_skipcol) / width2 + rows_back;
         if !wp.w_grid.target.get().is_null() && wp.w_redr_type.get() < UPD_NOT_VALID {
             win_scroll_lines(wp, 0, extra);
         }
