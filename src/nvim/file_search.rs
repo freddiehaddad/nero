@@ -573,7 +573,8 @@ pub fn vim_findfile(search_ctx: Option<&mut FfSearchCtx>) -> Option<std::ffi::CS
 
                 let dir0_cstr = crate::memory::bytes_as_cstr(&file_path_vec);
                 let dir0_bytes = dir0_cstr.to_bytes();
-                if path_with_url(dir0_bytes) {
+                // If the path is a URL or contains a backtick don't try this.
+                if path_with_url(dir0_bytes) || dir0_bytes.contains(&b'`') {
                     let dir_len = file_path_len.min(dir0_bytes.len());
                     stackp.ffs_filearray =
                         vec![crate::memory::bytes_to_cstring(&dir0_bytes[..dir_len])];
