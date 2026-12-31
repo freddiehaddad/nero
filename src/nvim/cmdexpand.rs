@@ -4478,10 +4478,11 @@ fn expand_files_and_dirs(
         };
         drop(pat_owned);
         #[cfg(windows)]
-        if ((options & WILD_USE_SHELLSLASH) != 0 && !opt_vars().p_ssl.get())
+        if (((options & WILD_USE_SHELLSLASH) != 0 && !opt_vars().p_ssl.get())
             || ((options & WILD_USE_COMPLETESLASH) != 0
                 && ((opt_vars().p_csl.is_empty() && !opt_vars().p_ssl.get())
-                    || opt_vars().p_csl.first_byte() == b'b'))
+                    || opt_vars().p_csl.first_byte() == b'b')))
+            && xp.xp_context != EXPAND_FINDFUNC
         {
             for slot in matches.iter_mut() {
                 if slot.as_bytes().contains(&PATHSEP) {
