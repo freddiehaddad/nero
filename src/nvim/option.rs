@@ -5262,14 +5262,19 @@ pub fn optval_from_obj(opt_idx: OptIndex, o: Object, op: SetOp, error: &mut bool
         }
         Object::Array(array) if is_list => {
             let slice = array.as_slice();
-            let mut items: Vec<&[u8]> = Vec::with_capacity(slice.len());
+            let mut items: Vec<std::borrow::Cow<'_, [u8]>> = Vec::with_capacity(slice.len());
             let mut total_len = 0usize;
             for item in slice {
-                let Object::String(value) = item else {
-                    *error = true;
-                    return nil_obj();
+                let s_bytes = match item {
+                    Object::String(value) => std::borrow::Cow::Borrowed(value.cstr_bytes()),
+                    Object::Integer(value) if !is_flaglist && !is_map => {
+                        std::borrow::Cow::Owned(value.to_string().into_bytes())
+                    }
+                    _ => {
+                        *error = true;
+                        return nil_obj();
+                    }
                 };
-                let s_bytes = value.cstr_bytes();
                 if !allow_dup && items.contains(&s_bytes) {
                     continue;
                 }
