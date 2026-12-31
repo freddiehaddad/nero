@@ -10465,6 +10465,9 @@ describe('terminal mouse input', function()
     command('vsplit | vertical resize 40 | setlocal nowrap')
     feed('i')
     poke_eventloop()
+    -- The refresh that gives the terminal the other window's width scrolls this window to the
+    -- cursor again, so the scroll is read once the terminal has that width (#1051).
+    wait_term_size(chan, api.nvim_win_get_height(0), api.nvim_win_get_width(fn.win_getid(2)))
     local leftcol = fn.winsaveview().leftcol
     eq(true, leftcol > 0)
     eq({ ('\027[<0;%d;1M'):format(leftcol + 6), 't' }, { mouse('left', 'press', 0, 5) })
