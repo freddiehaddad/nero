@@ -740,7 +740,12 @@ fn atom_emit(atom: &CmdAtom) {
         dict_put(&mut data, c"atoms", array_obj(atoms));
     }
     let cb = curbuf();
-    let buf = atom.origin.buf.buf_opt().unwrap_or(&cb);
+    let buf = atom
+        .origin
+        .buf
+        .buf_opt()
+        .filter(|_| bufref_valid(Some(&atom.origin.buf)))
+        .unwrap_or(&cb);
     let mut obj = dict_obj(data.clone());
     aucmd_defer(
         EVENT_CMDATOM,
