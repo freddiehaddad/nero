@@ -489,7 +489,6 @@ pub fn multiqueue_replace_parent(this: MultiQueue, new_parent: MultiQueue) {
 }
 
 /// Return the size counter of `this` (`multiqueue_size`).
-#[cfg(test)]
 pub fn multiqueue_size(this: MultiQueue) -> usize {
     if this.is_null() {
         return 0;

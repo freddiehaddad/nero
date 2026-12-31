@@ -1633,6 +1633,11 @@ pub fn autocmd_free_all_mem() {
     multiqueue_free(AU_STATE.with(|s| s.deferred_events.get()));
 }
 
+/// Queue of deferred autocommands (aucmd_defer()), a child of the main loop's events.
+pub fn deferred_events() -> crate::event::multiqueue::MultiQueue {
+    AU_STATE.with(|s| s.deferred_events.get())
+}
+
 fn augroup_map_del(id: i32, name: Option<&CStr>) {
     AUGROUP_MAPS.with(|cell| {
         let mut maps = cell.borrow_mut();

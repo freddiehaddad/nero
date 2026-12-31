@@ -2,14 +2,14 @@
 #![forbid(unsafe_code)]
 
 use crate::autocmd::{
-    EVENT_MODECHANGED, EVENT_SAFESTATE, apply_autocmds, apply_autocmds_on_dispatch, has_event,
-    is_autocmd_blocked,
+    EVENT_MODECHANGED, EVENT_SAFESTATE, apply_autocmds, apply_autocmds_on_dispatch, deferred_events,
+    has_event, is_autocmd_blocked,
 };
 use crate::drawscreen::{K_OPT_VE_FLAG_BLOCK, setcursor, update_screen};
 use crate::eval::typval::{tv_dict_add_str, tv_dict_set_keys_readonly};
 use crate::eval::{get_v_event, restore_v_event};
 use crate::event::r#loop::main_loop_events;
-use crate::event::multiqueue::{event_call, multiqueue_empty, multiqueue_get};
+use crate::event::multiqueue::{event_call, multiqueue_empty, multiqueue_get, multiqueue_size};
 use crate::ex_getln::{K_EVENT, cmdline_overstrike, get_cmdline_info};
 use crate::globals::*;
 use crate::input::{
@@ -102,6 +102,7 @@ fn wait_key_or_event() -> bool {
 }
 
 pub fn state_enter<S: EditorState>(s: &mut S) {
+    let mut key = i32::from(crate::charset::NUL);
     loop {
         // check() counts as waiting: it may peek for typed keys, e.g. ins_redraw().
         let waiting = !s.is_prompt() && is_safe_now();
@@ -117,8 +118,13 @@ pub fn state_enter<S: EditorState>(s: &mut S) {
 
         'getkey: loop {
             input_state().state_waiting.set(waiting);
-            let key = loop {
-                if vpeekc() != 0 || input_state().typebuf.tb_len.get() > 0 {
+            key = loop {
+                if key != K_EVENT
+                    && input_state().ex_normal_busy.get() == 0
+                    && !multiqueue_empty(deferred_events())
+                {
+                    break K_EVENT; // Execute deferred events before a pending key ("x." typeahead).
+                } else if vpeekc() != 0 || input_state().typebuf.tb_len.get() > 0 {
                     break safe_vgetc();
                 } else if !multiqueue_empty(main_loop_events()) {
                     ui_flush();
@@ -143,7 +149,10 @@ pub fn state_enter<S: EditorState>(s: &mut S) {
 
             if key == K_EVENT {
                 check_end_reg_executing(true);
-                may_sync_undo();
+                if input_state().typebuf.tb_maplen.get() == 0 {
+                    // Keep a mapping as one undo block, no intermediate sync.
+                    may_sync_undo();
+                }
             }
 
             if min_log_level() <= LOGLVL_DBG {
@@ -177,11 +186,24 @@ pub fn state_enter<S: EditorState>(s: &mut S) {
 }
 
 pub fn state_handle_k_event(prompt: bool) {
+    // Initial "batch" of deferred events. Don't loop forever if e.g. a handler queues new events.
+    let mut deferred = multiqueue_size(deferred_events());
+
     loop {
-        event_call(multiqueue_get(main_loop_events()));
+        // Execute deferred_events before other events/typeahead, so handlers only see the result of
+        // the cmd that queued them ("x.": the "x" CmdAtom executes before ".").
+        event_call(multiqueue_get(if deferred > 0 {
+            deferred_events()
+        } else {
+            main_loop_events()
+        }));
+        deferred = deferred.saturating_sub(1);
 
         if multiqueue_empty(main_loop_events()) || input_state().got_int.get() {
             return;
+        }
+        if deferred > 0 {
+            continue;
         }
 
         let save_state_waiting = input_state()
@@ -189,7 +211,7 @@ pub fn state_handle_k_event(prompt: bool) {
             .replace(!prompt && is_safe_now()); // Still waiting for user input.
         os_char_avail();
         input_state().state_waiting.set(save_state_waiting);
-        if input_available() != 0 {
+        if input_available() != 0 || input_state().typebuf.tb_len.get() > 0 || !stuff_empty() {
             return;
         }
     }
