@@ -585,10 +585,9 @@ pub fn changed_lines(
 
 /// Like `changed_lines()`, for the lines that a terminal writes: a change that ends above the top
 /// line of a window keeps its `w_skipcol`, which Neovim resets. The terminal keeps each printed
-/// line on its buffer line, and moves the top line of a window that does not follow the output
-/// with the marks as it drops lines of history (`K_MARK_ADJUST_TERM`), so the start of the top
-/// line stays scrolled off. Not in Neovim, where the lines of a terminal do not wrap by default
-/// (#943).
+/// line on its buffer line, and moves the top line of each window with the marks as it drops lines
+/// of history (`K_MARK_ADJUST_TERM`), so the start of the top line stays scrolled off. Not in
+/// Neovim, where the lines of a terminal do not wrap by default (#943, #953).
 pub fn changed_terminal_lines(
     buf: &FileBuf,
     lnum: Linenr,

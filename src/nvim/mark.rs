@@ -1422,6 +1422,16 @@ pub fn mark_adjust_nofold(
     );
 }
 
+/// Adjusts the marks of `buf` for the lines `line1..=line2`, which move by `amount` or are deleted
+/// with `MAXLNUM`, and for the lines after them, which move by `amount_after`.
+///
+/// With `K_MARK_ADJUST_TERM`, for a terminal that writes its buffer, the cursor and the top line of
+/// every window of `buf`, the current window's too, the `'"` mark and the remembered position of
+/// each window move with their text, so that each is a line of the buffer whenever a callback runs
+/// during the write. The terminal moves the windows that follow its output to the end once it has
+/// written its lines (`followers()`). Neovim leaves those on the last line in place to recognize
+/// afterwards the windows that follow the output, and a callback that runs while history drops
+/// lines finds them past the end (#953).
 pub fn mark_adjust_buf(
     buf: &FileBuf,
     line1: Linenr,
@@ -1474,9 +1484,7 @@ pub fn mark_adjust_buf(
             .mark
             .update_mut(|m| one_adjust(&mut m.lnum, line1, line2, amount, amount_after));
 
-        if !equalpos(buf.b_last_cursor.mark.get(), INITPOS)
-            && (!by_term || buf.b_last_cursor.mark.get().lnum < buf.b_ml.ml_line_count.get())
-        {
+        if !equalpos(buf.b_last_cursor.mark.get(), INITPOS) {
             buf.b_last_cursor
                 .mark
                 .update_mut(|m| one_adjust(&mut m.lnum, line1, line2, amount, amount_after));
@@ -1583,13 +1591,7 @@ pub fn mark_adjust_buf(
                     win.w_old_visual_lnum.set(old_vis);
                 }
 
-                if by_api
-                    || (if by_term {
-                        win.w_cursor.get().lnum < buf.b_ml.ml_line_count.get()
-                    } else {
-                        win != curwin()
-                    })
-                {
+                if by_api || by_term || win != curwin() {
                     if win.w_topline.get() >= line1 && win.w_topline.get() <= line2 {
                         if amount == MAXLNUM {
                             if !(by_api && amount_after > line1 - line2 - 1) {
@@ -1606,13 +1608,7 @@ pub fn mark_adjust_buf(
                         win.w_topfill.set(0);
                     }
                 }
-                if !by_api
-                    && (if by_term {
-                        win.w_cursor.get().lnum < buf.b_ml.ml_line_count.get()
-                    } else {
-                        win != curwin()
-                    })
-                {
+                if !by_api && (by_term || win != curwin()) {
                     win.w_cursor.update_mut(|c| {
                         one_adjust_cursor(c, line1, line2, amount, amount_after);
                     });
@@ -1627,12 +1623,9 @@ pub fn mark_adjust_buf(
 
     diff_mark_adjust(buf, line1, line2, amount, amount_after);
 
-    let line_count = buf.b_ml.ml_line_count.get();
     buf.with_wininfo_mut(|wininfo| {
         for wip in wininfo {
-            if !by_term || wip.wi_mark.mark.lnum < line_count {
-                one_adjust_cursor(&mut wip.wi_mark.mark, line1, line2, amount, amount_after);
-            }
+            one_adjust_cursor(&mut wip.wi_mark.mark, line1, line2, amount, amount_after);
         }
     });
 }

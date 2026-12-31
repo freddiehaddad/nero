@@ -716,10 +716,10 @@ describe(':terminal window narrower than its terminal #943', function()
   end)
 
   -- While the terminal writes its lines, a window that follows the output keeps its view on the
-  -- same text. When history drops a line, the window's top line, which doesn't move with the marks,
-  -- is then the next line, so the window shows it from its start. After the writes the window
-  -- follows the output again. The lines that the program printed don't change as they go into
-  -- history, so the terminal writes its new lines once (#971).
+  -- same text, also when history drops a line: its top line moves with its text, as in any other
+  -- window (#953). After the writes the window follows the output again. The lines that the
+  -- program printed don't change as they go into history, so the terminal writes its new lines
+  -- once (#971).
   it('shows buffer-update callbacks the view of a window that follows the output', function()
     command('setlocal scrollback=1')
     feed('G')
@@ -765,8 +765,98 @@ describe(':terminal window narrower than its terminal #943', function()
                                       7/7               |
     ]])
     eq({ 4, 20, 7, 0 }, view())
-    eq({ { 4, 0 }, { 4, 0 } }, exec_lua('return _G.views'))
+    eq({ { 3, 20 }, { 3, 20 } }, exec_lua('return _G.views'))
     eq('', eval('v:errmsg'))
+  end)
+
+  -- While history drops lines, buffer-update callbacks find every position in the terminal's
+  -- buffer on one of its lines. The cursor of a window that follows the output, the `'"` mark and
+  -- the position that a window remembers on the last line move with their text, and go to the end
+  -- of the output after the write. Neovim leaves them on the old last line, past the end of the
+  -- buffer, where `:redraw` fails with E315 and reading their lines fails (#953).
+  describe('keeps positions in the buffer for buffer-update callbacks #953', function()
+    --- Makes the current window follow the output, with the `'"` mark and the position that a
+    --- window in another tab page remembers on the last line. At each write, `_G.seen` gets the
+    --- line count and the lines of the current window's cursor, the mark and the position, and
+    --- `_G.errs` gets what fails for code that reads these lines or redraws.
+    local function watch_positions()
+      command('set showtabline=0')
+      command('tab split | normal! G')
+      local other = fn.win_getid()
+      command('enew | tabprevious | normal! G')
+      api.nvim_buf_set_mark(0, '"', api.nvim_buf_line_count(0), 0, {})
+      exec_lua(function(tabwin)
+        local buf = vim.api.nvim_get_current_buf()
+        local win = vim.api.nvim_get_current_win()
+        _G.seen, _G.errs = {}, {}
+        _G.positions = function()
+          return {
+            vim.api.nvim_buf_line_count(buf),
+            vim.api.nvim_win_get_cursor(win)[1],
+            vim.api.nvim_buf_get_mark(buf, '"')[1],
+            vim.api.nvim_win_call(tabwin, function()
+              return vim.fn.getbufinfo(buf)[1].lnum
+            end),
+          }
+        end
+        vim.api.nvim_buf_attach(buf, false, {
+          on_lines = function()
+            local seen = _G.positions()
+            table.insert(_G.seen, seen)
+            for k = 2, 4 do
+              local ok, err = pcall(vim.api.nvim_buf_get_lines, buf, seen[k] - 1, seen[k], true)
+              if not ok then
+                table.insert(_G.errs, err)
+              end
+            end
+            local ok, err = pcall(vim.cmd.redraw)
+            if not ok then
+              table.insert(_G.errs, err)
+            end
+          end,
+        })
+      end, other)
+    end
+
+    -- History keeps `row4`. The window on the left follows the output.
+    local dropped = [[
+      {1:<<<}stuvwx           │row4:abcdefghijklmnopqrstuvwx|
+      row7:abcdefghijklmno│row5:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │$                            |
+      row8:abcdefghijklmno│row6:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │row7:abcdefghijklmnopqrstuvwx|
+      ^$                   │row8:abcdefghijklmnopqrstuvwx|
+                                      7/7               |
+    ]]
+
+    it('when output drops lines', function()
+      command('setlocal scrollback=1')
+      watch_positions()
+      api.nvim_chan_send(chan, ('\r\n%s\r\n%s\r\n%s\r\n$ '):format(row(6), row(7), row(8)))
+      screen:expect(dropped)
+      eq({}, exec_lua('return _G.errs'))
+      -- Three lines dropped, each reported (#1040), and the write. The positions are on the last
+      -- line, the prompt, whose text moved from line 6 to line 3, and then at the end.
+      eq(
+        { { 5, 3, 3, 3 }, { 4, 3, 3, 3 }, { 3, 3, 3, 3 }, { 7, 3, 3, 3 } },
+        exec_lua('return _G.seen')
+      )
+      eq({ 7, 7, 7, 7 }, exec_lua('return _G.positions()'))
+    end)
+
+    it("when lowering 'scrollback' drops lines", function()
+      api.nvim_chan_send(chan, ('\r\n%s\r\n%s\r\n%s\r\n$ '):format(row(6), row(7), row(8)))
+      retry(nil, nil, function()
+        eq(10, api.nvim_buf_line_count(0))
+      end)
+      watch_positions()
+      command('setlocal scrollback=1')
+      screen:expect(dropped)
+      eq({}, exec_lua('return _G.errs'))
+      -- History drops `row1` to `row3`, each reported (#1040). The positions are on the prompt.
+      eq({ { 9, 7, 7, 7 }, { 8, 7, 7, 7 }, { 7, 7, 7, 7 } }, exec_lua('return _G.seen'))
+      eq({ 7, 7, 7, 7 }, exec_lua('return _G.positions()'))
+    end)
   end)
 
   -- Only the current window has its view checked before the screen is drawn.

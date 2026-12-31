@@ -4821,20 +4821,16 @@ fn trim_scrollback(term_id: TermId, buf: &FileBuf) {
 }
 
 /// Shows the whole top line of each window of `buf` whose top line is among the first `deleted`
-/// lines, which the terminal is deleting, or does not move with the marks because the window
-/// follows the output (`K_MARK_ADJUST_TERM`), as Neovim does for a change above the top line.
-/// The terminal keeps the start of the other top lines scrolled off (`changed_terminal_lines()`)
-/// (#943).
+/// lines, which the terminal is deleting, as Neovim does for a change above the top line. The
+/// terminal keeps the start of the other top lines scrolled off (`changed_terminal_lines()`), which
+/// move with their text (`K_MARK_ADJUST_TERM`) (#943, #953).
 fn reset_dropped_skipcols(buf: &FileBuf, deleted: Linenr) {
     if deleted <= 0 {
         return;
     }
-    let line_count = buf.b_ml.ml_line_count.get();
     for tp in for_all_tabpages_ptr() {
         for wp in for_all_windows_in_tab_ptr(&tp) {
-            if wp.w_buffer.get() == buf
-                && (wp.w_topline.get() <= deleted || wp.w_cursor.get().lnum >= line_count)
-            {
+            if wp.w_buffer.get() == buf && wp.w_topline.get() <= deleted {
                 wp.w_skipcol.set(0);
             }
         }
@@ -5264,10 +5260,10 @@ fn write_region(term_id: TermId, buf: &FileBuf, region: Region) {
 }
 
 /// Makes the edits `ops` of the lines from `lnum`, `old_len` of them, which become `new`: moves the
-/// marks and the extmarks with the text, as `:join!` and a line break do, without reporting them,
-/// and adds and deletes lines; an added line gets its text, which `written` records. Each mark
-/// moves before the line count changes, which `K_MARK_ADJUST_TERM` reads to keep the windows that
-/// follow the output. Returns how many of the first lines and of the last lines no edit changed.
+/// marks and the extmarks with the text, as `:join!` and a line break do, the cursor and the top
+/// line of every window too (`K_MARK_ADJUST_TERM`), without reporting them, and adds and deletes
+/// lines; an added line gets its text, which `written` records. Returns how many of the first lines
+/// and of the last lines no edit changed.
 fn apply_line_ops(
     buf: &FileBuf,
     ops: &[LineOp],
@@ -5415,9 +5411,10 @@ fn followers(buf: &FileBuf) -> Followers {
     }
 }
 
-/// Keeps the windows of `buf` that `followers` has at the end of the output, and the cursor of the
-/// window of Terminal mode on the program's cursor. The other windows' cursors moved with their
-/// text; they stay in the buffer.
+/// Moves the windows of `buf` that `followers` has to the end of the output, and the cursor of the
+/// window of Terminal mode to the program's cursor. While the terminal wrote its lines, every
+/// cursor moved with its text (`K_MARK_ADJUST_TERM`); the other windows' cursors stay there, in
+/// the buffer.
 fn adjust_topline_cursor(term_id: TermId, buf: &FileBuf, followers: &Followers) {
     let ml_end = buf.b_ml.ml_line_count.get();
 
