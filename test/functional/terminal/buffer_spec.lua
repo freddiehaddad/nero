@@ -1492,6 +1492,40 @@ describe(':terminal buffer', function()
     command('bwipeout! ' .. buf)
   end)
 
+  -- When history drops lines, the terminal deletes them, then reports them once, as Neovim does
+  -- (`delete_scrollback_lines()`), so buffer-update callbacks find each mark on its text. Nero
+  -- reported each line after it had moved the marks for all of them, so until the last report a
+  -- mark was on another line's text (#1040).
+  it('reports the lines that history drops once, with the marks on their text #1040', function()
+    local buf = float_term(10, 3)
+    command('setlocal scrollback=1')
+    send('row1\r\nrow2\r\nrow3\r\nrow4')
+    lines(buf, { 'row1', 'row2', 'row3', 'row4' })
+    local ns = api.nvim_create_namespace('test')
+    api.nvim_buf_set_mark(buf, 'a', 4, 0, {})
+    local id = api.nvim_buf_set_extmark(buf, ns, 3, 0, {})
+    exec_lua(function(b, n, i)
+      _G.changes = {}
+      vim.api.nvim_buf_attach(b, false, {
+        on_lines = function(_, _, _, first, last, new_last)
+          local function text(row)
+            return vim.api.nvim_buf_get_lines(b, row, row + 1, false)[1] or ''
+          end
+          local mark = vim.api.nvim_buf_get_mark(b, 'a')[1] - 1
+          local extmark = vim.api.nvim_buf_get_extmark_by_id(b, n, i, {})[1]
+          table.insert(_G.changes, { first, last, new_last, text(mark), text(extmark) })
+        end,
+      })
+    end, buf, ns, id)
+    -- History keeps `row3` and drops `row1` and `row2`, reported once. Then the write reports the
+    -- lines from `row3`, which went into history, to `row6`.
+    send('\r\nrow5\r\nrow6')
+    lines(buf, { 'row3', 'row4', 'row5', 'row6' })
+    eq({ { 0, 2, 0, 'row4', 'row4' }, { 0, 2, 4, 'row4', 'row4' } }, exec_lua('return _G.changes'))
+    eq({ 2, 0 }, api.nvim_buf_get_mark(buf, 'a'))
+    command('bwipeout! ' .. buf)
+  end)
+
   -- A prompt whose command wraps is one line, marked at its start, and the mark stays there as the
   -- line goes into history and through a resize, so `]]` and `[[` go to whole command lines (#971).
   it('keeps the mark of a prompt whose command wraps #971', function()

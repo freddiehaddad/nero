@@ -835,12 +835,9 @@ describe(':terminal window narrower than its terminal #943', function()
       api.nvim_chan_send(chan, ('\r\n%s\r\n%s\r\n%s\r\n$ '):format(row(6), row(7), row(8)))
       screen:expect(dropped)
       eq({}, exec_lua('return _G.errs'))
-      -- Three lines dropped, each reported (#1040), and the write. The positions are on the last
-      -- line, the prompt, whose text moved from line 6 to line 3, and then at the end.
-      eq(
-        { { 5, 3, 3, 3 }, { 4, 3, 3, 3 }, { 3, 3, 3, 3 }, { 7, 3, 3, 3 } },
-        exec_lua('return _G.seen')
-      )
+      -- History drops three lines, reported once (#1040), then the write. The positions are on the
+      -- last line, the prompt, whose text moved from line 6 to line 3, and then at the end.
+      eq({ { 3, 3, 3, 3 }, { 7, 3, 3, 3 } }, exec_lua('return _G.seen'))
       eq({ 7, 7, 7, 7 }, exec_lua('return _G.positions()'))
     end)
 
@@ -853,8 +850,8 @@ describe(':terminal window narrower than its terminal #943', function()
       command('setlocal scrollback=1')
       screen:expect(dropped)
       eq({}, exec_lua('return _G.errs'))
-      -- History drops `row1` to `row3`, each reported (#1040). The positions are on the prompt.
-      eq({ { 9, 7, 7, 7 }, { 8, 7, 7, 7 }, { 7, 7, 7, 7 } }, exec_lua('return _G.seen'))
+      -- History drops `row1` to `row3`, reported once (#1040). The positions are on the prompt.
+      eq({ { 7, 7, 7, 7 } }, exec_lua('return _G.seen'))
       eq({ 7, 7, 7, 7 }, exec_lua('return _G.positions()'))
     end)
   end)

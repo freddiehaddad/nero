@@ -4892,7 +4892,8 @@ fn refresh_lines(term_id: TermId, buf: &FileBuf) {
 }
 
 /// Deletes the lines whose rows history dropped since the terminal last wrote them, the oldest
-/// first, with their marks, as Neovim deletes the line of each row that history dropped.
+/// first, with their marks, and reports them once, as Neovim does (`delete_scrollback_lines()`), so
+/// that buffer-update callbacks find the marks on their text (#1040).
 fn drop_lines(term_id: TermId, buf: &FileBuf) {
     let lines = buffer_lines(buf);
     let (dropped, off) = with_term(term_id, |term| {
@@ -4918,14 +4919,18 @@ fn drop_lines(term_id: TermId, buf: &FileBuf) {
         K_MARK_ADJUST_TERM,
         K_EXTMARK_UNDO,
     );
-    // Reporting each deleted line can run buffer-update callbacks, and through them any editor
-    // code, which can read this terminal: the line goes from the published lines first. Output
-    // that they send to the terminal waits for the refresh to end (`writing_buffer()`) (#950).
     for _ in 0..dropped {
         ml_delete_buf(buf, off + 1, false);
-        with_term_mut(term_id, |term| term.published.pop_front());
-        changed_terminal_lines(buf, off + 1, 0, off + 2, -1);
     }
+    // Reporting the deleted lines can run buffer-update callbacks, and through them any editor
+    // code, which can read this terminal: the lines go from the published lines first. Output that
+    // they send to the terminal waits for the refresh to end (`writing_buffer()`) (#950).
+    with_term_mut(term_id, |term| {
+        for _ in 0..dropped {
+            term.published.pop_front();
+        }
+    });
+    changed_terminal_lines(buf, off + 1, 0, off + 1 + count, -count);
 }
 
 /// The lines that a refresh writes: the published lines `from..to`, the first of which is buffer
