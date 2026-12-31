@@ -920,6 +920,24 @@ pub fn didset_string_options() {
     check_str_opt(K_OPT_TABCLOSE, None, None);
     check_str_opt(K_OPT_WILDOPTIONS, None, None);
     check_str_opt(K_OPT_CLIPBOARD, None, None);
+
+    // Local flags of global-local options, zero when the local value is empty.
+    let buf = curbuf();
+    let win = curwin();
+    let set_local_flags = |val: &CStr, values: &[&CStr], flags: &std::cell::Cell<u32>| {
+        let mut new_flags = 0u32;
+        if opt_strings_flags(val, values, Some(&mut new_flags), true, None).is_none() {
+            flags.set(new_flags);
+        }
+    };
+    set_local_flags(&buf.b_p_bkc.as_cstr(), &OPT_BKC_VALUES, &buf.b_bkc_flags);
+    set_local_flags(&buf.b_p_cot.as_cstr(), &OPT_COT_VALUES, &buf.b_cot_flags);
+    set_local_flags(&buf.b_p_tc.as_cstr(), &OPT_TC_VALUES, &buf.b_tc_flags);
+    set_local_flags(
+        &win.w_onebuf_opt.wo_ve.as_cstr(),
+        &OPT_VE_VALUES,
+        &win.w_onebuf_opt.wo_ve_flags,
+    );
 }
 
 fn illegal_char(errbuf: Option<&mut [u8]>, c: i32) -> Option<&CStr> {
@@ -2995,6 +3013,10 @@ pub fn did_set_tagcase<'a>(args: &mut Optset<'a>) -> Option<&'a CStr> {
             buf.b_tc_flags.set(new_flags);
         } else {
             opt_vars().tc_flags.set(new_flags);
+            if (opt_flags & OPT_GLOBAL) == 0 {
+                // ":set" also makes the local value empty, clear its flags
+                buf.b_tc_flags.set(0);
+            }
         }
     }
     None
@@ -3110,12 +3132,21 @@ pub fn did_set_virtualedit<'a>(args: &mut Optset<'a>) -> Option<&'a CStr> {
         } else {
             opt_vars().ve_flags.set(new_flags);
         }
-        if ve.to_bytes()
-            != args
-                .os_oldval
-                .as_string()
-                .expect("string Object")
-                .as_bytes()
+
+        // ":set" also makes the local value empty, clear its flags
+        let unset_local = (args.os_flags & (OPT_LOCAL | OPT_GLOBAL)) == 0
+            && win.w_onebuf_opt.wo_ve_flags.get() != 0;
+        if unset_local {
+            win.w_onebuf_opt.wo_ve_flags.set(0);
+        }
+
+        if unset_local
+            || ve.to_bytes()
+                != args
+                    .os_oldval
+                    .as_string()
+                    .expect("string Object")
+                    .as_bytes()
         {
             validate_virtcol(&win);
             let vc = win.w_virtcol.get();
