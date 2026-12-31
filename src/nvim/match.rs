@@ -1169,14 +1169,14 @@ pub fn f_getmatches(argvars: &mut [TypVal], rettv: &mut TypVal, _fptr: EvalFuncD
 /// `setmatches()` function (`f_setmatches`).
 pub fn f_setmatches(argvars: &mut [TypVal], rettv: &mut TypVal, _fptr: EvalFuncData) {
     let mut s = crate::eval::typval::ListId::NULL;
-    let win = get_optional_window(argvars, 1);
 
     rettv.value = crate::eval::typval::TvValue::Number(-1);
+
     if argvars[0].var_type() != VarType::VarList {
         emsg(gettext(E_LISTREQ));
         return;
     }
-    let Some(win) = win else {
+    let Some(win) = get_optional_window(argvars, 1) else {
         return;
     };
 
