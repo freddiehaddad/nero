@@ -2625,9 +2625,13 @@ describe('ui/mouse/input', function()
         end
         api.nvim_set_current_win(right)
         hover(30, right)
-        command([[autocmd User x call nvim_input_mouse('move', '', '', 0, 2, 5) | sleep 10m]])
+        command(
+          [[autocmd User x call nvim_input_mouse('move', '', '', 0, 2, 5) | sleep 10m | let g:win = win_getid()]]
+        )
         command('doautocmd User x')
-        eq(right, api.nvim_get_current_win())
+        eq(right, api.nvim_get_var('win'))
+        -- Switches after the autocommand (Neovim drops the hover, see MAINTAIN.md).
+        eq(left, api.nvim_get_current_win())
 
         -- Hover during an unfinished command or mapping is dropped, not deferred.
         command('inoremap jk <Esc>')
@@ -2679,6 +2683,69 @@ describe('ui/mouse/input', function()
         t.retry(nil, 1000, function()
           eq(right, api.nvim_get_var('hold'))
         end)
+      end)
+
+      it('hover during a wait switches after the command, not during it #1071', function()
+        command('set mousefocus')
+        command([[set statusline=%{win_getid()==g:actual_curwin?'ACTIVE':'idle'}]])
+        fn.setline(1, 'left text')
+        api.nvim_buf_set_lines(api.nvim_win_get_buf(right), 0, -1, true, { 'right text' })
+        -- Moves the mouse onto the right window. g:hovered is set after the hover was handled.
+        n.exec_lua(function()
+          function _G.move_later()
+            local timer = assert(vim.uv.new_timer())
+            timer:start(0, 0, function()
+              timer:close()
+              vim.api.nvim_input_mouse('move', '', '', 0, 2, 30)
+              vim.schedule(function()
+                vim.g.hovered = 1
+              end)
+            end)
+          end
+        end)
+        local waits = {
+          'lua move_later() vim.wait(5000, function() return vim.g.hovered == 1 end)',
+          'call v:lua.move_later() <Bar> while !g:hovered <Bar> sleep 1m <Bar> endwhile',
+        }
+        --- Starts `keys` in the left window. g:win is the window that they end in.
+        local function start(keys)
+          api.nvim_set_current_win(left)
+          hover(5, left)
+          screen:expect({ any = 'ACTIVE.*idle' })
+          api.nvim_set_var('hovered', 0)
+          api.nvim_set_var('win', 0)
+          command(('nnoremap <F3> %s<Cmd>let g:win = win_getid()<CR>'):format(keys))
+          feed('<F3>')
+        end
+
+        for _, wait in ipairs(waits) do
+          start(('<Cmd>%s<CR><Cmd>normal! x<CR>'):format(wait))
+          -- Switches without another event, which would also handle the hover.
+          screen:expect({ any = 'idle.*ACTIVE' })
+          eq({ left, right }, { api.nvim_get_var('win'), api.nvim_get_current_win() }, wait)
+        end
+        eq({ 'ft text' }, api.nvim_buf_get_lines(api.nvim_win_get_buf(left), 0, -1, true))
+        eq({ 'right text' }, api.nvim_buf_get_lines(api.nvim_win_get_buf(right), 0, -1, true))
+
+        -- Switches after a prompt that follows the command, also if an event comes during it.
+        api.nvim_set_current_win(left)
+        hover(5, left)
+        screen:expect({ any = 'ACTIVE.*idle' })
+        api.nvim_set_var('hovered', 0)
+        feed((':%s | echo "a\\nb"<CR>'):format((waits[2]:gsub('<Bar>', '|'))))
+        screen:expect({ any = 'Press ENTER' })
+        poke_eventloop()
+        feed('<CR>')
+        screen:expect({ any = 'idle.*ACTIVE' })
+
+        -- Does not undo a window-switch by the rest of the command.
+        start(('<Cmd>%s<CR><C-w>s'):format(waits[1]))
+        t.retry(nil, 5000, function()
+          t.neq(0, api.nvim_get_var('win'))
+        end)
+        local split = api.nvim_get_var('win')
+        t.neq(left, split)
+        eq(split, api.nvim_get_current_win())
       end)
 
       it('popup-menu', function()

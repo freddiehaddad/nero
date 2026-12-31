@@ -166,6 +166,8 @@ struct MouseModuleState {
     did_drag: std::cell::Cell<i32>,
     mouse_past_bottom: std::cell::Cell<bool>,
     mouse_past_eol: std::cell::Cell<bool>,
+    /// Hover event reached during a running command, see `mouse_focus_defer()`.
+    deferred_focus: std::cell::Cell<Option<ObjHandle>>,
 }
 
 impl MouseModuleState {
@@ -190,6 +192,7 @@ impl MouseModuleState {
             did_drag: std::cell::Cell::new(0),
             mouse_past_bottom: std::cell::Cell::new(false),
             mouse_past_eol: std::cell::Cell::new(false),
+            deferred_focus: std::cell::Cell::new(None),
         }
     }
 }
@@ -1474,7 +1477,8 @@ pub fn mouse_focus(prev_grid: i32, prev_row: i32, prev_col: i32, grid: i32, row:
 }
 
 /// Switches to the window under the mouse, scheduled by `mouse_focus()` while `win` was the
-/// current window.
+/// current window. Only between commands: `state_handle_k_event()` calls it, and a nested wait
+/// (`:sleep`, `vim.wait()`, an RPC request) keeps it for later with `mouse_focus_defer()`.
 pub fn mouse_focus_event(win: ObjHandle) {
     // Switched since the hover, e.g. by a key.
     if curwin().handle != win {
@@ -1512,6 +1516,25 @@ pub fn mouse_focus_event(win: ObjHandle) {
     {
         // Else the next key would close the finished terminal.
         edit_state().ins_global.stop_insert_mode.set(true);
+    }
+}
+
+/// Keeps a hover event that a nested wait (`:sleep`, `vim.wait()`, an RPC request) reached, until
+/// the waiting command is done: switching windows there would run the rest of the command in the
+/// other window. The latest such hover replaces an earlier one.
+pub fn mouse_focus_defer(win: ObjHandle) {
+    mouse_st(|st| st.deferred_focus.set(Some(win)));
+}
+
+/// Whether a hover kept by `mouse_focus_defer()` waits to be handled.
+pub fn mouse_focus_deferred() -> bool {
+    mouse_st(|st| st.deferred_focus.get().is_some())
+}
+
+/// Handles the hover kept by `mouse_focus_defer()`, like `mouse_focus_event()`.
+pub fn mouse_focus_deferred_event() {
+    if let Some(win) = mouse_st(|st| st.deferred_focus.take()) {
+        mouse_focus_event(win);
     }
 }
 

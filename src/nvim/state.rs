@@ -9,7 +9,9 @@ use crate::drawscreen::{K_OPT_VE_FLAG_BLOCK, setcursor, update_screen};
 use crate::eval::typval::{tv_dict_add_str, tv_dict_set_keys_readonly};
 use crate::eval::{get_v_event, restore_v_event};
 use crate::event::r#loop::main_loop_events;
-use crate::event::multiqueue::{event_call, multiqueue_empty, multiqueue_get, multiqueue_size};
+use crate::event::multiqueue::{
+    Event, call_at_top_level, event_call, multiqueue_empty, multiqueue_get, multiqueue_size,
+};
 use crate::ex_getln::{K_EVENT, cmdline_overstrike, get_cmdline_info};
 use crate::globals::*;
 use crate::input::{
@@ -19,6 +21,7 @@ use crate::input::{
 use crate::insexpand::{ctrl_x_mode_not_defined_yet, ins_compl_active};
 use crate::keycodes::get_special_key_name;
 use crate::log::{LOGLVL_DBG, logmsg, min_log_level};
+use crate::mouse::{mouse_focus_deferred, mouse_focus_deferred_event, mouse_focus_event};
 use crate::option::get_ve_flags;
 use crate::os::input::{input_available, input_get, os_char_avail};
 use crate::strings::format_to_buf;
@@ -125,7 +128,9 @@ pub fn state_enter<S: EditorState>(s: &mut S) {
                     && !multiqueue_empty(deferred_events());
                 if !deferred && (vpeekc() != 0 || input_state().typebuf.tb_len.get() > 0) {
                     break safe_vgetc();
-                } else if !multiqueue_empty(main_loop_events()) {
+                } else if !multiqueue_empty(main_loop_events())
+                    || (waiting && mouse_focus_deferred())
+                {
                     if input_state().typebuf.tb_len.get() == 0
                         && stuff_empty()
                         && input_available() == 0
@@ -192,18 +197,32 @@ pub fn state_enter<S: EditorState>(s: &mut S) {
 pub fn state_handle_k_event(prompt: bool) {
     // Initial "batch" of deferred events. Don't loop forever if e.g. a handler queues new events.
     let mut deferred = multiqueue_size(deferred_events());
+    // A hover kept during the previous command, see `mouse_focus_defer()`.
+    let deferred_hover = || mouse_focus_deferred() && !prompt && is_safe_now();
 
     loop {
-        // Execute deferred_events before other events/typeahead, so handlers only see the result of
-        // the cmd that queued them ("x.": the "x" CmdAtom executes before ".").
-        event_call(multiqueue_get(if deferred > 0 {
-            deferred_events()
+        if deferred == 0 && deferred_hover() {
+            call_at_top_level(mouse_focus_deferred_event);
         } else {
-            main_loop_events()
-        }));
-        deferred = deferred.saturating_sub(1);
+            // Execute deferred_events before other events/typeahead, so handlers only see the
+            // result of the cmd that queued them ("x.": the "x" CmdAtom executes before ".").
+            match multiqueue_get(if deferred > 0 {
+                deferred_events()
+            } else {
+                main_loop_events()
+            }) {
+                // Hover only switches windows between commands.
+                Event::MouseFocus(win) => {
+                    call_at_top_level(|| mouse_focus_event(win));
+                }
+                event => event_call(event),
+            }
+            deferred = deferred.saturating_sub(1);
+        }
 
-        if multiqueue_empty(main_loop_events()) || input_state().got_int.get() {
+        if (multiqueue_empty(main_loop_events()) && !deferred_hover())
+            || input_state().got_int.get()
+        {
             return;
         }
         if deferred > 0 {

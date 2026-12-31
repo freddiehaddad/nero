@@ -182,7 +182,9 @@ impl Event {
             Self::MsgSemsg(s) => crate::message::msg_semsg_event(s),
             Self::MsgSemsgMultiline(s) => crate::message::msg_semsg_multiline_event(s),
             Self::CursorHold => crate::os::input::cursorhold_event(),
-            Self::MouseFocus(win) => crate::mouse::mouse_focus_event(win),
+            // Reached a nested wait (`:sleep`, `vim.wait()`, an RPC request): a command is running.
+            // `state_handle_k_event()` handles the hover after it.
+            Self::MouseFocus(win) => crate::mouse::mouse_focus_defer(win),
             #[cfg(windows)]
             Self::PtyProcFinish(proc_) => {
                 crate::os::pty_proc_win::pty_proc_finish(&proc_);
@@ -426,12 +428,17 @@ pub fn event_call(event: Event) {
     if matches!(event, Event::None) {
         return;
     }
+    call_at_top_level(|| event.dispatch());
+}
+
+/// Runs `f` at top level, like an event handler, see `event_call()`.
+pub fn call_at_top_level<R>(f: impl FnOnce() -> R) -> R {
     let _top_level_sctx = crate::globals::ScopedCellValueGuard::new(
         &crate::ex_eval::exc_state().current_sctx,
         crate::runtime::Sctx::new(),
     );
     let _top_level_estack = TopLevelEstackEntry::push();
-    event.dispatch();
+    f()
 }
 
 /// Unnamed `ETYPE_TOP` execution stack entry, popped on drop.
