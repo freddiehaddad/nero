@@ -3104,7 +3104,11 @@ fn update_search_stat(
             };
         });
     } else {
-        let mut start: Proftime = 0;
+        let tm = profile_setlimit(i64::from(timeout));
+        let mut sia = SearchitArg {
+            sa_tm: Some(tm),
+            ..SearchitArg::new()
+        };
         let mut done_search = false;
         let mut endpos = CursorPos {
             lnum: 0,
@@ -3112,9 +3116,6 @@ fn update_search_stat(
             coladd: 0,
         };
         opt_vars().p_ws.set(false);
-        if timeout > 0 {
-            start = profile_setlimit(i64::from(timeout));
-        }
         let mut lastpos = with_srch(|s| s.stat_lastpos);
         while !input_state().got_int.get()
             && searchit(
@@ -3129,15 +3130,11 @@ fn update_search_stat(
                 SEARCH_KEEP,
                 RE_LAST,
                 opt_vars().p_magic.get(),
-                None,
+                Some(&mut sia),
             ) != 0
         {
             with_srch_mut(|s| s.stat_lastpos = lastpos);
             done_search = true;
-            if timeout > 0 && profile_passed_limit(start) {
-                with_srch_mut(|s| s.stat_incomplete = 1);
-                break;
-            }
             let cnt = with_srch_mut(|s| {
                 s.stat_cnt += 1;
                 s.stat_cnt
@@ -3157,6 +3154,14 @@ fn update_search_stat(
             }
         }
         with_srch_mut(|s| s.stat_lastpos = lastpos);
+        // searchit() fails after passing the time limit.
+        if profile_passed_limit(tm) {
+            with_srch_mut(|s| {
+                if s.stat_incomplete == 0 {
+                    s.stat_incomplete = 1;
+                }
+            });
+        }
         if input_state().got_int.get() {
             with_srch_mut(|s| s.stat_cur = -1);
         }
