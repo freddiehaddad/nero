@@ -4668,7 +4668,7 @@ pub fn winframe_remove(
             altfr_ref,
             new_w,
             frp_close.fr_next.get() == altfr,
-            !frame_fixed_height(altfr.borrow()),
+            !frame_fixed_width(altfr.borrow()),
         );
     }
 
