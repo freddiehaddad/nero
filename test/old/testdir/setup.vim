@@ -34,6 +34,10 @@ if exists('s:did_load')
   set wildoptions=
   if has('win32')
     set isfname+=:
+    " runtest.vim sets 'shellslash'. ":set all&" and ":setlocal all&" reset
+    " it to its default, which is off when Nvim starts with cmd.exe as 'shell'
+    " (on with MSYS2 bash), and later tests expect it on.
+    set shellslash
   endif
   let [&shell, &shellcmdflag, &shellxquote, &shellredir, &shellpipe] = s:shell_opts
   if g:testname !~ 'test_mapping\.vim$'
