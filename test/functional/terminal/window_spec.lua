@@ -277,19 +277,19 @@ describe(':terminal window narrower than its terminal #943', function()
       {5:-- TERMINAL --}                  3/6               |
     ]])
     eq({ 3, 20, 3, 21 }, view())
-    -- Leaving Terminal mode keeps the view and puts the cursor under the marker, as a jump there
-    -- does in any buffer (#952).
+    -- Leaving Terminal mode moves the cursor back a cell, onto the cells under the marker, and the
+    -- window scrolls back a row to show the character there, as after any jump there (#952).
     feed([[<C-\><C-N>]])
     screen:expect([[
-      {1:^<<<}stuvwx           │row1:abcdefghijklmnopqrstuvwx|
-      row4:abcdefghijklmno│row2:abcdefghijklmnopqrstuvwx|
-      pqrstuvwx           │row3:abcdefghijklmnopqrstuvwx|
-      row5:abcdefghijklmno│row4:abcdefghijklmnopqrstuvwx|
-      pqrstuvwx           │row5:abcdefghijklmnopqrstuvwx|
-      $                   │$                            |
+      row3:abcdefghijklmno│row1:abcdefghijklmnopqrstuvwx|
+      ^pqrstuvwx           │row2:abcdefghijklmnopqrstuvwx|
+      row4:abcdefghijklmno│row3:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │row4:abcdefghijklmnopqrstuvwx|
+      row5:abcdefghijklmno│row5:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │$                            |
                                       3/6               |
     ]])
-    eq({ 3, 20, 3, 20 }, view())
+    eq({ 3, 0, 3, 20 }, view())
   end)
 
   it('draws the marker in the other windows of the terminal', function()

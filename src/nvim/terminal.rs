@@ -93,7 +93,8 @@ use crate::mouse::{
     mouse_find_win_inner, vcol2col,
 };
 use crate::r#move::{
-    changed_window_setting, curs_columns, scroll_end_to_bot, validate_cursor, win_col_off,
+    changed_window_setting, curs_columns, scroll_end_to_bot, show_cursor_under_sms_marker,
+    validate_cursor, win_col_off,
 };
 use crate::msgpack_rpc::packer::ObjHandle;
 use crate::option::get_showbreak_value;
@@ -1624,6 +1625,9 @@ fn unset_terminal_winopts(s: &mut TerminalState) {
                 // didn't fit at the end of a row (#971).
                 redraw_later(Some(&wp), UPD_NOT_VALID);
             }
+            // Leaving Terminal mode is a jump: a cursor on the cells that the marker now covers
+            // gets its character shown, as after any jump there (#952).
+            show_cursor_under_sms_marker(&wp);
         }
     }
 

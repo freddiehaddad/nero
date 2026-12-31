@@ -2063,6 +2063,7 @@ pub fn scroll_cursor_top(wp: &WinInfoInfo, min_scroll: i32, always: i32) {
                     redraw_later(Some(wp), UPD_SOME_VALID);
                 }
             }
+            show_cursor_under_sms_marker(wp);
         }
         if wp.w_topline.get() != old_topline
             || wp.w_skipcol.get() != old_skipcol
@@ -2074,6 +2075,44 @@ pub fn scroll_cursor_top(wp: &WinInfoInfo, min_scroll: i32, always: i32) {
         }
         set_topline_valid(wp);
         wp.w_viewport_invalid.set(true);
+    }
+}
+
+/// Scrolls window `wp` back by screen lines while its cursor, on its top line, is on the cells
+/// that the `'smoothscroll'` marker covers, so that the character under the cursor shows, as
+/// `adjust_skipcol()` does after a sideways motion. Vim's and Neovim's `scroll_cursor_top()` move
+/// the view only for a cursor before the part of the line that shows, so a jump onto the marker
+/// (`k`, `cursor()`) left the cursor hidden under it, though `update_topline()` checks for it (#952).
+pub fn show_cursor_under_sms_marker(wp: &WinInfoInfo) {
+    if !wp.w_onebuf_opt.wo_wrap.get()
+        || !wp.w_onebuf_opt.wo_sms.get()
+        || wp.w_skipcol.get() <= 0
+        || wp.w_cursor.get().lnum != wp.w_topline.get()
+    {
+        return;
+    }
+    let width1 = wp.w_view_width.get() - win_col_off(wp);
+    if width1 <= 0 {
+        return;
+    }
+    let width2 = width1 + win_col_off2(wp);
+    validate_virtcol(wp);
+    let disp_vcol = cursor_disp_vcol(wp);
+    let overlap = sms_marker_overlap(wp, -1);
+    let mut skipcol = wp.w_skipcol.get();
+    while skipcol > 0 && disp_vcol < skipcol + overlap {
+        let step = if skipcol >= width1 + width2 {
+            width2
+        } else {
+            width1
+        };
+        skipcol = (skipcol - step).max(0);
+    }
+    if skipcol != wp.w_skipcol.get() {
+        wp.w_skipcol.set(skipcol);
+        wp.w_valid
+            .set(wp.w_valid.get() & !(VALID_WROW | VALID_CROW | VALID_BOTLINE | VALID_BOTLINE_AP));
+        redraw_later(Some(wp), UPD_SOME_VALID);
     }
 }
 

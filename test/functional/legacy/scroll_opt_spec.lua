@@ -1418,6 +1418,101 @@ describe('smoothscroll', function()
       end)
     )
   end)
+
+  -- A jump onto the cells that the `<<<` marker covers scrolls the window back a row, so that the
+  -- character under the cursor shows, as moving onto them sideways does. Vim and Neovim leave the
+  -- cursor on the marker after a jump, though `update_topline()` checks for it (#952).
+  it('shows the character under the cursor after a jump onto the marker #952', function()
+    screen:try_resize(50, 7)
+    exec([[
+      set laststatus=0 noruler
+      let lines = range(1, 5)->map({_, i -> printf('row%d:abcdefghijklmnopqrstuvwx', i)})
+      call setline(1, lines + ['$'])
+      setlocal smoothscroll
+      vsplit | vertical resize 20
+    ]])
+    local function view()
+      local v = fn.winsaveview()
+      return { v.topline, v.skipcol, v.lnum, v.col }
+    end
+    for _, jump in ipairs({
+      function()
+        fn.cursor(3, 22)
+      end,
+      function()
+        fn.winrestview({ topline = 3, skipcol = 20, lnum = 4, col = 21, curswant = 21 })
+        feed('k')
+      end,
+      function()
+        command('call cursor(3, 22) | normal! zt')
+      end,
+      function()
+        fn.winrestview({ topline = 3, skipcol = 20, lnum = 3, col = 21, curswant = 21 })
+      end,
+    }) do
+      fn.winrestview({ topline = 3, skipcol = 20, lnum = 4, col = 0 })
+      screen:expect([[
+        {1:<<<}stuvwx           │row1:abcdefghijklmnopqrstuvwx|
+        ^row4:abcdefghijklmno│row2:abcdefghijklmnopqrstuvwx|
+        pqrstuvwx           │row3:abcdefghijklmnopqrstuvwx|
+        row5:abcdefghijklmno│row4:abcdefghijklmnopqrstuvwx|
+        pqrstuvwx           │row5:abcdefghijklmnopqrstuvwx|
+        $                   │$                            |
+                                                          |
+      ]])
+      jump()
+      screen:expect([[
+        row3:abcdefghijklmno│row1:abcdefghijklmnopqrstuvwx|
+        p^qrstuvwx           │row2:abcdefghijklmnopqrstuvwx|
+        row4:abcdefghijklmno│row3:abcdefghijklmnopqrstuvwx|
+        pqrstuvwx           │row4:abcdefghijklmnopqrstuvwx|
+        row5:abcdefghijklmno│row5:abcdefghijklmnopqrstuvwx|
+        pqrstuvwx           │$                            |
+                                                          |
+      ]])
+      eq({ 3, 0, 3, 21 }, view())
+    end
+    -- A jump to the first cell after the marker keeps the view.
+    fn.winrestview({ topline = 3, skipcol = 20, lnum = 4, col = 0 })
+    fn.cursor(3, 24)
+    screen:expect([[
+      {1:<<<}^stuvwx           │row1:abcdefghijklmnopqrstuvwx|
+      row4:abcdefghijklmno│row2:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │row3:abcdefghijklmnopqrstuvwx|
+      row5:abcdefghijklmno│row4:abcdefghijklmnopqrstuvwx|
+      pqrstuvwx           │row5:abcdefghijklmnopqrstuvwx|
+      $                   │$                            |
+                                                        |
+    ]])
+    eq({ 3, 20, 3, 23 }, view())
+    -- So does `zt` there, which scrolls without the check of the view that a jump makes.
+    command('normal! zt')
+    screen:expect_unchanged()
+    eq({ 3, 20, 3, 23 }, view())
+  end)
+
+  -- Without 'smoothscroll', a line longer than the window draws the marker too, and the cursor can
+  -- stay on it after a jump or a sideways motion, as in Neovim. This is kept until #1043 is decided.
+  it('keeps the view of a line longer than the window without smoothscroll #1043', function()
+    screen:try_resize(50, 7)
+    exec([[
+      set laststatus=0 noruler nosmoothscroll
+      call setline(1, [repeat('abcdefghijklmnopqrst', 15)])
+      vsplit | vertical resize 20
+      call cursor(1, 150)
+    ]])
+    local function view()
+      command('redraw')
+      local v = fn.winsaveview()
+      return { v.topline, v.skipcol, v.lnum, v.col }
+    end
+    eq({ 1, 40, 1, 149 }, view())
+    fn.cursor(1, 42)
+    eq({ 1, 40, 1, 41 }, view())
+    fn.cursor(1, 45)
+    feed('3h')
+    eq({ 1, 40, 1, 41 }, view())
+  end)
 end)
 
 describe('scrolloffpad', function()
