@@ -143,12 +143,21 @@ trait Cells {
     fn attrs(&self, col: usize) -> Attrs {
         Attrs::of(&self.cell(col))
     }
+    /// The screen's cells, when these are a row of them, which the encoders read directly.
+    #[inline]
+    fn screen_cells(&self) -> Option<&[ScreenCell]> {
+        None
+    }
 }
 
 impl Cells for SbRow<'_> {
     #[inline]
     fn len(&self) -> usize {
         self.cells.len()
+    }
+    #[inline]
+    fn screen_cells(&self) -> Option<&[ScreenCell]> {
+        Some(self.cells)
     }
     #[inline]
     fn cell(&self, col: usize) -> VTermScreenCell {
@@ -163,10 +172,6 @@ impl Cells for SbRow<'_> {
     #[inline]
     fn cut(&self, col: usize) -> bool {
         self.cells[col].pen.cut()
-    }
-    #[inline]
-    fn same_attrs_as_prev(&self, col: usize) -> bool {
-        col > 0 && self.cells[col].pen == self.cells[col - 1].pen
     }
 }
 
@@ -339,38 +344,14 @@ impl HistoryRow {
 /// returns the lengths of the layout and text, or `None` if the layout can't describe the cells.
 fn encode_text<C: Cells + ?Sized>(src: &C, out: &mut Vec<u8>) -> Option<(u32, u32)> {
     let cols = src.len();
-    let mut last = None;
-    let mut simple = true;
-    for col in 0..cols {
-        let (schar, width) = src.glyph(col);
-        if width != 1 {
-            simple = false;
-            break;
-        }
-        if schar != 0 {
-            last = Some(col);
-        }
+    let one_byte = match src.screen_cells() {
+        Some(cells) => one_byte_screen_text(cells, out),
+        None => one_byte_text(src, out),
+    };
+    if let Some(text_len) = one_byte {
+        return Some((0, text_len));
     }
-    let text_end = last.map_or(0, |last| last + 1);
-    if simple {
-        for col in 0..text_end {
-            match single_byte(src.glyph(col).0) {
-                Some(byte) => {
-                    // A cut cluster has at least 28 bytes, so a row without a layout has none.
-                    debug_assert!(!src.cut(col));
-                    out.push(byte);
-                }
-                None => {
-                    simple = false;
-                    break;
-                }
-            }
-        }
-        if simple {
-            return Some((0, text_end as u32));
-        }
-        out.clear();
-    }
+    out.clear();
 
     // The layout comes first, but its length is known only at the end, so the text goes after a
     // byte for each cell and moves back once the layout is trimmed.
@@ -426,6 +407,49 @@ fn encode_text<C: Cells + ?Sized>(src: &C, out: &mut Vec<u8>) -> Option<(u32, u3
     Some((layout_len as u32, text_len as u32))
 }
 
+/// Puts the text of the cells of `src` in `out` and returns its length, if each cell holds a
+/// one-byte character one column wide up to the last that holds a character, so that the row
+/// needs no layout. Otherwise returns `None`, leaving some of the text in `out`.
+fn one_byte_text<C: Cells + ?Sized>(src: &C, out: &mut Vec<u8>) -> Option<u32> {
+    let cols = src.len();
+    let mut last = None;
+    for col in 0..cols {
+        let (schar, width) = src.glyph(col);
+        if width != 1 {
+            return None;
+        }
+        if schar != 0 {
+            last = Some(col);
+        }
+    }
+    let text_end = last.map_or(0, |last| last + 1);
+    for col in 0..text_end {
+        let byte = single_byte(src.glyph(col).0)?;
+        // A cut cluster has at least 28 bytes, so a row without a layout has none.
+        debug_assert!(!src.cut(col));
+        out.push(byte);
+    }
+    Some(text_end as u32)
+}
+
+/// `one_byte_text` for a row of the screen's cells. The second half of a wide character isn't a
+/// one-byte character, so it gives `None`, and `encode_text` makes a layout. `one_byte_text` takes
+/// it in the first cell as a cell without a character instead; then the row can be without a layout
+/// only if it has no character, and its layout is empty, so both encode the row the same way.
+fn one_byte_screen_text(cells: &[ScreenCell], out: &mut Vec<u8>) -> Option<u32> {
+    let text_end = cells
+        .iter()
+        .rposition(|cell| cell.schar != 0)
+        .map_or(0, |last| last + 1);
+    let start = out.len();
+    out.resize(start + text_end, 0);
+    for (byte, cell) in out[start..].iter_mut().zip(&cells[..text_end]) {
+        *byte = single_byte(cell.schar)?;
+        debug_assert!(!cell.pen.cut());
+    }
+    Some(text_end as u32)
+}
+
 /// `schar` if `bytes`, its text of at most four bytes, gives it back.
 #[inline]
 fn single_or_inline(schar: Schar, bytes: &[u8]) -> Option<Schar> {
@@ -470,6 +494,24 @@ fn encode_raw<C: Cells + ?Sized>(src: &C, out: &mut Vec<u8>) -> u32 {
 fn encode_runs<C: Cells + ?Sized>(src: &C, out: &mut Vec<u8>) -> u32 {
     let mut runs = 0;
     let mut current = None;
+    if let Some(cells) = src.screen_cells() {
+        // Cells with the pen of the cell before them have its attributes.
+        let mut col = 0;
+        while let Some(cell) = cells.get(col) {
+            let attrs = src.attrs(col);
+            if current != Some(attrs) {
+                attrs.write(col as u32, out);
+                current = Some(attrs);
+                runs += 1;
+            }
+            let pen = cell.pen;
+            col += 1 + cells[col + 1..]
+                .iter()
+                .take_while(|next| next.pen == pen)
+                .count();
+        }
+        return runs;
+    }
     for col in 0..src.len() {
         if src.same_attrs_as_prev(col) {
             continue;
