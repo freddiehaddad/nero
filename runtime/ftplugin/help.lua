@@ -1,3 +1,6 @@
+-- The parser from before this FileType, if any (see below).
+local old_parser = vim.treesitter._cached_parser(0)
+
 -- use treesitter over syntax (for highlighted code blocks)
 vim.treesitter.start()
 
@@ -73,8 +76,14 @@ vim.keymap.set('n', '[[', function()
   require('vim.treesitter._headings').jump({ count = -1 })
 end, { buf = 0, silent = false, desc = 'Jump to previous section' })
 
--- Parse WITHOUT the shared parser, which is stale if file-reload triggered FileType.
-local root = vim.treesitter.languagetree.new(0, 'vimdoc'):parse()[1]:root()
+-- A parser that `vim.treesitter.start()` just created has no stale tree, paused parse or callbacks
+-- of other plugins: parse it, so that the highlighter reuses the tree. Otherwise parse WITHOUT the
+-- shared parser, which is stale if file-reload triggered FileType.
+local parser = vim.treesitter._cached_parser(0)
+if not parser or parser == old_parser or parser:lang() ~= 'vimdoc' then
+  parser = vim.treesitter.languagetree.new(0, 'vimdoc')
+end
+local root = parser:parse()[1]:root()
 
 local function runnables()
   ---@type table<integer, { lang: string, code: string }>

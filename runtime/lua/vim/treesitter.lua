@@ -121,6 +121,14 @@ function M.get_parser(buf, lang, opts)
   return parsers[buf]
 end
 
+--- Returns the parser of a buffer without creating one.
+---
+---@param buf integer? (default: current buffer)
+---@return vim.treesitter.LanguageTree? parser nil if the buffer has none
+function M._cached_parser(buf)
+  return parsers[vim._resolve_bufnr(buf)]
+end
+
 --- Returns a string parser
 ---
 ---@param str string Text to parse

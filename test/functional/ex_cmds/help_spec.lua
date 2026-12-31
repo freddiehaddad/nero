@@ -365,6 +365,58 @@ describe(':help', function()
     command('help …')
     eq('*…*', api.nvim_get_current_line())
   end)
+
+  it('parses a help file once when it opens #1061', function()
+    local file = 'Xhelp_parse_once.txt'
+    --- Writes a help file whose code block sets g:ran to {value} on line 4 + {pad}.
+    local function write_help(value, pad)
+      local text = '*X*\n%s\nExample: >lua\n    vim.g.ran = %d\n<\nvim:ft=help:\n'
+      write_file(file, text:format(('\n'):rep(pad), value))
+    end
+    write_help(1, 0)
+    finally(function()
+      os.remove(file)
+    end)
+    command('filetype plugin on')
+    -- Counts the vimdoc trees created, each of which is parsed in full.
+    n.exec_lua(function()
+      local new = vim.treesitter.languagetree.new
+      _G.trees = 0
+      vim.treesitter.languagetree.new = function(source, lang, ...)
+        _G.trees = _G.trees + (lang == 'vimdoc' and 1 or 0)
+        return new(source, lang, ...)
+      end
+    end)
+    local function run_code_block(lnum)
+      api.nvim_set_var('ran', 0)
+      cursor(0, { lnum, 0 })
+      command('normal g==')
+      return { n.exec_lua('return _G.trees'), api.nvim_get_var('ran') }
+    end
+
+    -- The ftplugin scans the text with the parser that it starts for the highlighter.
+    command('edit ' .. file)
+    eq({ 1, 1 }, run_code_block(4))
+
+    -- A reload runs FileType before the parser gets the new text: scan it with a parser of its own.
+    command('set autoread')
+    write_help(22, 2)
+    n.exec_lua(function(path)
+      local mtime = os.time() + 10
+      vim.uv.fs_utime(path, mtime, mtime)
+    end, file)
+    command('checktime')
+    eq('    vim.g.ran = 22', fn.getline(6))
+    eq({ 2, 22 }, run_code_block(6))
+
+    -- The highlighter's parser of another language is not used.
+    n.exec_lua(function()
+      vim.treesitter.language.register('lua', 'help')
+    end)
+    command('set filetype=text | set filetype=help')
+    eq({ 3, 22 }, run_code_block(6))
+    eq('lua', n.exec_lua('return vim.treesitter.get_parser(0):lang()'))
+  end)
 end)
 
 describe(':helptags', function()
