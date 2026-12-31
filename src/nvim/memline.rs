@@ -320,6 +320,17 @@ mod chunks {
             removed
         }
 
+        /// Removes the `n` rows from row `index` on and gives each to `removed`, in order.
+        fn remove_range(&mut self, index: usize, n: usize, mut removed: impl FnMut(LineEntry)) {
+            if let Self::Editable(v) = self {
+                v.drain(index..index + n).for_each(removed);
+                return;
+            }
+            for _ in 0..n {
+                removed(self.remove(index));
+            }
+        }
+
         fn replace(&mut self, index: usize, text: RcCStr) -> RcCStr {
             match self {
                 Self::Editable(v) => std::mem::replace(&mut v[index].text, text),
@@ -979,6 +990,71 @@ mod chunks {
             Some(entry)
         }
 
+        /// Removes the `count` lines from line `lnum` on and gives each to `removed`, in order, as
+        /// `count` calls of `remove(lnum)` would, but moving the lines of each chunk once. Then
+        /// merges the chunks where the lines were with a neighbor, as `remove` does. Returns
+        /// `false`, removing nothing, unless those lines are stored and at least one line stays.
+        pub(super) fn remove_lines(
+            &mut self,
+            lnum: Linenr,
+            count: usize,
+            mut removed: impl FnMut(LineEntry),
+        ) -> bool {
+            let Ok(n) = Linenr::try_from(count) else {
+                return false;
+            };
+            if n < 1 || n >= self.line_count || lnum - 1 > self.line_count - n {
+                return false;
+            }
+            let Some(LinePos { chunk: c, index }) = self.locate(lnum) else {
+                return false;
+            };
+            self.swap_tree_current = false;
+            let mut first = lnum - index as Linenr;
+            let (mut at, mut index, mut left) = (c, index, count);
+            while left > 0 {
+                let ch = &mut self.list[at];
+                let take = left.min(ch.lines.len() - index);
+                let mut size = 0;
+                ch.lines.remove_range(index, take, |entry| {
+                    size += entry.size();
+                    removed(entry);
+                });
+                ch.totalsize -= size;
+                ch.invalidate_swap();
+                left -= take;
+                if ch.lines.len() == 0 {
+                    self.list.remove(at);
+                } else {
+                    at += 1;
+                }
+                index = 0;
+            }
+            // The chunk that held line `lnum`, or the first after the lines if it went; when the
+            // lines ended the buffer, the last chunk. Its first line is still `first`, or with the
+            // last chunk, its own.
+            let mut c = c;
+            if c == self.list.len() {
+                c -= 1;
+                first -= self.list[c].line_count();
+            }
+            let fits =
+                |a: &LineChunk, b: &LineChunk| a.lines.len() + b.lines.len() <= MLCS_MINL as usize;
+            if c + 1 < self.list.len() && fits(&self.list[c], &self.list[c + 1]) {
+                let right = self.list.remove(c + 1);
+                self.list[c].append(right);
+            }
+            if c > 0 && fits(&self.list[c - 1], &self.list[c]) {
+                let ch = self.list.remove(c);
+                c -= 1;
+                first -= self.list[c].line_count();
+                self.list[c].append(ch);
+            }
+            self.count_restructured(-n);
+            self.cur.set(ChunkStart { chunk: c, first });
+            true
+        }
+
         /// Replaces the text of line `lnum` and returns the old text, or
         /// returns `None` when the line is not stored.
         pub(super) fn replace(&mut self, lnum: Linenr, text: RcCStr) -> Option<RcCStr> {
@@ -1281,6 +1357,114 @@ mod chunks {
                 }
                 assert_matches(&chunks, &model, &mut rng);
             }
+        }
+
+        #[test]
+        fn removing_a_range_matches_removing_its_lines() {
+            for seed in [0x9e37_79b9, 0x2545_f491, 0x6a09_e667] {
+                let mut rng = Rng(seed);
+                let mut chunks = Chunks::with_line(LineEntry::EMPTY);
+                let mut model = vec![(String::new(), false)];
+                // File lines in packed chunks, then lines inserted all over and marks.
+                let mut bytes = Vec::new();
+                let ranges: Vec<_> = (0..2000)
+                    .map(|i| {
+                        let start = bytes.len();
+                        let text = format!("file {i}");
+                        bytes.extend_from_slice(text.as_bytes());
+                        bytes.push(0);
+                        model.insert(model.len() - 1, (text, false));
+                        start..bytes.len()
+                    })
+                    .collect();
+                chunks.insert_file_lines(&bytes, &ranges);
+                for i in 0..3000 {
+                    let after = rng.below(model.len() + 1);
+                    let text = format!("new {i}");
+                    assert!(chunks.insert_after(after as Linenr, entry(&text)).is_ok());
+                    model.insert(after, (text, false));
+                    if rng.below(5) == 0 {
+                        let lnum = rng.below(model.len()) + 1;
+                        chunks.mark(lnum as Linenr);
+                        model[lnum - 1].1 = true;
+                    }
+                }
+                assert_matches(&chunks, &model, &mut rng);
+
+                // Removing every line, lines past the last or no line removes nothing.
+                let len = model.len();
+                for (lnum, count) in [(1, len), (3, len - 1), (len, 2), (0, 1), (1, 0)] {
+                    assert!(!chunks.remove_lines(lnum as Linenr, count, |_| unreachable!()));
+                }
+                assert_matches(&chunks, &model, &mut rng);
+
+                // Ranges from the first line, to the last and in between, within a chunk or
+                // across several.
+                while model.len() > 1 {
+                    let most = if rng.below(2) == 0 { 5 } else { 1200 };
+                    let count = 1 + rng.below((model.len() - 1).min(most));
+                    let lnum = match rng.below(3) {
+                        0 => 1,
+                        1 => model.len() - count + 1,
+                        _ => 1 + rng.below(model.len() - count + 1),
+                    };
+                    let mut removed = Vec::new();
+                    assert!(chunks.remove_lines(lnum as Linenr, count, |e| {
+                        let text = String::from_utf8(e.text().to_bytes().to_vec()).unwrap();
+                        removed.push((text, e.marked));
+                    }));
+                    let expected: Vec<_> = model.drain(lnum - 1..lnum - 1 + count).collect();
+                    assert_eq!(removed, expected);
+                    assert_near(&chunks, &model, lnum.min(model.len()));
+                    assert_matches(&chunks, &model, &mut rng);
+                }
+            }
+        }
+
+        #[test]
+        fn removing_a_range_merges_the_chunks_left_small() {
+            let filled = || {
+                let mut chunks = Chunks::with_line(entry("1"));
+                for lnum in 2..=1600 {
+                    assert!(
+                        chunks
+                            .insert_after(lnum - 1, entry(&lnum.to_string()))
+                            .is_ok()
+                    );
+                }
+                let sizes: Vec<_> = (0..chunks.len()).map(|c| chunks[c].lines.len()).collect();
+                assert_eq!(sizes, [400; 4]);
+                chunks
+            };
+            let sizes = |chunks: &Chunks| -> Vec<usize> {
+                chunks.assert_invariants();
+                (0..chunks.len()).map(|c| chunks[c].lines.len()).collect()
+            };
+
+            // Ending in a chunk: what is left there joins the line before.
+            let mut chunks = filled();
+            assert!(chunks.remove_lines(2, 798, |_| {}));
+            assert_eq!(sizes(&chunks), [2, 400, 400]);
+            assert_eq!(chunks.line(2).unwrap().bytes(), b"800");
+
+            // Starting where a chunk starts: what is left of the chunk after joins the one before.
+            let mut chunks = filled();
+            for _ in 0..300 {
+                assert!(chunks.remove(1).is_some());
+            }
+            assert_eq!(sizes(&chunks), [100, 400, 400, 400]);
+            assert!(chunks.remove_lines(101, 395, |_| {}));
+            assert_eq!(sizes(&chunks), [105, 400, 400]);
+            assert_eq!(chunks.line(101).unwrap().bytes(), b"796");
+
+            // Ending the buffer: whole chunks go, and the last one left stays as it is.
+            let mut chunks = filled();
+            assert!(chunks.remove_lines(1201, 400, |_| {}));
+            assert_eq!(sizes(&chunks), [400, 400, 400]);
+            assert_eq!(chunks.line(1200).unwrap().bytes(), b"1200");
+            let mut chunks = filled();
+            assert!(chunks.remove_lines(1001, 600, |_| {}));
+            assert_eq!(sizes(&chunks), [400, 400, 200]);
         }
 
         #[test]
@@ -4558,6 +4742,75 @@ fn ml_delete_int(buf: &FileBuf, lnum: Linenr, flags: i32) -> bool {
     true
 }
 
+/// Deletes the `count` lines from line `lnum` on in `buf`, as `count` calls of
+/// `ml_delete_buf(buf, lnum, false)` would, but moving the lines of each chunk once instead of
+/// once for each deleted line (#1046). When that would delete every line, or lines that aren't
+/// there, it makes those calls.
+pub fn ml_delete_lines_buf(buf: &FileBuf, lnum: Linenr, count: Linenr) {
+    let line_count = buf.b_ml.ml_line_count.get();
+    if count < 1
+        || lnum < 1
+        || count >= line_count
+        || lnum - 1 > line_count - count
+        || buf.b_ml.mfp_ref().is_none()
+    {
+        for _ in 0..count.max(0) {
+            ml_delete_buf(buf, lnum, false);
+        }
+        return;
+    }
+    ml_flush_line(buf, false);
+
+    let count_bytes = edit_state().inhibit_delete_count.get() == 0;
+    let need_codepoints = buf.update_need_codepoints.get();
+    let mut bytes = 0;
+    let mut cp = buf.deleted_codepoints.get();
+    let mut cu = buf.deleted_codeunits.get();
+    {
+        let mut chunks = buf.b_ml.ml_chunks.borrow_mut();
+        let removed = chunks.remove_lines(lnum, count as usize, |entry| {
+            if count_bytes {
+                let text = entry.text().to_bytes();
+                bytes += text.len() + 1;
+                if need_codepoints {
+                    mb_utflen(text, text.len(), &mut cp, &mut cu);
+                    cp += 1;
+                    cu += 1;
+                }
+            }
+        });
+        // The chunks keep `ml_line_count` lines, so they have these.
+        debug_assert!(removed);
+        if !removed {
+            return;
+        }
+        if buf.b_ml.ml_usedchunks.get() > 0 {
+            buf.b_ml.ml_usedchunks.set(chunks.len() as i32);
+        }
+    }
+
+    ml_st(|st| {
+        let low = st.lowest_marked.get();
+        if low != 0 && low > lnum {
+            st.lowest_marked.set((low - count).max(lnum));
+        }
+    });
+    if buf.b_prev_line_count.get() == 0 {
+        buf.b_prev_line_count.set(line_count);
+    }
+    buf.b_ml.ml_line_count.set(line_count - count);
+    if count_bytes {
+        buf.deleted_bytes.set(buf.deleted_bytes.get() + bytes);
+        buf.deleted_bytes2.set(buf.deleted_bytes2.get() + bytes);
+        if need_codepoints {
+            buf.deleted_codepoints.set(cp);
+            buf.deleted_codeunits.set(cu);
+        }
+    }
+
+    buf.b_ml.mark_swap_dirty();
+}
+
 /// Delete line `lnum` in the current buffer.
 pub fn ml_delete(lnum: Linenr) -> bool {
     ml_delete_flags(lnum, 0)
@@ -6013,6 +6266,98 @@ mod tests {
         let chunks = buf.b_ml.ml_chunks.borrow();
         chunks.assert_invariants();
         assert_eq!(chunks.line_count(), buf.b_ml.ml_line_count.get());
+    }
+
+    #[test]
+    fn deleting_lines_at_once_matches_deleting_them_one_by_one() {
+        let _guard = crate::globals::TEST_GLOBAL_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let saved_curbuf = workspace_state().curbuf.get();
+        let new_buf = || {
+            let buf = FileBuf::new_rc();
+            buf.b_p_swf.set(false);
+            workspace_state()
+                .curbuf
+                .set(crate::globals::BufPtr::from(buf.clone()));
+            assert!(ml_open(&buf));
+            assert!(ml_replace_buf(&buf, 1, b"line 1", true, false));
+            for i in 2..=1500 {
+                let text = format!("{} line {i}", "\u{e9}".repeat(i as usize % 7));
+                assert!(ml_append_buf(&buf, i - 1, text.as_bytes(), 0, false));
+            }
+            buf.update_need_codepoints.set(true);
+            buf.b_prev_line_count.set(0);
+            buf
+        };
+        let state = |buf: &FileBuf| {
+            assert_chunk_invariants(buf);
+            let used = buf.b_ml.ml_usedchunks.get();
+            assert_eq!(used, buf.b_ml.ml_chunks.borrow().len() as i32);
+            let lines: Vec<Vec<u8>> = (1..=buf.b_ml.ml_line_count.get())
+                .map(|lnum| ml_get_buf_slice(buf, lnum).to_vec())
+                .collect();
+            // The swap file gets the lines left, not the ones it had before.
+            ml_sync_swap_blocks(buf);
+            let mut swapped = Vec::new();
+            let chunks = buf.b_ml.ml_chunks.borrow();
+            let mfp = buf.b_ml.mfp_ref().unwrap();
+            for c in 0..chunks.len() {
+                for &(pe, id) in &chunks[c].swap_blocks {
+                    let hp = mfp.bhdr(id);
+                    for i in 0..pe.pe_line_count as usize {
+                        let start = (hp.db_idx(i) & !DB_MARKED) as usize;
+                        let len = hp.bh_data[start..].iter().position(|&b| b == 0).unwrap();
+                        swapped.push(hp.bh_data[start..start + len].to_vec());
+                    }
+                }
+            }
+            assert_eq!(swapped, lines);
+            (
+                lines,
+                buf.deleted_bytes.get(),
+                buf.deleted_bytes2.get(),
+                buf.deleted_codepoints.get(),
+                buf.deleted_codeunits.get(),
+                buf.b_prev_line_count.get(),
+                buf.b_ml.ml_flags.get() & ML_EMPTY,
+                ml_st(|st| st.lowest_marked.get()),
+            )
+        };
+        let len = 1500;
+        // Within a chunk, across chunks, to the end, all but one line, and the ones it hands to
+        // the per-line calls: every line, past the end and no line.
+        for (lnum, count) in [
+            (1, 5),
+            (2, 400),
+            (300, 900),
+            (len - 9, 10),
+            (1, len - 1),
+            (2, len - 1),
+            (1, len),
+            (len, 3),
+            (0, 2),
+            (5, 0),
+        ] {
+            for lowest_marked in [0, 1, lnum, lnum + 1, lnum + count / 2, lnum + count + 7] {
+                let at_once = new_buf();
+                let one_by_one = new_buf();
+                ml_sync_swap_blocks(&at_once);
+                ml_sync_swap_blocks(&one_by_one);
+                ml_st(|st| st.lowest_marked.set(lowest_marked));
+                ml_delete_lines_buf(&at_once, lnum, count);
+                let got = state(&at_once);
+                ml_st(|st| st.lowest_marked.set(lowest_marked));
+                for _ in 0..count {
+                    ml_delete_buf(&one_by_one, lnum, false);
+                }
+                assert_eq!(got, state(&one_by_one), "lines {lnum}, {count}");
+                ml_close(&at_once, 1);
+                ml_close(&one_by_one, 1);
+            }
+        }
+        ml_st(|st| st.lowest_marked.set(0));
+        workspace_state().curbuf.set(saved_curbuf);
     }
 
     #[test]

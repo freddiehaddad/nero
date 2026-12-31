@@ -87,7 +87,9 @@ use crate::keycodes::{
 };
 use crate::mark::{K_MARK_ADJUST_TERM, MarkAdjustMode, mark_adjust_buf, mark_col_adjust_buf};
 use crate::mbyte::{mb_check_adjust_col, utf_char2slice, utf_slice2char, utf_slice2len};
-use crate::memline::{ml_append_buf, ml_delete_buf, ml_get_buf_len, ml_replace_buf};
+use crate::memline::{
+    ml_append_buf, ml_delete_buf, ml_delete_lines_buf, ml_get_buf_len, ml_replace_buf,
+};
 use crate::mouse::{
     MSCR_DOWN, MSCR_LEFT, MSCR_RIGHT, MSCR_UP, do_mousescroll, mouse_comp_pos,
     mouse_find_win_inner, vcol2col,
@@ -4923,9 +4925,7 @@ fn drop_lines(term_id: TermId, buf: &FileBuf) {
         K_MARK_ADJUST_TERM,
         K_EXTMARK_UNDO,
     );
-    for _ in 0..dropped {
-        ml_delete_buf(buf, off + 1, false);
-    }
+    ml_delete_lines_buf(buf, off + 1, count);
     // Reporting the deleted lines can run buffer-update callbacks, and through them any editor
     // code, which can read this terminal: the lines go from the published lines first. Output that
     // they send to the terminal waits for the refresh to end (`writing_buffer()`) (#950).
@@ -5364,9 +5364,7 @@ fn apply_line_ops(
                     K_EXTMARK_NOOP,
                 );
                 extmark_splice_quiet(buf, at - 1, 0, count, 0, 0, 0);
-                for _ in 0..count {
-                    ml_delete_buf(buf, at, false);
-                }
+                ml_delete_lines_buf(buf, at, count);
                 len -= count;
             }
         }
