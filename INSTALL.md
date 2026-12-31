@@ -25,7 +25,7 @@ Pre-built binaries for Windows, macOS, and Linux are available on the [Releases]
 #### Windows `.msi` Installer
 
 ```pwsh
-iwr -Uri "https://github.com/freddiehaddad/nero/releases/latest/download/nero-win64.msi" -OutFile nero-win64.msi
+Invoke-WebRequest -Uri "https://github.com/freddiehaddad/nero/releases/latest/download/nero-win64.msi" -OutFile nero-win64.msi
 msiexec /i nero-win64.msi /passive
 Remove-Item nero-win64.msi
 ```

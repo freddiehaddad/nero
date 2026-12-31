@@ -3857,7 +3857,7 @@ describe('progress-message', function()
       )
     )
 
-    -- throws error if parcent is not in 0-100
+    -- throws error if percent is not in 0-100
     eq(
       "Invalid 'percent': out of range",
       t.pcall_err(
