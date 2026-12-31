@@ -27,7 +27,7 @@ use crate::cursor::{
     inc_cursor, lt, set_leftcol,
 };
 use crate::decoration::{decor_conceal_line, win_lines_concealed};
-use crate::diff::{diff_move_to, diff_set_topline, ex_diffupdate, nv_diffgetput};
+use crate::diff::{diff_move_to, diff_set_topline, diff_update, nv_diffgetput};
 use crate::digraph::get_digraph;
 use crate::drawline::{SMT_ALL, VALID_CROW, VALID_WCOL};
 use crate::drawscreen::{
@@ -2770,12 +2770,12 @@ fn normal_check(s: &mut NormalState) -> i32 {
         normal_check_safe_state(s);
 
         if curtab().tp_diff_update.get() != 0 || curtab().tp_diff_invalid.get() != 0 {
-            ex_diffupdate(&mut crate::ex_docmd::Exarg::new());
+            diff_update(None);
             curtab().tp_diff_update.set(0);
         }
 
         if workspace_state().diff_need_scrollbind.get() {
-            check_scrollbind(0, 0);
+            check_scrollbind(0, 0, false);
             workspace_state().diff_need_scrollbind.set(false);
         }
 
@@ -3466,10 +3466,11 @@ pub fn do_check_scrollbind(check: bool) {
                 check_scrollbind(
                     vtopline - old_vtopline,
                     curwin().w_leftcol.get() - old_leftcol,
+                    false,
                 );
             }
         } else if crate::strings::vim_haschr(&opt_vars().p_sbo.as_cstr(), b'j' as i32) {
-            check_scrollbind(vtopline - curwin().w_scbind_pos.get(), 0);
+            check_scrollbind(vtopline - curwin().w_scbind_pos.get(), 0, false);
         }
         curwin().w_scbind_pos.set(vtopline);
     }
@@ -3485,7 +3486,8 @@ pub fn do_check_scrollbind(check: bool) {
     });
 }
 
-pub fn check_scrollbind(vtopline_diff: Linenr, leftcol_diff: i32) {
+/// `diff_only` restricts synchronization to diff windows.
+pub fn check_scrollbind(vtopline_diff: Linenr, leftcol_diff: i32, diff_only: bool) {
     let old_curwin = curwin();
     let old_curbuf = workspace_state().curbuf.get();
     let old_visual_select = edit_state().visual_global.select.get();
@@ -3503,7 +3505,10 @@ pub fn check_scrollbind(vtopline_diff: Linenr, leftcol_diff: i32) {
     for wp in for_all_windows_ptr() {
         set_curwin(wp);
         workspace_state().curbuf.set(curwin().w_buffer.get());
-        if curwin() != old_curwin && curwin().w_onebuf_opt.wo_scb.get() {
+        if curwin() != old_curwin
+            && curwin().w_onebuf_opt.wo_scb.get()
+            && (!diff_only || curwin().w_onebuf_opt.wo_diff.get())
+        {
             if want_ver {
                 if old_curwin.w_onebuf_opt.wo_diff.get() && curwin().w_onebuf_opt.wo_diff.get() {
                     diff_set_topline(&old_curwin, &curwin());

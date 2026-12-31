@@ -39,7 +39,7 @@ use crate::memline::{ml_append, ml_delete, ml_get_buf, ml_get_buf_len};
 use crate::message::{emsg, semsg};
 use crate::r#move::{
     changed_line_abv_curs, changed_line_abv_curs_win, changed_window_setting, check_topfill,
-    invalidate_botline_win, set_topline_valid, validate_cursor,
+    invalidate_botline_win, set_topline_valid, update_topline, validate_cursor,
 };
 use crate::normal::check_scrollbind;
 use crate::option::{OptTarget, set_option_direct_for, set_option_value_give_err};
@@ -848,7 +848,7 @@ fn diff_write(buf: &FileBuf, din: &mut Diffin, start: Linenr, mut end: Linenr) -
         .set((buf.b_ml.ml_flags.get() & !ML_EMPTY) | (save_ml_flags & ML_EMPTY));
     r
 }
-fn diff_try_update(dio: &mut Diffio, idx_orig: usize, eap: &mut Exarg) {
+fn diff_try_update(dio: &mut Diffio, idx_orig: usize, eap: Option<&Exarg>) {
     let take_tempname = || vim_tempname();
     'theend: {
         if dio.dio_internal {
@@ -867,7 +867,7 @@ fn diff_try_update(dio: &mut Diffio, idx_orig: usize, eap: &mut Exarg) {
                 break 'theend;
             }
         }
-        if eap.forceit {
+        if eap.is_some_and(|eap| eap.forceit) {
             for idx_new in idx_orig..DB_COUNT {
                 if let Some(buf) = curtab().diffbuf_opt(idx_new)
                     && buf_valid(Some(&buf))
@@ -980,6 +980,12 @@ pub fn diff_internal() -> bool {
         && crate::eval::typval::Callback::raw_cb_type(&opt_vars().p_dex) == K_CALLBACK_NONE_CONST
 }
 pub fn ex_diffupdate(eap: &mut Exarg) {
+    diff_update(Some(eap));
+}
+/// Completely update the diffs for the buffers involved (Neovim's `ex_diffupdate()`).
+///
+/// `eap` is `None` for the automatic updates that pass NULL in Neovim.
+pub fn diff_update(eap: Option<&Exarg>) {
     if diff_st(|st| st.diff_busy.get()) {
         diff_st(|st| st.diff_need_update.set(true));
         return;
@@ -1034,6 +1040,14 @@ pub fn ex_diffupdate(eap: &mut Exarg) {
     }
     if had_diffs || !curtab().diffs_is_empty() {
         diff_redraw(true);
+        if eap.is_some()
+            && curwin().w_onebuf_opt.wo_diff.get()
+            && curwin().w_onebuf_opt.wo_scb.get()
+        {
+            // Replacing a buffer can reset the other window without scrolling this one.
+            update_topline(&curwin());
+            check_scrollbind(0, 0, true);
+        }
         window_layout_lock();
         apply_autocmds(
             EVENT_DIFFUPDATED,
@@ -1998,7 +2012,7 @@ pub fn diff_check_with_linestatus(
         *linestatus = 0;
     }
     if curtab().tp_diff_invalid.get() != 0 {
-        ex_diffupdate(&mut crate::ex_docmd::Exarg::new());
+        diff_update(None);
     }
     if curtab().diffs_is_empty() || !wp.w_onebuf_opt.wo_diff.get() {
         return 0;
@@ -2208,7 +2222,7 @@ pub fn diff_set_topline(fromwin: &WinInfoInfo, towin: &WinInfoInfo) {
     }
     let u_fromidx = fromidx as usize;
     if curtab().tp_diff_invalid.get() != 0 {
-        ex_diffupdate(&mut crate::ex_docmd::Exarg::new());
+        diff_update(None);
     }
     let lnum = fromwin.w_topline.get();
     towin.w_topfill.set(0);
@@ -2442,7 +2456,7 @@ pub fn diffopt_changed() -> bool {
             .diff_context
             .set(if context == 0 { 1 } else { context });
         diff_redraw(true);
-        check_scrollbind(0, 0);
+        check_scrollbind(0, 0, false);
     }
     ret
 }
@@ -3117,7 +3131,7 @@ pub fn diff_infold(wp: &WinInfoInfo, tp: Option<crate::globals::TabpagePtr>, lnu
     }
     let u_idx = idx as usize;
     if workspace_state().curtab.get() == tp && tp.tp_diff_invalid.get() != 0 {
-        ex_diffupdate(&mut crate::ex_docmd::Exarg::new());
+        diff_update(None);
     }
     if tp.diffs_is_empty() {
         return true;
@@ -3305,7 +3319,7 @@ pub fn ex_diffgetput(eap: &mut Exarg) {
         st.diff_need_update.get()
     });
     if need_update {
-        ex_diffupdate(&mut crate::ex_docmd::Exarg::new());
+        diff_update(None);
     }
     check_cursor(&curwin());
     changed_line_abv_curs();
@@ -3523,7 +3537,7 @@ pub fn diff_move_to(dir: i32, mut count: i32) -> bool {
     }
     let u_idx = idx as usize;
     if curtab().tp_diff_invalid.get() != 0 {
-        ex_diffupdate(&mut crate::ex_docmd::Exarg::new());
+        diff_update(None);
     }
     if curtab().diffs_is_empty() {
         return false;
@@ -3568,7 +3582,7 @@ fn diff_get_corresponding_line_int(buf1: &FileBuf, lnum1: Linenr) -> Linenr {
         return lnum1;
     }
     if curtab().tp_diff_invalid.get() != 0 {
-        ex_diffupdate(&mut crate::ex_docmd::Exarg::new());
+        diff_update(None);
     }
     if curtab().diffs_is_empty() {
         return lnum1;
@@ -3609,7 +3623,7 @@ pub fn diff_lnum_win(lnum: Linenr, wp: &WinInfoInfo) -> Linenr {
     }
     let u_idx = idx as usize;
     if curtab().tp_diff_invalid.get() != 0 {
-        ex_diffupdate(&mut crate::ex_docmd::Exarg::new());
+        diff_update(None);
     }
     let Some((dp_lnum, dp_count)) = curtab().with_diffs(|diffs| {
         diffs
