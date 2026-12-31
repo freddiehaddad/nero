@@ -309,6 +309,7 @@ pub fn mpack_ext(bytes: &[u8], ext_type: i8, packer: &mut PackerBuffer) {
         mpack_w(packer, 0xd5);
     } else if len <= 0xff {
         mpack_w(packer, 0xc7);
+        mpack_w(packer, len as u8);
     } else if len < 0xffff {
         mpack_w(packer, 0xc8);
         mpack_w2(packer, len as u32);
