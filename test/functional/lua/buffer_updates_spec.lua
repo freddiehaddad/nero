@@ -1070,15 +1070,26 @@ describe('lua: nvim_buf_attach on_bytes', function()
             on_lines = function(_, _, _, _, _, _, old_bytes, old_codepoints, old_codeunits)
               vim.g.test_old_sizes = { old_bytes, old_codepoints, old_codeunits }
             end,
+            -- Stay attached through a reload.
+            on_reload = function() end,
           })
         end)
 
-        write_file('Xtest-reload', 'new line 1\n')
+        write_file('Xtest-reload', 'new line 1\nnew line 2\n')
         matches('boom', pcall_err(command, 'checktime'))
-        check_events {}
-        eq({ 'old line 1', 'old line 2' }, api.nvim_buf_get_lines(0, 0, -1, true))
+        if event == 'BufReadPre' then
+          -- The file was not read: the old text stays and no events are sent.
+          check_events {}
+          eq({ 'old line 1', 'old line 2' }, api.nvim_buf_get_lines(0, 0, -1, true))
+        else
+          -- The file was read: the new text stays, as after a successful reload.
+          check_events {
+            { 'test1', 'reload', 1 },
+          }
+          eq({ 'new line 1', 'new line 2' }, api.nvim_buf_get_lines(0, 0, -1, true))
+        end
 
-        -- The failed reload sent no events, so the next change reports only its own bytes.
+        -- The next change reports only its own bytes.
         local tick = api.nvim_buf_get_changedtick(0)
         feed 'dd'
         check_events {

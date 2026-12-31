@@ -11,8 +11,8 @@ use crate::autocmd::{
     apply_autocmds_exarg, apply_autocmds_group, augroup_exists, augroup_find, do_doautocmd,
 };
 use crate::buffer::{
-    BF_CHECK_RO, BF_NEW, BF_NOTEDITED, BLN_DUMMY, Bufref, FileBuf, K_SHM_FILEINFO, K_SHM_RO,
-    K_UIMESSAGES, MAXLNUM, MF_DIRTY_YES, MF_DIRTY_YES_NOSYNC, SEA_QUIT, bt_dontwrite,
+    BF_CHECK_RO, BF_NEW, BF_NOTEDITED, BF_READERR, BLN_DUMMY, Bufref, FileBuf, K_SHM_FILEINFO,
+    K_SHM_RO, K_UIMESSAGES, MAXLNUM, MF_DIRTY_YES, MF_DIRTY_YES_NOSYNC, SEA_QUIT, bt_dontwrite,
     bt_nofilename, bt_normal, buf_contents_changed, buflist_new, bufref_valid, do_modelines,
     set_bufref, setfname, wipe_buffer,
 };
@@ -128,6 +128,8 @@ pub const READ_KEEP_UNDO: i32 = 0x20;
 pub const READ_FIFO: i32 = 0x40;
 pub const READ_NOWINENTER: i32 = 0x80;
 pub const READ_NOFILE: i32 = 0x100;
+/// Reload the buffer: keep the new text if a *ReadPost autocmd fails.
+pub const READ_RELOAD: i32 = 0x200;
 
 pub const FIO_LATIN1: i32 = 0x01;
 pub const FIO_UTF8: i32 = 0x02;
@@ -2383,7 +2385,7 @@ pub fn readfile(
                     msg_state().msg_scroll.set(m);
                 }
                 if aborting() {
-                    return Some(false);
+                    return Some((flags & READ_RELOAD) != 0);
                 }
             }
 
@@ -3561,7 +3563,7 @@ pub fn buf_reload(buf: &FileBuf, orig_mode: i32, reload_options: bool) {
     let mut bufref: Bufref = Bufref::new();
     let mut saved = true;
     let mut aco: CtxSwitch = CtxSwitch::new();
-    let mut flags = READ_NEW;
+    let mut flags = READ_NEW | READ_RELOAD;
 
     ctx_switch(&mut aco, None, None, Some(buf), 0);
 
@@ -3637,6 +3639,12 @@ pub fn buf_reload(buf: &FileBuf, orig_mode: i32, reload_options: bool) {
                 let _ = move_lines(sb, buf);
             }
         } else if workspace_state().curbuf.get() == buf {
+            if aborting() {
+                // Require "!" to overwrite: autocmd failure may leave PARTIAL text.
+                buf.b_flags.set(buf.b_flags.get() | BF_READERR);
+            } else {
+                buf.b_flags.set(buf.b_flags.get() & !BF_READERR);
+            }
             unchanged(buf, true, true);
             if (flags & READ_KEEP_UNDO) == 0 {
                 u_clearallandblockfree(buf);
