@@ -532,6 +532,16 @@ fn atom_origin_undoseq(origin: CmdOrigin) -> i32 {
     }
 }
 
+/// Calculates the atom's effects, relative to its `origin`.
+fn atom_origin_diff(atom: &mut CmdAtom) {
+    atom.changed = atom_origin_changed(atom.origin.clone());
+    atom.moved = atom_origin_moved(atom.origin.clone());
+    atom.undoseq = atom_origin_undoseq(atom.origin.clone());
+    if !bufref_valid(Some(&atom.origin.buf)) {
+        atom.origin.pos = CursorPos::default(); // Wiped its own buffer: `pos` is meaningless.
+    }
+}
+
 pub fn atom_origin_pos(buf: &FileBuf) -> CursorPos {
     let (o, open) = with_atom(|st| (st.composite.origin.get(), st.composite.open.get()));
     if open
@@ -731,6 +741,9 @@ fn atom_emit(atom: &CmdAtom) {
     if !has_event(EVENT_CMDATOM) {
         return;
     }
+    if !atom.origin.buf.br_buf.is_null() && !bufref_valid(Some(&atom.origin.buf)) {
+        return; // Do not emit CmdAtom for wiped buffers (e.g. closed cmdwin, picker UI, …).
+    }
     let mut data = atom_dict(atom);
     if !atom.atoms.is_empty() {
         let mut atoms = Array::new();
@@ -740,12 +753,7 @@ fn atom_emit(atom: &CmdAtom) {
         dict_put(&mut data, c"atoms", array_obj(atoms));
     }
     let cb = curbuf();
-    let buf = atom
-        .origin
-        .buf
-        .buf_opt()
-        .filter(|_| bufref_valid(Some(&atom.origin.buf)))
-        .unwrap_or(&cb);
+    let buf = atom.origin.buf.buf_opt().unwrap_or(&cb);
     let mut obj = dict_obj(data.clone());
     aucmd_defer(
         EVENT_CMDATOM,
@@ -761,9 +769,7 @@ fn atom_emit(atom: &CmdAtom) {
 pub fn atom_push_raw(cascade: bool, atom: &mut CmdAtom) {
     assert!(atom.keys.is_some());
     if !atom.origin.buf.br_buf.is_null() {
-        atom.changed = atom_origin_changed(atom.origin.clone());
-        atom.moved = atom_origin_moved(atom.origin.clone());
-        atom.undoseq = atom_origin_undoseq(atom.origin.clone());
+        atom_origin_diff(atom);
     }
     let cur_frame_id = with_cur_frame_opt(|f| f.map_or(0, |f| f.id));
     let collect = with_atom(|st| {
@@ -956,10 +962,8 @@ fn atom_composite_end() {
         atom.keys = keys_cstr;
         atom.lhs = Some(lhs);
         atom.remap = remap;
-        atom.origin = origin.clone();
-        atom.changed = atom_origin_changed(origin.clone());
-        atom.moved = atom_origin_moved(origin.clone());
-        atom.undoseq = atom_origin_undoseq(origin);
+        atom.origin = origin;
+        atom_origin_diff(&mut atom);
         atom.atoms = sub_atoms;
     }
     atom_emit(&atom);
