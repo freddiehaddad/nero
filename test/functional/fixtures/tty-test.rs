@@ -37,7 +37,7 @@ fn parse_line_count(arg: &str) -> Option<usize> {
 #[cfg(unix)]
 mod platform {
     use super::*;
-    use std::ffi::{c_int, c_ulong, c_ushort};
+    use std::ffi::{c_int, c_ulong, c_ushort, c_void};
     use std::thread;
     use std::time::Duration;
 
@@ -105,7 +105,11 @@ mod platform {
         fn cfmakeraw(termios_p: *mut termios);
         fn ioctl(fd: c_int, request: c_ulong, ...) -> c_int;
         fn signal(signum: c_int, handler: usize) -> usize;
-        fn read(fd: c_int, buf: *mut std::ffi::c_void, count: usize) -> isize;
+        fn read(fd: c_int, buf: *mut c_void, count: usize) -> isize;
+        fn write(fd: c_int, buf: *const c_void, count: usize) -> isize;
+        #[cfg_attr(target_os = "linux", link_name = "__errno_location")]
+        #[cfg_attr(not(target_os = "linux"), link_name = "__error")]
+        fn errno_location() -> *mut c_int;
         fn _exit(status: c_int) -> !;
     }
 
@@ -114,25 +118,63 @@ mod platform {
     }
 
     unsafe extern "C" fn sig_handler(signum: c_int) {
-        unsafe {
-            match signum {
-                SIGWINCH => {
-                    let mut ws = winsize {
-                        ws_row: 0,
-                        ws_col: 0,
-                        ws_xpixel: 0,
-                        ws_ypixel: 0,
-                    };
-                    if ioctl(2, TIOCGWINSZ, &raw mut ws) == 0 {
-                        let msg = format!("rows: {}, cols: {}\n", ws.ws_row, ws.ws_col);
-                        let _ = io::stderr().write_all(msg.as_bytes());
-                        let _ = io::stderr().flush();
-                    }
+        match signum {
+            SIGWINCH => report_size(2, 2),
+            SIGHUP => unsafe { _exit(42) },
+            _ => {}
+        }
+    }
+
+    /// Writes the size of the terminal of `tty` to `out`, as `rows: R, cols: C\n`. The SIGWINCH
+    /// handler calls it, so it calls only async-signal-safe functions, allocates nothing, takes no
+    /// lock and keeps `errno`. Writing through `io::stderr()` panicked when the signal arrived
+    /// during a write to stderr (#1005).
+    fn report_size(tty: c_int, out: c_int) {
+        let errno = unsafe { *errno_location() };
+        let mut ws = winsize {
+            ws_row: 0,
+            ws_col: 0,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        if unsafe { ioctl(tty, TIOCGWINSZ, &raw mut ws) } == 0 {
+            write_size(out, ws.ws_row, ws.ws_col);
+        }
+        unsafe { *errno_location() = errno };
+    }
+
+    fn write_size(out: c_int, rows: u16, cols: u16) {
+        let mut buf = [0u8; 32];
+        let mut len = 0;
+        for (label, mut n) in [(&b"rows: "[..], rows), (&b", cols: "[..], cols)] {
+            buf[len..len + label.len()].copy_from_slice(label);
+            len += label.len();
+            let mut digits = [0u8; 5];
+            let mut start = digits.len();
+            loop {
+                start -= 1;
+                digits[start] = b'0' + (n % 10) as u8;
+                n /= 10;
+                if n == 0 {
+                    break;
                 }
-                SIGHUP => {
-                    _exit(42);
-                }
-                _ => {}
+            }
+            let digits = &digits[start..];
+            buf[len..len + digits.len()].copy_from_slice(digits);
+            len += digits.len();
+        }
+        buf[len] = b'\n';
+        len += 1;
+
+        let mut rest = &buf[..len];
+        while !rest.is_empty() {
+            let n = unsafe { write(out, rest.as_ptr().cast(), rest.len()) };
+            if n > 0 {
+                rest = &rest[n as usize..];
+            } else if n < 0 && unsafe { *errno_location() } == EINTR {
+                continue;
+            } else {
+                break;
             }
         }
     }
@@ -186,6 +228,51 @@ mod platform {
 
             // Wait so SIGHUP handler can be delivered on master PTY close.
             thread::sleep(Duration::from_secs(100));
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::io::Read;
+        use std::os::fd::AsRawFd;
+        use std::sync::mpsc;
+
+        #[test]
+        fn writes_the_size_while_another_thread_holds_stderr() {
+            let (mut reader, writer) = io::pipe().unwrap();
+            let stderr = io::stderr().lock();
+            let (done, finished) = mpsc::channel();
+            let report = thread::spawn(move || {
+                write_size(writer.as_raw_fd(), 10, 40);
+                write_size(writer.as_raw_fd(), 0, 65535);
+                drop(writer);
+                let _ = done.send(());
+            });
+            // Through `io::stderr()`, the report would wait until this thread releases stderr.
+            let wrote = finished.recv_timeout(Duration::from_secs(10)).is_ok();
+            drop(stderr);
+            report.join().unwrap();
+            assert!(wrote, "the report waited for stderr");
+            let mut got = Vec::new();
+            reader.read_to_end(&mut got).unwrap();
+            assert_eq!(
+                String::from_utf8_lossy(&got),
+                "rows: 10, cols: 40\nrows: 0, cols: 65535\n"
+            );
+        }
+
+        #[test]
+        fn keeps_errno_when_there_is_no_size() {
+            let (mut reader, writer) = io::pipe().unwrap();
+            unsafe { *errno_location() = EINTR };
+            // A pipe has no size: `ioctl()` fails with ENOTTY and nothing is written.
+            report_size(reader.as_raw_fd(), writer.as_raw_fd());
+            assert_eq!(unsafe { *errno_location() }, EINTR);
+            drop(writer);
+            let mut got = Vec::new();
+            reader.read_to_end(&mut got).unwrap();
+            assert!(got.is_empty());
         }
     }
 }
