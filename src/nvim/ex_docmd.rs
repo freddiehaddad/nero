@@ -1963,7 +1963,7 @@ static CMDNAMES: [CommandDefinition; 564] = [
         cmd_name: c"eval",
         cmd_func: ex_eval,
         cmd_preview_func: None,
-        cmd_argt: 17565700,
+        cmd_argt: 17565828,
         cmd_addr_type: ADDR_NONE,
     },
     CommandDefinition {
