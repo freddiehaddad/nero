@@ -3209,6 +3209,9 @@ fn enter_buffer(buf_in: &FileBuf) {
     if curwin().w_cursor.get().lnum == 1 && inindent(0) {
         buflist_getfpos();
     }
+    // Update `b_wininfo` now, so get_winopts() in another window can find it.
+    let cursor = curwin().w_cursor.get();
+    buflist_setfpos(&curbuf(), curwin().opt(), cursor.lnum, cursor.col, false);
 
     check_arg_idx(&curwin());
     maketitle();
