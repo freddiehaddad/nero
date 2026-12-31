@@ -218,15 +218,24 @@ fn filter_map_blob(
         b.bv_lock.set(VAR_LOCKED);
     }
 
-    let mut i: i32 = 0;
-    let mut idx: i64 = 0;
-    while i < b.bv_ga.borrow().len() as i32 {
-        let val = tv_blob_get(&b, i) as i64;
+    // Visit only the bytes present now.  A callback that unlocks the Blob
+    // can change it: stop at its new end.  filter() moves each kept byte
+    // once and removes the others at the end.  Until then a callback sees
+    // the Blob half-compacted: the kept bytes at the front, then stale bytes
+    // up to index "i", then the bytes not visited yet.  That is acceptable,
+    // changing the Blob from the callback is unusual, it only has to be safe.
+    let len = b.bv_ga.borrow().len();
+    let mut kept = 0usize;
+    let mut i = 0usize;
+    // Neovim reads the byte before it checks the length, which can read past
+    // the end of a Blob that the previous callback shortened.
+    while i < len && i < b.bv_ga.borrow().len() {
+        let val = i64::from(tv_blob_get(&b, i as i32));
         let mut tv = TypVal {
             v_lock: VAR_UNLOCKED,
             value: TvValue::Number(val),
         };
-        set_vim_var_nr(VV_KEY, idx);
+        set_vim_var_nr(VV_KEY, i as i64);
         let mut newtv = TypVal {
             v_lock: VAR_UNLOCKED,
             value: crate::eval::typval::TvValue::Unknown,
@@ -234,6 +243,7 @@ fn filter_map_blob(
         let mut rem = false;
         if !filter_map_one(&mut tv, expr, filtermap, &mut newtv, &mut rem)
             || msg_state().did_emsg.get() != 0
+            || i >= b.bv_ga.borrow().len()
         {
             break;
         }
@@ -248,16 +258,26 @@ fn filter_map_blob(
                 }
             };
             if filtermap != FilterMap::Filter {
-                if new_value != val {
-                    tv_blob_set(&b_ret, i, new_value as u8);
+                if new_value != val && i < b_ret.bv_ga.borrow().len() {
+                    tv_blob_set(&b_ret, i as i32, new_value as u8);
                 }
-            } else if rem {
-                b.bv_ga.borrow_mut().remove(i as usize);
-                i -= 1;
+            } else if !rem {
+                let byte = tv_blob_get(&b, i as i32);
+                tv_blob_set(&b, kept as i32, byte);
+                kept += 1;
             }
         }
         i += 1;
-        idx += 1;
+    }
+
+    if filtermap == FilterMap::Filter && kept < i {
+        // Keep the bytes that were not visited: after an error, or added by the callback.
+        let mut ga = b.bv_ga.borrow_mut();
+        if ga.len() > i {
+            ga.drain(kept..i);
+        } else if ga.len() > kept {
+            ga.truncate(kept);
+        }
     }
 
     b.bv_lock.set(prev_lock);
