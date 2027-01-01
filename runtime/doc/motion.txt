@@ -1,4 +1,4 @@
-*motion.txt*    Nvim
+*motion.txt*    Nero
 
 
 		  VIM REFERENCE MANUAL	  by Bram Moolenaar

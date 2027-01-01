@@ -1,4 +1,4 @@
-*diff.txt*      Nvim
+*diff.txt*      Nero
 
 
 		  VIM REFERENCE MANUAL	  by Bram Moolenaar
@@ -17,7 +17,7 @@ The basics are explained in section |08.7| of the user manual.
 ==============================================================================
 1. Starting diff mode					*start-vimdiff*
 
-To start editing in diff mode, run "nero -d".  This starts Nvim as usual, and
+To start editing in diff mode, run "nero -d".  This starts Nero as usual, and
 additionally sets up for viewing the differences between the arguments. >
 
 	nero -d file1 file2 [file3 [file4]]

@@ -1,4 +1,4 @@
-*visual.txt*    Nvim
+*visual.txt*    Nero
 
 
 		  VIM REFERENCE MANUAL	  by Bram Moolenaar

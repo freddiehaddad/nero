@@ -1,4 +1,4 @@
-*lua-plugin.txt*                     Nvim
+*lua-plugin.txt*                     Nero
 
                             NVIM REFERENCE MANUAL
 

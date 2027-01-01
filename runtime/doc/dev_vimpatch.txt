@@ -1,4 +1,4 @@
-*dev_vimpatch.txt*          Nvim
+*dev_vimpatch.txt*          Nero
 
                             NVIM REFERENCE MANUAL
 
@@ -6,7 +6,7 @@
 Merging patches from Vim                                    *dev-vimpatch*
 
 
-Nvim was forked from Vim 7.4.160. In this pure-Rust repository, historical
+Neovim was forked from Vim 7.4.160. In this pure-Rust repository, historical
 applied Vim patch numbers are recorded in `src/nvim/version.rs` (`PATCHES_*`)
 for `has('patch-x.y.z')` compatibility.
 

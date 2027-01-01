@@ -1,4 +1,4 @@
-*tabpage.txt*   Nvim
+*tabpage.txt*   Nero
 
 
 		  VIM REFERENCE MANUAL	  by Bram Moolenaar

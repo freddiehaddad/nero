@@ -1,4 +1,4 @@
-*api-ui-events.txt*	Nvim
+*api-ui-events.txt*	Nero
 
 
 			    NVIM REFERENCE MANUAL

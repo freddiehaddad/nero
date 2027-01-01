@@ -61,6 +61,10 @@ local spell_dict = {
 --- @type table<string, true|string[]>
 local spell_ignore_files = {
   ['credits.txt'] = { 'Neovim' },
+  -- Text that Nero writes names the other project "Neovim"; text copied from Neovim says "Nvim".
+  ['dev_vimpatch.txt'] = { 'Neovim' },
+  ['intro.txt'] = { 'Neovim' },
+  ['nvim.txt'] = { 'Neovim' },
   ['news.txt'] = { 'tree-sitter' }, -- in news, may refer to the upstream "tree-sitter" library
   ['news-0.10.txt'] = { 'tree-sitter' },
 }
@@ -255,11 +259,13 @@ local function is_noise(line, noise_lines)
     (noise_lines ~= nil and vim.tbl_count(noise_lines) == 0)
     or line:find('Type .*gO.* to see the table of contents')
     -- Title line of traditional :help pages.
-    -- Example: "NVIM REFERENCE MANUAL    by …", "VIM USER MANUAL    by …"
+    -- Example: "NVIM REFERENCE MANUAL    by …", "VIM USER MANUAL    by …", "NERO REFERENCE MANUAL"
     or line:find([[^%s*N?VIM[ \t]*%u+[ \t]*MANUAL]])
+    or line:find([[^%s*NERO[ \t]*%u+[ \t]*MANUAL]])
     -- First line of traditional :help pages.
-    -- Example: "*api.txt*    Nvim"
+    -- Example: "*api.txt*    Nero"
     or line:find('%s*%*?[a-zA-Z]+%.txt%*?%s+N?[vV]im%s*$')
+    or line:find('%s*%*?[a-zA-Z]+%.txt%*?%s+Nero%s*$')
     -- modeline
     -- Example: "vim:tw=78:ts=8:sw=4:sts=4:et:ft=help:norl:"
     or line:find('^%s*vim?%:.*ft=help')
@@ -1084,6 +1090,9 @@ local function validate_one(fname, request_urls)
   }
   local lang_tree, buf = parse_buf(fname, nil)
   stats.has_title = get_title(lang_tree:trees()[1]:root(), buf) ~= nil
+  -- The top line names the editor the manual documents: Nero, not Nvim.
+  local top_line = vim.api.nvim_buf_get_lines(buf, 0, 1, false)[1] or ''
+  stats.top_line_nvim = top_line:find('^%*[^*]+%.txt%*%s+Nvim%s*$') ~= nil
   for _, tree in ipairs(lang_tree:trees()) do
     visit_validate(tree:root(), 0, tree, {
       buf = buf,
@@ -1505,6 +1514,7 @@ end
 --- @field invalid_urls table<string, any> invalid URLs in :help docs
 --- @field invalid_spelling table<string, table<string, string>> invalid spelling in :help docs
 --- @field no_title string[] :help docs without a title (see `get_title`)
+--- @field top_line_nvim string[] :help docs whose top line names Nvim instead of Nero
 
 --- Validates all :help files found in `help_dir`:
 ---  - checks that |tag| links point to valid helptags.
@@ -1525,6 +1535,7 @@ function M.validate(help_dir, include, parser_path, request_urls)
   local err_count = 0 ---@type integer
   local files_to_errors = {} ---@type table<string, string[]>
   local no_title = {} ---@type string[]
+  local top_line_nvim = {} ---@type string[]
   ensure_runtimepath()
 
   parser_path = parser_path and vim.fs.normalize(parser_path) or nil
@@ -1552,6 +1563,9 @@ function M.validate(help_dir, include, parser_path, request_urls)
     if not rv.has_title then
       no_title[#no_title + 1] = helpfile
     end
+    if rv.top_line_nvim then
+      top_line_nvim[#top_line_nvim + 1] = helpfile
+    end
   end
 
   -- Requests are async, wait for them to finish.
@@ -1570,6 +1584,7 @@ function M.validate(help_dir, include, parser_path, request_urls)
     invalid_urls = invalid_urls,
     invalid_spelling = invalid_spelling,
     no_title = no_title,
+    top_line_nvim = top_line_nvim,
   }
 end
 
@@ -1601,6 +1616,7 @@ function M.run_validate(help_dir, request_urls)
     'invalid spelling in :help docs (see spell_dict in src/gen/gen_help_html.lua)'
   )
   eq({}, rv.no_title, ':help docs without a title (see `get_title` in src/gen/gen_help_html.lua)')
+  eq({}, rv.top_line_nvim, ':help docs whose top line says Nvim instead of Nero')
 end
 
 --- Test-generates HTML from docs.

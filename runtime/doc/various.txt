@@ -1,4 +1,4 @@
-*various.txt*   Nvim
+*various.txt*   Nero
 
 
 		  VIM REFERENCE MANUAL	  by Bram Moolenaar

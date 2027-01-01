@@ -1,4 +1,4 @@
-*dev_test.txt*          Nvim
+*dev_test.txt*          Nero
 
 
                             NVIM REFERENCE MANUAL
@@ -513,7 +513,7 @@ Number; !must be defined to function properly):
 
 - `NVIM_LUA_NOTRACK` (F) (D): disable reference counting of Lua objects
 
-- `NVIM_PRG` (F) (S): path to Nvim executable (default: `target/nvim-build/bin/nero`).
+- `NVIM_PRG` (F) (S): path to the Nero executable (default: `target/nvim-build/bin/nero`).
 
 - `NVIM_TEST_MAIN_CDEFS` (U) (1): makes `ffi.cdef` run in main process. This
   raises a possibility of bugs due to conflicts in header definitions, despite

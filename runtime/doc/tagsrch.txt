@@ -1,4 +1,4 @@
-*tagsrch.txt*   Nvim
+*tagsrch.txt*   Nero
 
 
 		  VIM REFERENCE MANUAL	  by Bram Moolenaar

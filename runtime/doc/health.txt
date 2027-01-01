@@ -1,4 +1,4 @@
-*health.txt*               Nvim
+*health.txt*               Nero
 
 
                  NVIM REFERENCE MANUAL

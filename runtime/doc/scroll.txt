@@ -1,4 +1,4 @@
-*scroll.txt*    Nvim
+*scroll.txt*    Nero
 
 
 		  VIM REFERENCE MANUAL	  by Bram Moolenaar

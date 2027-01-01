@@ -1,4 +1,4 @@
-*support.txt*			    Nvim
+*support.txt*			    Nero
 
 
                             NVIM REFERENCE MANUAL

@@ -1,4 +1,4 @@
-*dev_tools.txt*          Nvim
+*dev_tools.txt*          Nero
 
 
                             NVIM REFERENCE MANUAL
@@ -183,7 +183,8 @@ For more advanced profiling, consider `perf` + `flamegraph`.
 
 USDT PROFILING (POWERFUL)
 
-Nvim builds can expose USDT probes via `NVIM_PROBE` ([#12036](https://github.com/neovim/neovim/pull/12036)).
+Neovim's C builds can expose USDT probes via `NVIM_PROBE`
+([#12036](https://github.com/neovim/neovim/pull/12036)); Nero has no such probes.
 
 > USDT is basically a way to define stable probe points in userland binaries.
 > The benefit of bcc is the ability to define logic to go along with the probe
@@ -342,7 +343,7 @@ WINDOWS
 If the Windows version of Nvim crashes in a reproducible manner, you can take
 some steps to provide a useful bug report.
 
-You must obtain the debugger symbols (PDB) file for the Nvim executable: nero.pdb.
+You must obtain the debugger symbols (PDB) file for the Nero executable: nero.pdb.
 The PDB should be available from the same place that you obtained the
 executable (TODO: not currently provided by Nvim CI releases).  Be sure to use
 the PDB that matches the EXE (same build).
@@ -400,10 +401,10 @@ Then, in another terminal:
 
 -- See `nvim_argv` in https://github.com/neovim/neovim/blob/master/test/functional/testnvim.lua.
 
-USING LLDB TO STEP THROUGH NVIM'S LUA FFI UNIT TESTS
+USING LLDB TO STEP THROUGH NEOVIM'S LUA FFI UNIT TESTS
 
 For Nero's Rust unit tests, use `cargo test --lib`. The following example
-is for Nvim's legacy Lua FFI suite.
+is for Neovim's legacy Lua FFI suite, which Nero doesn't have.
 
 >
     lldb build/bin/nvim -- -l test/runner.lua --lpath=./build/?.lua test/unit/

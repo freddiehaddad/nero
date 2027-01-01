@@ -1,4 +1,4 @@
-*filetype.txt*  Nvim
+*filetype.txt*  Nero
 
 
 		  VIM REFERENCE MANUAL	  by Bram Moolenaar

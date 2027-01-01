@@ -1,4 +1,4 @@
-*userfunc.txt*	Nvim
+*userfunc.txt*	Nero
 
 
 		  VIM REFERENCE MANUAL	  by Bram Moolenaar

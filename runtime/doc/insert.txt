@@ -1,4 +1,4 @@
-*insert.txt*    Nvim
+*insert.txt*    Nero
 
 
 		  VIM REFERENCE MANUAL	  by Bram Moolenaar

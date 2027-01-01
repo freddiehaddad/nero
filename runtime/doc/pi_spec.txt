@@ -1,4 +1,4 @@
-*pi_spec.txt*   Nvim
+*pi_spec.txt*   Nero
 
 ==============================================================================
 RPM spec filetype plugin

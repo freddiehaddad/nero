@@ -1,4 +1,4 @@
-*faq.txt*		 Nvim
+*faq.txt*		 Nero
 
                             NVIM REFERENCE MANUAL
 

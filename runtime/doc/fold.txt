@@ -1,4 +1,4 @@
-*fold.txt*      Nvim
+*fold.txt*      Nero
 
 
 		  VIM REFERENCE MANUAL	  by Bram Moolenaar

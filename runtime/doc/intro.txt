@@ -1,4 +1,4 @@
-*intro.txt*     Nvim
+*intro.txt*     Nero
 
 
                             NVIM REFERENCE MANUAL
@@ -67,7 +67,7 @@ To install or upgrade Nero, you can...
 - Build from source:
   https://github.com/freddiehaddad/nero/blob/master/INSTALL.md#install-from-source
 
-System package managers currently distribute Nvim, not Nero.
+System package managers currently distribute Neovim, not Nero.
 
 ------------------------------------------------------------------------------
 Un-installing Nero                                      *uninstall*

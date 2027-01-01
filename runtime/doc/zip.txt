@@ -1,4 +1,4 @@
-*zip.txt*    Nvim
+*zip.txt*    Nero
 
 
                             NVIM REFERENCE MANUAL

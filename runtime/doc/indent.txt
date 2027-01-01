@@ -1,4 +1,4 @@
-*indent.txt*    Nvim
+*indent.txt*    Nero
 
 
 		  VIM REFERENCE MANUAL	  by Bram Moolenaar

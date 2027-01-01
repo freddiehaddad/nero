@@ -1,4 +1,4 @@
-*lua-async.txt*   Nvim
+*lua-async.txt*   Nero
 
 
                             NVIM REFERENCE MANUAL

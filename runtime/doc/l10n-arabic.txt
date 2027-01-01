@@ -1,4 +1,4 @@
-*l10n-arabic.txt*	Nvim
+*l10n-arabic.txt*	Nero
 
 
 		  VIM REFERENCE MANUAL	  by Nadim Shaikli

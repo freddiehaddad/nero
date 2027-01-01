@@ -1,4 +1,4 @@
-*vvars.txt*	Nvim
+*vvars.txt*	Nero
 
 
                 NVIM REFERENCE MANUAL

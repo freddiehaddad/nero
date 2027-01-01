@@ -1,4 +1,4 @@
-*repeat.txt*    Nvim
+*repeat.txt*    Nero
 
 
                             NVIM REFERENCE MANUAL

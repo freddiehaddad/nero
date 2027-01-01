@@ -1,4 +1,4 @@
-*dev_arch.txt*          Nvim
+*dev_arch.txt*          Nero
 
 
                             NVIM REFERENCE MANUAL

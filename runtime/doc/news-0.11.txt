@@ -1,4 +1,4 @@
-*news-0.11.txt*    Nvim
+*news-0.11.txt*    Nero
 
 
                             NVIM REFERENCE MANUAL

@@ -1,4 +1,4 @@
-*syntax.txt*	Nvim
+*syntax.txt*	Nero
 
 
 		  VIM REFERENCE MANUAL	  by Bram Moolenaar

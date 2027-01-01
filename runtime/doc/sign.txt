@@ -1,4 +1,4 @@
-*sign.txt*      Nvim
+*sign.txt*      Nero
 
 
 	  VIM REFERENCE MANUAL  by Gordon Prieur and Bram Moolenaar

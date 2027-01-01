@@ -1,4 +1,4 @@
-*vimfn.txt*	Nvim
+*vimfn.txt*	Nero
 
 
 		  NVIM REFERENCE MANUAL

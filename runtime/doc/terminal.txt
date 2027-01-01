@@ -1,4 +1,4 @@
-*terminal.txt*   Nvim
+*terminal.txt*   Nero
 
 
                             NVIM REFERENCE MANUAL
@@ -7,7 +7,7 @@
 ==============================================================================
 Terminal emulator                                     *terminal* *terminal-emulator*
 
-Nvim embeds a VT220/xterm terminal emulator based on libvterm. The terminal is
+Nero embeds a VT220/xterm terminal emulator based on libvterm. The terminal is
 presented as a special 'buftype', asynchronously updated as data is received
 from the connected program.
 
@@ -88,7 +88,7 @@ The records describe keys of a US keyboard layout: text that no US key types
 key releases on their own and no records for modifier keys.
 
 Do not enable it for programs that read the bytes of the terminal, such as WSL
-or a nested Nvim: ConPTY converts the records back with its own encoding,
+or a nested Nero: ConPTY converts the records back with its own encoding,
 which differs from the terminal's. And once ConPTY has received a record, it
 holds back an Esc at the end of |chansend()| or |nvim_chan_send()| data until
 more input arrives.
