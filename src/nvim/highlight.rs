@@ -1271,7 +1271,7 @@ pub fn hl_get_attr_by_id(attr_id: Integer, rgb: Boolean) -> Result<Dict, Error> 
             attr_id,
         ));
     }
-    let mut retval = Dict::with_capacity(HLATTRS_DICT_SIZE);
+    let mut retval = Dict::with_push_capacity(HLATTRS_DICT_SIZE);
     hlattrs2dict(
         &mut retval,
         None,

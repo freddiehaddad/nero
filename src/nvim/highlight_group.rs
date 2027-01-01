@@ -1776,7 +1776,7 @@ fn hlgroup2dict(hl: &mut Dict, ns_id: NS, hl_id: i32) -> bool {
         ns_get_hl(&mut ns, hl_id, false, sg_set != 0)
     };
     let attr = syn_attr2entry(attr_id);
-    *hl = Dict::with_capacity(HLATTRS_DICT_SIZE + 1);
+    *hl = Dict::with_push_capacity(HLATTRS_DICT_SIZE + 1);
     if (attr.rgb_ae_attr & HL_DEFAULT) != 0 {
         put_c(hl, c"default", boolean_obj(true));
     }
@@ -1789,7 +1789,7 @@ fn hlgroup2dict(hl: &mut Dict, ns_id: NS, hl_id: i32) -> bool {
             crate::api::private::helpers::cstr_to_nonnull_obj(Some(&link_name)),
         );
     }
-    let mut hl_cterm = Dict::with_capacity(HLATTRS_DICT_SIZE);
+    let mut hl_cterm = Dict::with_push_capacity(HLATTRS_DICT_SIZE);
     hlattrs2dict(hl, None, attr, true, true);
     hlattrs2dict(hl, Some(&mut hl_cterm), attr, false, true);
     if hl_cterm.size > 0 {
@@ -1842,7 +1842,7 @@ pub fn ns_get_hl_defs(ns_id: NS, opts: &mut KeyDictGetHighlight) -> Result<Dict,
     }
 
     let len = hl_len();
-    let mut rv = Dict::with_capacity(len as usize);
+    let mut rv = Dict::with_push_capacity(len as usize);
     for i in 1..=len {
         let mut attrs = Dict::new();
         if !hlgroup2dict(&mut attrs, ns_id, i) {

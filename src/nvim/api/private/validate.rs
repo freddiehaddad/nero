@@ -923,6 +923,24 @@ impl Dict {
         })
     }
 
+    /// Reserve storage for append-only construction (`push`, `put_c`) without placeholder pairs,
+    /// which `with_capacity` creates and `drop` then drops one by one.
+    #[inline]
+    pub fn with_push_capacity(capacity: usize) -> Self {
+        let items = if capacity == 0 {
+            None
+        } else {
+            let mut items = take_api_vec(&DICT_VEC_POOL, capacity, 64);
+            Rc::get_mut(&mut items).unwrap().reserve_exact(capacity);
+            Some(items)
+        };
+        Self {
+            size: 0,
+            capacity,
+            items,
+        }
+    }
+
     /// Build entries with unique storage before publishing the shared dictionary.
     #[inline]
     pub fn build(capacity: usize, append: impl FnOnce(&mut DictBuilder<'_>)) -> Self {
