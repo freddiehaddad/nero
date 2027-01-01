@@ -5,6 +5,7 @@ on:
       - '.github/workflows/release.yml'
       - '.github/releases/**'
       - '.github/scripts/release-*'
+      - '.github/cliff.toml'
   workflow_dispatch:
     inputs:
       publish_nightly:
@@ -93,11 +94,23 @@ jobs:
   candidate:
     needs: [setup, build]
     runs-on: ubuntu-24.04
+    env:
+      GIT_CLIFF_VERSION: 2.14.2
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           ref: ${{ needs.setup.outputs.commit }}
+          fetch-depth: 0 # The changelog lists the commits since the previous version tag.
           persist-credentials: false
+      - name: Install git-cliff
+        # Pinned, so a git-cliff release cannot change the notes of a rehearsed release.
+        env:
+          GIT_CLIFF_SHA256: 24f397c733add5390fdceee3a2088588ab0d5f944ce00d34cb7029b888cf2db4
+        run: |
+          archive="git-cliff-$GIT_CLIFF_VERSION-x86_64-unknown-linux-gnu.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$archive" "https://github.com/orhun/git-cliff/releases/download/v$GIT_CLIFF_VERSION/$archive"
+          echo "$GIT_CLIFF_SHA256  $RUNNER_TEMP/$archive" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP"
       - uses: actions/download-artifact@v8
         with:
           pattern: nero-*
@@ -116,6 +129,14 @@ jobs:
           sha256sum "${files[@]}" > SHA256SUMS
           sha256sum --strict -c SHA256SUMS
           base="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$RELEASE_COMMIT"
+          # The commits since the previous release, as .github/cliff.toml groups them.
+          previous=$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' "$RELEASE_COMMIT^")
+          {
+            printf '## Changelog\n\n'
+            printf 'The commits since [%s](%s/%s/releases/tag/%s) that add features, fix bugs, improve performance, change the build or port Vim patches, by type and area. `:help news` describes the notable changes.\n\n' "$previous" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$previous"
+            (cd .. && "$RUNNER_TEMP/git-cliff-$GIT_CLIFF_VERSION/git-cliff" --config .github/cliff.toml "$previous..$RELEASE_COMMIT") > ../commits.md
+            if grep -q '^- ' ../commits.md; then cat ../commits.md; else printf 'None.\n'; fi
+          } > ../changelog.md
           {
             printf '```\n'; cat version.txt; printf '```\n\n## Release notes\n\n'
             if [[ $NIGHTLY == true || $RELEASE_VERSION == *-* ]]; then
@@ -132,7 +153,20 @@ jobs:
             printf '\nChoose the download for your architecture. Verify its SHA-256 digest against `SHA256SUMS` below.\n'
           } > notes.md
           rm version.txt
+          if [[ $NIGHTLY != true && $RELEASE_VERSION != *-* ]]; then
+            # GitHub rejects release notes longer than 125,000 characters: attach a longer changelog.
+            if (( $(wc -m < notes.md) + $(wc -m < ../changelog.md) + 1 > 125000 )); then
+              mv ../changelog.md CHANGELOG.md
+              printf '\n## Changelog\n\nThe changelog is too long for this page: see [CHANGELOG.md](%s/%s/releases/download/v%s/CHANGELOG.md) below.\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$RELEASE_VERSION" >> notes.md
+            else
+              { printf '\n'; cat ../changelog.md; } >> notes.md
+            fi
+          fi
           cat notes.md >> "$GITHUB_STEP_SUMMARY"
+          # A snapshot's notes have no changelog; show it for review.
+          if [[ $NIGHTLY == true || $RELEASE_VERSION == *-* ]]; then
+            { printf '\n'; cat ../changelog.md; } >> "$GITHUB_STEP_SUMMARY"
+          fi
       - uses: actions/upload-artifact@v7
         with:
           name: release-candidate
@@ -159,6 +193,7 @@ jobs:
         run: |
           sha256sum --strict -c SHA256SUMS
           files=(nero-* SHA256SUMS)
+          if [[ -f CHANGELOG.md ]]; then files+=(CHANGELOG.md); fi
           if [[ $GITHUB_EVENT_NAME == push ]]; then
             gh release create "$GITHUB_REF_NAME" --verify-tag --latest --title "Nero ${GITHUB_REF_NAME#v}" --notes-file notes.md "${files[@]}"
             # The tag `stable` is a moving pointer to the newest release, with no release of its own.

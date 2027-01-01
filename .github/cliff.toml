@@ -1,0 +1,69 @@
+# git-cliff configuration for the changelog of a Nero release, adapted from
+# Neovim's scripts/cliff.toml. The release workflow (.github/workflows/release.yml)
+# runs it on the commits since the previous release and adds the result to the
+# GitHub release notes, under a heading that it writes itself.
+#
+# Preview the changelog of the next release with git-cliff 2.14.2 (`pip install
+# git-cliff==2.14.2`), in a clone without Neovim's tags:
+#   git cliff --config .github/cliff.toml "$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*')..HEAD"
+#
+# Differences from Neovim's file:
+# - Only the groups that Neovim publishes in its release notes are listed:
+#   refactoring, CI, tests, documentation and unconventional commits are left out.
+# - The output is Markdown for a GitHub release: each group is a heading, and
+#   text outside code spans is escaped, so "<C-r>" shows instead of vanishing as
+#   an HTML tag.
+
+[changelog]
+header = ""
+body = """
+{%- macro md(text) -%}
+  {%- for part in text | split(pat="`") -%}
+    {%- if loop.index is odd -%}
+      {{- part | replace(from="&", to="&amp;") | replace(from="<", to="&lt;") | replace(from=">", to="&gt;") | replace(from="*", to="\\*") | replace(from="_", to="\\_") | replace(from="[", to="\\[") | replace(from="]", to="\\]") | replace(from="~", to="\\~") -}}
+    {%- else -%}
+      `{{- part -}}`
+    {%- endif -%}
+  {%- endfor -%}
+{%- endmacro -%}
+{%- for group, commits in commits | group_by(attribute="group") %}
+### {{ group | striptags | trim }}
+{% for commit in commits | sort(attribute="message") %}
+{%- if not commit.scope %}
+- {{ commit.id | truncate(length=12, end="") }} {{ self::md(text=commit.message) }}
+{%- endif %}
+{%- endfor %}
+{%- for scope, commits in commits | group_by(attribute="scope") %}
+{%- for commit in commits | sort(attribute="message") %}
+- {{ commit.id | truncate(length=12, end="") }} {{ self::md(text=scope) }}: {{ self::md(text=commit.message) }}
+{%- endfor %}
+{%- endfor %}
+{% endfor -%}
+"""
+footer = ""
+trim = true
+
+[git]
+conventional_commits = true
+filter_unconventional = true
+split_commits = false
+commit_preprocessors = [
+    # Strip "backport:" prefix so backported commits are not treated as OTHER.
+    { pattern = '^backport[: ]\s*', replace = "" },
+]
+commit_parsers = [
+    { message = "!:", group = "<!-- 0 -->BREAKING" },
+    { message = "^feat", group = "<!-- 1 -->FEATURES" },
+    { message = "^fix", group = "<!-- 2 -->FIXES" },
+    { message = "^perf", group = "<!-- 3 -->PERFORMANCE" },
+    { message = "^build", group = "<!-- 4 -->BUILD" },
+    { message = "^vim-patch", group = "<!-- 5 -->VIM PATCHES" },
+    { message = ".*", skip = true },
+]
+filter_commits = true
+# Version tags only: `stable` and `nightly` are moving pointers, not releases.
+tag_pattern = "^v[0-9]+\\.[0-9]+\\.[0-9]+$"
+skip_tags = ""
+ignore_tags = ""
+date_order = false
+sort_commits = "oldest"

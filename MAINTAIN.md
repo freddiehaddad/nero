@@ -517,12 +517,24 @@ the MSI if WiX is absent. Linux AppImages require the packaging tools used
 by the release workflow. Test extracted packages without a checkout
 `VIMRUNTIME` override.
 
-Write `.github/releases/v<version>.md` for each stable release. The Neovim
-GitHub changelog points to the **message** of the Neovim release commit,
-which lists breaking changes, features and fixes. Link to that immutable
-commit, not to the tip of a Nero sync or merge. Summarize Nero-specific
-changes separately. The workflow adds commit-pinned news, benchmarks and
-install instructions, the tested binary's version banner, and checksums.
+Write `.github/releases/v<version>.md` for each stable release: a short
+summary of the release for Nero's users. The workflow adds commit-pinned
+news, benchmarks and install instructions, the tested binary's version
+banner, checksums, and the changelog: the commits since the previous version
+tag that `.github/cliff.toml` publishes (breaking changes, features, fixes,
+performance, build and Vim patches), grouped by type and area as Neovim's
+release changelog is, with Neovim's commits under the subjects Nero ported
+them with. Preview it with the command in `.github/cliff.toml`; the
+rehearsal below renders it, and shows it in the run summary of any
+snapshot. Before tagging, check that `:help news` describes the release's
+notable changes, Nero's and the ported ones ([News](#news-help-news)). GitHub
+refuses release notes over 125,000 characters; then the workflow attaches the
+changelog as `CHANGELOG.md` and links it instead.
+
+Releases come from `master`: the `setup` job refuses a tag that `master`
+doesn't contain. `master` already holds the next minor release's changes, so a
+patch release (X.Y.Z) would need a `release-X.Y` branch, as Neovim's patch
+releases have, and the workflow would need to accept it.
 
 ### Rehearsing and publishing the first release
 
@@ -531,7 +543,8 @@ permission or publication**. Check all six build jobs and `candidate`; the
 `publish` job must be skipped. Download the `release-candidate` artifact,
 inspect `notes.md`, and run `sha256sum -c SHA256SUMS`. There must be twelve
 downloads: two Linux tarballs, two AppImages with their two `.zsync` files,
-two macOS tarballs, and two Windows ZIP/MSI pairs. The workflow runs each
+two macOS tarballs, and two Windows ZIP/MSI pairs, plus `CHANGELOG.md` when
+the changelog is too long for the notes. The workflow runs each
 archive, extracted AppImage, and MSI administrative image outside the checkout
 and checks its native architecture, runtime, help, Lua parser and plugin/API
 versions. An MSI administrative extraction tests the payload, not a desktop
@@ -664,6 +677,6 @@ Automation (CI)
     * `test.yml` runs for pull requests, weekly on `master` and when started by hand, but not on pushes. Branch protection requires a pull request to be up to date with `master` before it lands, so the landed code is the code its pull request run tested. Keep that setting, and set it on any protected release branch, while pushes run no tests. The weekly run saves the dependency caches that pull request runs restore and checks new runner images ([#954](https://github.com/freddiehaddad/nero/issues/954)).
     * `test.yml` also checks the FFI-free event lifetime package under a pinned Miri toolchain; the CI gate requires that job when Rust changes.
     * `test.yml` installs a pinned StyLua release and checks its SHA-256. Update both values together, after `cargo xtask lintlua` passes with the new release.
-    * `release.yml`: Builds and publishes Linux `.tar.gz`/`.appimage`, macOS `.tar.gz`, and Windows `.zip`/`.msi` release assets via `cargo xtask dist`.
+    * `release.yml`: Builds and publishes Linux `.tar.gz`/`.appimage`, macOS `.tar.gz`, and Windows `.zip`/`.msi` release assets via `cargo xtask dist`, with release notes that end in a changelog from a pinned git-cliff (`.github/cliff.toml`).
     * `news.yml`: Reminds a pull request with a `feat`, `perf` or breaking commit to update `runtime/doc/news.txt` (see [News](#news-help-news)); the `ci:skip-news` label turns it off.
     * `zizmor.yml`: Static analysis of GitHub Actions workflows.
