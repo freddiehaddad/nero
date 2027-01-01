@@ -1,11 +1,11 @@
 *news.txt*    Nero
 
 
-                            NVIM REFERENCE MANUAL
+                            NERO REFERENCE MANUAL
 
 
 ==============================================================================
-Notable changes in Nvim 0.14                                    *news*
+Notable changes in Nero 0.14                                    *news*
 
 For changes in the previous release, see |news-0.13|.
 
@@ -159,11 +159,31 @@ TERMINAL
 • |:terminal| draws the default foreground and background colors that a
   program sets with OSC 10, 11 or 21, if 'termguicolors' is set.
   |terminal-colors|
-• |:terminal| answers XTGETTCAP queries ("DCS + q"): a program, such as Nvim
+• |:terminal| answers XTGETTCAP queries ("DCS + q"): a program, such as Nero
   running in the terminal, can ask which terminfo capabilities the terminal
   has and what they send, when the terminfo database doesn't describe it.
 • |:terminal| buffers can be folded as other buffers can. |Terminal-mode|
   shows its window unfolded. |terminal|
+• |:terminal| supports XTSAVE and XTRESTORE ("CSI ? Pm s" and "CSI ? Pm r"):
+  a program can save DEC private modes and later restore them.
+• |:terminal| supports modifyOtherKeys state 3, in which keys without
+  modifiers also send escape sequences, and the modifier mask of XTMODKEYS
+  ("CSI > 4 ; Pv : Pm m"), as xterm does.
+• |:terminal| supports DECBI and DECFI ("ESC 6" and "ESC 9"), which move the
+  cursor one column back or forward, or shift the columns of the scrolling
+  region at its margins.
+• |:terminal| starts a fresh line for a prompt, new command or fresh line
+  that a shell marks with OSC 133 ("A", "N" and "L"), so a prompt after
+  output that didn't end with a newline starts on a line of its own.
+  |terminal-osc133|
+• |:terminal| moves the screen into the scrollback on "CSI 22 J", kitty's
+  extension, and on "CSI 2 J" at a prompt that a shell marks with OSC 133,
+  so clearing the screen at the prompt (CTRL-L) keeps the output above it in
+  the scrollback. Prompt marks are kept through resizes and in the
+  scrollback. |terminal-osc133|
+• |:terminal| clears a prompt when the terminal is resized, if the shell says
+  with the "redraw" option of OSC 133 that it draws the prompt again.
+  |terminal-osc133|
 
 TREESITTER
 

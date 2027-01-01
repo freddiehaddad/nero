@@ -156,6 +156,17 @@ local new_layout = {
   ['zip.txt'] = true,
 }
 
+-- Pages whose text Nero writes itself, rather than copying it from Neovim. They call the editor
+-- "Nero", never "Nvim". The news of each Nero release from 0.14 on is Nero's; older news-X.Y.txt
+-- pages are Neovim's.
+local function is_nero_page(fname)
+  if fname == 'nero_diff.txt' or fname == 'news.txt' then
+    return true
+  end
+  local major, minor = fname:match('^news%-(%d+)%.(%d+)%.txt$')
+  return major ~= nil and (tonumber(major) > 0 or tonumber(minor) >= 14)
+end
+
 -- Map of new-page:old-page, to redirect renamed pages.
 local redirects = {
   ['api-ui-events.txt'] = 'ui.txt',
@@ -1096,6 +1107,15 @@ local function validate_one(fname, request_urls)
   -- The top line names the editor the manual documents: Nero, not Nvim.
   local top_line = vim.api.nvim_buf_get_lines(buf, 0, 1, false)[1] or ''
   stats.top_line_nvim = top_line:find('^%*[^*]+%.txt%*%s+Nvim%s*$') ~= nil
+  -- Pages that Nero writes itself name no editor "Nvim".
+  stats.nvim_lines = {}
+  if is_nero_page(vim.fs.basename(fname)) then
+    for lnum, line in ipairs(vim.api.nvim_buf_get_lines(buf, 0, -1, false)) do
+      if line:find('%f[%w]Nvim%f[^%w]') then
+        stats.nvim_lines[#stats.nvim_lines + 1] = lnum
+      end
+    end
+  end
   for _, tree in ipairs(lang_tree:trees()) do
     visit_validate(tree:root(), 0, tree, {
       buf = buf,
@@ -1518,6 +1538,7 @@ end
 --- @field invalid_spelling table<string, table<string, string>> invalid spelling in :help docs
 --- @field no_title string[] :help docs without a title (see `get_title`)
 --- @field top_line_nvim string[] :help docs whose top line names Nvim instead of Nero
+--- @field nvim_lines table<string, integer[]> lines that say Nvim in pages that Nero writes
 
 --- Validates all :help files found in `help_dir`:
 ---  - checks that |tag| links point to valid helptags.
@@ -1539,6 +1560,7 @@ function M.validate(help_dir, include, parser_path, request_urls)
   local files_to_errors = {} ---@type table<string, string[]>
   local no_title = {} ---@type string[]
   local top_line_nvim = {} ---@type string[]
+  local nvim_lines = {} ---@type table<string, integer[]>
   ensure_runtimepath()
 
   parser_path = parser_path and vim.fs.normalize(parser_path) or nil
@@ -1569,6 +1591,9 @@ function M.validate(help_dir, include, parser_path, request_urls)
     if rv.top_line_nvim then
       top_line_nvim[#top_line_nvim + 1] = helpfile
     end
+    if #rv.nvim_lines > 0 then
+      nvim_lines[helpfile] = rv.nvim_lines
+    end
   end
 
   -- Requests are async, wait for them to finish.
@@ -1588,6 +1613,7 @@ function M.validate(help_dir, include, parser_path, request_urls)
     invalid_spelling = invalid_spelling,
     no_title = no_title,
     top_line_nvim = top_line_nvim,
+    nvim_lines = nvim_lines,
   }
 end
 
@@ -1620,6 +1646,7 @@ function M.run_validate(help_dir, request_urls)
   )
   eq({}, rv.no_title, ':help docs without a title (see `get_title` in src/gen/gen_help_html.lua)')
   eq({}, rv.top_line_nvim, ':help docs whose top line says Nvim instead of Nero')
+  eq({}, rv.nvim_lines, 'lines that say Nvim instead of Nero in :help pages that Nero writes')
 end
 
 --- Test-generates HTML from docs.

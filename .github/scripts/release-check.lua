@@ -28,4 +28,22 @@ assert(
   vim.uv.fs_realpath(vim.api.nvim_buf_get_name(0))
     == vim.uv.fs_realpath(expected .. '/doc/news.txt')
 )
+-- :help news describes this release: "in Nero X.Y" while X.Y is developed, or
+-- "since Nero X.(Y-1)" on a release branch, as Neovim's news does.
+local heading = ''
+for _, line in ipairs(vim.api.nvim_buf_get_lines(0, 0, -1, false)) do
+  if line:find('%*news%*$') then
+    heading = line
+    break
+  end
+end
+local word, news_major, news_minor = heading:match('^Notable changes (%a+) Nero (%d+)%.(%d+)%s')
+assert(
+  news_major == major
+    and (
+      (word == 'in' and tonumber(news_minor) == tonumber(minor))
+      or (word == 'since' and tonumber(news_minor) == tonumber(minor) - 1)
+    ),
+  ('news.txt heading does not describe Nero %s.%s: %s'):format(major, minor, heading)
+)
 assert(vim.treesitter.language.add('lua'))

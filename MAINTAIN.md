@@ -129,7 +129,8 @@ After porting Neovim commits:
    ```
 5. If the sync changes one of the specs of the parity check in the **Deferred Neovim commits** list, or the terminal code, run the parity check and update its list of failures.
 6. If `:help` documentation was modified, run `cargo xtask lintdoc`.
-7. Update the **Last synced Neovim commit** SHA in this section of `MAINTAIN.md` and commit.
+7. Port the `news.txt` entries of the ported commits as [News](#news-help-news) describes.
+8. Update the **Last synced Neovim commit** SHA in this section of `MAINTAIN.md` and commit.
 
 ### 4. Intentional differences from Neovim
 
@@ -461,6 +462,31 @@ API compatibility defaults to level 0. A stable `0.13.0` package and the
 15. Do not set `NVIM_VERSION_*` or `NVIM_API_*` environment overrides for
 release builds.
 
+### News (`:help news`)
+
+`runtime/doc/news.txt` is `:help news`: the notable changes in Nero since its
+previous release, for Nero's users. Its heading names the release it
+describes, "Notable changes in Nero X.Y", and `release-check.lua` fails a
+release whose version it doesn't match. Nero writes this page, so it calls the
+editor "Nero": `cargo xtask lintdoc` rejects "Nvim" in `news.txt` and in
+`news-X.Y.txt` from 0.14 on (`is_nero_page()` in `src/gen/gen_help_html.lua`).
+`news-0.13.txt` and older are Neovim's news, which Nero's first release shared.
+
+* A pull request with a `feat` or `perf` commit, or a breaking change (`!:` in
+  the subject), adds its user-visible changes to `news.txt`, or to
+  `deprecated.txt`. `.github/workflows/news.yml`, the same as Neovim's,
+  reminds: it fails until one of the two files changes. For a change no user
+  will notice, add the `ci:skip-news` label instead.
+* When porting a Neovim commit, port its `news.txt` entries with "Nero" where
+  they say "Nvim". Leave out an entry about code that Nero doesn't port, such
+  as libghostty-vt, and write Nero's own entry when Nero does it differently.
+* After Neovim releases X.Y, it moves its `news.txt` to `news-X.Y.txt` and
+  starts a new `news.txt`. When a sync brings that commit, keep Nero's
+  `news-X.Y.txt` and `news.txt`, which Nero moved and started at its own
+  release ([Starting the next development cycle](#starting-the-next-development-cycle)),
+  and port only the rest of the commit. An entry that Neovim added to its
+  `news-X.Y.txt` after Nero's release belongs in Nero's `news.txt`.
+
 ### Preparing a release
 
 Sync to the intended Neovim release tag, not a moving `master` that may
@@ -576,6 +602,19 @@ both Cargo files. Keep `api_level` and `api_prerelease = false` until an
 Neovim sync bumps `NVIM_API_LEVEL` and sets `NVIM_API_PRERELEASE`; then
 increment `api_level` and set `api_prerelease = true` together.
 
+In the same pull request, start the news of the next release, as Neovim's
+`docs: news-X.Y.txt` commit does:
+
+1. Move `runtime/doc/news.txt` to `news-X.Y.txt`, the release's news. Name it
+   on its top line (`*news-X.Y.txt*`), give its heading the tag `*news-X.Y*`
+   in place of `*news*`, and remove the section tags (`*news-breaking*` and
+   the rest), which belong to `news.txt` (see `news-0.13.txt`).
+2. Start a new `news.txt` for X.(Y+1), with the heading "Notable changes in
+   Nero X.(Y+1)", a link to `|news-X.Y|`, and empty sections, as Neovim's
+   does.
+3. Add `news-X.Y.txt` to `new_layout` in `src/gen/gen_help_html.lua`, and run
+   `cargo xtask lintdoc`.
+
 Deprecating and removing features
 ---------------------------------
 
@@ -626,4 +665,5 @@ Automation (CI)
     * `test.yml` also checks the FFI-free event lifetime package under a pinned Miri toolchain; the CI gate requires that job when Rust changes.
     * `test.yml` installs a pinned StyLua release and checks its SHA-256. Update both values together, after `cargo xtask lintlua` passes with the new release.
     * `release.yml`: Builds and publishes Linux `.tar.gz`/`.appimage`, macOS `.tar.gz`, and Windows `.zip`/`.msi` release assets via `cargo xtask dist`.
+    * `news.yml`: Reminds a pull request with a `feat`, `perf` or breaking commit to update `runtime/doc/news.txt` (see [News](#news-help-news)); the `ci:skip-news` label turns it off.
     * `zizmor.yml`: Static analysis of GitHub Actions workflows.
