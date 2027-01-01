@@ -709,6 +709,7 @@ pub fn vim_isfilec_or_wc(c: i32) -> bool {
     vim_isfilec(c) || c == b']' as i32 || path_has_wildcard(&[c as u8], true)
 }
 
+#[inline]
 pub fn vim_isprintc(c: i32) -> bool {
     if c >= 0x100 {
         return utf_printable(c);

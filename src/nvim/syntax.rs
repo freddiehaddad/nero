@@ -5391,10 +5391,11 @@ pub fn ex_ownsyntax(eap: &mut Exarg) {
 }
 
 pub fn syntax_present(win: &WinInfoInfo) -> bool {
-    !win_s(win).b_syn_patterns.borrow().is_empty()
-        || !win_s(win).b_syn_clusters.borrow().is_empty()
-        || !win_s(win).b_keywtab.borrow().is_empty()
-        || !win_s(win).b_keywtab_ic.borrow().is_empty()
+    let s = win_s(win);
+    !s.b_syn_patterns.borrow().is_empty()
+        || !s.b_syn_clusters.borrow().is_empty()
+        || !s.b_keywtab.borrow().is_empty()
+        || !s.b_keywtab_ic.borrow().is_empty()
 }
 
 pub fn reset_expand_highlight() {

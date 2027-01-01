@@ -919,22 +919,22 @@ pub fn grid_clear(
     }
 }
 
-#[inline]
-fn grid_char_needs_redraw_slices(
+/// Whether cell `i` of the line buffer range `lb_char`/`lb_attr` differs from
+/// the same cell of the grid range `chars`/`attrs`. All four slices cover the
+/// same columns.
+#[inline(always)]
+fn grid_char_needs_redraw(
     lb_char: &[Schar],
     lb_attr: &[Sattr],
     chars: &[Schar],
     attrs: &[Sattr],
-    col: i32,
-    off_to: usize,
-    cols: i32,
+    i: usize,
     nodelta: bool,
 ) -> bool {
-    let cu = col as usize;
-    cols > 0
-        && ((lb_char[cu] != chars[off_to]
-            || lb_attr[cu] != attrs[off_to]
-            || (cols > 1 && lb_char[cu + 1] == 0 && lb_char[cu + 1] != chars[off_to + 1]))
+    i < lb_char.len()
+        && ((lb_char[i] != chars[i]
+            || lb_attr[i] != attrs[i]
+            || (i + 1 < lb_char.len() && lb_char[i + 1] == 0 && lb_char[i + 1] != chars[i + 1]))
             || nodelta)
 }
 
@@ -1003,69 +1003,60 @@ pub fn grid_put_linebuf(
     let mut end_dirty: i32 = 0;
 
     screen_state().with_linebuf(|lb| {
-        let lb_char = &lb.chars;
-        let lb_attr = &lb.attrs;
-        let lb_vcol = &lb.vcols;
         let mut chars = grid.chars.borrow_mut();
         let mut attrs = grid.attrs.borrow_mut();
         let mut vcols = grid.vcols.borrow_mut();
 
-        let mut redraw_next = grid_char_needs_redraw_slices(
-            lb_char,
-            lb_attr,
-            &chars,
-            &attrs,
-            col,
-            off_to + col as usize,
-            endcol - col,
-            nodelta,
-        );
+        if col < endcol {
+            let (start, end) = (col as usize, endcol as usize);
+            // Whether the cell after the range is the right half of a double-width character.
+            let wide_tail_after = off_to + end < max_off_to && chars[off_to + end] == 0;
+            let lb_char = &lb.chars[start..end];
+            let lb_attr = &lb.attrs[start..end];
+            let lb_vcol = &lb.vcols[start..end];
+            let chars = &mut chars[off_to + start..off_to + end];
+            let attrs = &mut attrs[off_to + start..off_to + end];
+            let vcols = &mut vcols[off_to + start..off_to + end];
+            let n = lb_char.len();
 
-        while col < endcol {
-            let cu = col as usize;
-            let mut char_cells: i32 = 1;
-            if col + 1 < endcol && lb_char[cu + 1] == 0 {
-                char_cells = 2;
-            }
-            let redraw_this = redraw_next;
-            let off = off_to + cu;
-            redraw_next = grid_char_needs_redraw_slices(
-                lb_char,
-                lb_attr,
-                &chars,
-                &attrs,
-                col + char_cells,
-                off + char_cells as usize,
-                endcol - col - char_cells,
-                nodelta,
-            );
+            let mut redraw_next =
+                grid_char_needs_redraw(lb_char, lb_attr, chars, attrs, 0, nodelta);
+            let mut i = 0;
+            while i < n {
+                let char_cells = if i + 1 < n && lb_char[i + 1] == 0 {
+                    2
+                } else {
+                    1
+                };
+                let redraw_this = redraw_next;
+                let next = i + char_cells;
+                redraw_next = grid_char_needs_redraw(lb_char, lb_attr, chars, attrs, next, nodelta);
 
-            if redraw_this {
-                if start_dirty == -1 {
-                    start_dirty = col;
+                if redraw_this {
+                    if start_dirty == -1 {
+                        start_dirty = col + i as i32;
+                    }
+                    end_dirty = col + next as i32;
+                    if next == n && wide_tail_after {
+                        clear_next = true;
+                    }
+
+                    chars[i] = lb_char[i];
+                    attrs[i] = lb_attr[i];
+                    if char_cells == 2 {
+                        chars[i + 1] = lb_char[i + 1];
+                        attrs[i + 1] = lb_attr[i];
+                    }
                 }
-                end_dirty = col + char_cells;
-                if col + char_cells == endcol
-                    && off + (char_cells as usize) < max_off_to
-                    && chars[off + char_cells as usize] == 0
-                {
-                    clear_next = true;
-                }
 
-                chars[off] = lb_char[cu];
-                attrs[off] = lb_attr[cu];
+                vcols[i] = lb_vcol[i];
                 if char_cells == 2 {
-                    chars[off + 1] = lb_char[cu + 1];
-                    attrs[off + 1] = lb_attr[cu];
+                    vcols[i + 1] = lb_vcol[i + 1];
                 }
-            }
 
-            vcols[off] = lb_vcol[cu];
-            if char_cells == 2 {
-                vcols[off + 1] = lb_vcol[cu + 1];
+                i = next;
             }
-
-            col += char_cells;
+            col = endcol;
         }
 
         if clear_next {
@@ -1096,30 +1087,38 @@ pub fn grid_put_linebuf(
         }
     }
     clear_attr = hl_combine_attr(bg_attr, clear_attr);
-    {
+    if clear_start < clear_width {
+        let (start, end) = (off_to + clear_start as usize, off_to + clear_width as usize);
+        // Read again: hl_combine_attr() can give a message, which can run code that changes it.
+        let nodelta = (opt_vars().rdb_flags.get() & K_OPT_RDB_FLAG_NODELTA) != 0;
+        let inc_vcol = (flags & SLF_INC_VCOL) != 0;
+        let set_vcol = (flags & SLF_RIGHTLEFT) == 0;
+        let space = schar_from_ascii(b' ');
         let mut chars = grid.chars.borrow_mut();
         let mut attrs = grid.attrs.borrow_mut();
         let mut vcols = grid.vcols.borrow_mut();
-        for c in clear_start..clear_width {
-            let off = off_to + c as usize;
-            if chars[off] != schar_from_ascii(b' ')
-                || attrs[off] != clear_attr
-                || (opt_vars().rdb_flags.get() & K_OPT_RDB_FLAG_NODELTA) != 0
-            {
-                chars[off] = schar_from_ascii(b' ');
-                attrs[off] = clear_attr;
+        let chars = &mut chars[start..end];
+        let attrs = &mut attrs[start..end];
+        let vcols = &mut vcols[start..end];
+        for (i, ((ch, attr), vcol)) in chars
+            .iter_mut()
+            .zip(attrs.iter_mut())
+            .zip(vcols.iter_mut())
+            .enumerate()
+        {
+            if *ch != space || *attr != clear_attr || nodelta {
+                *ch = space;
+                *attr = clear_attr;
                 if clear_dirty_start == -1 {
-                    clear_dirty_start = c;
+                    clear_dirty_start = clear_start + i as i32;
                 }
-                clear_end = c + 1;
+                clear_end = clear_start + i as i32 + 1;
             }
-            if (flags & SLF_RIGHTLEFT) == 0 {
-                vcols[off] = if (flags & SLF_INC_VCOL) != 0 {
+            if set_vcol {
+                if inc_vcol {
                     last_vcol += 1;
-                    last_vcol
-                } else {
-                    last_vcol
-                };
+                }
+                *vcol = last_vcol;
             }
         }
     }

@@ -704,14 +704,37 @@ fn get_lambda_name() -> std::ffi::CString {
         s.lambda_no.set(next);
         next
     });
-    std::ffi::CString::new(format!("<lambda>{no}")).unwrap()
+    // Formatted by hand: this runs for every Lua function converted to a Vimscript value, which
+    // the default 'statusline' does on each redraw.
+    let mut digits = [0u8; 10];
+    let mut n = no.unsigned_abs();
+    let mut start = digits.len();
+    loop {
+        start -= 1;
+        digits[start] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    let mut name = Vec::with_capacity(b"<lambda>-".len() + digits.len() + 1);
+    name.extend_from_slice(b"<lambda>");
+    if no < 0 {
+        name.push(b'-');
+    }
+    name.extend_from_slice(&digits[start..]);
+    std::ffi::CString::new(name).unwrap()
 }
 
 /// Allocate a `UserFunc` for a function called `name`.
 fn alloc_ufunc(name: &[u8]) -> std::rc::Rc<UserFunc> {
-    let namelen = name.len();
-    let name_cstr = bytes_to_cstring(name);
-    let uf_name_exp = if name.first() == Some(&K_SPECIAL) {
+    alloc_ufunc_named(bytes_to_cstring(name), name.len())
+}
+
+/// Allocate a `UserFunc` for a function called `name_cstr`; `namelen` is the length of the name
+/// as given.
+fn alloc_ufunc_named(name_cstr: std::ffi::CString, namelen: usize) -> std::rc::Rc<UserFunc> {
+    let uf_name_exp = if name_cstr.to_bytes().first() == Some(&K_SPECIAL) {
         let mut bytes = Vec::with_capacity(namelen + 2);
         bytes.extend_from_slice(b"<SNR>");
         bytes.extend_from_slice(&name_cstr.to_bytes()[3..]);
@@ -833,7 +856,8 @@ pub fn get_lambda_tv(
         let mut flags = 0;
 
         let name = get_lambda_name();
-        let fp = alloc_ufunc(name.as_bytes());
+        let namelen = name.as_bytes().len();
+        let fp = alloc_ufunc_named(name, namelen);
         let pt = crate::eval::typval::tv_partial_alloc();
 
         let expr_len = crate::memory::offset_in(start_slice, end_slice)
@@ -4730,7 +4754,8 @@ pub fn set_ref_in_func(name: Option<&CStr>, fp_in: Option<&UserFunc>, copy_id: i
 /// Registers a luaref as a lambda.
 pub fn register_luafunc(ref_: LuaRef) -> std::ffi::CString {
     let name = get_lambda_name();
-    let fp = alloc_ufunc(name.as_bytes());
+    let namelen = name.as_bytes().len();
+    let fp = alloc_ufunc_named(name, namelen);
 
     fp.uf_refcount.set(1);
     fp.uf_varargs.set(1);

@@ -949,13 +949,21 @@ const fn hl_combine_ae(char_ae: i32, prim_ae: i32) -> i32 {
     (char_ae & !HL_UNDERLINE_MASK) | (prim_ae & !HL_UNDERLINE_MASK) | new_ul
 }
 
+/// Combines two highlight attributes; `prim_attr` takes priority.  Drawing calls this for every
+/// cell, usually with one attribute 0, so only that check is inlined.
+#[inline]
 pub fn hl_combine_attr(char_attr: i32, prim_attr: i32) -> i32 {
     if char_attr == 0 {
-        return prim_attr;
+        prim_attr
     } else if prim_attr == 0 {
-        return char_attr;
+        char_attr
+    } else {
+        hl_combine_nonzero_attr(char_attr, prim_attr)
     }
+}
 
+#[inline(never)]
+fn hl_combine_nonzero_attr(char_attr: i32, prim_attr: i32) -> i32 {
     let combine_tag = hl_attr_key(char_attr, prim_attr);
     let mut id = hl_st(|st| {
         st.combine_attr_entries

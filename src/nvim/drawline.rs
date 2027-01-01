@@ -2190,6 +2190,9 @@ pub fn win_line(
     let mut prefix_width: i32 = 0;
     let mut disp_len: i32 = -1;
 
+    // Looked up once: the loop below reads them for every cell.
+    let edit_st = edit_state();
+    let screen_st = screen_state();
     loop {
         let mut has_match_conc: i32 = 0;
         let mut decor_conceal: i32 = 0;
@@ -2213,8 +2216,7 @@ pub fn win_line(
             line = line_text.as_ptr();
             ptr = line.wrapping_add(col as usize);
             if !has_decor
-                && screen_state()
-                    .with_decor_state_mut(|ds| decor_has_more_decorations(ds, lnum - 1))
+                && screen_st.with_decor_state_mut(|ds| decor_has_more_decorations(ds, lnum - 1))
             {
                 has_decor = true;
                 extra_check = true;
@@ -2326,7 +2328,7 @@ pub fn win_line(
             }
             if has_decor && wlv.row == startrow + wlv.filler_lines {
                 let col_idx = (((ptr as isize) - (line as isize)) as Colnr) - 1;
-                screen_state().with_decor_state_mut(|ds| {
+                screen_st.with_decor_state_mut(|ds| {
                     decor_redraw_col(wp, col_idx, wlv.off, true, ds, decor_provider_end_col - 1);
                 });
             }
@@ -2346,7 +2348,7 @@ pub fn win_line(
                 apply_cursorline_highlight(wp, &mut wlv);
             }
 
-            if edit_state().dollar_vcol.get() >= 0 && in_curline && wlv.vcol >= cursor_vcol {
+            if edit_st.dollar_vcol.get() >= 0 && in_curline && wlv.vcol >= cursor_vcol {
                 draw_virt_text(wp, buf.borrow(), win_col_offset, &mut wlv.col, wlv.row);
 
                 wlv_put_linebuf(wp, &wlv, wlv.col, false, bg_attr, 0);
@@ -2384,7 +2386,7 @@ pub fn win_line(
                     let selected = area_active;
                     if decor_need_recheck {
                         if !may_have_inline_virt {
-                            screen_state().with_decor_state_mut(|ds| {
+                            screen_st.with_decor_state_mut(|ds| {
                                 decor_recheck_draw_col(wlv.off, selected, ds);
                             });
                         }
@@ -2392,7 +2394,7 @@ pub fn win_line(
                     }
                     let col_idx = ((ptr as isize) - (line as isize)) as Colnr;
                     let draw_off = if may_have_inline_virt { -3 } else { wlv.off };
-                    extmark_attr = screen_state().with_decor_state_mut(|ds| {
+                    extmark_attr = screen_st.with_decor_state_mut(|ds| {
                         decor_redraw_col(
                             wp,
                             col_idx,
@@ -2721,15 +2723,15 @@ pub fn win_line(
                 }
                 conceal_reflow = is_wrapped
                     && conceal_enabled
-                    && screen_state().with_decor_state(|ds| ds.conceal_slot_i >= 0);
+                    && screen_st.with_decor_state(|ds| ds.conceal_slot_i >= 0);
                 if conceal_reflow {
                     let col_idx = ((ptr as isize) - (line as isize)) as i32;
-                    extconceal_char = screen_state().with_decor_state(|ds| {
+                    extconceal_char = screen_st.with_decor_state(|ds| {
                         decor_extconceal_char(wp, ds, col_idx, Some(&mut extconceal_attr))
                     });
                 }
                 let extconceal = conceal_enabled
-                    && screen_state().with_decor_state(|ds| {
+                    && screen_st.with_decor_state(|ds| {
                         ds.conceal_slot_i >= 0 && (is_wrapped || ds.conceal != 0)
                     });
                 let disp_char = if !extconceal {
@@ -2737,7 +2739,7 @@ pub fn win_line(
                 } else if conceal_reflow {
                     extconceal_char
                 } else {
-                    screen_state().with_decor_state(|ds| decor_conceal_char(wp, ds))
+                    screen_st.with_decor_state(|ds| decor_conceal_char(wp, ds))
                 };
                 if wlv.col >= view_width - 1 && disp_char != 0 && schar_cells(disp_char) == 2 {
                     if extconceal && mb_c == i32::from(TAB) {
@@ -2816,7 +2818,7 @@ pub fn win_line(
                         syntax_attr = decor_attr;
                         decor_attr = hl_combine_attr(decor_attr, extmark_attr);
                         let (dc, ds_spell) =
-                            screen_state().with_decor_state(|ds| (ds.conceal, ds.spell));
+                            screen_st.with_decor_state(|ds| (ds.conceal, ds.spell));
                         decor_conceal = dc;
                         can_spell = tristate_to_bool(ds_spell, can_spell);
                     }
@@ -2856,13 +2858,13 @@ pub fn win_line(
                             word_end = v1 + len;
 
                             if spell_hlf != HLF_COUNT
-                                && (edit_state().state_global.get() & MODE_INSERT) != 0
+                                && (edit_st.state_global.get() & MODE_INSERT) != 0
                                 && wp.w_cursor.get().lnum == lnum
                                 && wp.w_cursor.get().col >= prev_col
                                 && wp.w_cursor.get().col < word_end
                             {
                                 spell_hlf = HLF_COUNT;
-                                screen_state().spell_redraw_lnum.set(lnum);
+                                screen_st.spell_redraw_lnum.set(lnum);
                             }
 
                             if spell_hlf == HLF_COUNT && used_nextline && p_off + len > nextline_idx
@@ -2872,8 +2874,7 @@ pub fn win_line(
                             }
 
                             if spell_hlf != HLF_COUNT {
-                                spell_attr =
-                                    screen_state().highlight_attr[spell_hlf as usize].get();
+                                spell_attr = screen_st.highlight_attr[spell_hlf as usize].get();
                             }
 
                             if spv.spv_cap_col > 0 {
@@ -2904,7 +2905,7 @@ pub fn win_line(
                     gap_attr_save = if has_decor {
                         hl_combine_attr(
                             syntax_attr,
-                            screen_state().with_decor_state(|ds| ds.current_hl_eol),
+                            screen_st.with_decor_state(|ds| ds.current_hl_eol),
                         )
                     } else {
                         decor_attr
@@ -3199,7 +3200,7 @@ pub fn win_line(
                         && (wp.w_onebuf_opt.wo_list.get()
                             || (wlv.fromcol >= 0
                                 && wlv.tocol > wlv.vcol
-                                && edit_state().visual_global.mode.get() != CTRL_V_CONST
+                                && edit_st.visual_global.mode.get() != CTRL_V_CONST
                                 && wlv.col < view_width))
                         && lcs_eol_todo
                         && lcs_eol != 0
@@ -3265,9 +3266,9 @@ pub fn win_line(
                         wlv.n_attr = wlv.n_extra + 1;
                         wlv.extra_attr = win_hl_attr(wp, HLF_8);
                         saved_attr2 = wlv.char_attr;
-                    } else if edit_state().visual_global.active.get()
-                        && (edit_state().visual_global.mode.get() == CTRL_V_CONST
-                            || edit_state().visual_global.mode.get() == b'v' as i32)
+                    } else if edit_st.visual_global.active.get()
+                        && (edit_st.visual_global.mode.get() == CTRL_V_CONST
+                            || edit_st.visual_global.mode.get() == b'v' as i32)
                         && virtual_active(wp)
                         && wlv.tocol != MAXCOL
                         && wlv.vcol < wlv.tocol
@@ -3288,7 +3289,7 @@ pub fn win_line(
                 {
                     let syntax_conceal = (syntax_flags & HL_CONCEAL) != 0;
                     wlv.char_attr = conceal_attr;
-                    let (ds_cchar, ds_cattr, ds_cslot) = screen_state().with_decor_state(|ds| {
+                    let (ds_cchar, ds_cattr, ds_cslot) = screen_st.with_decor_state(|ds| {
                         (ds.conceal_char, ds.conceal_attr, ds.conceal_slot_i)
                     });
                     let decor_cchar = !(has_match_conc != 0 && match_conc != 0)
@@ -3443,8 +3444,8 @@ pub fn win_line(
                 if lcs_eol_todo
                     && ((area_attr != 0
                         && wlv.vcol == wlv.fromcol
-                        && (edit_state().visual_global.mode.get() != CTRL_V_CONST
-                            || lnum == edit_state().visual_global.start.get().lnum
+                        && (edit_st.visual_global.mode.get() != CTRL_V_CONST
+                            || lnum == edit_st.visual_global.start.get().lnum
                             || lnum == curwin().w_cursor.get().lnum))
                         || prevcol_hl_flag)
                 {
@@ -3453,7 +3454,7 @@ pub fn win_line(
                         wlv.off += n;
                         wlv.col += n;
                     } else {
-                        screen_state().with_linebuf_mut(|lb| {
+                        screen_st.with_linebuf_mut(|lb| {
                             lb.chars[wlv.off as usize] = schar_from_ascii(b' ')
                         });
                     }
@@ -3473,7 +3474,7 @@ pub fn win_line(
                     } else {
                         wlv.char_attr
                     };
-                    screen_state().with_linebuf_mut(|lb| {
+                    screen_st.with_linebuf_mut(|lb| {
                         lb.attrs[wlv.off as usize] = eol_attr;
                         lb.vcols[wlv.off as usize] = wlv.vcol;
                     });
@@ -3504,12 +3505,12 @@ pub fn win_line(
 
                 if has_decor {
                     let eol_col = wlv.col + eol_skip;
-                    screen_state().with_decor_state_mut(|ds| {
+                    screen_st.with_decor_state_mut(|ds| {
                         decor_redraw_eol(wp, ds, &mut wlv.line_attr, eol_col);
                     });
                 }
 
-                screen_state().with_linebuf_mut(|lb| {
+                screen_st.with_linebuf_mut(|lb| {
                     for i in wlv.col..view_width {
                         lb.vcols[(wlv.off + (i - wlv.col)) as usize] = wlv.vcol + (i - wlv.col);
                     }
@@ -3572,7 +3573,7 @@ pub fn win_line(
 
                         col_attr = hl_combine_attr(col_attr, wlv.line_attr);
 
-                        screen_state().with_linebuf_mut(|lb| {
+                        screen_st.with_linebuf_mut(|lb| {
                             lb.chars[wlv.off as usize] = schar_from_ascii(b' ');
                             lb.attrs[wlv.off as usize] = col_attr;
                         });
@@ -3620,7 +3621,7 @@ pub fn win_line(
             if lcs_ext != 0 && wlv.filler_todo <= 0 && wlv.col == view_width - 1 && !has_foldtext {
                 if has_decor && ptr_byte!(ptr) == 0 && lcs_eol == 0 && lcs_eol_todo {
                     let col_idx = ((ptr as isize) - (line as isize)) as Colnr;
-                    screen_state().with_decor_state_mut(|ds| {
+                    screen_st.with_decor_state_mut(|ds| {
                         decor_redraw_col(wp, col_idx, -1, false, ds, decor_provider_end_col - 1);
                     });
                 }
@@ -3666,8 +3667,8 @@ pub fn win_line(
                 if wlv.line_attr_lowprio != 0 {
                     let line_ae = syn_attr2entry(wlv.line_attr_lowprio);
                     let char_ae = syn_attr2entry(wlv.char_attr);
-                    let mut win_normal_bg = screen_state().normal_bg.get();
-                    let mut win_normal_cterm_bg = screen_state().cterm_normal_bg_color.get();
+                    let mut win_normal_bg = screen_st.normal_bg.get();
+                    let mut win_normal_cterm_bg = screen_st.cterm_normal_bg_color.get();
 
                     if bg_attr != 0 {
                         let norm_ae = syn_attr2entry(bg_attr);
@@ -3700,7 +3701,7 @@ pub fn win_line(
                 } else {
                     wlv.char_attr
                 };
-                screen_state().with_linebuf_mut(|lb| {
+                screen_st.with_linebuf_mut(|lb| {
                     lb.chars[wlv.off as usize] = mb_schar;
                     lb.attrs[wlv.off as usize] = cell_attr;
                     lb.vcols[wlv.off as usize] = wlv.vcol;
@@ -3801,7 +3802,7 @@ pub fn win_line(
             if has_decor && wlv.filler_todo <= 0 && wlv.col >= view_width {
                 if is_wrapped && wlv.n_extra == 0 {
                     let col_idx = ((ptr as isize) - (line as isize)) as Colnr;
-                    let has_conceal_slot = screen_state().with_decor_state_mut(|ds| {
+                    let has_conceal_slot = screen_st.with_decor_state_mut(|ds| {
                         decor_redraw_col(wp, col_idx, -3, false, ds, decor_provider_end_col - 1);
                         ds.conceal_slot_i >= 0
                     });
@@ -3815,7 +3816,7 @@ pub fn win_line(
                         }
                     }
                 } else if !is_wrapped {
-                    screen_state().with_decor_state_mut(|ds| {
+                    screen_st.with_decor_state_mut(|ds| {
                         decor_recheck_draw_col(-1, true, ds);
                         decor_redraw_col(wp, MAXCOL, -1, true, ds, decor_provider_end_col - 1);
                     });
@@ -3848,7 +3849,7 @@ pub fn win_line(
 
             let mut draw_col = wlv.col - wlv.boguscols;
 
-            screen_state().with_linebuf_mut(|lb| {
+            screen_st.with_linebuf_mut(|lb| {
                 for i in draw_col..view_width {
                     lb.vcols[(wlv.off + (i - draw_col)) as usize] = wlv.vcol - 1;
                 }
@@ -3856,7 +3857,7 @@ pub fn win_line(
 
             if wlv.boguscols != 0 && (wlv.line_attr_lowprio != 0 || wlv.line_attr != 0) {
                 let attr = hl_combine_attr(wlv.line_attr_lowprio, wlv.line_attr);
-                screen_state().with_linebuf_mut(|lb| {
+                screen_st.with_linebuf_mut(|lb| {
                     while draw_col < view_width {
                         lb.chars[wlv.off as usize] = schar_from_char(b' ' as i32);
                         lb.attrs[wlv.off as usize] = attr;

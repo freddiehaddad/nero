@@ -919,23 +919,28 @@ const fn utf_is_trail_byte(byte: u8) -> bool {
     (byte & 0xC0) == 0x80
 }
 
-#[inline]
+#[inline(always)]
 fn basechar_cells_and_compose(c: CharInfo) -> (i32, bool) {
     if c.value < 0 {
         (4, false)
     } else if c.value < 0x80 {
         (ascii2cells(c.value), false)
     } else {
-        let prop = utf8proc_get_property(c.value);
-        let bc = prop.boundclass();
-        let fc = matches!(
-            bc,
-            crate::utf8proc::UTF8PROC_BOUNDCLASS_EXTEND
-                | crate::utf8proc::UTF8PROC_BOUNDCLASS_ZWJ
-                | UTF8PROC_BOUNDCLASS_SPACINGMARK
-        );
-        (utf_char2cells_with_prop(c.value, prop), fc)
+        nonascii_cells_and_compose(c.value)
     }
+}
+
+#[inline(never)]
+fn nonascii_cells_and_compose(value: i32) -> (i32, bool) {
+    let prop = utf8proc_get_property(value);
+    let bc = prop.boundclass();
+    let fc = matches!(
+        bc,
+        crate::utf8proc::UTF8PROC_BOUNDCLASS_EXTEND
+            | crate::utf8proc::UTF8PROC_BOUNDCLASS_ZWJ
+            | UTF8PROC_BOUNDCLASS_SPACINGMARK
+    );
+    (utf_char2cells_with_prop(value, prop), fc)
 }
 
 #[inline]
