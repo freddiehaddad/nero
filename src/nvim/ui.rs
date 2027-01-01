@@ -99,9 +99,12 @@ impl Drop for UIEventCallback {
     }
 }
 
+type UiList = Vec<std::rc::Rc<std::cell::RefCell<RemoteUI>>>;
+
 struct UiState {
-    uis: std::cell::RefCell<Vec<std::rc::Rc<std::cell::RefCell<RemoteUI>>>>,
-    ui_ext: std::cell::Cell<[bool; K_UIEXT_COUNT]>,
+    // Shared with every `UiSnapshot`; attaching or detaching a UI copies the list if a snapshot
+    // is still in use.
+    uis: std::cell::RefCell<Option<std::rc::Rc<UiList>>>,
     ui_mode_idx: std::cell::Cell<i32>,
     cursor_row: std::cell::Cell<i32>,
     cursor_col: std::cell::Cell<i32>,
@@ -129,8 +132,7 @@ struct UiState {
 impl UiState {
     const fn new() -> Self {
         Self {
-            uis: std::cell::RefCell::new(Vec::new()),
-            ui_ext: std::cell::Cell::new([false; K_UIEXT_COUNT]),
+            uis: std::cell::RefCell::new(None),
             ui_mode_idx: std::cell::Cell::new(SHAPE_IDX_N),
             cursor_row: std::cell::Cell::new(0),
             cursor_col: std::cell::Cell::new(0),
@@ -159,6 +161,10 @@ impl UiState {
 
 std::thread_local! {
     static UI_STATE: UiState = const { UiState::new() };
+    // Kept out of `UiState`, which has a destructor, so that reading it needs no check of this
+    // thread's destructor state: `ui_has()` runs many times per redraw.
+    static UI_EXT: std::cell::Cell<[bool; K_UIEXT_COUNT]> =
+        const { std::cell::Cell::new([false; K_UIEXT_COUNT]) };
 }
 
 #[inline]
@@ -166,9 +172,27 @@ fn ui_state<R>(f: impl FnOnce(&UiState) -> R) -> R {
     UI_STATE.with(f)
 }
 
+/// The UIs attached when it was taken. UIs that attach or detach while it is in use, for example
+/// in a call made for each UI, do not change it.
+struct UiSnapshot(Option<std::rc::Rc<UiList>>);
+
+impl std::ops::Deref for UiSnapshot {
+    type Target = [std::rc::Rc<std::cell::RefCell<RemoteUI>>];
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        self.0.as_deref().map_or(&[], Vec::as_slice)
+    }
+}
+
 #[inline]
-fn ui_rcs() -> Vec<std::rc::Rc<std::cell::RefCell<RemoteUI>>> {
-    ui_state(|st| st.uis.borrow().clone())
+fn ui_rcs() -> UiSnapshot {
+    UiSnapshot(ui_state(|st| st.uis.borrow().clone()))
+}
+
+#[inline]
+fn ui_count() -> usize {
+    ui_state(|st| st.uis.borrow().as_ref().map_or(0, |uis| uis.len()))
 }
 
 pub fn ui_init() {
@@ -183,7 +207,7 @@ pub fn ui_init() {
 pub fn ui_free_all_mem() {
     ui_state(|st| {
         st.ui_event_cbs.borrow_mut().clear();
-        *st.uis.borrow_mut() = Vec::new();
+        *st.uis.borrow_mut() = None;
         *st.cwd.borrow_mut() = None;
     });
 
@@ -196,7 +220,7 @@ pub fn ui_rgb_attached() -> bool {
     if opt_vars().p_tgc.get() {
         return true;
     }
-    for ui_rc in ui_rcs() {
+    for ui_rc in ui_rcs().iter() {
         let ui = ui_rc.borrow();
         let is_tui = ui.stdin_tty || ui.stdout_tty;
         if !is_tui && ui.rgb {
@@ -207,7 +231,7 @@ pub fn ui_rgb_attached() -> bool {
 }
 
 pub fn ui_gui_attached() -> bool {
-    for ui_rc in ui_rcs() {
+    for ui_rc in ui_rcs().iter() {
         let ui = ui_rc.borrow();
         let is_tui = ui.stdin_tty || ui.stdout_tty;
         if !is_tui {
@@ -218,7 +242,7 @@ pub fn ui_gui_attached() -> bool {
 }
 
 pub fn ui_override() -> bool {
-    for ui_rc in ui_rcs() {
+    for ui_rc in ui_rcs().iter() {
         if ui_rc.borrow().r#override {
             return true;
         }
@@ -227,7 +251,7 @@ pub fn ui_override() -> bool {
 }
 
 pub fn ui_active() -> usize {
-    ui_state(|st| st.uis.borrow().len())
+    ui_count()
 }
 
 pub fn ui_refresh() {
@@ -240,7 +264,7 @@ pub fn ui_refresh() {
     let active = ui_active() != 0;
     let mut ext_widgets = [active; K_UIEXT_COUNT];
     let inclusive = ui_override();
-    for ui_rc in ui_rcs() {
+    for ui_rc in ui_rcs().iter() {
         let ui = ui_rc.borrow();
         width = width.min(ui.width);
         height = height.min(ui.height);
@@ -253,22 +277,22 @@ pub fn ui_refresh() {
         st.cursor_row.set(0);
         st.cursor_col.set(0);
         st.pending_cursor_update.set(true);
-        (st.ui_ext.get()[K_UIMESSAGES], st.ui_cb_ext.get())
+        (UI_EXT.get()[K_UIMESSAGES], st.ui_cb_ext.get())
     });
 
     for (i, &widget) in ext_widgets.iter().enumerate().take(K_UIEXT_COUNT) {
         let val = widget | ui_cb_ext[i];
-        ui_state(|st| {
-            let mut ext = st.ui_ext.get();
+        UI_EXT.with(|ui_ext| {
+            let mut ext = ui_ext.get();
             ext[i] = val;
-            st.ui_ext.set(ext);
+            ui_ext.set(ext);
         });
         if i < K_UIGLOBAL_COUNT {
             ui_call_option_set(cstr_as_string(Some(UI_EXT_NAMES[i])), boolean_obj(val));
         }
     }
 
-    if had_message != ui_state(|st| st.ui_ext.get()[K_UIMESSAGES]) {
+    if had_message != UI_EXT.get()[K_UIMESSAGES] {
         if screen_state().ui_refresh_cmdheight.get() {
             set_option_value(
                 K_OPT_CMDHEIGHT,
@@ -312,7 +336,7 @@ pub fn ui_refresh() {
 
 pub fn ui_pum_get_height() -> i32 {
     let mut pum_height: i32 = 0;
-    for ui_rc in ui_rcs() {
+    for ui_rc in ui_rcs().iter() {
         let ui_pum_height = ui_rc.borrow().pum_nlines;
         if ui_pum_height != 0 {
             pum_height = if pum_height != 0 {
@@ -326,7 +350,7 @@ pub fn ui_pum_get_height() -> i32 {
 }
 
 pub fn ui_pum_get_pos(pwidth: &mut f64, pheight: &mut f64, prow: &mut f64, pcol: &mut f64) -> bool {
-    for ui_rc in ui_rcs() {
+    for ui_rc in ui_rcs().iter() {
         let ui = ui_rc.borrow();
         if !ui.pum_pos {
             continue;
@@ -428,18 +452,18 @@ pub fn vim_beep(val: u32) {
 }
 
 pub fn do_autocmd_uienter_all() {
-    for ui_rc in ui_rcs() {
+    for ui_rc in ui_rcs().iter() {
         let chan_id = ui_rc.borrow().channel_id;
         do_autocmd_uienter(chan_id, true);
     }
 }
 
 pub fn ui_can_attach_more() -> bool {
-    ui_state(|st| st.uis.borrow().len()) < MAX_UI_COUNT
+    ui_count() < MAX_UI_COUNT
 }
 
 pub fn ui_attach_impl(ui_rc: &std::rc::Rc<std::cell::RefCell<RemoteUI>>, chanid: u64) {
-    if ui_state(|st| st.uis.borrow().len()) >= MAX_UI_COUNT {
+    if ui_count() >= MAX_UI_COUNT {
         std::process::abort();
     }
     {
@@ -452,7 +476,10 @@ pub fn ui_attach_impl(ui_rc: &std::rc::Rc<std::cell::RefCell<RemoteUI>>, chanid:
         }
     }
 
-    ui_state(|st| st.uis.borrow_mut().push(std::rc::Rc::clone(ui_rc)));
+    ui_state(|st| {
+        let mut uis = st.uis.borrow_mut();
+        std::rc::Rc::make_mut(uis.get_or_insert_default()).push(std::rc::Rc::clone(ui_rc));
+    });
     ui_refresh_options();
     resettitle();
 
@@ -492,6 +519,10 @@ pub fn ui_attach_impl(ui_rc: &std::rc::Rc<std::cell::RefCell<RemoteUI>>, chanid:
 pub fn ui_detach_impl(ui_rc: &std::rc::Rc<std::cell::RefCell<RemoteUI>>, chanid: u64) {
     let is_empty = ui_state(|st| {
         let mut uis = st.uis.borrow_mut();
+        let Some(uis) = uis.as_mut() else {
+            std::process::abort();
+        };
+        let uis = std::rc::Rc::make_mut(uis);
         if uis.len() > MAX_UI_COUNT {
             std::process::abort();
         }
@@ -632,10 +663,11 @@ pub fn ui_flush() {
         return;
     }
 
-    if (edit_state().state_global.get() & MODE_CMDLINE) == 0
-        && curwin().w_floating.get()
-        && curwin().config_hide()
-    {
+    let busy = (edit_state().state_global.get() & MODE_CMDLINE) == 0 && {
+        let cw = curwin();
+        cw.w_floating.get() && cw.config_hide()
+    };
+    if busy {
         if !ui_state(|st| st.ui_flush_was_busy.replace(true)) {
             ui_call_busy_start();
         }
@@ -803,29 +835,30 @@ fn ui_cursor_is_behind_floatwin() -> bool {
         return false;
     }
 
-    let crow = curwin().w_winrow.get() + curwin().w_winrow_off.get() + curwin().w_wrow.get();
-    let ccol = curwin().w_wincol.get()
-        + curwin().w_wincol_off.get()
-        + if curwin().w_onebuf_opt.wo_rl.get() {
-            curwin().w_view_width.get() - curwin().w_wcol.get() - 1
+    let cw = curwin();
+    let crow = cw.w_winrow.get() + cw.w_winrow_off.get() + cw.w_wrow.get();
+    let ccol = cw.w_wincol.get()
+        + cw.w_wincol_off.get()
+        + if cw.w_onebuf_opt.wo_rl.get() {
+            cw.w_view_width.get() - cw.w_wcol.get() - 1
         } else {
-            curwin().w_wcol.get()
+            cw.w_wcol.get()
         };
 
     let top_grid = ui_comp_get_grid_at_coord(crow, ccol);
-    !ptr::eq(&*top_grid, &raw const curwin().w_grid_alloc)
+    !ptr::eq(&*top_grid, &raw const cw.w_grid_alloc)
         && !ptr::eq(&*top_grid, &raw const screen_state().default_grid)
-        && top_grid.zindex.get() >= curwin().w_grid_alloc.zindex.get() + 50
+        && top_grid.zindex.get() >= cw.w_grid_alloc.zindex.get() + 50
 }
 
 pub fn ui_has(ext: UIExtension) -> bool {
-    ui_state(|st| st.ui_ext.get()[ext as usize])
+    UI_EXT.with(|ui_ext| ui_ext.get()[ext as usize])
 }
 
 pub fn ui_array() -> Array {
-    let mut all_uis = Array::with_capacity(ui_state(|st| st.uis.borrow().len()));
+    let mut all_uis = Array::with_capacity(ui_count());
 
-    for ui_rc in ui_rcs() {
+    for ui_rc in ui_rcs().iter() {
         let ui = ui_rc.borrow();
         let mut info = Dict::with_capacity(10 + K_UIEXT_COUNT);
         let mut put_info = |k: &std::ffi::CStr, v: Object| {
@@ -956,7 +989,7 @@ pub fn ui_call_event(name: &'static std::ffi::CStr, args: Array) {
     ctx_free(&mut ctx);
 
     if !handled {
-        for ui_rc in ui_rcs() {
+        for ui_rc in ui_rcs().iter() {
             remote_ui_event(&mut ui_rc.borrow_mut(), name, args.clone());
         }
     }
@@ -1078,7 +1111,7 @@ const fn tab_obj(t: ObjHandle) -> Object {
 macro_rules! ui_call_loop {
     ($cond:expr, $funname:literal, |$ui:ident| $call:expr) => {{
         let mut any_call = false;
-        for ui_rc in ui_rcs() {
+        for ui_rc in ui_rcs().iter() {
             let $ui = &mut *ui_rc.borrow_mut();
             if $cond {
                 $call;

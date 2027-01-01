@@ -200,17 +200,7 @@ impl ExceptionGlobalState {
     }
 }
 
-thread_local! {
-    static EXC_GLOBAL_STATE: &'static ExceptionGlobalState = {
-        crate::parallel::debug_assert_editor_thread();
-        Box::leak(Box::new(ExceptionGlobalState::new()))
-    };
-}
-
-#[inline(always)]
-pub fn exc_state() -> &'static ExceptionGlobalState {
-    EXC_GLOBAL_STATE.with(|s| *s)
-}
+crate::thread_state_accessor!(exc_state, ExceptionGlobalState);
 
 pub(crate) const CSTACK_LEN: usize = 50;
 

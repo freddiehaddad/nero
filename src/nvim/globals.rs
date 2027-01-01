@@ -163,6 +163,12 @@ impl WorkspaceState {
         self.curwin_rc.get()
     }
 
+    /// Whether `wp` is the current window, without cloning the current window's handle.
+    #[inline(always)]
+    pub fn is_curwin(&self, wp: &WinInfoInfo) -> bool {
+        self.curwin_rc.with(|cw| std::ptr::eq(cw.as_ptr(), wp))
+    }
+
     #[inline(always)]
     pub fn set_curwin(&self, wp: impl Into<WinPtr>) {
         let wp = wp.into();
@@ -343,17 +349,37 @@ impl WorkspaceState {
     }
 }
 
-thread_local! {
-    static WORKSPACE_STATE: &'static WorkspaceState = {
-        crate::parallel::debug_assert_editor_thread();
-        Box::leak(Box::new(WorkspaceState::new()))
+/// Defines `pub fn $name() -> &'static $ty`: this thread's `$ty`, created by `<$ty>::new()` on
+/// first use and never freed.
+///
+/// The `thread_local!` slot is const-initialized and has no destructor, so an access is one
+/// thread-local load and a null check. A lazily initialized `thread_local!` value would also
+/// check its initialization state on every access, and the editor reads these states constantly.
+#[macro_export]
+macro_rules! thread_state_accessor {
+    ($name:ident, $ty:ty) => {
+        #[inline(always)]
+        pub fn $name() -> &'static $ty {
+            ::std::thread_local! {
+                static SLOT: ::std::cell::Cell<Option<&'static $ty>> =
+                    const { ::std::cell::Cell::new(None) };
+            }
+
+            #[cold]
+            #[inline(never)]
+            fn init() -> &'static $ty {
+                $crate::parallel::debug_assert_editor_thread();
+                let state: &'static $ty = Box::leak(Box::new(<$ty>::new()));
+                SLOT.with(|slot| slot.set(Some(state)));
+                state
+            }
+
+            SLOT.with(::std::cell::Cell::get).unwrap_or_else(init)
+        }
     };
 }
 
-#[inline(always)]
-pub fn workspace_state() -> &'static WorkspaceState {
-    WORKSPACE_STATE.with(|s| *s)
-}
+crate::thread_state_accessor!(workspace_state, WorkspaceState);
 
 #[allow(non_upper_case_globals, unsafe_code)]
 #[unsafe(export_name = "curwin")]

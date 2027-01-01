@@ -180,17 +180,7 @@ impl InputGlobalState {
     }
 }
 
-thread_local! {
-    static INPUT_GLOBAL_STATE: &'static InputGlobalState = {
-        crate::parallel::debug_assert_editor_thread();
-        Box::leak(Box::new(InputGlobalState::new()))
-    };
-}
-
-#[inline(always)]
-pub fn input_state() -> &'static InputGlobalState {
-    INPUT_GLOBAL_STATE.with(|s| *s)
-}
+crate::thread_state_accessor!(input_state, InputGlobalState);
 use crate::option_vars::*;
 use crate::os::env::expand_env;
 use crate::os::fileio::{

@@ -220,17 +220,7 @@ impl EditGlobalState {
     }
 }
 
-thread_local! {
-    static EDIT_GLOBAL_STATE: &'static EditGlobalState = {
-        crate::parallel::debug_assert_editor_thread();
-        Box::leak(Box::new(EditGlobalState::new()))
-    };
-}
-
-#[inline(always)]
-pub fn edit_state() -> &'static EditGlobalState {
-    EDIT_GLOBAL_STATE.with(|s| *s)
-}
+crate::thread_state_accessor!(edit_state, EditGlobalState);
 use crate::extmark::{K_FALSE, K_NONE, K_TRUE};
 use crate::file_search::grab_file_name;
 use crate::fileio::check_timestamps;

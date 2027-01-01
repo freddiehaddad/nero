@@ -1429,17 +1429,20 @@ fn shown_terminals() -> Vec<TermId> {
         return shown;
     }
     for wp in for_all_windows_in_tab_ptr(&curtab()) {
+        let Some(term_id) = wp
+            .w_buffer
+            .with(|buf| buf.opt().and_then(|buf| buf.terminal.get().opt()))
+        else {
+            continue;
+        };
         if is_ctx_win(&wp)
             || wp.config_hide()
             || wp.w_view_height.get() <= 0
             || wp.w_view_width.get() <= 0
-            || wp.w_buffer.get().is_null()
         {
             continue;
         }
-        if let Some(term_id) = (*wp).buf().terminal.get().opt()
-            && !shown.contains(&term_id)
-        {
+        if !shown.contains(&term_id) {
             shown.push(term_id);
         }
     }
@@ -4347,10 +4350,10 @@ thread_local! {
 /// Whether `wp` shows terminal `term_id`: a window of the user's, not one that the editor runs
 /// code in a buffer with, nor a hidden float (#806).
 fn window_shows(wp: &WinInfoInfo, term_id: TermId) -> bool {
-    !is_ctx_win(wp)
+    wp.w_buffer
+        .with(|buf| !buf.is_null() && buf.terminal.get() == term_id)
         && !wp.config_hide()
-        && !wp.w_buffer.get().is_null()
-        && wp.buf().terminal.get() == term_id
+        && !is_ctx_win(wp)
 }
 
 /// The window whose colors terminal `term_id` reports (#806): the current window if it shows the
@@ -4511,14 +4514,22 @@ pub fn terminal_update_colors_all() {
 /// window adds no search of the windows.
 pub fn terminal_check_colors() {
     // Only a terminal without window colors can be shown now and not at the last check.
-    let unshown = TERMINALS.with(|terms| {
+    let (unshown, shown) = TERMINALS.with(|terms| {
         terms
             .borrow()
             .iter()
             .flatten()
-            .any(|term| term.buf_handle != 0 && term.win_colors.is_none())
+            .filter(|term| term.buf_handle != 0)
+            .fold((false, false), |(unshown, shown), term| {
+                (
+                    unshown || term.win_colors.is_none(),
+                    shown || term.win_colors.is_some(),
+                )
+            })
     });
-    for_each_buffer_terminal_where(|term| term.win_colors.is_some(), check_terminal_colors);
+    if shown {
+        for_each_buffer_terminal_where(|term| term.win_colors.is_some(), check_terminal_colors);
+    }
     if !unshown {
         return;
     }

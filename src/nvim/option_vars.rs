@@ -2026,17 +2026,7 @@ impl OptionVars {
     }
 }
 
-thread_local! {
-    static OPT_VARS: &'static OptionVars = {
-        crate::parallel::debug_assert_editor_thread();
-        Box::leak(Box::new(OptionVars::new()))
-    };
-}
-
-#[inline(always)]
-pub fn opt_vars() -> &'static OptionVars {
-    OPT_VARS.with(|v| *v)
-}
+crate::thread_state_accessor!(opt_vars, OptionVars);
 
 pub static BUF_OPT_IDX: [OptIndex; 93] = [
     6, 9, 10, 16, 21, 22, 27, 28, 29, 30, 35, 38, 39, 40, 41, 42, 48, 49, 51, 52, 54, 55, 60, 67,

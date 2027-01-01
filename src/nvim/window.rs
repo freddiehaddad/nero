@@ -2332,7 +2332,7 @@ fn win_viewport_scroll_delta(wp: &WinInfoInfo, line_count: Linenr) -> i64 {
 }
 
 pub fn ui_ext_win_viewport(wp: &WinInfoInfo) {
-    if (wp == curwin() || ui_has(K_UIMULTIGRID))
+    if (workspace_state().is_curwin(wp) || ui_has(K_UIMULTIGRID))
         && wp.w_viewport_invalid.get()
         && wp.w_redr_type.get() == 0
     {
@@ -8780,16 +8780,18 @@ pub fn win_get_tabwin(id: ObjHandle, tabnr: &mut i32, winnr: &mut i32) {
 }
 
 pub fn win_ui_flush(validate: bool) {
+    let ws = workspace_state();
+    let is_curtab = |tp: &crate::globals::TabpagePtr| ws.curtab.with(|curtab| curtab == tp);
     for tp in for_all_tabpages_ptr() {
-        for wp in win_iter_ptr(if workspace_state().curtab.get() == tp {
-            workspace_state().firstwin.get()
+        for wp in win_iter_ptr(if is_curtab(&tp) {
+            ws.firstwin.get()
         } else {
             tp.tp_firstwin.get()
         }) {
             if (wp.w_pos_changed.get() || wp.w_grid_alloc.pending_comp_index_update.get())
                 && !wp.w_grid_alloc.chars.borrow().is_empty()
             {
-                if workspace_state().curtab.get() == tp {
+                if is_curtab(&tp) {
                     ui_ext_win_position(&wp, validate);
                 } else {
                     ui_call_win_hide(Integer::from(wp.w_grid_alloc.handle.get()));
@@ -8797,7 +8799,7 @@ pub fn win_ui_flush(validate: bool) {
                 }
                 wp.w_grid_alloc.pending_comp_index_update.set(false);
             }
-            if workspace_state().curtab.get() == tp {
+            if is_curtab(&tp) {
                 ui_ext_win_viewport(&wp);
             }
         }

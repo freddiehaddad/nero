@@ -105,17 +105,7 @@ impl SearchGlobalState {
     }
 }
 
-thread_local! {
-    static SEARCH_GLOBAL_STATE: &'static SearchGlobalState = {
-        crate::parallel::debug_assert_editor_thread();
-        Box::leak(Box::new(SearchGlobalState::new()))
-    };
-}
-
-#[inline(always)]
-pub fn search_state() -> &'static SearchGlobalState {
-    SEARCH_GLOBAL_STATE.with(|s| *s)
-}
+crate::thread_state_accessor!(search_state, SearchGlobalState);
 use crate::normal::{
     FM_FORWARD, K_CPO_MATCH, K_OPT_FDO_FLAG_SEARCH, K_SHM_SEARCHCOUNT, SEARCH_ECHO, SEARCH_MARK,
     SEARCH_REV, may_start_select,

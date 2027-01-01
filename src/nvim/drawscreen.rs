@@ -288,17 +288,7 @@ impl ScreenGlobalState {
     }
 }
 
-thread_local! {
-    static SCREEN_GLOBAL_STATE: &'static ScreenGlobalState = {
-        crate::parallel::debug_assert_editor_thread();
-        Box::leak(Box::new(ScreenGlobalState::new()))
-    };
-}
-
-#[inline(always)]
-pub fn screen_state() -> &'static ScreenGlobalState {
-    SCREEN_GLOBAL_STATE.with(|s| *s)
-}
+crate::thread_state_accessor!(screen_state, ScreenGlobalState);
 use crate::option_vars::*;
 use crate::plines::{
     getvcols, getvvcol, has_extconceal, linetabsize_disp_eol, plines_m_win, plines_win,
@@ -500,6 +490,11 @@ pub fn conceal_check_visual() {
     if old[0] == 0 && cur[0] == 0 {
         return;
     }
+    conceal_visual_changed(old, cur);
+}
+
+#[inline(never)]
+fn conceal_visual_changed(old: [Linenr; 2], cur: [Linenr; 2]) {
     for tp in for_all_tabpages_ptr() {
         for wp in for_all_windows_in_tab_ptr(&tp) {
             if workspace_state().curbuf.get() != wp.w_buffer.get() {
@@ -770,6 +765,13 @@ pub fn redrawing() -> bool {
 }
 
 pub fn update_screen() -> bool {
+    let ss = screen_state();
+    let ms = msg_state();
+    let cs = cmdline_state();
+    let ws = workspace_state();
+    let es = edit_state();
+    let ov = opt_vars();
+
     if ds_st(|st| st.still_may_intro.get()) && !may_show_intro() {
         redraw_later(Some(&crate::globals::firstwin()), UPD_NOT_VALID);
         ds_st(|st| st.still_may_intro.set(false));
@@ -777,22 +779,22 @@ pub fn update_screen() -> bool {
 
     let is_stl_global = global_stl_height() > 0;
 
-    if ds_st(|st| st.resizing_autocmd.get()) || !grid_allocated(&screen_state().default_grid) {
+    if ds_st(|st| st.resizing_autocmd.get()) || !grid_allocated(&ss.default_grid) {
         return false;
     }
 
-    if workspace_state().need_diff_redraw.get() {
+    if ws.need_diff_redraw.get() {
         diff_redraw(true);
     }
 
     if !redrawing()
-        || screen_state().updating_screen.get()
+        || ss.updating_screen.get()
         || cmdline_number_prompt()
-        || edit_state().state_global.get() == MODE_HITRETURN
-        || edit_state().state_global.get() == MODE_SETWSIZE
-        || (msg_state().msg_scrolled.get() != 0
-            && msg_state().need_wait_return.get()
-            && msg_state().no_wait_return.get() != 0
+        || es.state_global.get() == MODE_HITRETURN
+        || es.state_global.get() == MODE_SETWSIZE
+        || (ms.msg_scrolled.get() != 0
+            && ms.need_wait_return.get()
+            && ms.no_wait_return.get() != 0
             && crate::ui::ui_active() != 0)
     {
         return false;
@@ -806,57 +808,52 @@ pub fn update_screen() -> bool {
     };
     if let Some(save_curwin) = save_curwin {
         set_curwin(save_curwin);
-        workspace_state().curbuf.set(curwin().w_buffer.get());
+        ws.curbuf.set(curwin().w_buffer.get());
     }
 
-    let mut type_ = screen_state().must_redraw.get();
-    screen_state().must_redraw.set(0);
+    let mut type_ = ss.must_redraw.get();
+    ss.must_redraw.set(0);
 
-    screen_state().updating_screen.set(true);
+    ss.updating_screen.set(true);
     inc_display_tick();
 
     if schar_cache_clear_if_full() {
         type_ = type_.max(UPD_CLEAR);
     }
 
-    if msg_state().msg_did_scroll.get() {
-        msg_state().msg_did_scroll.set(false);
-        msg_state().msg_scrolled_at_flush.set(0);
+    if ms.msg_did_scroll.get() {
+        ms.msg_did_scroll.set(false);
+        ms.msg_scrolled_at_flush.set(0);
     }
 
-    if type_ >= UPD_CLEAR || !screen_state().default_grid.valid.get() {
+    if type_ >= UPD_CLEAR || !ss.default_grid.valid.get() {
         ui_comp_set_screen_valid(false);
     }
 
-    if msg_state().msg_scrolled.get() != 0 || ds_st(|st| st.msg_grid_invalid.get()) {
-        cmdline_state().clear_cmdline.set(true);
-        let valid = (screen_state().rows_global.get() - msg_scrollsize()).max(0);
-        if grid_allocated(&msg_state().msg_grid) {
-            let limit = msg_scrollsize().min(msg_state().msg_grid.rows.get());
+    if ms.msg_scrolled.get() != 0 || ds_st(|st| st.msg_grid_invalid.get()) {
+        cs.clear_cmdline.set(true);
+        let valid = (ss.rows_global.get() - msg_scrollsize()).max(0);
+        if grid_allocated(&ms.msg_grid) {
+            let limit = msg_scrollsize().min(ms.msg_grid.rows.get());
             for i in 0..limit {
-                let off = msg_state().msg_grid.line_offset.borrow()[i as usize];
+                let off = ms.msg_grid.line_offset.borrow()[i as usize];
                 grid_clear_line(
-                    &msg_state().msg_grid,
+                    &ms.msg_grid,
                     off,
-                    msg_state().msg_grid.cols.get(),
-                    OptInt::from(i) < opt_vars().p_ch.get(),
+                    ms.msg_grid.cols.get(),
+                    OptInt::from(i) < ov.p_ch.get(),
                 );
             }
         }
-        msg_state().msg_grid.throttled.set(false);
+        ms.msg_grid.throttled.set(false);
         let mut was_invalidated = false;
 
-        if type_ == UPD_NOT_VALID && !ui_has(K_UIMULTIGRID) && msg_state().msg_scrolled.get() != 0 {
+        if type_ == UPD_NOT_VALID && !ui_has(K_UIMULTIGRID) && ms.msg_scrolled.get() != 0 {
             was_invalidated = ui_comp_set_screen_valid(false);
             let mut i = valid;
-            while i < screen_state().rows_global.get() - (opt_vars().p_ch.get() as i32) {
-                let off = screen_state().default_grid.line_offset.borrow()[i as usize];
-                grid_clear_line(
-                    &screen_state().default_grid,
-                    off,
-                    screen_state().columns_global.get(),
-                    false,
-                );
+            while i < ss.rows_global.get() - (ov.p_ch.get() as i32) {
+                let off = ss.default_grid.line_offset.borrow()[i as usize];
+                grid_clear_line(&ss.default_grid, off, ss.columns_global.get(), false);
                 i += 1;
             }
             for wp in for_all_windows_ptr() {
@@ -869,31 +866,26 @@ pub fn update_screen() -> bool {
                     }
                 }
             }
-            if is_stl_global
-                && screen_state().rows_global.get() - (opt_vars().p_ch.get() as i32) - 1 > valid
-            {
+            if is_stl_global && ss.rows_global.get() - (ov.p_ch.get() as i32) - 1 > valid {
                 curwin().w_redr_status.set(true);
             }
         }
-        msg_grid_set_pos(
-            screen_state().rows_global.get() - (opt_vars().p_ch.get() as i32),
-            false,
-        );
+        msg_grid_set_pos(ss.rows_global.get() - (ov.p_ch.get() as i32), false);
         ds_st(|st| st.msg_grid_invalid.set(false));
         if was_invalidated {
             ui_comp_set_screen_valid(true);
         }
-        msg_state().msg_scrolled.set(0);
-        msg_state().msg_scrolled_at_flush.set(0);
-        msg_state().msg_grid_scroll_discount.set(0);
-        msg_state().need_wait_return.set(false);
+        ms.msg_scrolled.set(0);
+        ms.msg_scrolled_at_flush.set(0);
+        ms.msg_grid_scroll_discount.set(0);
+        ms.need_wait_return.set(false);
     }
 
     win_ui_flush(true);
     compute_cmdrow();
 
     let mut hl_changed = false;
-    if screen_state().need_highlight_changed.get() {
+    if ss.need_highlight_changed.get() {
         highlight_changed();
         hl_changed = true;
     }
@@ -905,19 +897,19 @@ pub fn update_screen() -> bool {
             ui_call_msg_clear();
         }
         type_ = UPD_NOT_VALID;
-        screen_state().must_redraw.set(0);
-    } else if !screen_state().default_grid.valid.get() {
-        grid_invalidate(&screen_state().default_grid);
-        screen_state().default_grid.valid.set(true);
+        ss.must_redraw.set(0);
+    } else if !ss.default_grid.valid.get() {
+        grid_invalidate(&ss.default_grid);
+        ss.default_grid.valid.set(true);
     }
 
-    if type_ == UPD_NOT_VALID && cmdline_state().clear_cmdline.get() && !ui_has(K_UIMESSAGES) {
+    if type_ == UPD_NOT_VALID && cs.clear_cmdline.get() && !ui_has(K_UIMESSAGES) {
         grid_clear(
-            &screen_state().default_gridview,
-            screen_state().rows_global.get() - (opt_vars().p_ch.get() as i32),
-            screen_state().rows_global.get(),
+            &ss.default_gridview,
+            ss.rows_global.get() - (ov.p_ch.get() as i32),
+            ss.rows_global.get(),
             0,
-            screen_state().columns_global.get(),
+            ss.columns_global.get(),
             0,
         );
     }
@@ -927,36 +919,39 @@ pub fn update_screen() -> bool {
     decor_providers_start();
 
     if win_check_ns_hl(None) {
-        cmdline_state().redraw_cmdline.set(true);
-        workspace_state().redraw_tabline.set(true);
+        cs.redraw_cmdline.set(true);
+        ws.redraw_tabline.set(true);
     }
 
-    if cmdline_state().clear_cmdline.get() {
+    if cs.clear_cmdline.get() {
         msg_check_for_delay(false);
     }
 
-    if curwin().w_redr_type.get() < UPD_NOT_VALID {
-        let curwin_nrw = if curwin().w_onebuf_opt.wo_nu.get()
-            || curwin().w_onebuf_opt.wo_rnu.get()
-            || !curwin().w_onebuf_opt.wo_stc.is_empty()
-        {
-            number_width(&curwin())
-        } else {
-            0
-        };
-        if curwin().w_nrwidth.get() != curwin_nrw {
-            curwin().w_redr_type.set(UPD_NOT_VALID);
+    {
+        let cw = curwin();
+        if cw.w_redr_type.get() < UPD_NOT_VALID {
+            let curwin_nrw = if cw.w_onebuf_opt.wo_nu.get()
+                || cw.w_onebuf_opt.wo_rnu.get()
+                || !cw.w_onebuf_opt.wo_stc.is_empty()
+            {
+                number_width(&cw)
+            } else {
+                0
+            };
+            if cw.w_nrwidth.get() != curwin_nrw {
+                cw.w_redr_type.set(UPD_NOT_VALID);
+            }
+        }
+
+        if cw.w_redr_type.get() == UPD_INVERTED {
+            update_curswant();
         }
     }
 
-    if curwin().w_redr_type.get() == UPD_INVERTED {
-        update_curswant();
-    }
-
-    if workspace_state().redraw_tabline.get() || type_ >= UPD_NOT_VALID {
+    if ws.redraw_tabline.get() || type_ >= UPD_NOT_VALID {
         update_window_hl(&curwin(), type_ >= UPD_NOT_VALID);
         for tp in for_all_tabpages_ptr() {
-            if workspace_state().curtab.get() != tp {
+            if ws.curtab.get() != tp {
                 update_window_hl(&tp.curwin(), type_ >= UPD_NOT_VALID);
             }
         }
@@ -1040,10 +1035,10 @@ pub fn update_screen() -> bool {
 
     end_search_hl();
 
-    if pum_drawn() && screen_state().must_redraw_pum.get() {
+    if pum_drawn() && ss.must_redraw_pum.get() {
         win_check_ns_hl(Some(&crate::globals::curwin()));
         pum_redraw();
-    } else if (edit_state().state_global.get() & MODE_CMDLINE) != 0 {
+    } else if (es.state_global.get() & MODE_CMDLINE) != 0 {
         pum_check_clear();
     }
 
@@ -1053,16 +1048,13 @@ pub fn update_screen() -> bool {
         wp.buf().b_mod_set.set(false);
     }
 
-    screen_state().updating_screen.set(false);
+    ss.updating_screen.set(false);
 
-    if screen_state().need_maketitle.get() {
+    if ss.need_maketitle.get() {
         maketitle();
     }
 
-    if cmdline_state().clear_cmdline.get()
-        || cmdline_state().redraw_cmdline.get()
-        || cmdline_state().redraw_mode.get()
-    {
+    if cs.clear_cmdline.get() || cs.redraw_cmdline.get() || cs.redraw_mode.get() {
         showmode();
     }
 
@@ -1074,7 +1066,7 @@ pub fn update_screen() -> bool {
     decor_providers_invoke_end();
 
     if !ui_has(K_UICMDLINE) {
-        cmdline_state().cmdline_was_last_drawn.set(false);
+        cs.cmdline_was_last_drawn.set(false);
     }
 
     // The windows on the screen now decide the colors of the terminals that they show (#806).
@@ -1082,7 +1074,7 @@ pub fn update_screen() -> bool {
 
     if !restore_curwin.is_null() {
         set_curwin(restore_curwin);
-        workspace_state().curbuf.set(curwin().w_buffer.get());
+        ws.curbuf.set(curwin().w_buffer.get());
     }
 
     // The windows on the screen now decide which terminals may be visible (#645).

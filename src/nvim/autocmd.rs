@@ -129,17 +129,7 @@ impl AutocmdGlobalState {
     }
 }
 
-thread_local! {
-    static AUTOCMD_GLOBAL_STATE: &'static AutocmdGlobalState = {
-        crate::parallel::debug_assert_editor_thread();
-        Box::leak(Box::new(AutocmdGlobalState::new()))
-    };
-}
-
-#[inline(always)]
-pub fn autocmd_state() -> &'static AutocmdGlobalState {
-    AUTOCMD_GLOBAL_STATE.with(|s| *s)
-}
+crate::thread_state_accessor!(autocmd_state, AutocmdGlobalState);
 use crate::state::{MODE_INSERT, MODE_NORMAL_BUSY, SaveVEvent, get_mode, get_real_state};
 use crate::strings::tr;
 use crate::window::{

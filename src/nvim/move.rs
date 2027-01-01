@@ -565,7 +565,7 @@ pub fn set_topline_valid(wp: &WinInfoInfo) {
 
 /// Check if the cursor has moved. Set the `w_valid` flag accordingly.
 pub fn check_cursor_moved(wp: &WinInfoInfo) {
-    if (std::ptr::from_ref(wp).cast_mut()) == curwin() {
+    if workspace_state().is_curwin(wp) {
         conceal_check_visual();
     }
     if wp.w_cursor.get().lnum != wp.w_valid_cursor.get().lnum {
@@ -574,7 +574,7 @@ pub fn check_cursor_moved(wp: &WinInfoInfo) {
                 & (!(VALID_WROW | VALID_WCOL | VALID_VIRTCOL | VALID_CHEIGHT | VALID_CROW)),
         );
 
-        if (std::ptr::from_ref(wp).cast_mut()) == curwin()
+        if workspace_state().is_curwin(wp)
             && wp.w_valid_cursor.get().lnum > 0
             && wp.w_onebuf_opt.wo_cole.get() >= 1
             && !conceal_cursor_line(wp)

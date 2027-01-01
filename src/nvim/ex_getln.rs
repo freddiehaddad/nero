@@ -208,17 +208,7 @@ impl CmdlineGlobalState {
     }
 }
 
-thread_local! {
-    static CMDLINE_GLOBAL_STATE: &'static CmdlineGlobalState = {
-        crate::parallel::debug_assert_editor_thread();
-        Box::leak(Box::new(CmdlineGlobalState::new()))
-    };
-}
-
-#[inline(always)]
-pub fn cmdline_state() -> &'static CmdlineGlobalState {
-    CMDLINE_GLOBAL_STATE.with(|s| *s)
-}
+crate::thread_state_accessor!(cmdline_state, CmdlineGlobalState);
 use crate::event::multiqueue::Event;
 use crate::ex_cmds::{B_IMODE_LMAP, CTRL_C_CONST, CTRL_E, CTRL_Y, K_OPT_INCCOMMAND, rename_buffer};
 use crate::ex_docmd::{

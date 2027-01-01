@@ -858,8 +858,10 @@ pub fn decor_check_to_be_deleted() {
     while let Some(vt) = TO_FREE_VIRT.with(|cell| cell.borrow_mut().pop()) {
         decor_free_vt(vt);
     }
-    decor_free_sh(DECOR_MOD_STATE.with(|s| s.to_free_sh.get()));
-    DECOR_MOD_STATE.with(|s| s.to_free_sh.set(DECOR_ID_INVALID));
+    let to_free_sh = DECOR_MOD_STATE.with(|s| s.to_free_sh.replace(DECOR_ID_INVALID));
+    if to_free_sh != DECOR_ID_INVALID {
+        decor_free_sh(to_free_sh);
+    }
     screen_state().with_decor_state_mut(|ds| ds.win = crate::globals::WinPtr::NULL);
 }
 

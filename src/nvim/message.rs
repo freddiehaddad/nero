@@ -250,17 +250,7 @@ impl MessageGlobalState {
     }
 }
 
-thread_local! {
-    static MSG_GLOBAL_STATE: &'static MessageGlobalState = {
-        crate::parallel::debug_assert_editor_thread();
-        Box::leak(Box::new(MessageGlobalState::new()))
-    };
-}
-
-#[inline(always)]
-pub fn msg_state() -> &'static MessageGlobalState {
-    MSG_GLOBAL_STATE.with(|s| *s)
-}
+crate::thread_state_accessor!(msg_state, MessageGlobalState);
 use crate::option::shortmess;
 use crate::option_vars::*;
 use crate::optionstr::{OptKeyDictMopt, Optset, opt_keyset};
