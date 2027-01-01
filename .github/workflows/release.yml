@@ -161,15 +161,16 @@ jobs:
           files=(nero-* SHA256SUMS)
           if [[ $GITHUB_EVENT_NAME == push ]]; then
             gh release create "$GITHUB_REF_NAME" --verify-tag --latest --title "Nero ${GITHUB_REF_NAME#v}" --notes-file notes.md "${files[@]}"
-            alias=stable
-            title='Nero release build'
-            flags=(--latest=false)
-          else
-            alias=nightly
-            title='Nero nightly'
-            flags=(--prerelease --latest=false)
+            # The tag `stable` is a moving pointer to the newest release, with no release of its own.
+            # Moving it in one step means `:checkhealth`, which reads it, never finds it missing.
+            gh api --method PATCH "repos/$GH_REPO/git/refs/tags/stable" -f sha="$RELEASE_COMMIT" -F force=true --silent ||
+              gh api --method POST "repos/$GH_REPO/git/refs" -f ref=refs/tags/stable -f sha="$RELEASE_COMMIT" --silent
+            exit 0
           fi
-          # Only replace the moving alias, and only after the canonical release succeeded.
+          alias=nightly
+          title='Nero nightly'
+          flags=(--prerelease --latest=false)
+          # Only replace the moving nightly, and only after its candidate passed the checks above.
           id=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq ".[] | select(.tag_name == \"$alias\") | .id")
           if [[ -n $id ]]; then gh api --method DELETE "repos/$GH_REPO/releases/$id"; fi
           ref=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$alias" --jq ".[] | select(.ref == \"refs/tags/$alias\") | .ref")

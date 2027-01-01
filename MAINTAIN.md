@@ -544,15 +544,23 @@ commit **before** running the push. Never push `--tags` from a sync checkout.
 
 The tag push triggers `.github/workflows/release.yml`, which builds Linux,
 macOS, and Windows packages for x86_64 and ARM64, then publishes `v0.13.0`
-and refreshes the moving `stable` release. Linux also publishes AppImages
-and `.zsync` files; Windows publishes ZIPs and MSIs. Verify every expected
-asset and checksum, the peeled version tag, and the installed version after
-the workflow finishes. `/releases/latest` must resolve to `v0.13.0`, not
-`stable`; both should serve the same twelve binaries and `SHA256SUMS`.
+as the only release of that version and moves the `stable` tag to it. The
+tag has no release; `:checkhealth` reads it, as Neovim's does. Linux also
+publishes AppImages and `.zsync` files; Windows publishes ZIPs and MSIs.
+Verify every expected asset and checksum, the peeled version tag, that
+`stable` names the same commit, and the installed version after the
+workflow finishes. `/releases/latest` must resolve to `v0.13.0`, and the
+Releases page must list no release for `stable`.
 Tagging is the publication boundary, not part of a sync or release-prep PR.
 Do not rerun publication blindly after a partial failure. Inspect existing
-tags, drafts, assets and checksums. If only the alias failed, repair only
-that alias from the canonical release; never delete or move a version tag.
+tags, drafts, assets and checksums. If only the `stable` move failed, repair
+only that tag over SSH with
+`git push --force origin <release-commit>:refs/tags/stable`;
+never delete or move a version tag. GitHub refuses the workflow's move
+(`Resource not accessible by integration (HTTP 403)`) when the release
+commit's `.github/workflows` differ from `master`'s, for example after a
+workflow change lands during the release; `stable` then keeps naming the
+previous release.
 
 Manual dispatch can never publish a versioned release. Publishing the
 moving `nightly` prerelease requires explicitly selecting `publish_nightly`
