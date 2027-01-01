@@ -2582,7 +2582,7 @@ fn foldlevel_indent(flp: &mut Fline) {
 }
 
 fn foldlevel_diff(flp: &mut Fline) {
-    flp.lvl = i32::from(diff_infold(&flp.wp(), flp.tp.clone(), flp.lnum + flp.off));
+    flp.lvl = i32::from(diff_infold(&flp.wp, flp.tp.as_deref(), flp.lnum + flp.off));
 }
 
 fn foldlevel_expr(flp: &mut Fline) {

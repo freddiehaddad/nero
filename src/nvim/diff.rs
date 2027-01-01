@@ -35,7 +35,7 @@ use crate::globals::*;
 use crate::linematch::linematch_nbuffers;
 use crate::mark::{mark_adjust, setpcmark};
 use crate::mbyte::{mb_get_class_tab, mb_stricmp, utf_char2bytes, utf_char2len, utf_fold};
-use crate::memline::{ml_append, ml_delete, ml_get_buf, ml_get_buf_len};
+use crate::memline::{ml_append, ml_delete, ml_get_buf, ml_get_buf_len, with_ml_buf_line};
 use crate::message::{emsg, semsg};
 use crate::r#move::{
     changed_line_abv_curs, changed_line_abv_curs_win, changed_window_setting, check_topfill,
@@ -259,30 +259,39 @@ fn diff_flags() -> i32 {
 const fn has_dip_key(v: &OptKeyDictDip, idx: u64) -> bool {
     (v.is_set_dip & (1u64 << idx)) != 0
 }
-fn diff_scan_start(tp: &TabPageInfo, idx: i32, lnum: Linenr) -> usize {
-    let tp_ptr = crate::globals::TabpagePtr::from(tp);
-    let dp_len = tp.diffs_len();
+/// Scans the diff blocks of `tp` for line `lnum` of buffer `idx`, resuming
+/// from the finger when it is still valid and `lnum` did not move backwards.
+/// `scan` gets the block to start at and returns its result and the last block
+/// with `df_lnum[idx] <= lnum`, which becomes the finger.
+fn diff_scan<R>(
+    tp: &TabPageInfo,
+    idx: i32,
+    lnum: Linenr,
+    dp_len: usize,
+    scan: impl FnOnce(usize) -> (R, Option<usize>),
+) -> R {
     diff_st(|st| {
-        if let Some(dp_idx) = st.diff_finger_dp_idx.get()
-            && st.diff_finger_tp.get() == tp_ptr
-            && st.diff_finger_idx.get() == idx
-            && lnum >= st.diff_finger_lnum.get()
-            && dp_idx < dp_len
-        {
-            dp_idx
-        } else {
-            0
+        let same_tp = st.diff_finger_tp.with(|finger_tp| *finger_tp == tp);
+        let start = match st.diff_finger_dp_idx.get() {
+            Some(dp_idx)
+                if same_tp
+                    && st.diff_finger_idx.get() == idx
+                    && lnum >= st.diff_finger_lnum.get()
+                    && dp_idx < dp_len =>
+            {
+                dp_idx
+            }
+            _ => 0,
+        };
+        let (result, le) = scan(start);
+        if !same_tp {
+            st.diff_finger_tp.set(crate::globals::TabpagePtr::from(tp));
         }
-    })
-}
-fn diff_scan_remember(tp: &TabPageInfo, idx: i32, lnum: Linenr, dp_idx: Option<usize>) {
-    let tp_ptr = crate::globals::TabpagePtr::from(tp);
-    diff_st(|st| {
-        st.diff_finger_tp.set(tp_ptr);
         st.diff_finger_idx.set(idx);
         st.diff_finger_lnum.set(lnum);
-        st.diff_finger_dp_idx.set(Some(dp_idx.unwrap_or(0)));
-    });
+        st.diff_finger_dp_idx.set(Some(le.unwrap_or(0)));
+        result
+    })
 }
 pub fn diff_buf_delete(buf: &FileBuf) {
     for tp in for_all_tabpages_ptr() {
@@ -344,14 +353,10 @@ fn diff_buf_clear() {
     }
 }
 fn diff_buf_idx(buf: &FileBuf, tp: &TabPageInfo) -> i32 {
-    let mut idx: usize = 0;
-    while idx < DB_COUNT {
-        if tp.tp_diffbuf[idx].get() == buf {
-            break;
-        }
-        idx += 1;
-    }
-    idx as i32
+    tp.tp_diffbuf
+        .iter()
+        .position(|diffbuf| diffbuf.with(|b| *b == buf))
+        .unwrap_or(DB_COUNT) as i32
 }
 pub fn diff_invalidate(buf: &FileBuf) {
     for tp in for_all_tabpages_ptr() {
@@ -765,51 +770,50 @@ fn diff_write_buffer(buf: &FileBuf, backing: &mut Vec<u8>, start: Linenr, mut en
     for lnum in start..=end {
         len += ml_get_buf_len(buf, lnum) as usize + 1;
     }
-    *backing = vec![0u8; len];
-    len = 0;
+    let icase = (diff_flags() & DIFF_ICASE) != 0;
+    let mut out: Vec<u8> = Vec::with_capacity(len);
     for lnum in start..=end {
-        let line_cstr = ml_get_buf(buf, lnum);
-        let mut s = line_cstr.to_bytes();
-        if (diff_flags() & DIFF_ICASE) != 0 {
-            while !s.is_empty() {
-                let c: i32;
-                let mut c_len: i32 = 1;
-                let mut cbuf: [u8; MB_MAXBYTES + 1] = [0; MB_MAXBYTES + 1];
-                if s[0] == NL as u8 {
-                    c = NUL as i32;
-                } else {
-                    let ch = crate::mbyte::utf_slice2char(s);
-                    c_len = utf_char2len(ch);
-                    c = utf_fold(ch);
+        with_ml_buf_line(buf, lnum, |mut s| {
+            if icase {
+                while !s.is_empty() {
+                    let c: i32;
+                    let mut c_len: i32 = 1;
+                    let mut cbuf: [u8; MB_MAXBYTES + 1] = [0; MB_MAXBYTES + 1];
+                    if s[0] == NL as u8 {
+                        c = NUL as i32;
+                    } else {
+                        let ch = crate::mbyte::utf_slice2char(s);
+                        c_len = utf_char2len(ch);
+                        c = utf_fold(ch);
+                    }
+                    let orig_len = crate::mbyte::utfc_slice2len(s);
+                    let s_bytes = &s[..orig_len];
+                    if crate::mbyte::utf_char2slice(c, &mut cbuf) != c_len as usize {
+                        out.extend_from_slice(s_bytes);
+                    } else {
+                        let cl = c_len as usize;
+                        out.extend_from_slice(&cbuf[..cl]);
+                        if orig_len > cl {
+                            out.extend_from_slice(&s_bytes[cl..]);
+                        }
+                    }
+                    s = &s[orig_len..];
                 }
-                let orig_len = crate::mbyte::utfc_slice2len(s);
-                let s_bytes = &s[..orig_len];
-                if crate::mbyte::utf_char2slice(c, &mut cbuf) != c_len as usize {
-                    backing[len..len + orig_len].copy_from_slice(s_bytes);
-                } else {
-                    let cl = c_len as usize;
-                    backing[len..len + cl].copy_from_slice(&cbuf[..cl]);
-                    if orig_len > cl {
-                        backing[len + cl..len + orig_len].copy_from_slice(&s_bytes[cl..]);
+            } else {
+                let at = out.len();
+                out.extend_from_slice(s);
+                if s.contains(&b'\n') {
+                    for b in &mut out[at..] {
+                        if *b == b'\n' {
+                            *b = 0;
+                        }
                     }
                 }
-                s = &s[orig_len..];
-                len += orig_len;
             }
-        } else {
-            let s_bytes = s;
-            let slen = s_bytes.len();
-            backing[len..len + slen].copy_from_slice(s_bytes);
-            for b in &mut backing[len..len + slen] {
-                if *b == b'\n' {
-                    *b = 0;
-                }
-            }
-            len += slen;
-        }
-        backing[len] = b'\n';
-        len += 1;
+        });
+        out.push(b'\n');
     }
+    *backing = out;
     true
 }
 fn diff_write(buf: &FileBuf, din: &mut Diffin, start: Linenr, mut end: Linenr) -> bool {
@@ -2054,19 +2058,22 @@ pub fn diff_check_with_linestatus(
     if has_folding(wp, lnum, None, None) || decor_conceal_line(wp, lnum - 1, false) {
         return 0;
     }
-    let mut le: Option<usize> = None;
-    let mut dp_idx = diff_scan_start(&curtab(), idx, lnum);
-    while dp_idx < curtab().diffs_len() {
-        let span = curtab().diff_span_at(dp_idx);
-        if span.df_lnum[u_idx] <= lnum {
-            le = Some(dp_idx);
-        }
-        if lnum <= span.df_lnum[u_idx] + span.df_count[u_idx] {
-            break;
-        }
-        dp_idx += 1;
-    }
-    diff_scan_remember(&curtab(), idx, lnum, le);
+    let ct = curtab();
+    let mut dp_idx = ct.with_diffs(|diffs| {
+        diff_scan(&ct, idx, lnum, diffs.len(), |mut dp_idx| {
+            let mut le: Option<usize> = None;
+            while let Some(dp) = diffs.get(dp_idx) {
+                if dp.df_lnum[u_idx] <= lnum {
+                    le = Some(dp_idx);
+                }
+                if lnum <= dp.df_lnum[u_idx] + dp.df_count[u_idx] {
+                    break;
+                }
+                dp_idx += 1;
+            }
+            (dp_idx, le)
+        })
+    });
     if dp_idx >= curtab().diffs_len() || lnum < curtab().diff_span_at(dp_idx).df_lnum[u_idx] {
         return 0;
     }
@@ -3136,51 +3143,66 @@ pub fn diff_find_change(wp: &WinInfoInfo, lnum: Linenr, diffline: &mut Diffline)
     }
     added
 }
-pub fn diff_infold(wp: &WinInfoInfo, tp: Option<crate::globals::TabpagePtr>, lnum: Linenr) -> bool {
+pub fn diff_infold(wp: &WinInfoInfo, tp: Option<&TabPageInfo>, lnum: Linenr) -> bool {
     if !wp.w_onebuf_opt.wo_diff.get() {
         return false;
     }
 
-    let tp = tp.unwrap_or_else(curtab);
+    let cur_tp;
+    let tp = match tp {
+        Some(tp) => tp,
+        None => {
+            cur_tp = curtab();
+            &*cur_tp
+        }
+    };
 
+    // Called for each line when diff folds are computed: compare the buffers
+    // by address instead of cloning their handles.  A buffer has at most one
+    // slot (diff_buf_add()), so stop once both slots of interest are found.
+    let wp_buf = wp.w_buffer.with(crate::globals::BufPtr::as_ptr);
     let mut idx: i32 = -1;
     let mut other = false;
     for (i, diffbuf) in tp.tp_diffbuf.iter().enumerate() {
-        if diffbuf.get() == wp.w_buffer.get() {
+        let buf = diffbuf.with(crate::globals::BufPtr::as_ptr);
+        if buf == wp_buf {
             idx = i as i32;
-        } else if !diffbuf.get().is_null() {
+        } else if !buf.is_null() {
             other = true;
+        }
+        if idx != -1 && other && !wp_buf.is_null() {
+            break;
         }
     }
     if idx == -1 || !other {
         return false;
     }
     let u_idx = idx as usize;
-    if workspace_state().curtab.get() == tp && tp.tp_diff_invalid.get() != 0 {
+    let ws = workspace_state();
+    if ws.curtab.with(|cur| *cur == tp) && tp.tp_diff_invalid.get() != 0 {
         diff_update(None);
     }
-    if tp.diffs_is_empty() {
-        return true;
-    }
-    let mut le: Option<usize> = None;
-    let mut result = true;
-    let mut dp_idx = diff_scan_start(&tp, idx, lnum);
-    while dp_idx < tp.diffs_len() {
-        let dp = tp.diff_span_at(dp_idx);
-        if dp.df_lnum[u_idx] <= lnum {
-            le = Some(dp_idx);
+    let diff_context = ws.diff_context.get();
+    tp.with_diffs(|diffs| {
+        if diffs.is_empty() {
+            return true;
         }
-        if dp.df_lnum[u_idx] - workspace_state().diff_context.get() > lnum {
-            break;
-        }
-        if dp.df_lnum[u_idx] + dp.df_count[u_idx] + workspace_state().diff_context.get() > lnum {
-            result = false;
-            break;
-        }
-        dp_idx += 1;
-    }
-    diff_scan_remember(&tp, idx, lnum, le);
-    result
+        diff_scan(tp, idx, lnum, diffs.len(), |start| {
+            let mut le: Option<usize> = None;
+            for (dp_idx, dp) in diffs.iter().enumerate().skip(start) {
+                if dp.df_lnum[u_idx] <= lnum {
+                    le = Some(dp_idx);
+                }
+                if dp.df_lnum[u_idx] - diff_context > lnum {
+                    break;
+                }
+                if dp.df_lnum[u_idx] + dp.df_count[u_idx] + diff_context > lnum {
+                    return (false, le);
+                }
+            }
+            (true, le)
+        })
+    })
 }
 pub fn nv_diffgetput(put: bool, count: usize) {
     if bt_prompt(Some(&crate::globals::curbuf())) {
