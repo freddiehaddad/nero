@@ -585,20 +585,25 @@ fn ctx_dirs_save(
     tp: &TabPageInfo,
     buf: Option<&FileBuf>,
 ) {
+    let ws = workspace_state();
     let keep_dirs = (cs.flags & K_CTX_KEEP_DIRS) != 0;
     let acd = opt_vars().p_acd.get();
-    cs.cwd_win = workspace_state().cwd_win.get();
+    cs.cwd_win = ws.cwd_win.get();
     // Restored `globaldir` undoes a raw chdir while switched, but not one before.
-    let mut cwd = [0u8; MAXPATHL];
-    let known = (acd || keep_dirs) && refresh_cwd(&mut cwd);
-    if known && ((acd && wp.is_none_or(|wp| curwin() != wp)) || keep_dirs) {
-        cs.globaldir = workspace_state().globaldir.get();
-    }
-    if known && is_autochdir() {
-        let ffname = curbuf().ffname_cstr();
-        let ffname = ffname.to_bytes();
-        let dir = &ffname[..ffname.len() - path_tail_with_sep(ffname).len()];
-        cs.acd = path_equal(dir, crate::memory::bytes_until_nul(&cwd), PathCmp::Literal);
+    // Only create (and zero) the path buffer when it is used: most switches don't need it.
+    if acd || keep_dirs {
+        let mut cwd = [0u8; MAXPATHL];
+        if refresh_cwd(&mut cwd) {
+            if (acd && wp.is_none_or(|wp| ws.curwin() != wp)) || keep_dirs {
+                cs.globaldir = ws.globaldir.get();
+            }
+            if is_autochdir() {
+                let ffname = ws.curbuf.get().ffname_cstr();
+                let ffname = ffname.to_bytes();
+                let dir = &ffname[..ffname.len() - path_tail_with_sep(ffname).len()];
+                cs.acd = path_equal(dir, crate::memory::bytes_until_nul(&cwd), PathCmp::Literal);
+            }
+        }
     }
     cs.fnames_gen = fnames_dir_gen();
     if keep_dirs {
@@ -617,12 +622,13 @@ fn ctx_dirs_save(
 /// changed while switched. An explicit :cd/:tcd/:lcd/:bcd thus persists in its scope, except with
 /// K_CTX_KEEP_DIRS (and `globaldir` set by `:cd` with 'autochdir').
 fn ctx_dirs_restore(cs: &mut CtxSwitch) {
-    workspace_state().cwd_win.set(cs.cwd_win);
+    let ws = workspace_state();
+    ws.cwd_win.set(cs.cwd_win);
     if let Some(globaldir) = cs.globaldir.take() {
         let mut cwd = [0u8; MAXPATHL];
         // A raw chdir sets `globaldir`: undo that too.
         refresh_cwd(&mut cwd);
-        workspace_state().globaldir.set(Some(globaldir));
+        ws.globaldir.set(Some(globaldir));
     }
     if (cs.flags & K_CTX_KEEP_DIRS) != 0 {
         // Restore the saved scope-local dirs, unless their owner is gone.
@@ -661,13 +667,14 @@ pub fn is_ctx_win(win: &WinInfoInfo) -> bool {
 }
 
 fn ctx_win_prep(cs: &mut CtxSwitch, buf: &FileBuf) -> crate::globals::WinPtr {
+    let ws = workspace_state();
     let mut need_append = true;
-    let (idx, is_null) = workspace_state().acquire_ctx_win_slot();
+    let (idx, is_null) = ws.acquire_ctx_win_slot();
     if is_null {
         win_alloc_ctx_win(idx as i32);
         need_append = false;
     }
-    let cw_win = workspace_state().activate_ctx_win(idx);
+    let cw_win = ws.activate_ctx_win(idx);
     cs.ctxwin_idx = idx as i32;
 
     cw_win.w_buffer.set(crate::globals::BufPtr::from(buf));
@@ -678,8 +685,8 @@ fn ctx_win_prep(cs: &mut CtxSwitch, buf: &FileBuf) -> crate::globals::WinPtr {
     cw_win.w_localdir.set(None);
 
     if need_append {
-        win_append(workspace_state().lastwin.get().opt(), &cw_win, None);
-        workspace_state().register_window(cw_win.handle, cw_win.clone());
+        win_append(ws.lastwin.get().opt(), &cw_win, None);
+        ws.register_window(cw_win.handle, cw_win.clone());
         let cfg = cw_win.clone_config();
         win_config_float(&cw_win, cfg);
     }
@@ -688,15 +695,16 @@ fn ctx_win_prep(cs: &mut CtxSwitch, buf: &FileBuf) -> crate::globals::WinPtr {
 }
 
 fn ctx_win_rest(cs: &mut CtxSwitch) -> crate::globals::WinPtr {
-    let cwp = workspace_state().ctx_win_at(cs.ctxwin_idx as usize);
+    let ws = workspace_state();
+    let cwp = ws.ctx_win_at(cs.ctxwin_idx as usize);
 
     block_autocmds();
-    if curwin() != cwp {
+    if ws.curwin() != cwp {
         'win_found: {
             for tp in for_all_tabpages_ptr() {
                 for wp in for_all_windows_in_tab_ptr(&tp) {
                     if wp == cwp {
-                        if workspace_state().curtab.get() != tp {
+                        if ws.curtab.get() != tp {
                             goto_tabpage_tp(Some(&tp), true, true);
                         }
                         win_goto(cwp.borrow());
@@ -720,9 +728,9 @@ fn ctx_win_rest(cs: &mut CtxSwitch) -> crate::globals::WinPtr {
         grid_free(&cwp.w_grid_alloc);
     }
     win_remove(&cwp, None);
-    workspace_state().unregister_window(cwp.handle);
+    ws.unregister_window(cwp.handle);
 
-    workspace_state().deactivate_ctx_win(cs.ctxwin_idx as usize);
+    ws.deactivate_ctx_win(cs.ctxwin_idx as usize);
 
     if !valid_tabpage_win(&curtab()) {
         close_tabpage(&curtab());
@@ -768,6 +776,7 @@ pub fn ctx_switch(
     buf_opt: Option<&FileBuf>,
     flags: CtxSwitchFlags,
 ) -> bool {
+    let ws = workspace_state();
     let mut wp = crate::globals::WinPtr::from(wp_opt);
     let tp = crate::globals::TabpagePtr::from(tp_opt);
     let buf = crate::globals::BufPtr::from(buf_opt);
@@ -785,12 +794,12 @@ pub fn ctx_switch(
     cs.ctxwin_idx = -1;
     cs.saved_curwin = CTX_STATE.with(|st| st.ctx_saved_curwin.get());
     if cs.mode == K_CTX_SWITCH_DIRS {
-        wp = curwin();
+        wp = ws.curwin();
     }
 
     if !buf.is_null() {
-        if buf == workspace_state().curbuf.get().as_ptr() {
-            wp = curwin();
+        if buf == ws.curbuf.get().as_ptr() {
+            wp = ws.curwin();
         } else {
             for wp2 in for_all_windows_ptr() {
                 if wp2.w_buffer.get() == buf {
@@ -810,12 +819,16 @@ pub fn ctx_switch(
     let ct = curtab();
     ctx_dirs_save(cs, wp.opt(), tp.opt().unwrap_or(&ct), buf.opt());
 
-    cs.curwin = curwin().handle;
-    cs.curwin_xtab = !win_valid(curwin().opt());
-    cs.prevwin = prevwin_opt().map_or(0, |w| w.handle);
-    cs.same_win = wp == curwin();
-    if bt_prompt(Some(&crate::globals::curbuf())) {
-        cs.prompt_insert = curbuf().b_prompt_insert.get();
+    {
+        let cw = ws.curwin();
+        cs.curwin = cw.handle;
+        cs.curwin_xtab = !win_valid(cw.opt());
+        cs.prevwin = prevwin_opt().map_or(0, |w| w.handle);
+        cs.same_win = wp == cw;
+        let cb = ws.curbuf.get();
+        if bt_prompt(Some(&cb)) {
+            cs.prompt_insert = cb.b_prompt_insert.get();
+        }
     }
     if !cs.same_win {
         cs.visual_active = edit_state().visual_global.active.get();
@@ -826,7 +839,7 @@ pub fn ctx_switch(
         block_autocmds();
     }
     if !tp.is_null() {
-        cs.curtab = workspace_state().curtab.get().clone();
+        cs.curtab = ws.curtab.get();
         if (flags & K_CTX_NO_DISPLAY) != 0 {
             unuse_tabpage(&curtab());
             use_tabpage(tp.borrow());
@@ -838,25 +851,26 @@ pub fn ctx_switch(
     if let Some(buf_ref) = buf.opt() {
         if wp.is_null() {
             wp = ctx_win_prep(cs, buf_ref);
-            leaving_window(&curwin());
+            leaving_window(&ws.curwin());
             buf_copy_options(buf_ref, BCO_ENTER | BCO_NOHELP);
-            workspace_state().prevwin.set(curwin());
+            ws.prevwin.set(ws.curwin());
         }
-        assert!(wp == curwin() || win_valid(wp.opt()));
+        assert!(wp == ws.curwin() || win_valid(wp.opt()));
     } else if !win_valid(wp.opt()) {
         return false;
     }
+    let new_buf = wp.w_buffer.get();
+    cs.new_curwin = wp.handle;
     set_curwin(wp);
-    workspace_state().curbuf.set(curwin().w_buffer.get());
-    cs.new_curwin = curwin().handle;
-    set_bufref(&mut cs.new_curbuf, workspace_state().curbuf.get().opt());
+    ws.curbuf.set(new_buf.clone());
+    set_bufref(&mut cs.new_curbuf, new_buf.opt());
     // Vim compat (see `cwd_win`): the caller's CWD is used, except when targeting a :bcd `buf`.
     // 'autochdir' overrides :bcd.
-    if !buf.is_null() && curbuf().b_localdir.get().is_some() && !is_autochdir() {
-        workspace_state().cwd_win.set(0);
+    if !buf.is_null() && new_buf.b_localdir.with(Option::is_some) && !is_autochdir() {
+        ws.cwd_win.set(0);
         update_cwd(K_CD_CAUSE_OTHER);
-    } else if workspace_state().cwd_win.get() == 0 {
-        workspace_state().cwd_win.set(cs.curwin);
+    } else if ws.cwd_win.get() == 0 {
+        ws.cwd_win.set(cs.curwin);
     }
 
     if cs.mode == K_CTX_SWITCH_BUF && cs.new_curwin != cs.curwin {
@@ -867,12 +881,13 @@ pub fn ctx_switch(
         });
     }
     if (flags & K_CTX_VALIDATE) != 0 {
-        check_cursor(&curwin());
+        check_cursor(&ws.curwin());
     }
     true
 }
 
 fn ctx_restore_curwin(cs: &mut CtxSwitch, fallback: Option<&WinInfoInfo>) {
+    let ws = workspace_state();
     let mut save_curwin: Option<crate::globals::WinPtr> = if cs.curwin_xtab {
         handle_get_window(cs.curwin)
     } else {
@@ -882,15 +897,16 @@ fn ctx_restore_curwin(cs: &mut CtxSwitch, fallback: Option<&WinInfoInfo>) {
         save_curwin = fallback.map(crate::globals::WinPtr::from);
     }
     if let Some(save_curwin) = save_curwin {
+        let b = save_curwin.w_buffer.get();
         set_curwin(save_curwin);
-        workspace_state().curbuf.set(curwin().w_buffer.get());
+        ws.curbuf.set(b);
     }
-    workspace_state()
-        .prevwin
+    ws.prevwin
         .set(crate::globals::WinPtr::from(win_find_by_handle(cs.prevwin)));
 }
 
 pub fn ctx_restore(cs: &mut CtxSwitch) {
+    let ws = workspace_state();
     if cs.mode == K_CTX_SWITCH_NONE {
         return;
     }
@@ -909,30 +925,34 @@ pub fn ctx_restore(cs: &mut CtxSwitch) {
         ctx_restore_curwin(cs, None);
     } else if cs.ctxwin_idx >= 0 {
         let cwp = ctx_win_rest(cs);
-        let fw = workspace_state().firstwin.get();
+        let fw = ws.firstwin.get();
         ctx_restore_curwin(cs, fw.opt());
-        entering_window(&curwin());
-        if bt_prompt(Some(&crate::globals::curbuf())) {
-            curbuf().b_prompt_insert.set(cs.prompt_insert);
+        entering_window(&ws.curwin());
+        let cb = ws.curbuf.get();
+        if bt_prompt(Some(&cb)) {
+            cb.b_prompt_insert.set(cs.prompt_insert);
         }
 
         vars_clear(&cwp.w_vars().dv_hashtab);
 
-        if curwin().w_topline.get() > curbuf().b_ml.ml_line_count.get() {
-            curwin().w_topline.set(curbuf().b_ml.ml_line_count.get());
-            curwin().w_topfill.set(0);
+        let cw = ws.curwin();
+        let line_count = ws.curbuf.get().b_ml.ml_line_count.get();
+        if cw.w_topline.get() > line_count {
+            cw.w_topline.set(line_count);
+            cw.w_topfill.set(0);
         }
     } else if cs.mode == K_CTX_SWITCH_BUF {
         let saved_buf = &cs.new_curbuf.br_buf;
-        if curwin().handle == cs.new_curwin
-            && workspace_state().curbuf.get() != saved_buf
+        let cb = ws.curbuf.get();
+        if ws.curwin().handle == cs.new_curwin
+            && cb != saved_buf
             && bufref_valid(Some(&cs.new_curbuf))
             && saved_buf.b_ml.ml_mfp.borrow().is_some()
         {
-            curbuf().b_nwindows.set(curbuf().b_nwindows.get() - (1));
-            workspace_state().curbuf.set(saved_buf.clone());
-            curwin().w_buffer.set(workspace_state().curbuf.get());
-            curbuf().b_nwindows.set(curbuf().b_nwindows.get() + (1));
+            cb.b_nwindows.set(cb.b_nwindows.get() - (1));
+            ws.curbuf.set(saved_buf.clone());
+            ws.curwin().w_buffer.set(saved_buf.clone());
+            saved_buf.b_nwindows.set(saved_buf.b_nwindows.get() + (1));
         }
 
         ctx_restore_curwin(cs, None);
@@ -942,10 +962,10 @@ pub fn ctx_restore(cs: &mut CtxSwitch) {
         edit_state().visual_global.active.set(cs.visual_active);
     }
     if cs.mode == K_CTX_SWITCH_BUF {
-        check_cursor(&curwin());
+        check_cursor(&ws.curwin());
         if edit_state().visual_global.active.get() {
             let mut vstart = edit_state().visual_global.start.get();
-            check_pos(&curbuf(), &mut vstart);
+            check_pos(&ws.curbuf.get(), &mut vstart);
             edit_state().visual_global.start.set(vstart);
         }
     }
@@ -960,10 +980,10 @@ pub fn ctx_restore(cs: &mut CtxSwitch) {
         {
             wp.w_redr_status.set(true);
         }
-        check_cursor(&curwin());
+        check_cursor(&ws.curwin());
         if edit_state().visual_global.active.get() {
             let mut vstart = edit_state().visual_global.start.get();
-            check_pos(&curbuf(), &mut vstart);
+            check_pos(&ws.curbuf.get(), &mut vstart);
             edit_state().visual_global.start.set(vstart);
         }
     }

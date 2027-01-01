@@ -383,7 +383,7 @@ pub fn curbuf_opt() -> Option<BufPtr> {
 
 #[inline(always)]
 pub fn curtab() -> TabpagePtr {
-    workspace_state().curtab.get().clone()
+    workspace_state().curtab.get()
 }
 
 #[inline(always)]

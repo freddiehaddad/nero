@@ -3058,14 +3058,14 @@ pub fn tabpage_win_valid(tp: Option<&TabPageInfo>, win: Option<&WinInfoInfo>) ->
     let (Some(tp_ref), Some(win_ref)) = (tp, win) else {
         return false;
     };
-    let win_ptr = WinPtr::from(win_ref);
-    let mut wp = if workspace_state().curtab.get() == tp_ref {
-        workspace_state().firstwin.get()
+    let ws = workspace_state();
+    let mut wp = if ws.curtab.with(|c| *c == tp_ref) {
+        ws.firstwin.get()
     } else {
         tp_ref.tp_firstwin.get()
     };
     while let Some(w) = wp.opt() {
-        if wp == win_ptr {
+        if std::ptr::eq(w, win_ref) {
             return true;
         }
         wp = w.w_next.get();

@@ -282,50 +282,52 @@ pub fn error_set(e: &Error) -> bool {
 
 /// Start block that may cause Vimscript exceptions while evaluating another code (`try_enter`).
 pub fn try_enter(tstate: &mut TryState) {
-    let saved_msg_list = exc_state().replace_msg_list(Some(Vec::new()));
-    let saved_excp = exc_state().current_exception.take();
+    let (exc, input, msg_st) = (exc_state(), input_state(), msg_state());
+    let saved_msg_list = exc.replace_msg_list(Some(Vec::new()));
+    let saved_excp = exc.current_exception.take();
 
     *tstate = TryState {
         current_exception: saved_excp,
         msg_list: saved_msg_list,
-        got_int: i32::from(input_state().got_int.get()),
-        did_throw: exc_state().did_throw.get(),
-        need_rethrow: i32::from(exc_state().need_rethrow.get()),
-        did_emsg: msg_state().did_emsg.get(),
+        got_int: i32::from(input.got_int.get()),
+        did_throw: exc.did_throw.get(),
+        need_rethrow: i32::from(exc.need_rethrow.get()),
+        did_emsg: msg_st.did_emsg.get(),
     };
-    input_state().got_int.set(false);
-    exc_state().did_throw.set(false);
-    exc_state().need_rethrow.set(false);
-    msg_state().did_emsg.set(0);
-    exc_state().trylevel.set(exc_state().trylevel.get() + (1));
+    input.got_int.set(false);
+    exc.did_throw.set(false);
+    exc.need_rethrow.set(false);
+    msg_st.did_emsg.set(0);
+    exc.trylevel.set(exc.trylevel.get() + (1));
 }
 
 /// Ends a `try_enter` block; returns error message if any (`try_leave`).
 pub fn try_leave(tstate: &TryState) -> Result<(), Error> {
-    debug_assert!(exc_state().trylevel.get() > 0);
-    exc_state().trylevel.set(exc_state().trylevel.get() - (1));
+    let (exc, input, msg_st) = (exc_state(), input_state(), msg_state());
+    debug_assert!(exc.trylevel.get() > 0);
+    exc.trylevel.set(exc.trylevel.get() - (1));
 
-    msg_state().did_emsg.set(0);
-    exc_state().force_abort.set(false);
+    msg_st.did_emsg.set(0);
+    exc.force_abort.set(false);
 
     let mut res = Ok(());
-    if input_state().got_int.get() {
-        if exc_state().did_throw.get() {
+    if input.got_int.get() {
+        if exc.did_throw.get() {
             discard_current_exception();
         }
         res = Err(api_error!(
             ErrorType::ErrorTypeException,
             c"Keyboard interrupt",
         ));
-        input_state().got_int.set(false);
-    } else if exc_state().has_nonempty_msg_list() {
-        let msgs = exc_state().take_msg_list().unwrap();
+        input.got_int.set(false);
+    } else if exc.has_nonempty_msg_list() {
+        let msgs = exc.take_msg_list().unwrap();
         let throw_bytes = msgs[msgs[0].throw_idx].msg.as_bytes();
         let throw_slice = &throw_bytes[msgs[0].throw_off.min(throw_bytes.len())..];
         let msg = get_error_exception_string(throw_slice, None);
         res = Err(api_error!(ErrorType::ErrorTypeException, c"%s", &msg));
-    } else if exc_state().did_throw.get() || exc_state().need_rethrow.get() {
-        if let Some(excp) = exc_state().current_exception.get().clone() {
+    } else if exc.did_throw.get() || exc.need_rethrow.get() {
+        if let Some(excp) = exc.current_exception.get().clone() {
             res = Err(if !excp.throw_name.as_bytes().is_empty() {
                 if excp.throw_lnum != 0 {
                     api_error!(
@@ -350,14 +352,12 @@ pub fn try_leave(tstate: &TryState) -> Result<(), Error> {
         discard_current_exception();
     }
 
-    exc_state().set_msg_list(tstate.msg_list.clone());
-    exc_state()
-        .current_exception
-        .set(tstate.current_exception.clone());
-    input_state().got_int.set(tstate.got_int != 0);
-    exc_state().did_throw.set(tstate.did_throw);
-    exc_state().need_rethrow.set(tstate.need_rethrow != 0);
-    msg_state().did_emsg.set(tstate.did_emsg);
+    exc.set_msg_list(tstate.msg_list.clone());
+    exc.current_exception.set(tstate.current_exception.clone());
+    input.got_int.set(tstate.got_int != 0);
+    exc.did_throw.set(tstate.did_throw);
+    exc.need_rethrow.set(tstate.need_rethrow != 0);
+    msg_st.did_emsg.set(tstate.did_emsg);
     res
 }
 
