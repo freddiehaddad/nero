@@ -63,7 +63,9 @@ local spell_ignore_files = {
   ['credits.txt'] = { 'Neovim' },
   -- Text that Nero writes names the other project "Neovim"; text copied from Neovim says "Nvim".
   ['dev_vimpatch.txt'] = { 'Neovim' },
+  ['help.txt'] = { 'Neovim' },
   ['intro.txt'] = { 'Neovim' },
+  ['nero_diff.txt'] = { 'Neovim' },
   ['nvim.txt'] = { 'Neovim' },
   ['news.txt'] = { 'tree-sitter' }, -- in news, may refer to the upstream "tree-sitter" library
   ['news-0.10.txt'] = { 'tree-sitter' },
@@ -126,6 +128,7 @@ local new_layout = {
   ['news-0.13.txt'] = true,
   ['news-0.9.txt'] = true,
   ['news.txt'] = true,
+  ['nero_diff.txt'] = true,
   ['nvim.txt'] = true,
   ['pack.txt'] = true,
   ['pattern.txt'] = true,

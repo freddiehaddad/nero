@@ -9,7 +9,8 @@ Nero                                       *nero* *nvim* *neovim* *nvim-intro*
 
 Nero is a pure-Rust port of Neovim (which is based on Vim by Bram Moolenaar),
 maintaining 100% compatibility with Neovim's editor, LuaJIT, Msgpack-RPC, and
-Vimscript features. See |vim-differences| for the complete reference.
+Vimscript features. See |nero-differences| for where Nero behaves differently
+from Neovim, and |vim-differences| for how Neovim differs from Vim.
 
 See |nvim-vision| for the goals of the Neovim project.
 

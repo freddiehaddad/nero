@@ -2019,6 +2019,15 @@ fn main() -> ExitCode {
                     .arg(build_dir.join("runtime").join("doc").join("tags"));
                 run_status(&mut cmd, "gen_eval_files.lua");
             }
+            if subcmd == "doc" {
+                let mut cmd = Command::new(&nvim_bin);
+                cmd.current_dir(&root)
+                    .env("VIMRUNTIME", &runtime_dir)
+                    .args(["-u", "NONE", "-l"])
+                    .arg(root.join("src").join("gen").join("gen_nero_diff.lua"))
+                    .arg(&root);
+                run_status(&mut cmd, "gen_nero_diff.lua");
+            }
             if subcmd == "lintdoc" || subcmd == "lintdocurls" {
                 let mut cmd = Command::new(&nvim_bin);
                 cmd.current_dir(&root)

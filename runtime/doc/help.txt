@@ -16,6 +16,7 @@ About Nero						*reference_toc* *Q_ct*
 - |news|		News since the previous release
 - |nvim|		Getting started with Nero
 - |tutor|		30-minute interactive course for beginners
+- |nero-differences|	Nero compared to Neovim
 - |vim-differences|	Nero compared to Vim
 - |faq|			Frequently Asked Questions
 - |tips|		Various tips
