@@ -7,9 +7,12 @@
 ==============================================================================
 Terminal emulator                                     *terminal* *terminal-emulator*
 
-Nero embeds a VT220/xterm terminal emulator based on libvterm. The terminal is
-presented as a special 'buftype', asynchronously updated as data is received
-from the connected program.
+Nero embeds its own VT220/xterm terminal emulator. It started as a port of
+libvterm, and its key and mouse encoding come from libghostty-vt, which
+Neovim's |:terminal| uses. See |nero-differences-terminal| for where it
+behaves differently from Neovim's. The terminal is presented as a special
+'buftype', asynchronously updated as data is received from the connected
+program.
 
 Each line that the program prints is one buffer line, however many rows of
 the terminal it fills, as if the output went to a file: windows wrap it

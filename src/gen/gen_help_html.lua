@@ -67,6 +67,7 @@ local spell_ignore_files = {
   ['intro.txt'] = { 'Neovim' },
   ['nero_diff.txt'] = { 'Neovim' },
   ['nvim.txt'] = { 'Neovim' },
+  ['terminal.txt'] = { 'Neovim' },
   ['news.txt'] = { 'tree-sitter' }, -- in news, may refer to the upstream "tree-sitter" library
   ['news-0.10.txt'] = { 'tree-sitter' },
 }
