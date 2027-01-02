@@ -1,15 +1,15 @@
 //! Windows ConPTY pseudo-console support (`src/nvim/os/pty_conpty_win.c`).
 
 #[cfg(windows)]
-use crate::event::r#loop::{uv_dlclose, uv_dlopen, uv_dlsym, uv_translate_sys_error};
+use crate::event::r#loop::uv_translate_sys_error;
 #[cfg(windows)]
-use crate::log::{LOGLVL_ERR, LOGLVL_INF, logmsg};
+use crate::log::{LOGLVL_ERR, LOGLVL_INF, LOGLVL_WRN, logmsg};
 #[cfg(windows)]
 use crate::os::env::os_get_pid;
 #[cfg(windows)]
 use crate::os::os_win_console::INVALID_HANDLE_VALUE;
 #[cfg(windows)]
-use std::ffi::{CStr, CString, c_void};
+use std::ffi::{CStr, CString, c_char, c_void};
 
 #[cfg(windows)]
 use crate::os::os_win_console::{BOOL, DWORD, HANDLE};
@@ -38,6 +38,10 @@ const CREATE_UNICODE_ENVIRONMENT: DWORD = 0x0000_0400;
 const PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE: usize = 0x0002_0016;
 #[cfg(windows)]
 const S_OK: HRESULT = 0;
+#[cfg(windows)]
+const LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR: DWORD = 0x0000_0100;
+#[cfg(windows)]
+const LOAD_LIBRARY_SEARCH_SYSTEM32: DWORD = 0x0000_0800;
 
 #[cfg(windows)]
 #[repr(C)]
@@ -164,17 +168,6 @@ impl Conpty {
 }
 
 #[cfg(windows)]
-use crate::os::dl::UvLib;
-
-#[cfg(windows)]
-pub type CreatePseudoConsoleFn =
-    Option<unsafe extern "system" fn(COORD, HANDLE, HANDLE, DWORD, *mut HPCON) -> HRESULT>;
-#[cfg(windows)]
-pub type ResizePseudoConsoleFn = Option<unsafe extern "system" fn(HPCON, COORD) -> HRESULT>;
-#[cfg(windows)]
-pub type ClosePseudoConsoleFn = Option<unsafe extern "system" fn(HPCON)>;
-
-#[cfg(windows)]
 #[derive(Clone, Copy)]
 struct ConptyFns {
     #[allow(non_snake_case)]
@@ -221,6 +214,12 @@ unsafe extern "system" {
         lpReturnSize: *mut usize,
     ) -> BOOL;
     fn DeleteProcThreadAttributeList(lpAttributeList: *mut c_void);
+    fn LoadLibraryExW(lpLibFileName: *const u16, hFile: HANDLE, dwFlags: DWORD) -> HANDLE;
+    fn GetProcAddress(
+        hModule: HANDLE,
+        lpProcName: *const c_char,
+    ) -> Option<unsafe extern "system" fn() -> isize>;
+    fn FreeLibrary(hLibModule: HANDLE) -> BOOL;
     fn CreateProcessW(
         lpApplicationName: *const u16,
         lpCommandLine: *mut u16,
@@ -243,68 +242,121 @@ pub fn os_has_conpty_working() -> bool {
     conpty_fns().is_some()
 }
 
+/// Why a library cannot provide the ConPTY functions.
+#[cfg(windows)]
+enum ConptyLoadError {
+    /// `LoadLibraryExW` failed with this Windows error code.
+    Load(DWORD),
+    /// The library does not export this function.
+    Missing(&'static CStr),
+}
+
+/// Loads the ConPTY functions from the library `name`, a NUL-terminated UTF-16 name or path, with
+/// `LoadLibraryExW` `flags`. On success the library stays loaded for the life of the process; on
+/// failure it is released.
+#[cfg(windows)]
+fn load_conpty_fns(name: &[u16], flags: DWORD) -> Result<ConptyFns, ConptyLoadError> {
+    debug_assert_eq!(name.last(), Some(&0));
+    let module = unsafe { LoadLibraryExW(name.as_ptr(), std::ptr::null_mut(), flags) };
+    if module.is_null() {
+        return Err(ConptyLoadError::Load(unsafe { GetLastError() }));
+    }
+    let symbol = |symbol_name: &'static CStr| {
+        unsafe { GetProcAddress(module, symbol_name.as_ptr()) }
+            .ok_or(ConptyLoadError::Missing(symbol_name))
+    };
+    let fns = (|| {
+        let create = symbol(c"CreatePseudoConsole")?;
+        let resize = symbol(c"ResizePseudoConsole")?;
+        let close = symbol(c"ClosePseudoConsole")?;
+        // SAFETY: these are the documented signatures of the ConPTY functions.
+        Ok(unsafe {
+            ConptyFns {
+                pCreatePseudoConsole: std::mem::transmute::<
+                    unsafe extern "system" fn() -> isize,
+                    unsafe extern "system" fn(COORD, HANDLE, HANDLE, DWORD, *mut HPCON) -> HRESULT,
+                >(create),
+                pResizePseudoConsole: std::mem::transmute::<
+                    unsafe extern "system" fn() -> isize,
+                    unsafe extern "system" fn(HPCON, COORD) -> HRESULT,
+                >(resize),
+                pClosePseudoConsole: std::mem::transmute::<
+                    unsafe extern "system" fn() -> isize,
+                    unsafe extern "system" fn(HPCON),
+                >(close),
+            }
+        })
+    })();
+    if fns.is_err() {
+        unsafe { FreeLibrary(module) };
+    }
+    fns
+}
+
 #[cfg(windows)]
 fn conpty_fns() -> Option<ConptyFns> {
     *CONPTY_FNS.get_or_init(|| {
-        let mut conpty_lib = UvLib {
-            _opaque: [std::ptr::null_mut(); 4],
-        };
-
-        if unsafe { uv_dlopen(c"conpty.dll".as_ptr(), &mut conpty_lib) } == 0 {
-            logmsg!(
-                LOGLVL_INF,
-                None,
-                Some(c"os_dyn_conpty_init"),
-                31,
-                true,
-                c"Loaded new ConPTY from conpty.dll",
-            );
-        } else {
-            unsafe { uv_dlclose(&mut conpty_lib) };
-            if unsafe { uv_dlopen(c"kernel32.dll".as_ptr(), &mut conpty_lib) } != 0 {
-                unsafe { uv_dlclose(&mut conpty_lib) };
-                return None;
-            }
-            logmsg!(
-                LOGLVL_INF,
-                None,
-                Some(c"os_dyn_conpty_init"),
-                40,
-                true,
-                c"Loaded system ConPTY from kernel32.dll",
-            );
-        }
-
-        let mut create_fn: CreatePseudoConsoleFn = None;
-        let mut resize_fn: ResizePseudoConsoleFn = None;
-        let mut close_fn: ClosePseudoConsoleFn = None;
-        let entries: [(&CStr, *mut *mut c_void); 3] = [
-            (
-                c"CreatePseudoConsole",
-                std::ptr::addr_of_mut!(create_fn).cast::<*mut c_void>(),
-            ),
-            (
-                c"ResizePseudoConsole",
-                std::ptr::addr_of_mut!(resize_fn).cast::<*mut c_void>(),
-            ),
-            (
-                c"ClosePseudoConsole",
-                std::ptr::addr_of_mut!(close_fn).cast::<*mut c_void>(),
-            ),
-        ];
-
-        for (name, ptr) in entries {
-            if unsafe { uv_dlsym(&mut conpty_lib, name.as_ptr(), ptr) } != 0 {
-                unsafe { uv_dlclose(&mut conpty_lib) };
-                return None;
+        // Only the conpty.dll next to the executable: the current directory and $PATH can hold
+        // untrusted files. Its dependencies come only from that directory and System32.
+        let bundled = std::env::current_exe()
+            .ok()
+            .and_then(|exe| Some(exe.parent()?.join("conpty.dll")))
+            .filter(|path| path.is_file());
+        if let Some(path) = bundled {
+            use std::os::windows::ffi::OsStrExt;
+            let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+            let flags = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32;
+            let display = path.display().to_string().into_bytes();
+            match load_conpty_fns(&wide, flags) {
+                Ok(fns) => {
+                    logmsg!(
+                        LOGLVL_INF,
+                        None,
+                        Some(c"os_dyn_conpty_init"),
+                        31,
+                        true,
+                        c"Loaded new ConPTY from conpty.dll",
+                    );
+                    return Some(fns);
+                }
+                Err(ConptyLoadError::Load(err)) => {
+                    logmsg!(
+                        LOGLVL_WRN,
+                        None,
+                        Some(c"os_dyn_conpty_init"),
+                        line!() as i32,
+                        true,
+                        c"Cannot load %s (error %lu); using the system ConPTY",
+                        &display,
+                        err,
+                    );
+                }
+                Err(ConptyLoadError::Missing(name)) => {
+                    logmsg!(
+                        LOGLVL_WRN,
+                        None,
+                        Some(c"os_dyn_conpty_init"),
+                        line!() as i32,
+                        true,
+                        c"%s has no %s; using the system ConPTY",
+                        &display,
+                        name,
+                    );
+                }
             }
         }
 
-        Some(ConptyFns {
-            pCreatePseudoConsole: create_fn?,
-            pResizePseudoConsole: resize_fn?,
-            pClosePseudoConsole: close_fn?,
-        })
+        let kernel32: Vec<u16> = "kernel32.dll\0".encode_utf16().collect();
+        let fns = load_conpty_fns(&kernel32, LOAD_LIBRARY_SEARCH_SYSTEM32).ok()?;
+        logmsg!(
+            LOGLVL_INF,
+            None,
+            Some(c"os_dyn_conpty_init"),
+            40,
+            true,
+            c"Loaded system ConPTY from kernel32.dll",
+        );
+        Some(fns)
     })
 }
 
