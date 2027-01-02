@@ -1611,3 +1611,85 @@ describe('pty process teardown', function()
     ]])
   end)
 end)
+
+-- A terminal uses the conpty.dll next to the Nero executable, else the system ConPTY
+-- (:help terminal-conpty). Each test puts a copy of version.dll, which has none of the ConPTY
+-- functions, where Windows could find a conpty.dll: if Nero loaded it, the terminal would fail.
+describe('conpty.dll', function()
+  local root = 'Xtest-conpty'
+
+  before_each(function()
+    clear()
+    mkdir(root)
+    mkdir(root .. '/cwd')
+    write_file(
+      root .. '/start.lua',
+      [[
+        local ok, err = pcall(vim.fn.jobstart, { 'cmd.exe', '/c', 'exit' }, { term = true })
+        io.stdout:write(ok and 'started' or err)
+      ]]
+    )
+  end)
+
+  t.after_each(function()
+    rmdir(root)
+  end)
+
+  local function plant(dir)
+    mkdir(dir)
+    exec_lua(function(to)
+      assert(vim.uv.fs_copyfile(vim.env.SystemRoot .. '/System32/version.dll', to .. '/conpty.dll'))
+    end, dir)
+  end
+
+  --- Runs start.lua in a new Nero, with the current directory `root/cwd` and its own log file.
+  --- @param prog? string Nero executable (default: the one under test).
+  --- @param path? string Directory to prepend to $PATH.
+  --- @return string # "started", or the error from starting the terminal.
+  local function start_terminal(prog, path)
+    return exec_lua(function(o)
+      local dir = vim.fs.abspath(o.root)
+      local env = { NVIM_LOG_FILE = dir .. '/nvim.log' }
+      if o.path then
+        env.PATH = vim.fs.abspath(o.path):gsub('/', '\\') .. ';' .. vim.env.PATH
+      end
+      local argv = { o.prog and vim.fs.abspath(o.prog) or vim.v.progpath, '--clean', '--headless' }
+      vim.list_extend(argv, { '-n', '-i', 'NONE', '-l', dir .. '/start.lua' })
+      return vim.system(argv, { cwd = dir .. '/cwd', env = env, text = true }):wait().stdout
+    end, { root = root, prog = prog, path = path })
+  end
+
+  it('is not loaded from the current directory', function()
+    skip(not is_os('win'), 'ConPTY is Windows-only')
+    plant(root .. '/cwd')
+    eq('started', start_terminal())
+  end)
+
+  it('is not loaded from $PATH', function()
+    skip(not is_os('win'), 'ConPTY is Windows-only')
+    plant(root .. '/path')
+    eq('started', start_terminal(nil, root .. '/path'))
+  end)
+
+  it('next to Nero falls back to the system ConPTY if unusable', function()
+    skip(not is_os('win'), 'ConPTY is Windows-only')
+    local exe = root .. '/exe'
+    mkdir(exe)
+    local name = exec_lua(function(to)
+      local bin = vim.fs.dirname(vim.v.progpath)
+      local name = vim.fs.basename(vim.v.progpath)
+      for f in vim.fs.dir(bin) do
+        if f == name or f:match('%.dll$') then
+          assert(vim.uv.fs_copyfile(bin .. '/' .. f, to .. '/' .. f))
+        end
+      end
+      return name
+    end, exe)
+    plant(exe)
+    eq('started', start_terminal(exe .. '/' .. name))
+    t.assert_log(
+      'Xtest%-conpty[/\\]exe[/\\]conpty%.dll has no CreatePseudoConsole; using the system ConPTY',
+      root .. '/nvim.log'
+    )
+  end)
+end)

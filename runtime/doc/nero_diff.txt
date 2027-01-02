@@ -586,6 +586,12 @@ Editor                                               *nero-differences-editor*
   text, or when the parser is not for `vimdoc`, as after
   `vim.treesitter.language.register()` gives `help` another language.
 
+- On Windows, a terminal uses the `conpty.dll` next to the Nero executable, as
+  `:help terminal-conpty` says, and never one from the current directory or
+  `$PATH`, which can hold untrusted files. When that file can't be loaded or
+  lacks a ConPTY function, Nero logs a warning in `$NVIM_LOG_FILE` and uses
+  the system ConPTY.
+
 ==============================================================================
 Terminal                                           *nero-differences-terminal*
 
